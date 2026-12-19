@@ -16,6 +16,9 @@
 //! - An induced collection: the keyed collection, with each entry written by
 //!   an inductive rule from a message that names its list and its key, as a
 //!   `list/item` whose key is a labelled head field.
+//! - The keyed collection read by an attribute premise of its entries,
+//!   `(?list :log {?key ?this})` in notation, where the others read it as a
+//!   field of a concept.
 //!
 //! The bounds of a window are constants of its rule, or facts of a window
 //! entity that its rule joins. Only bounds held as facts move without a new
@@ -60,6 +63,9 @@ enum Shape {
     /// An inductive rule writes the entry of each message into its list,
     /// keyed by the key the message holds.
     Induced,
+    /// The keyed collection, read by an attribute premise of its entries
+    /// rather than a concept premise with the collection as a field.
+    Entries,
 }
 
 /// Where the bounds of a window come from.
@@ -134,7 +140,7 @@ impl List {
     fn kind(&self) -> &'static str {
         match self.shape {
             Shape::Field | Shape::Derived => "natural:",
-            Shape::Keyed | Shape::Induced => "text:",
+            Shape::Keyed | Shape::Induced | Shape::Entries => "text:",
         }
     }
 
@@ -142,7 +148,7 @@ impl List {
     fn key(&self, position: u64) -> Value {
         match self.shape {
             Shape::Field | Shape::Derived => Value::UnsignedInt(u128::from(position)),
-            Shape::Keyed | Shape::Induced => Value::String(entry_key(position)),
+            Shape::Keyed | Shape::Induced | Shape::Entries => Value::String(entry_key(position)),
         }
     }
 
@@ -150,7 +156,7 @@ impl List {
     fn constant(&self, position: u64) -> Json {
         match self.shape {
             Shape::Field | Shape::Derived => json!(position),
-            Shape::Keyed | Shape::Induced => json!(entry_key(position)),
+            Shape::Keyed | Shape::Induced | Shape::Entries => json!(entry_key(position)),
         }
     }
 
@@ -240,7 +246,7 @@ impl List {
                             Value::Entity(list.clone()),
                         )?)
                         .assert(fact(format!("{model}/key"), &this, self.key(position))?),
-                    Shape::Keyed => transaction.assert(AttributeStatement {
+                    Shape::Keyed | Shape::Entries => transaction.assert(AttributeStatement {
                         the: format!("{}/{}", self.entries(), entry_key(position)).parse()?,
                         of: list.clone(),
                         is: Value::Entity(this),
@@ -389,6 +395,13 @@ impl List {
                     "this": list,
                     "log": { "the": variable("key"), "is": variable("this") }
                 }
+            })),
+            Shape::Entries => when.push(json!({
+                "assert": {
+                    "the": { "domain": self.entries(), "keyed": "dictionary" },
+                    "cardinality": "many"
+                },
+                "where": { "of": list, "is": variable("this"), "key": variable("key") }
             })),
         }
         when.push(json!({
@@ -810,13 +823,14 @@ async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_mov
 /// Two windows of one list of 10,000 entries, at 100 and at 9,000, each
 /// held as facts of its own window entity, read by one rule with the
 /// windows free and the list as `held` says: what the subscription answers
-/// first, and the rows it read.
-async fn two_windows(held: Held) -> Result<(Vec<u64>, usize)> {
+/// first, and the rows it read. The list is a keyed collection, read as
+/// `shape` says.
+async fn two_windows(shape: Shape, held: Held) -> Result<(Vec<u64>, usize)> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let list = List {
-        shape: Shape::Keyed,
+        shape,
         model: MODEL.to_string(),
         size: 10_000,
     };
@@ -851,7 +865,7 @@ async fn two_windows(held: Held) -> Result<(Vec<u64>, usize)> {
 #[dialog_common::test]
 async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
-    let (answered, read) = two_windows(Held::FactEachWindowOfList).await?;
+    let (answered, read) = two_windows(Shape::Keyed, Held::FactEachWindowOfList).await?;
     assert_eq!(answered, expected);
     assert_eq!(read, 416, "two windows of {WIDTH} over 10,000 entries");
     Ok(())
@@ -865,7 +879,7 @@ async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_each_window_by_its_own_bounds_with_nothing_named() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
-    let (answered, read) = two_windows(Held::FactEachWindow).await?;
+    let (answered, read) = two_windows(Shape::Keyed, Held::FactEachWindow).await?;
     assert_eq!(answered, expected);
     assert_eq!(
         read, 412,
@@ -874,17 +888,72 @@ async fn it_reads_each_window_by_its_own_bounds_with_nothing_named() -> Result<(
     Ok(())
 }
 
+/// A window held as facts over a keyed collection that its rule reads by an
+/// attribute premise of the entries, as the notation writes
+/// `(?list :log {?key ?this})`, reads the same rows over 10,000 entries as
+/// over 512, when it opens and at every move, as the concept premise does
+/// (see the test above): the scan of the entries takes, for each row, the
+/// key range of the bounds that row binds. Before, it read every entry of
+/// the list at every step.
+#[dialog_common::test]
+async fn it_reads_a_window_s_worth_of_entries_read_by_an_attribute_premise() -> Result<()> {
+    let small = walk(Shape::Entries, 512).await?;
+    let large = walk(Shape::Entries, 10_000).await?;
+    assert_eq!(small, large, "rows read at 512 and at 10,000");
+    assert_eq!(small, vec![206, 919, 1_164, 1_164, 1_164], "rows read");
+    Ok(())
+}
+
+/// The two windows over the entries read by an attribute premise: each row
+/// of the windows ranges the scan of the entries by its own bounds, so each
+/// window answers its own rows and the two read two windows' worth. A scan
+/// ranged by the first row's bounds for every row would answer the first
+/// window's rows twice and lose the second's. They read what the concept
+/// premise reads (see the tests above): 416 rows with the list named, 412
+/// with nothing named.
+#[dialog_common::test]
+async fn it_reads_each_window_of_entries_by_its_own_bounds() -> Result<()> {
+    let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
+    for (held, rows) in [
+        (Held::FactEachWindowOfList, 416),
+        (Held::FactEachWindow, 412),
+    ] {
+        let (answered, read) = two_windows(Shape::Entries, held).await?;
+        assert_eq!(answered, expected, "{held:?}");
+        assert_eq!(
+            read, rows,
+            "two windows of {WIDTH} over 10,000 entries, {held:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A window whose facts hold bounds of another type than the keys, numbers
 /// against keys of text, gives the scan no range: the rule reads its bounds
 /// as text, so a window of numbers binds none, and the window answers
-/// nothing, as it did before the scan took its range from facts.
+/// nothing, as it did before the scan took its range from facts. So does
+/// the window that reads the collection by an attribute premise of its
+/// entries.
 #[dialog_common::test]
 async fn it_answers_nothing_for_a_window_whose_bounds_are_not_keys() -> Result<()> {
+    for shape in [Shape::Keyed, Shape::Entries] {
+        assert_eq!(
+            not_keys(shape).await?,
+            0,
+            "a window of number bounds over text keys answers nothing, {shape:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The rows a window of `shape` answers whose facts hold numbers for
+/// bounds over keys of text.
+async fn not_keys(shape: Shape) -> Result<usize> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let keyed = List {
-        shape: Shape::Keyed,
+        shape,
         model: MODEL.to_string(),
         size: 512,
     };
@@ -907,9 +976,5 @@ async fn it_answers_nothing_for_a_window_whose_bounds_are_not_keys() -> Result<(
         .await?
         .map(|delta| delta.asserted.len())
         .unwrap_or(0);
-    assert_eq!(
-        rows, 0,
-        "a window of number bounds over text keys answers nothing"
-    );
-    Ok(())
+    Ok(rows)
 }

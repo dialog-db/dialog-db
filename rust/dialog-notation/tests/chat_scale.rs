@@ -5,9 +5,9 @@
 //! whatever the channel's length; an empty channel answers nothing until
 //! its first post. What a page reads from the store to open its window
 //! and to move it is counted and pinned, and so are the nodes its
-//! transcript draws: the drawing is the same at 512 and at 10,000
-//! messages, and the read is not, since the page's select reads its
-//! channel's whole log (see
+//! transcript draws: both are the same at 512 and at 10,000 messages,
+//! since the page's select reads the range of its channel's log that its
+//! window holds (see
 //! `it_counts_what_a_page_reads_and_draws_to_page_at_512_and_10_000`).
 //! `tests/chat.rs` runs the chat at the size of a few posts.
 
@@ -324,19 +324,20 @@ async fn drawn_paged(notebook: &mut Notebook, page: &str) -> Result<[Drawn; 4]> 
 /// is facts on the page, in `session:`, so a scroll is a write and the
 /// page's standing select of `:chat/visible*` reads again by a poll.
 ///
-/// It is not bounded by the window: each step reads the whole log of the
-/// page's channel, one row per entry, and 154 rows besides to open and
-/// 156 to move, whatever the step. The scan is of the channel's log
-/// entries, the attribute prefix `xyz.chat.channel.log/` with the
-/// channel bound and no attribute range. The notation lowers
+/// It is bounded by the window: each step reads the same rows over 10,000
+/// messages as over 512, 203 to open and 205 to move. The notation lowers
 /// `(?c :channel/log {?k ?m})` to an attribute premise of the collection
-/// (`"the": {"domain": …, "keyed": "dictionary"}` with `"key": ?k`), and
-/// the engine takes a key range from a variable bound earlier in the
-/// row, the window's `?lo` and `?hi`, only for a concept premise that
-/// reads the collection as a field (`relative_cost` in
-/// `dialog-query/src/planner.rs`, `ConceptQuery::relative_bounds`):
-/// the attribute premise is read whole, and the comparisons filter it.
-/// Each move evaluates the select again, so it costs what opening does.
+/// (`"the": {"domain": …, "keyed": "dictionary"}` with `"key": ?k`), whose
+/// scan of the channel's log entries, the attribute prefix
+/// `xyz.chat.channel.log/`, takes for each row the key range between the
+/// window's `?lo` and `?hi`, bound earlier in the row (`relative_ranges`
+/// in `dialog-query/src/planner.rs`,
+/// `DynamicAttributeQuery::evaluate_each_row`); the comparisons still
+/// filter it. Each move evaluates the select again, so it costs what
+/// opening does. Before, the scan had no attribute range, and each step
+/// read the whole log of the page's channel, one row per entry, and 154
+/// rows besides to open and 156 to move: 666 and 668 rows at 512, 10,154
+/// and 10,156 at 10,000.
 ///
 /// The transcript's drawing is bounded, the same at both lengths: its
 /// first frame makes the 50 lines' nodes, a move by one key makes one
@@ -355,31 +356,14 @@ async fn it_counts_what_a_page_reads_and_draws_to_page_at_512_and_10_000() -> Re
         asserted,
         retracted,
     };
-    assert_eq!(
-        small,
-        [
-            step(666, 50, 0),
-            step(668, 1, 1),
-            step(668, 50, 50),
-            step(668, 50, 50)
-        ],
-        "512"
-    );
-    assert_eq!(
-        large,
-        [
-            step(10_154, 50, 0),
-            step(10_156, 1, 1),
-            step(10_156, 50, 50),
-            step(10_156, 50, 50)
-        ],
-        "10,000"
-    );
-    // One row more for each entry more of the log, at every step: the
-    // scan of the whole log.
-    for (small, large) in small.iter().zip(&large) {
-        assert_eq!(large.read - small.read, 10_000 - 512);
-    }
+    let expected = [
+        step(203, 50, 0),
+        step(205, 1, 1),
+        step(205, 50, 50),
+        step(205, 50, 50),
+    ];
+    assert_eq!(small, expected, "512");
+    assert_eq!(large, expected, "10,000");
 
     let small = drawn_paged(&mut notebook, "page:small").await?;
     let large = drawn_paged(&mut notebook, "page:large").await?;

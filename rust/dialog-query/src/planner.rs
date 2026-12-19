@@ -12,6 +12,7 @@ use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::constraint::Constraint;
 use crate::error::{Infeasible, TypeError};
+use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
 use crate::pattern;
 use crate::proposition::Proposition;
@@ -448,7 +449,10 @@ fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
 
 /// The comparisons of two variables among `premises`, each read from the
 /// side of either variable, or `None` when there are none. A comparison
-/// under `unless` bounds nothing, so it does not count.
+/// under `unless` bounds nothing, so it does not count. A bound of a key
+/// that `dialog/attribute-parts` splits from an attribute variable is also
+/// restated over that variable, for the attribute read of a collection's
+/// entries that binds it.
 fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
     let mut relative = Vec::new();
     for premise in premises {
@@ -483,15 +487,48 @@ fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
             inclusive,
         });
     }
-    (!relative.is_empty()).then(|| relative.into())
+    if relative.is_empty() {
+        return None;
+    }
+    // An attribute read of a keyed collection binds each entry's attribute
+    // to a variable, and `dialog/attribute-parts` gives its name half, the
+    // key. A bound of the key is restated as a bound of the attribute
+    // variable, which the read takes its range from
+    // (`DynamicAttributeQuery::compares_key_with`).
+    let mut restated = Vec::new();
+    for premise in premises {
+        let Premise::Assert(Proposition::Formula(FormulaQuery::AttributeParts(_))) = premise else {
+            continue;
+        };
+        let parameters = premise.parameters();
+        let (Some(attribute), Some(key)) = (
+            parameters.get("of").and_then(|term| term.name()),
+            parameters.get("name").and_then(|term| term.name()),
+        ) else {
+            continue;
+        };
+        for range in &relative {
+            if range.key == key && range.other != attribute {
+                restated.push(RelativeBound {
+                    key: attribute.to_string(),
+                    other: range.other.clone(),
+                    lower: range.lower,
+                    inclusive: range.inclusive,
+                });
+            }
+        }
+    }
+    relative.extend(restated);
+    Some(relative.into())
 }
 
-/// The cost of a concept read that takes its key range from a variable
-/// bound before it ([`RelativeBound`]): one below its own estimate, the
-/// read of the whole collection it ranges. So it is planned before a
-/// premise that costs the same, a read of each member's other fields that
-/// would otherwise read every member first, and never before a premise its
-/// estimate already put after. A bound that turns out to give no range at
+/// The cost of a collection read, a concept read of a collection field or
+/// an attribute read of a collection's entries, that takes its key range
+/// from a variable bound before it ([`RelativeBound`]): one below its own
+/// estimate, the read of the whole collection it ranges. So it is planned
+/// before a premise that costs the same, a read of each member's other
+/// fields that would otherwise read every member first, and never before a
+/// premise its estimate already put after. A bound that turns out to give no range at
 /// evaluation, such as a number against keys of text, reads what the
 /// estimate counted.
 fn relative_cost(
@@ -500,13 +537,45 @@ fn relative_cost(
     relative: Option<&[RelativeBound]>,
 ) -> Option<usize> {
     let relative = relative?;
-    let Premise::Assert(Proposition::Concept(query)) = premise else {
-        return None;
+    let takes = match premise {
+        Premise::Assert(Proposition::Concept(query)) => query.takes_relative_bound(bound, relative),
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.takes_relative_bound(bound, relative)
+        }
+        _ => false,
     };
-    if !query.takes_relative_bound(bound, relative) {
+    if !takes {
         return None;
     }
     Some(premise.estimate(bound)?.saturating_sub(1))
+}
+
+/// Whether `premise` is a collection read whose key is free and compared
+/// with a variable not yet bound in `bound`: a concept read of a
+/// collection field, or an attribute read of a collection's entries.
+fn awaits_relative_bound(
+    premise: &Premise,
+    bound: &Environment,
+    relative: &[RelativeBound],
+) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Concept(query)) => {
+            query.awaits_relative_bound(bound, relative)
+        }
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.awaits_relative_bound(bound, relative)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `range` bounds the key of a collection `premise` reads.
+fn compares_key_with(premise: &Premise, range: &RelativeBound) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Concept(query)) => query.compares_key_with(range),
+        Premise::Assert(Proposition::Attribute(query)) => query.compares_key_with(range),
+        _ => false,
+    }
 }
 
 /// `cost`, the estimate of `premise` with `bound` bound, moved for the key
@@ -540,31 +609,27 @@ fn ranging_cost(
     };
     // Another premise, feasible now, that binds a variable this read's key
     // range waits on: only then can waiting give the read its range.
-    let bound_by_another = |query: &crate::ConceptQuery| {
+    let bound_by_another = || {
         remaining.iter().any(|other| {
             !ptr::eq(other, premise)
                 && other.feasible(bound).is_ok_and(|binds| {
                     relative.iter().any(|range| {
                         binds.contains(&range.other)
                             && !bound.contains(&range.other)
-                            && query.compares_key_with(range)
+                            && compares_key_with(premise, range)
                     })
                 })
         })
     };
-    if let Premise::Assert(Proposition::Concept(query)) = premise
-        && query.awaits_relative_bound(bound, relative)
-        && bound_by_another(query)
-    {
+    if awaits_relative_bound(premise, bound, relative) && bound_by_another() {
         return cost.saturating_add(AWAITED_RANGE_COST);
     }
     let supplies = remaining.iter().any(|other| {
         !ptr::eq(other, premise)
-            && matches!(other, Premise::Assert(Proposition::Concept(query))
-            if query.awaits_relative_bound(bound, relative)
-                && relative.iter().any(|range| {
-                    binds.contains(&range.other) && query.compares_key_with(range)
-                }))
+            && awaits_relative_bound(other, bound, relative)
+            && relative
+                .iter()
+                .any(|range| binds.contains(&range.other) && compares_key_with(other, range))
     });
     if supplies {
         cost.min(RANGE_SCAN_COST)
@@ -1571,6 +1636,199 @@ mod plan_ordering {
             1_200,
             "with the key bound, the read costs its estimate"
         );
+    }
+
+    /// The premises of a window over a keyed collection read by an
+    /// attribute premise of its entries, as the notation writes
+    /// `(list:0 :log {?key ?this})`, with the key below `?hi`, and, when
+    /// `with_window`, the window that binds `?hi`. The read binds each
+    /// entry's attribute to a variable and `dialog/attribute-parts` binds
+    /// the key from it.
+    fn entries_window_premises(with_window: bool) -> Vec<Premise> {
+        let when = vec![
+            serde_json::json!({
+                "assert": {
+                    "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                    "cardinality": "many"
+                },
+                "where": {
+                    "of": { "entity:": "list:0" },
+                    "is": { "?": { "name": "this" } },
+                    "key": { "?": { "name": "key" } }
+                }
+            }),
+            serde_json::json!({
+                "assert": "<",
+                "where": { "of": { "?": { "name": "key" } }, "with": { "?": { "name": "hi" } } }
+            }),
+            serde_json::json!({
+                "assert": { "with": {
+                    "upper": { "the": "test.window/upper", "as": "text:" }
+                }},
+                "where": { "this": { "?": { "name": "window" } }, "upper": { "?": { "name": "hi" } } }
+            }),
+        ];
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        pattern::lower(
+            rule.analysis()
+                .premises()
+                .filter(|premise| with_window || !reads_field(premise, "upper"))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// The variable that bounds the entries' key in `relative`, restated
+    /// over `attribute`: the window's `?hi`, in the rule's canonical
+    /// spelling.
+    fn upper_bound(relative: &[RelativeBound], attribute: &str) -> String {
+        relative
+            .iter()
+            .find(|range| range.key == attribute)
+            .map(|range| range.other.clone())
+            .expect("a bound of the attribute")
+    }
+
+    /// The attribute read of the entries among `premises`, with the
+    /// variable it binds each entry's attribute to.
+    fn entries_read(premises: &[Premise]) -> (&Premise, String) {
+        premises
+            .iter()
+            .find_map(|premise| match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    query.the().name().map(|name| (premise, name.to_string()))
+                }
+                _ => None,
+            })
+            .expect("an attribute read of the entries")
+    }
+
+    /// A comparison of a collection's key is restated over the attribute
+    /// variable of an attribute read of its entries, which binds the key
+    /// through `dialog/attribute-parts`: the read takes its range from it.
+    #[dialog_common::test]
+    fn it_restates_a_bound_of_the_key_over_the_entries_attribute() {
+        let premises = entries_window_premises(true);
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let (_, attribute) = entries_read(&premises);
+        let hi = upper_bound(&relative, &attribute);
+        // The key compared, in the rule's canonical spelling.
+        let key = relative
+            .iter()
+            .find(|range| range.other == hi && range.key != attribute)
+            .map(|range| range.key.clone())
+            .expect("the key's own bound");
+        assert_eq!(
+            relative.to_vec(),
+            vec![
+                RelativeBound {
+                    key: key.clone(),
+                    other: hi.clone(),
+                    lower: false,
+                    inclusive: false,
+                },
+                RelativeBound {
+                    key: hi.clone(),
+                    other: key,
+                    lower: true,
+                    inclusive: false,
+                },
+                RelativeBound {
+                    key: attribute,
+                    other: hi,
+                    lower: false,
+                    inclusive: false,
+                },
+            ],
+            "the key's bound restated over the attribute, and nothing else"
+        );
+    }
+
+    /// An attribute read of a collection's entries whose key range waits on
+    /// a bound another premise can bind costs more until that premise is
+    /// planned, as a concept read of the collection does. Once the window
+    /// binds the bound, the read costs one below its estimate, a ranged
+    /// scan; once its attribute is bound, it is a lookup, and waiting gives
+    /// it nothing: it costs its estimate.
+    #[dialog_common::test]
+    fn it_adds_no_wait_to_an_entries_read_whose_attribute_is_bound() {
+        let premises = entries_window_premises(true);
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let (log, attribute) = entries_read(&premises);
+        let nothing = Environment::new();
+        let binds = log
+            .feasible(&nothing)
+            .expect("the entries read with nothing bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            1_200 + AWAITED_RANGE_COST,
+            "with nothing bound, the read waits for the window that binds its bound"
+        );
+        assert_eq!(relative_cost(log, &nothing, Some(&relative)), None);
+        let mut windowed = Environment::new();
+        windowed.add(upper_bound(&relative, &attribute));
+        assert_eq!(
+            relative_cost(log, &windowed, Some(&relative)),
+            Some(log.estimate(&windowed).expect("an estimate") - 1),
+            "with the bound bound, the read is a ranged scan"
+        );
+        let mut bound = Environment::new();
+        bound.add(attribute);
+        let binds = log
+            .feasible(&bound)
+            .expect("the entries read with the attribute bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &bound, &premises, Some(&relative)),
+            1_200,
+            "with the attribute bound, the read costs its estimate"
+        );
+        assert_eq!(relative_cost(log, &bound, Some(&relative)), None);
+    }
+
+    /// An attribute read of a collection's entries whose key range waits on
+    /// a variable that no other premise can bind costs its estimate.
+    #[dialog_common::test]
+    fn it_adds_no_wait_to_an_entries_read_when_nothing_else_can_bind_the_bound() {
+        let premises = entries_window_premises(false);
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let (log, _) = entries_read(&premises);
+        let nothing = Environment::new();
+        let binds = log
+            .feasible(&nothing)
+            .expect("the entries read with nothing bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            1_200
+        );
+    }
+
+    /// The window that binds the bound of the entries' key range is planned
+    /// before the attribute read of the entries, whichever the rule lists
+    /// first, so the read scans the range.
+    #[dialog_common::test]
+    fn it_plans_the_window_before_an_entries_read_it_ranges() {
+        let premises = entries_window_premises(true);
+        for window_first in [false, true] {
+            let mut ordered = premises.clone();
+            if window_first {
+                ordered.reverse();
+            }
+            let plan = Planner::from(ordered).plan(&Environment::new()).unwrap();
+            let kinds = kinds(&plan);
+            let concept = kinds.iter().position(|kind| *kind == "concept");
+            let scan = kinds.iter().position(|kind| *kind == "scan");
+            assert!(
+                concept.is_some() && concept < scan,
+                "the window first: {kinds:?}"
+            );
+        }
     }
 
     /// A read of a collection whose key range waits on a variable that no

@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window over a keyed collection read by its entries reads a window's worth too
+
+Branch `wip/m3-attribute-bound` (no pull request yet).
+
+A rule that reads a keyed collection by an attribute premise of its
+entries, as the notation writes `(?c :channel/log {?k ?m})`, and
+compares the key with variables an earlier premise binds, now reads the
+entries in that range alone, as a concept premise reading the
+collection as a field already did. Before, such a premise read every
+entry of the collection: the chat's page, whose window of 50 is facts
+on the page, read 666 rows to open over a log of 512 messages and
+10,154 over one of 10,000, and every move 2 more. It now reads 203 to
+open and 205 to move, at both lengths.
+
+What this changes for you:
+
+- The rows a select or subscription reads for such a rule are fewer.
+  Its answers are the same: the comparisons still filter each row, a
+  bound that is not a text gives no range, and the range excludes whole
+  entries, so a pick elects as before.
+- The planner costs such an attribute premise as it costs the concept
+  premise: one below its estimate once the compared variable is bound,
+  and after the premise that binds it while one can. A rule with such a
+  premise may order its premises differently than before.
+- Each row of the premises before it is read by a scan of its own,
+  ranged by that row's bounds, so two windows read in one rule each
+  answer their own rows.
+- No API changes. `Header::relative` also holds each such bound restated
+  over the attribute variable the premise binds its entries to.
+
+Why: the notation writes a chat's log as an attribute premise, so the
+page still read its channel's whole log at every scroll, which milestone
+3 rules out.
+
 ### A window whose bounds are facts reads a window's worth of its keyed list
 
 [#1102](https://github.com/dialog-db/dialog-db/pull/1102) (branch `wip/m3-key-bound`); the measurement is

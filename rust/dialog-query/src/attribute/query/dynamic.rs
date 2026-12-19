@@ -4,6 +4,7 @@ use crate::attribute::Relation;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
+use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
 use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
@@ -12,11 +13,14 @@ use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
+use futures_util::stream;
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
+use std::future;
 use std::ops::Not;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
 use super::only::AttributeQueryOnly;
@@ -618,6 +622,140 @@ impl DynamicAttributeQuery {
             }
             _ => None,
         }
+    }
+
+    /// The variable this read binds each entry of a keyed collection's
+    /// attribute to, where it reads every entry of the collection: a named
+    /// attribute variable refined to a domain. `None` for a read of one
+    /// relation, which a key range cannot narrow.
+    fn entry_variable(&self) -> Option<&str> {
+        let name = self.the().name()?;
+        let (_, None) = self.collection()? else {
+            return None;
+        };
+        Some(name)
+    }
+
+    /// Whether `range` bounds the entry this read binds its attribute
+    /// variable to ([`entry_variable`](Self::entry_variable)): a
+    /// comparison of the collection's key, restated over the attribute
+    /// (see the planner's `relative_ranges`).
+    pub(crate) fn compares_key_with(&self, range: &RelativeBound) -> bool {
+        self.entry_variable() == Some(range.key.as_str())
+    }
+
+    /// Whether, with the variables in `bound` bound, a comparison of the
+    /// collection's key with a variable bound before this read can give its
+    /// scan a key range ([`entry_range`](Self::entry_range)): its attribute
+    /// variable and its value are free, and a comparison bounds its key by
+    /// a bound variable. The entity may be bound: a window names its list.
+    pub(crate) fn takes_relative_bound(
+        &self,
+        bound: &Environment,
+        relative: &[RelativeBound],
+    ) -> bool {
+        let Some(key) = self.entry_variable() else {
+            return false;
+        };
+        !bound.contains(key)
+            && !self.is().is_bound(bound)
+            && relative
+                .iter()
+                .any(|range| range.key == key && bound.contains(&range.other))
+    }
+
+    /// Whether this read's key is free and compared with a variable not
+    /// yet bound in `bound`: read now, it scans the whole collection,
+    /// where read once that variable is bound it scans the range.
+    pub(crate) fn awaits_relative_bound(
+        &self,
+        bound: &Environment,
+        relative: &[RelativeBound],
+    ) -> bool {
+        let Some(key) = self.entry_variable() else {
+            return false;
+        };
+        !bound.contains(key)
+            && !self.is().is_bound(bound)
+            && relative
+                .iter()
+                .any(|range| range.key == key && !bound.contains(&range.other))
+    }
+
+    /// The kind of this read's attribute variable that holds the range of
+    /// entries `row` bounds the collection's key to, by the comparisons in
+    /// `relative`; `None` where it bounds none, or the row binds the
+    /// attribute already.
+    ///
+    /// An entry's attribute is the domain, a `/` and the key, so the
+    /// attributes of one domain order as their keys do, and a range of the
+    /// key is the same range of the attribute (as
+    /// `ConceptQuery::relative_bounds` reads it). The range excludes whole
+    /// cells, each key being a cell of its own, so it holds under every
+    /// pick. A bound that is not a text, or that cannot be an attribute,
+    /// gives no range on its side; the comparison stays in the rule and
+    /// filters each row, so it reads more rows, never other answers.
+    fn entry_range(&self, row: &Match, relative: &[RelativeBound]) -> Option<Kind> {
+        let key = self.entry_variable()?;
+        if row.value_of(key).is_some() {
+            return None;
+        }
+        let (The::Collection { domain, .. }, _) = self.collection()? else {
+            return None;
+        };
+        let mut kind = self.the().kind()?;
+        let mut bounded = false;
+        for range in relative.iter().filter(|range| range.key == key) {
+            let Some(Value::String(value)) = row.value_of(&range.other) else {
+                continue;
+            };
+            let Ok(entry) = CorpusRelation::try_from(format!("{}/{value}", domain.as_str())) else {
+                continue;
+            };
+            let Some(next) =
+                kind.clone()
+                    .with_interval(&Value::Symbol(entry), range.inclusive, range.lower)
+            else {
+                continue;
+            };
+            kind = next;
+            bounded = true;
+        }
+        bounded.then_some(kind)
+    }
+
+    /// [`evaluate_within`](Self::evaluate_within) of a read whose
+    /// collection's key a comparison bounds by variables each incoming row
+    /// binds ([`compares_key_with`](Self::compares_key_with)): each row is
+    /// read by a scan of its own, ranged by that row's bounds
+    /// ([`entry_range`](Self::entry_range)). One scan for all rows would
+    /// range every row by the first row's bounds.
+    ///
+    /// Its own boxed stream, so a read that takes no such range holds
+    /// nothing of it.
+    pub(crate) fn evaluate_each_row<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        relative: Arc<[RelativeBound]>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        Box::pin(try_stream! {
+            for await row in selection {
+                let row = row?;
+                let read = match self.entry_range(&row, &relative) {
+                    Some(kind) => self.clone().with_subject_kinds(Some(kind), None),
+                    None => self.clone(),
+                };
+                let single = stream::once(future::ready(Ok(row)));
+                for await each in read.evaluate_within(env, single, descent.clone()) {
+                    yield each?;
+                }
+            }
+        })
     }
 
     /// The claim a row of this read holds: the one its scan cited, or,
