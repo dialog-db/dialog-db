@@ -63,7 +63,7 @@ fn it_refuses_with_the_code_its_author_chose() -> Result<()> {
 /// syntax is read, as any malformed rule about syntax is.
 #[dialog_common::test]
 fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<()> {
-    for code in [":greeted", "\"app/greeted\"", "42"] {
+    for code in [":greeted", "\"app/greeted\"", "42", "?code"] {
         let rule = format!(
             r#"(deduce {{:when   #{{(expand (app/greet ?who))}}
          :assert #{{(refusal ?who "is not greeted" {code})}}

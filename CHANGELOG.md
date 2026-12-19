@@ -14,9 +14,10 @@ says how to cut a release.
 
 ## Unreleased
 
-### A rule about syntax refuses with a code its author chooses
+### Breaking: a rule about syntax refuses with a code its author chooses
 
-The milestone "Macros as data", delivery (d).
+[#1105](https://github.com/dialog-db/dialog-db/pull/1105) (the milestone
+"Macros as data", delivery (d)).
 
 A rule about syntax may name a code after its refusal's message:
 `(refusal ?part "why" :svg/unknown-element)`. The form is then refused
@@ -32,8 +33,8 @@ What this changes for you:
   where they gave `refused` before.
 - A refusal that names no code is `Error::Refused`, as before.
 - A refusal whose code has no namespace (`:greeted`) or is no keyword is
-  refused where the rule about syntax is read. A code without a
-  namespace is the notation's (R40).
+  refused where the rule about syntax is read: a name without a
+  namespace is reserved for the notation's own, as a macro word is.
 
 Why: a display defined as data, `view/svg` for one, checks its own
 vocabulary and must say which check refused, the way a built-in macro's
