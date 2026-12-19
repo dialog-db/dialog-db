@@ -388,7 +388,7 @@ expect a pr that brings decimals and passes all existing and new test
 that pin behavior".
 With R41's `/`: until decimals land, `/` gives a float. Whether `/` of
 decimals requires the rounding to be said, and where decimals sit in
-R41's number types, is open decision 25. What the agent designed and he
+R41's number types, was open decision 25; R78 settles it. What the agent designed and he
 did not state is under "Taken by agents, to confirm".
 A read through a decimal type rounds down: a read of 4.369 through
 `decimal:2` gives 4.36, and only infinity is filtered. Source:
@@ -400,6 +400,59 @@ State: PR #1050 (`feat/decimal-arithmetic` into `main`, design under
 `design/decimal-arithmetic*` on that branch) is open, not merged. It is
 the dialog-query API (`decimal:` types); the notation has no decimal
 spelling.
+Rounding down is floor, toward negative infinity, as the guide's numbers
+section states for every lens ("A fraction is always rounded down, so
+`-4.3` is observed as `-5`"): `decimal:2` reads -4.369 as -4.37.
+The guide gets `decimal:` rows in its type table, in PR #1050 itself:
+"Decimals are in the pr that has not merged yet and we should add them to
+the guide also" (2026-12-19).
+
+**R78.** Arithmetic is exact on the one number band, and a result's
+precision is known or said. Concretely:
+1. Every number is stored once, exactly, at any precision (the guide's
+   numbers section). `natural:`, `integer:`, `float:`, `decimal:N` and the
+   sized types are lenses on it, not kinds of stored number.
+2. Arithmetic computes on the band exactly, never in `f64`. A float lens
+   reads a result as its nearest float. It does not change how the result
+   is computed.
+3. The checker derives a result's precision from its inputs' lenses, as
+   SQL's `DECIMAL(M,D)` rules do: a sum needs one digit more than its
+   widest input, and a product needs its inputs' digits added. Where it
+   cannot derive the precision, the formula must state it, with its
+   rounding, or the check refuses the formula. That is the case when an
+   input is read through `number:`, when a result feeds back into its own
+   rule's input, and when a result cannot be exact (`/`, `sqrt`, `exp`). A
+   destination lens that fixes the precision states it.
+4. A plain `decimal:` accepts a result that cannot be exact, kept to 34
+   significant digits and rounded down like every lens.
+5. `exp`, `sqrt`, `pow` and the like are correctly rounded decimal
+   functions, so every replica derives the same value.
+6. `float:` and the sized lenses stay. Whether `float:32` is kept waits on
+   milestone 1.1's report of what its bugs cost (#1085, #1110, #1111).
+7. A number whose encoding would spill out of a key, a huge number, is
+   refused at write time with a specific error. A peer's stored number past
+   that size is set aside and reported, not refused (R2).
+Source: 2026-12-19, his words typed in the coordinator's session:
+- "are floats even a thing in db's show we just replace them with decimals ?"
+- On the replicas computing `pow`, `exp` and `sin` differently: "Well could
+  we expose deterministic version of these instead".
+- "I still think user choosing rounding is a better option, although I'm
+  willing to consider `:decimal` with good default rounding".
+- "Also aren't our floats already views over numbers ?"
+- On recording exact arithmetic with floats kept as lenses: "yes, but make
+  sure it aligns with" the guide's numbers section, "if it conflicts lets
+  discuss". Two parts of the proposal conflicted, a cap on stored
+  precision and a round-half-even default. Both were changed to the
+  guide's: any precision, and rounding down.
+- On numbers growing without a bound: "Is this a right trade ? Maybe we
+  force picking precision to address this … we could still maybe error if
+  that happens like if we reach key size limit or something".
+- "I meant at write time and if number causes a spill which would be a
+  huge number. Yes".
+This closes open decision 25, except how the stated precision and rounding
+are spelled in a formula's record.
+State: not built. Today `dialog-query` (`formula/number.rs`) computes a
+whole number with a float in `f64`.
 
 **R70.** Narrowing a variable's type through what it is equal to, and
 passing a caller's narrower type into a concept's plan, works for every
@@ -1676,11 +1729,13 @@ item; a closed item names the R entry that closed it.
 24. Closed 2026-12-19 (R69): a read through a decimal type rounds down,
     "round down", as PR #1050 implements; it supersedes "Reads could just
     filter out" (2026-12-15).
-25. Decimals in the notation: how they are spelled, and where they sit in
-    R41's number types and lossless widening. Is integer to decimal
-    lossless? Is float to decimal refused? Does `/` of decimals require
-    the rounding to be said? Nothing on record decides these; #1050 is
-    the dialog-query API only.
+25. Closed 2026-12-19 by R78, except one point: how a formula's record
+    spells the precision and rounding it states.
+26. Not a decision, an idea he raised 2026-12-19 and deferred: "perhaps
+    type could choose whether to be blind to higher precision values or to
+    do what we currently do. But it also seems like something that could be
+    added in the future so I'd defer it until then". That is open 24's
+    filter, offered per type as a choice beside rounding down.
 
 ### Superseded, settled by his latest words
 
