@@ -121,6 +121,8 @@ Alice's app reads the price as `decimal:` and gets `4.369`. Bob's reads it as `d
 
 The price has cardinality one. If Bob writes back the `4.36` he read, Alice still sees `4.369`. If he changes the price to `4.50`, both see the new price. And if he tries to assert `4.369` himself, Dialog refuses the assertion. He can only assert a price in whole cents.
 
+A decimal type reads every finite number, however many places it has. `decimal:` reads it as it is, and `decimal:2` rounds it down to two places. Infinity has no decimal, and it is the only number a decimal type does not read: for an attribute declared `decimal:` or `decimal:2`, an infinite price is simply not there, the way `300` is not there through `natural:8`.
+
 > ℹ️ In JSON, Alice can write the price as `{"decimal:": "4.369"}`. That way the digits reach Dialog without a JSON reader first rounding the number to a float.
 
 #### Dividing a price
@@ -151,7 +153,16 @@ The price comes to `0.67`. With `"floor"` it would come to `0.66`. The differenc
 | `"floor"`, down | `0.12` | `-0.13` |
 | `"truncate"`, toward zero | `0.12` | `-0.12` |
 
-A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows.
+A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
+
+| Formula | Computes | Second number |
+|---|---|---|
+| `decimal/sum` | `of` + `with` | `with` |
+| `decimal/difference` | `of` − `subtract` | `subtract` |
+| `decimal/product` | `of` × `times` | `times` |
+| `decimal/quotient` | `of` ÷ `by` | `by` |
+
+Where Dialog can prove the exact result fits, the rule needs no rounding. Adding two `decimal:2` prices fits `decimal:2`, and their product fits `decimal:4`. Where the field is plain `decimal:`, it says nothing about where to round, so a rule that rounds into it gives `"places"` as well as `"round"`.
 
 A query that uses `decimal-avg` to find the average price adds up the prices exactly and rounds just once, when it divides by the count. It gives both choices together, as in `"apply": {"decimal-avg": {"places": 2, "round": "nearest"}}`.
 
