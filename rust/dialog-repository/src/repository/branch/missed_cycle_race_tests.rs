@@ -565,9 +565,16 @@ const MOST: usize = 48;
 
 /// The most points a deep-chain (`links > 0`) read is held at, spread
 /// evenly over the full poll range from rule discovery through handover
-/// and set-aside. Keeps the 60-link case well under the browser test
-/// timeout while holding at every phase of the read.
-const DEEP_MOST: usize = 12;
+/// and set-aside: as many as a short run natively.
+#[cfg(not(target_arch = "wasm32"))]
+const DEEP_MOST: usize = MOST;
+
+/// In a browser, a quarter of the native points, which keeps the 60-link
+/// case well inside the browser test timeout: the same read is held at
+/// [`MOST`] points spread over the same range by the native run of
+/// `it_holds_a_first_read_while_another_ends`, on each provider.
+#[cfg(target_arch = "wasm32")]
+const DEEP_MOST: usize = MOST / 4;
 
 /// The commit of each path held at points it waits on storage while a
 /// read of `unseen/p` runs to its end, and the read held while the commit
