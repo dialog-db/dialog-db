@@ -45,6 +45,11 @@
 //! [`configure`] is compiled to a no-op, so the browser build carries only
 //! the (inert) tally counters.
 //!
+//! - **Holds** ([`hold_gets`]): a GET of a held block waits once it has
+//!   read and before it answers, until the [`Hold`] is released. A test
+//!   uses it to act while a GET has read and not answered, such as
+//!   abandoning it, without racing the filesystem for that moment.
+//!
 //! The simulated clock composes with `tokio`'s paused test time: the delays
 //! are ordinary `tokio::time` sleeps, so a harness running under
 //! `start_paused` measures modeled time deterministically and instantly.
@@ -190,6 +195,99 @@ impl GetRecord {
             0 | 1 => 0,
             hits => self.bytes / hits * (hits - 1),
         }
+    }
+}
+
+/// Whether any [`Hold`] is set: the one load a GET pays when none is.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The holds set, by the key the get ledger keys a GET by (the digest).
+static HOLDS: std::sync::Mutex<Option<std::collections::HashMap<String, Gate>>> =
+    std::sync::Mutex::new(None);
+
+/// What a held GET waits on, and how many GETs reached it.
+#[derive(Clone)]
+struct Gate {
+    open: tokio::sync::watch::Receiver<bool>,
+    reached: std::sync::Arc<AtomicU64>,
+}
+
+/// A hold on the GETs of one block, set by [`hold_gets`]: while it is
+/// held, each `archive.get` of the block waits once it has read, before
+/// it answers. Released by [`Hold::release`] or by dropping it.
+pub struct Hold {
+    key: String,
+    open: tokio::sync::watch::Sender<bool>,
+    reached: std::sync::Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hold")
+            .field("key", &self.key)
+            .field("reached", &self.reached())
+            .finish()
+    }
+}
+
+impl Hold {
+    /// How many GETs of the block have read and are waiting, or waited,
+    /// on this hold.
+    pub fn reached(&self) -> u64 {
+        self.reached.load(Ordering::Acquire)
+    }
+
+    /// Let every GET waiting on the hold answer, and hold no more.
+    pub fn release(self) {}
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut holds = HOLDS.lock().expect("holds lock poisoned");
+        let holds = holds.get_or_insert_default();
+        holds.remove(&self.key);
+        HELD.store(!holds.is_empty(), Ordering::Release);
+        let _ = self.open.send(true);
+    }
+}
+
+/// Hold every `archive.get` of the block `digest` names (as the get
+/// ledger keys it, the digest's display) once it has read and before it
+/// answers, until the returned [`Hold`] is released or dropped. Only GETs
+/// of that block are held, so GETs of other blocks, another test's among
+/// them, run as before. A second hold of one block replaces the first.
+pub fn hold_gets(digest: impl ToString) -> Hold {
+    let key = digest.to_string();
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let reached = std::sync::Arc::new(AtomicU64::new(0));
+    let mut holds = HOLDS.lock().expect("holds lock poisoned");
+    holds.get_or_insert_default().insert(
+        key.clone(),
+        Gate {
+            open: gate,
+            reached: reached.clone(),
+        },
+    );
+    HELD.store(true, Ordering::Release);
+    Hold { key, open, reached }
+}
+
+/// Wait on the hold of the block `key` names, where one is set
+/// ([`hold_gets`]); return at once where none is.
+pub(crate) async fn held(key: &str) {
+    if !HELD.load(Ordering::Acquire) {
+        return;
+    }
+    let gate = HOLDS
+        .lock()
+        .expect("holds lock poisoned")
+        .as_ref()
+        .and_then(|holds| holds.get(key).cloned());
+    if let Some(mut gate) = gate {
+        gate.reached.fetch_add(1, Ordering::AcqRel);
+        // A hold dropped while this waited closes the channel: that too
+        // lets the GET answer.
+        let _ = gate.open.wait_for(|open| *open).await;
     }
 }
 
