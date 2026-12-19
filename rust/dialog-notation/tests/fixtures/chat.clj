@@ -84,17 +84,9 @@
 
 ; ---- Commands ----
 
-; A post carries who posts and when, as the old one did: the notation
-; reads no clock and no persona.
-; CHANGED: a create and a post carry the key of the entry they make,
-; `position`, as the todo list's create does. The old fixture derived it,
-; after the channel's newest key, with `(dialog/position ?m after: ?last
-; before: "" is: ?k)`.
-; WAITS: a formula of the agreed spelling that derives a position between
-; two keys. `dialog/position` is a formula of the older spelling alone
-; (`src/compile.rs`); the formulas a rule of the agreed spelling may apply
-; are `entity/from`, the constraints and Dialog-DB's
-; (`src/phase/resolve.rs`, `formula`).
+; A post carries who posts and when: the notation reads no clock and no
+; persona. A create and a post carry the key of the entry they make,
+; `position`, as the todo list's create does.
 
 ; Creating a channel, with its name.
 (command (:chat/create {:channel entity      ; The channel.

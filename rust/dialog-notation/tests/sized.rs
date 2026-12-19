@@ -33,11 +33,11 @@ const SIZED: [(&str, &str); 12] = [
     ("float64", "float:64"),
 ];
 
-/// The descriptor of the one line of a concept declaring its attribute
-/// `as: :{word}`.
+/// The descriptor of the claim declaring `:reading/size` with type `{word}`.
 fn declared(word: &str) -> AttributeDescriptor {
     let text = format!(
-        "(concept (reading ?r size: ?size)\n  (xyz.reading/size of: ?r is: ?size as: :{word} cardinality: :one))\n"
+        "(claim (:reading/size {word}) :xyz.reading/size)\n\
+         (concept (?r :reading/item {{:size ?size}})\n  (?r :reading/size ?size))\n"
     );
     let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
     assert!(
@@ -45,7 +45,11 @@ fn declared(word: &str) -> AttributeDescriptor {
         "{text}\n{:?}",
         checked.diagnostics()
     );
-    let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
+    let Some(Declaration::Concept(concept)) = checked
+        .declarations()
+        .iter()
+        .find(|d| matches!(d, Declaration::Concept(_)))
+    else {
         panic!("a concept: {:?}", checked.declarations());
     };
     concept.lines[0]
@@ -101,16 +105,14 @@ fn it_tells_a_sized_attribute_from_its_unsized_one() {
 
 #[dialog_common::test]
 fn it_refuses_a_size_the_engine_has_no_type_for() {
-    let text = "(concept (reading ?r size: ?size)\n  (xyz.reading/size of: ?r is: ?size as: :float16 cardinality: :one))\n";
+    let text = "(claim (:reading/size float16) :xyz.reading/size)\n";
     let checked = check(&mut Analyzer::new().expect("the prelude"), text);
-    let refused = checked
+    let refused: Vec<_> = checked
         .refusals()
-        .map(|r| format!("{r:?}"))
-        .collect::<Vec<_>>();
+        .filter_map(|r| r.refusal.as_ref())
+        .collect();
     assert!(
-        refused
-            .iter()
-            .any(|r| r.contains("float16") && r.contains("float64")),
+        matches!(refused.as_slice(), [dialog_notation::Error::Refused(msg)] if msg.contains("float16")),
         "{refused:?}"
     );
 }
@@ -121,18 +123,19 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
     notebook
         .submit(
             r#"
-            (concept (reading ?r size: ?size)
-              (xyz.reading/size of: ?r is: ?size as: :float64 cardinality: :one))
-            (assert (xyz.reading/size of: reading:a is: 2.5 as: :float64 cardinality: :one))
+            (claim (:reading/size float64) :xyz.reading/size)
+            (concept (?r :reading/item {:size ?size})
+              (?r :reading/size ?size))
+            (assert (reading:a :reading/size 2.5))
             "#,
         )
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (reading ?r size: ?size))")
+            .submit("(select (?r :reading/item {:size ?size}))")
             .await?
             .0,
-        vec!["(xyz.reading reading:a size: 2.5)"]
+        vec!["(reading:a :reading/item {:size 2.5})"]
     );
     Ok(())
 }

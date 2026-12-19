@@ -19,7 +19,7 @@ use anyhow::Result;
 use dialog_corpus::Entity;
 use dialog_notation::apply::Writer;
 use dialog_notation::store::Read;
-use dialog_notation::{Analyzer, ApplyError, Did, LeftOut, Segment, Severity, Step, apply, check};
+use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
@@ -116,20 +116,18 @@ async fn seen(branch: &Branch, session: &Operator) -> Result<Vec<Entity>> {
     Ok(rows.rows.iter().map(|row| row.entity().clone()).collect())
 }
 
-/// What the write reads: `xyz.test/p`, which the left-out rule is
+/// What the read asks: `:test/p` (`xyz.test/p`), which the left-out rule is
 /// reached from.
-const WRITE: &str =
-    "(assert (xyz.out/seen of: ?x is: true as: :boolean) (xyz.test/p of: ?x is: ?p as: :boolean))";
+const READ: &str = "(claim (:test/p boolean) :xyz.test/p)\n(select (?x :test/p ?p))";
 
-/// T1. A write whose read reaches the left-out rule writes the
-/// statements the rest of its read gave, and reports the rule; the
-/// commit lands.
+/// T1. A select whose read reaches the left-out rule answers the rows the
+/// rest of its read gave, and reports the rule left out.
 #[dialog_common::test]
-async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
+async fn it_answers_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
     let checked = check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        WRITE,
+        READ,
     );
     assert!(
         checked.refusals().next().is_none(),
@@ -137,24 +135,17 @@ async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<
         checked.diagnostics()
     );
     let applied = apply(&branch, &checked, &session).await?;
-    let did = &applied.report.forms[0].did;
+    let [asked] = applied.answers.forms.as_slice() else {
+        anyhow::bail!("one select answers: {:?}", applied.answers.forms);
+    };
     assert!(
-        did.iter().any(|did| matches!(
-            did,
-            Did::LeftOut(left) if left.iter().any(|left| is_rule(left, &rule))
-        )),
-        "{did:?}"
+        asked.left_out.iter().any(|left| is_rule(left, &rule)),
+        "{:?}",
+        asked.left_out
     );
-    let asserted = did
-        .iter()
-        .filter(|did| matches!(did, Did::Asserted(_)))
-        .count();
-    assert_eq!(asserted, 1, "the one row the read gave: {did:?}");
-    assert!(applied.revision.is_some());
-    assert_eq!(
-        seen(&branch, &session).await?,
-        vec!["id:alice".parse::<Entity>()?]
-    );
+    let rows = asked.answered.as_ref().expect("rows");
+    assert_eq!(rows.len(), 1, "the one row the read gave: {rows:?}");
+    assert_eq!(rows[0].to_string(), "(id:alice :test/p true)");
     Ok(())
 }
 
@@ -166,10 +157,11 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
     let checked = check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        WRITE,
+        READ,
     );
     let applied = apply(&branch, &checked, &session).await?;
     let warnings: Vec<_> = applied
+        .answers
         .diagnostics
         .iter()
         .filter(|diagnostic| {
@@ -179,12 +171,12 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
                 .is_some_and(|left| is_rule(left, &rule))
         })
         .collect();
-    assert_eq!(warnings.len(), 1, "{:?}", applied.diagnostics);
+    assert_eq!(warnings.len(), 1, "{:?}", applied.answers.diagnostics);
     let warning = warnings[0];
     assert_eq!(warning.severity(), Severity::Warning);
     assert!(warning.refusal.is_none());
     assert!(
-        matches!(warning.path.first(), Some(Segment::Item(0))),
+        matches!(warning.path.first(), Some(Segment::Item(1))),
         "{:?}",
         warning.path
     );
@@ -197,13 +189,13 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     Ok(())
 }
 
-/// T4. A document with a refusal applies nothing, the write that reaches
+/// T4. A document with a refusal applies nothing, the read that reaches
 /// the left-out rule and the write beside it alike.
 #[dialog_common::test]
 async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
     let (session, branch, _) = seeded().await?;
     let text = format!(
-        "{WRITE}\n(assert (xyz.out/seen of: id:bob is: true as: :boolean))\n(select (nowhere ?x))"
+        "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (nowhere ?x))"
     );
     let checked = check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),

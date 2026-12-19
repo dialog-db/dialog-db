@@ -344,8 +344,9 @@ async fn it_negates_a_formula_of_a_nan_or_an_infinity_as_its_complement() -> Res
     Ok(())
 }
 
-/// `(?r != (/ ?x : ?y))` is the exact complement of `(?r = (?x / ?y))`,
-/// by a divisor written out or a premise binds, whatever it holds.
+/// `(unless ({:of ?x :by ?y} math/quotient ?r))` is the exact complement of
+/// `({:of ?x :by ?y} math/quotient ?r)`, by a divisor written out or a
+/// premise binds, whatever it holds.
 #[dialog_common::test]
 async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<()> {
     let mut notebook = operands().await?;
@@ -354,10 +355,14 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
         for divisor in ["?y", "2", "0", "0.0"] {
             let premises = format!("(?p :a/{x} ?x) (?p :b/f ?y) (?p :r/f ?r)");
             let equal = notebook
-                .submit(&format!("(select {premises} (?r = (/ ?x : {divisor})))"))
+                .submit(&format!(
+                    "(select {premises} ({{:of ?x :by {divisor}}} math/quotient ?r))"
+                ))
                 .await;
             let unequal = notebook
-                .submit(&format!("(select {premises} (?r != (/ ?x : {divisor})))"))
+                .submit(&format!(
+                    "(select {premises} (unless ({{:of ?x :by {divisor}}} math/quotient ?r)))"
+                ))
                 .await;
             // A quotient of a natural by a float, or of an `any` read, is
             // a mix of number types, refused at the check both ways; one
@@ -460,7 +465,7 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
             true,
         ),
         (
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (?r != (/ ?x : ?y)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/n ?r) (unless ({:of ?x :by ?y} math/quotient ?r)))",
             true,
         ),
         (
@@ -501,7 +506,7 @@ async fn it_refuses_exactly_the_quotients_unless_cannot_ask() -> Result<()> {
     let submitted = notebook
         .submit(
             "(deduce (?p :dst/any ?x) (?p :a/n ?x) (?p :b/n ?y) \
-             (?r = 1.5) (?r != (/ ?x : ?y)))",
+             (?r = 1.5) (unless ({:of ?x :by ?y} math/quotient ?r)))",
         )
         .await;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
@@ -554,7 +559,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
         // `any` field is compared with `0.0` alone.
         zero("(select (?p :dst/any 0.0))"),
         zero("(select (?p :dst/any ?v) (?v = 0.0))"),
-        other("(select (?p :dst/any ?v) (?v != 0.0))"),
+        other("(select (?p :dst/any ?v) (unless (?v = 0.0)))"),
         zero("(select (?p :dst/any ?v) (z:2 :r/f ?v))"),
         other("(select (?p :dst/any ?v) (unless (z:2 :r/f ?v)))"),
     ];
@@ -568,7 +573,7 @@ async fn it_reads_every_negative_zero_as_zero_in_every_comparison() -> Result<()
             ("(?z = 0)", true),
             ("(?z = 0.0)", true),
             ("(?z = -0.0)", true),
-            ("(?z != 0.0)", false),
+            ("(unless (?z = 0.0))", false),
             ("(?w = 0) (?z = ?w)", true),
             ("(z:2 :r/f ?z)", true),
             ("(unless (z:2 :r/f ?z))", false),
@@ -657,9 +662,9 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
             "(unless ({:of ?x :by ?y} math/quotient 7))",
             vec!["x:1", "x:2"],
         ),
-        ("(?q = (/ ?x : ?y)) (?q = ?q)", vec!["x:2"]),
+        ("({:of ?x :by ?y} math/quotient ?q) (?q = ?q)", vec!["x:2"]),
         (
-            "(?q = (/ ?x : ?y)) (?s = (/ ?y : ?x)) (?q != ?s)",
+            "({:of ?x :by ?y} math/quotient ?q) ({:of ?y :by ?x} math/quotient ?s) (unless (?q = ?s))",
             vec!["x:2"],
         ),
     ] {
@@ -677,7 +682,10 @@ async fn it_answers_nothing_of_a_nan_and_keeps_the_row_under_unless() -> Result<
         }
     }
     let concluded = notebook
-        .submit("(deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :b/f ?y) (?q = (/ ?x : ?y)))")
+        .submit(
+            "(deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :b/f ?y) \
+             ({:of ?x :by ?y} math/quotient ?q))",
+        )
         .await;
     let read = notebook.submit("(select (?p :dst/any ?v))").await;
     let unrelated = notebook.submit("(select (?p :a/f ?v))").await;
@@ -783,7 +791,6 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     for (read, expected) in [
         ("(select (?p :a/any ?x) (?p :a/f32 ?x))", vec!["x:1", "x:2"]),
         ("(select (?p :a/f32 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
-        ("(select (?p :a/any ?x) (?p :a/f32 ?x) (?x != 0.1))", vec![]),
         (
             "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1", "x:2"],
@@ -923,8 +930,6 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
         "({:of ?o} math/floor ?r)",
         "({:of ?o :by 2} math/quotient ?r)",
         "({:of 2 :by ?o} math/quotient ?r)",
-        "(?r = (+ ?o : 1))",
-        "(?r = (/ ?o : 2))",
     ] {
         for binding in [
             "(?p :t/t ?o)",
@@ -962,7 +967,7 @@ async fn it_prints_the_identities_of_a_sample_of_rules() -> Result<()> {
         "(deduce (?p :dst/any ?m) (?p :a/n ?n) ({:of ?n :by 3} math/modulo ?m))",
         "(deduce (?p :dst/any ?m) (?p :a/f ?n) ({:of ?n} math/floor ?m))",
         "(deduce (?p :dst/n ?n) (?p :a/n ?n) (unless ({:of ?n :with 1} math/sum 3)))",
-        "(deduce (?p :dst/f ?v) (?p :a/f ?v) (?v != 0.0))",
+        "(deduce (?p :dst/f ?v) (?p :a/f ?v) (unless (?v = 0.0)))",
         "(deduce (?p :dst/f32 ?v) (?p :a/f32 ?v) (?v = 0.5))",
         "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/n ?v))",
         "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :t/t ?v))",

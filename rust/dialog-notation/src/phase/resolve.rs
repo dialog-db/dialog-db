@@ -1151,17 +1151,6 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
             _ => Ok(()),
         },
         engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
-        supplied if crate::supplied::NAMES.contains(&supplied) => match premise {
-            Premise::Formula {
-                input: Syntax::Map(_),
-                output: Syntax::Map(_),
-                ..
-            } => Ok(()),
-            _ => Err(Error::Refused(format!(
-                "{tree}: `{supplied}` takes a record of inputs and gives a record of outputs, \
-                 `({{:text ?s}} syntax/read {{:at ?n :tree ?t}})`"
-            ))),
-        },
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \

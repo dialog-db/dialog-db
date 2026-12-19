@@ -32,6 +32,54 @@ fn asks_supplied(items: &[Syntax]) -> bool {
     })
 }
 
+/// Lowers an infix supplied formula `({:text ?s} syntax/read {:at ?n :tree ?t})`
+/// in a `select` into the internal keyword-headed application the supplied
+/// evaluator reads (`(:syntax.read text: ?s at: ?n tree: ?t)`).
+fn supplied_formula(
+    tree: &Syntax,
+    input: &Syntax,
+    supplied: &str,
+    output: &Syntax,
+) -> Result<Syntax, Error> {
+    let field_name = |key: &Syntax| -> Option<String> {
+        match key {
+            Syntax::Constant(dialog_corpus::Value::String(text)) => Some(text.clone()),
+            other => super::member(other)
+                .map(str::to_string)
+                .or_else(|| match other {
+                    Syntax::Reference(name) if name != crate::pattern::REST => Some(name.clone()),
+                    _ => None,
+                }),
+        }
+    };
+    let (Syntax::Map(inputs), Syntax::Map(outputs)) = (input, output) else {
+        return Err(Error::Refused(format!(
+            "{tree}: `{supplied}` takes a record of inputs and gives a record of outputs, \
+             `({{:text ?s}} syntax/read {{:at ?n :tree ?t}})`"
+        )));
+    };
+    let mut parts = BTreeMap::new();
+    for (key, value) in inputs.iter().chain(outputs.iter()) {
+        let name = field_name(key).ok_or_else(|| {
+            Error::Refused(format!(
+                "{tree} gives `{supplied}` a key {key} that is not a field name"
+            ))
+        })?;
+        parts.insert(name, value.clone());
+    }
+    let keyword = Syntax::Constant(dialog_corpus::Value::Entity(
+        dialog_corpus::Entity::try_from(format!("{}:", crate::supplied::keyword(supplied)))
+            .map_err(|err| Error::Refused(format!("{tree}: {err}")))?,
+    ));
+    Ok(Syntax::Application(
+        Box::new(keyword),
+        Parameters {
+            items: Vec::new(),
+            terms: parts,
+        },
+    ))
+}
+
 /// A `select` in the agreed spelling, its facts resolved and lowered
 /// directly to `(rule (report head) premise…)`; `None` for any form that
 /// is not a `select`.
@@ -68,7 +116,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     // rule holding a supplied formula), so an undeclared single-relation
     // fact head `(?c :cell/form {:at ?n …})` projects the row from what
     // the premises bind.
-    let projected = if asks_supplied(&operand.items[1..])
+    let mut projected = if asks_supplied(&operand.items[1..])
         && let Some((Some(subject), relation, value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
         && relations.claims(name).is_empty()
@@ -100,7 +148,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     // value it matched (A5): every part of a pattern the fact writes is
     // named, so that the row can say the whole value it matched, and
     // the row is the notation's own, a field a relation.
-    let row = if projected.is_none() {
+    let mut row = if projected.is_none() {
         match operand.items.first() {
             Some(first) if !reports_a_group(&operand.items) => {
                 asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)]))?
@@ -155,6 +203,30 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .unwrap_or_default();
         return Err((at, error));
     }
+    // Close equalities across the select's head and premises: refuses a
+    // variable tied to two constants or a self-held list, and substitutes
+    // constants tied through variables before float comparison rounding.
+    let no_optional = std::collections::BTreeSet::new();
+    if let Some(report) = &mut projected {
+        let (closed_head, closed_body) =
+            super::closure::closed(report, &operand.items[1..], &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        *report = closed_head;
+        operand.items.truncate(1);
+        operand.items.extend(closed_body);
+    } else if let Some(row) = &mut row {
+        let (closed_head, closed_body) =
+            super::closure::closed(&row.report, &operand.items, &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        row.report = closed_head;
+        operand.items = closed_body;
+    } else if operand.items.len() > 1 {
+        let (closed_head, closed_body) =
+            super::closure::closed(&operand.items[0], &operand.items[1..], &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        operand.items = std::iter::once(closed_head).chain(closed_body).collect();
+    }
+    let checked = &operand.items[check_from..];
     // A number written out that a comparison sets against a variable read
     // as a float is that float type's nearest value, as in a rule.
     if super::view::compares_a_number(checked) {
@@ -432,6 +504,12 @@ impl Asking<'_> {
                 for one in super::read::split(item, &at)? {
                     read.push(self.fact(&one)?);
                 }
+            } else if let Some((input, supplied, output)) = formula_parts(item)
+                && crate::supplied::NAMES.contains(&supplied)
+            {
+                let lowered = supplied_formula(item, input, supplied, output)
+                    .map_err(|error| (at.clone(), error))?;
+                read.push(lowered);
             } else if formula_parts(item).is_some() || super::typed(item).is_some() {
                 let member = Member::at(item.clone(), at);
                 let (premise, _) = super::resolve::premise(&member, self.relations)?;

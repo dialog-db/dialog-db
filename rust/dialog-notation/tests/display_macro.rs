@@ -829,8 +829,8 @@ fn it_refuses_a_macro_for_a_word_the_notation_gives_meaning() -> Result<()> {
         }
     }
     for word in [
-        "claim", "select", "all", "induce", "deduce", "syntax", "expand", "refusal", "unless",
-        "option", "=", "<", "max", "min", "last", "count", "sum", "distinct", "collect",
+        "claim", "select", "induce", "deduce", "syntax", "expand", "refusal", "unless", "option",
+        "=", "<", "max", "min", "last", "count", "distinct",
     ] {
         let refused = Analyzer::new()?.with_macro(Named(word));
         assert!(

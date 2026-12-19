@@ -1031,37 +1031,6 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     };
                     Ok(application(label(engine)?, items, parts))
                 }
-                supplied if crate::supplied::NAMES.contains(&supplied) => {
-                    let mut parts: BTreeMap<String, Syntax> =
-                        record(&format!("`{supplied}`"))?.into_iter().collect();
-                    if let Syntax::Map(entries) = output {
-                        for (key, value) in entries {
-                            let name = match key {
-                                Syntax::Constant(Value::String(text)) => Some(text.clone()),
-                                other => {
-                                    member(other).map(str::to_string).or_else(|| match other {
-                                        Syntax::Reference(name) if name != crate::pattern::REST => {
-                                            Some(name.clone())
-                                        }
-                                        _ => None,
-                                    })
-                                }
-                            }
-                            .ok_or_else(|| {
-                                Error::Refused(format!(
-                                    "{tree} gives `{supplied}` an output key {key} that is not a \
-                                     field name"
-                                ))
-                            })?;
-                            parts.insert(name, value.clone());
-                        }
-                    }
-                    Ok(application(
-                        label(&crate::supplied::keyword(supplied))?,
-                        Vec::new(),
-                        parts,
-                    ))
-                }
                 _ => Err(Error::Unsupported(format!("{tree}: no such formula"))),
             }
         }

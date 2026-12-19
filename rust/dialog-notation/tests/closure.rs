@@ -23,19 +23,18 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (concept (thing ?x size: ?n)
-      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:a is: 3 as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:b is: 30 as: :integer cardinality: :one))
+    (claim (:thing/size integer) :xyz.thing/size)
+    (assert (thing:a :thing/size 3))
+    (assert (thing:b :thing/size 30))
 "#;
 
-/// The rule of a small thing's label on the terminal, its head and the
+/// The concept of a small thing's label on the terminal, its head and the
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(rule (thing/label ?x is: ?n {head})
-           (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-           (< ?n : 10)
+        "(concept (?x :thing/label {{:is ?n {head}}})
+           (?x :thing/size ?n)
+           (?n < 10)
            {body})"
     )
 }
@@ -80,15 +79,15 @@ async fn answered(document: &str, ask: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(ask).await?.0)
 }
 
-/// `display: :tui` in the head, and `(== ?d is: :tui)` or
-/// `(== :tui is: ?d)` in the body with `display: ?d` in the head, are one
-/// rule: one identity, and one answer to every ask.
+/// `:display :tui` in the head, and `(?d = :tui)` or `(:tui = ?d)` in the
+/// body with `:display ?d` in the head, are one rule: one identity, and one
+/// answer to every ask.
 #[dialog_common::test]
 async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> {
     let spellings = [
-        small("display: :tui", ""),
-        small("display: ?d", "(== ?d is: :tui)"),
-        small("display: ?d", "(== :tui is: ?d)"),
+        small(":display :tui", ""),
+        small(":display ?d", "(?d = :tui)"),
+        small(":display ?d", "(:tui = ?d)"),
     ];
     let head = identity(&spellings[0])?;
     for spelling in &spellings[1..] {
@@ -97,14 +96,17 @@ async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> 
     for spelling in &spellings {
         for (ask, answer) in [
             (
-                "(select (thing/label ?x is: ?n display: ?d))",
-                vec!["(thing/label thing:a display: :tui is: 3)"],
+                "(select (?x :thing/label {:is ?n :display ?d}))",
+                vec!["(thing:a :thing/label {:display :tui :is 3})"],
             ),
             (
-                "(select (thing/label ?x is: ?n display: :tui))",
-                vec!["(thing/label thing:a display: :tui is: 3)"],
+                "(select (?x :thing/label {:is ?n :display :tui}))",
+                vec!["(thing:a :thing/label {:display :tui :is 3})"],
             ),
-            ("(select (thing/label ?x is: ?n display: :gui))", Vec::new()),
+            (
+                "(select (?x :thing/label {:is ?n :display :gui}))",
+                Vec::new(),
+            ),
         ] {
             assert_eq!(answered(spelling, ask).await?, answer, "{spelling}: {ask}");
         }
@@ -117,14 +119,14 @@ async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> 
 /// the head constant all the same.
 #[dialog_common::test]
 fn it_lifts_a_chain_of_equalities_into_the_head() -> Result<()> {
-    let head = identity(&small("display: :tui", ""))?;
+    let head = identity(&small(":display :tui", ""))?;
     for chain in [
-        "(== ?d1 is: :tui) (== ?d2 is: ?d1) (== ?d is: ?d2)",
-        "(== :tui is: ?d1) (== ?d1 is: ?d2) (== ?d2 is: ?d)",
-        "(== ?d is: ?d2) (== ?d2 is: ?d1) (== ?d1 is: :tui)",
-        "(== ?d is: ?d1) (== ?d1 is: :tui)",
+        "(?d1 = :tui) (?d2 = ?d1) (?d = ?d2)",
+        "(:tui = ?d1) (?d1 = ?d2) (?d2 = ?d)",
+        "(?d = ?d2) (?d2 = ?d1) (?d1 = :tui)",
+        "(?d = ?d1) (?d1 = :tui)",
     ] {
-        assert_eq!(identity(&small("display: ?d", chain))?, head, "{chain}");
+        assert_eq!(identity(&small(":display ?d", chain))?, head, "{chain}");
     }
     Ok(())
 }
@@ -134,10 +136,10 @@ fn it_lifts_a_chain_of_equalities_into_the_head() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
     for chain in [
-        "(== ?d is: :tui) (== ?d is: :gui)",
-        "(== ?d is: ?e) (== ?e is: :tui) (== ?d is: :gui)",
+        "(?d = :tui) (?d = :gui)",
+        "(?d = ?e) (?e = :tui) (?d = :gui)",
     ] {
-        let refused = rules(&small("display: ?d", chain));
+        let refused = rules(&small(":display ?d", chain));
         assert!(
             matches!(
                 &refused,
@@ -146,7 +148,7 @@ fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
             "{chain}: {refused:?}"
         );
     }
-    let refused = rules(&small("display: :gui", "(== :tui is: ?e) (== ?e is: :gui)"));
+    let refused = rules(&small(":display :gui", "(:tui = ?e) (?e = :gui)"));
     assert!(
         matches!(&refused, Err(Error::Refused(why)) if why.contains(":tui") && why.contains(":gui")),
         "{refused:?}"
@@ -160,14 +162,14 @@ fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
 /// is a rule of its own identity.
 #[dialog_common::test]
 fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()> {
-    let head = identity(&small("display: :tui", ""))?;
+    let head = identity(&small(":display :tui", ""))?;
     for body in [
-        "(== ?d is: ?n) (unless (== ?d is: :tui))",
-        "(+ ?n : 1 is: ?d)",
-        "(== ?d is: ?n) (!= ?d is: 4)",
-        "(== ?d is: ?n) (<= ?d : 9)",
+        "(?d = ?n) (unless (?d = :tui))",
+        "({:of ?n :with 1} math/sum ?d)",
+        "(?d = ?n) (unless (?d = 4))",
+        "(?d = ?n) (?d <= 9)",
     ] {
-        let rules = rules(&small("display: ?d", body))?;
+        let rules = rules(&small(":display ?d", body))?;
         assert_eq!(rules.len(), 1, "{body}");
         assert_ne!(rules[0].this().to_string(), head, "{body}");
     }
@@ -179,9 +181,9 @@ fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()>
 /// or in having one, are one rule.
 #[dialog_common::test]
 fn it_reads_two_tied_variables_of_the_body_as_one() -> Result<()> {
-    let direct = identity(&small("display: :tui", "(< ?n : 9)"))?;
-    for body in ["(== ?m is: ?n) (< ?m : 9)", "(== ?n is: ?k) (< ?k : 9)"] {
-        assert_eq!(identity(&small("display: :tui", body))?, direct, "{body}");
+    let direct = identity(&small(":display :tui", "(?n < 9)"))?;
+    for body in ["(?m = ?n) (?m < 9)", "(?n = ?k) (?k < 9)"] {
+        assert_eq!(identity(&small(":display :tui", body))?, direct, "{body}");
     }
     Ok(())
 }
@@ -190,7 +192,7 @@ fn it_reads_two_tied_variables_of_the_body_as_one() -> Result<()> {
 /// naming the constant: a size is an integer, and no text is one.
 #[dialog_common::test]
 fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
-    let refused = rules(&small("display: :tui", "(== ?n is: \"three\")"));
+    let refused = rules(&small(":display :tui", "(?n = \"three\")"));
     assert!(
         matches!(&refused, Err(Error::Refused(why)) if why.contains("three")),
         "{refused:?}"
@@ -199,24 +201,18 @@ fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
 }
 
 /// The identity of the rule the concept `definition` compiles to, beside
-/// `SIZES` and the claim of a thing's size.
+/// `SIZES`.
 fn concept_identity(definition: &str) -> Result<String> {
-    identity(&format!(
-        "(claim (:thing/size integer) :xyz.thing/size)\n{definition}"
-    ))
+    identity(definition)
 }
 
 /// Two definitions that differ only by a redundant chain lower to the
-/// same engine rule: its entity, `this`, is one, for a rule and for a
-/// concept.
+/// same engine rule: its entity, `this`, is one, for a concept.
 #[dialog_common::test]
 fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Result<()> {
     assert_eq!(
-        identity(&small("display: ?d", "(== ?d is: :tui)"))?,
-        identity(&small(
-            "display: ?d",
-            "(== ?d is: ?e) (== ?e is: ?f) (== :tui is: ?f)"
-        ))?
+        identity(&small(":display ?d", "(?d = :tui)"))?,
+        identity(&small(":display ?d", "(?d = ?e) (?e = ?f) (:tui = ?f)"))?
     );
     let concept = |display: &str, body: &str| {
         format!(

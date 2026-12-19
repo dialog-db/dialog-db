@@ -29,7 +29,7 @@ fn pointed(number: f64) -> String {
     }
 }
 
-const OPERATORS: [&str; 6] = ["<", "<=", ">", ">=", "=", "!="];
+const OPERATORS: [&str; 6] = ["<", "<=", ">", ">=", "=", "unless="];
 
 /// Whether `ordering`, of a stored value against a number, satisfies
 /// `operator`.
@@ -40,23 +40,25 @@ fn holds(operator: &str, ordering: Ordering) -> bool {
         ">" => ordering.is_gt(),
         ">=" => ordering.is_ge(),
         "=" => ordering.is_eq(),
-        "!=" => ordering.is_ne(),
+        "unless=" => ordering.is_ne(),
         _ => unreachable!("{operator}"),
     }
 }
 
 /// The subjects `(select (?p <attribute> ?v) (?v <operator> <literal>))`
-/// answers, sorted.
+/// (or `(unless (?v = <literal>))` for `"unless="`) answers, sorted.
 async fn answered(
     notebook: &mut Notebook,
     attribute: &str,
     operator: &str,
     literal: &str,
 ) -> Result<Vec<String>> {
+    let clause = match operator {
+        "unless=" => format!("(unless (?v = {literal}))"),
+        _ => format!("(?v {operator} {literal})"),
+    };
     let (rows, _) = match notebook
-        .submit(&format!(
-            "(select (?p {attribute} ?v) (?v {operator} {literal}))"
-        ))
+        .submit(&format!("(select (?p {attribute} ?v) {clause})"))
         .await
     {
         Ok(answered) => answered,

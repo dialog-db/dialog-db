@@ -53,11 +53,9 @@ fn subjects(rows: &[String]) -> Vec<String> {
     subjects
 }
 
-/// `(?v = 0.1)` of a `float32` read compares the read with `0.1`'s
-/// nearest `float32` (3b7ee1bec, `view::compared_nearest`), but `(?v !=
-/// 0.1)` compares it with `0.1` as written, so the `0.1` written into a
-/// `float32` field is both equal to `0.1` and unequal to it. Required:
-/// `!=` answers the subjects `=` does not, as of the nearest `float32`.
+/// `(unless (?v = 0.1))` of a `float32` read compares the read with `0.1`'s
+/// nearest `float32` (`view::compared_nearest`), so it answers the subjects
+/// `=` does not, as of the nearest `float32`.
 #[dialog_common::test]
 async fn it_answers_unequal_of_a_float32_read_as_not_equal() -> Result<()> {
     let mut notebook = notebook(&[
@@ -74,9 +72,11 @@ async fn it_answers_unequal_of_a_float32_read_as_not_equal() -> Result<()> {
             .await?;
         assert_eq!(subjects(&rows), equal, "(?v = {literal})");
         let (rows, _) = notebook
-            .submit(&format!("(select (?p :dst/f32 ?v) (?v != {literal}))"))
+            .submit(&format!(
+                "(select (?p :dst/f32 ?v) (unless (?v = {literal})))"
+            ))
             .await?;
-        assert_eq!(subjects(&rows), unequal, "(?v != {literal})");
+        assert_eq!(subjects(&rows), unequal, "(unless (?v = {literal}))");
     }
     Ok(())
 }
@@ -221,7 +221,7 @@ async fn it_reads_a_peers_unrounded_float_under_a_float32_claim_one_way() -> Res
         ("(select (?p :dst/f32 ?v) (?v = 0.1))", vec!["x:1"]),
         ("(select (?p :dst/f32 ?v) (?v <= 0.1))", vec!["x:1"]),
         ("(select (?p :dst/f32 ?v) (?v >= 0.1))", vec!["x:1", "x:3"]),
-        ("(select (?p :dst/f32 ?v) (?v != 0.1))", vec!["x:3"]),
+        ("(select (?p :dst/f32 ?v) (unless (?v = 0.1)))", vec!["x:3"]),
         ("(select (?p :hit/a ?n))", vec!["x:1"]),
         ("(select (?p :hit/b ?n))", vec!["x:1"]),
         (
