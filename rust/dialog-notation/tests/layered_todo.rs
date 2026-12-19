@@ -1940,7 +1940,11 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
 
     // draft does not list Milk: removing it there changes nothing.
     at.on_todo(&milk, "remove", &Typed::default()).await?;
-    assert_eq!(shown(&at)?, ["Bread", "Milk"], "draft holds no Milk to remove");
+    assert_eq!(
+        shown(&at)?,
+        ["Bread", "Milk"],
+        "draft holds no Milk to remove"
+    );
 
     // A peer lists Bread in Base too: removed from draft, the layer edits
     // go to, Base still lists it, until Base is hidden.
@@ -1957,7 +1961,10 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
     at.host.branch().refresh(&env).await?;
     at.host.step(&env).await?;
     at.page.sync(&at.host)?;
-    ensure!(at.rows(&listed(":memory")).await?.len() == 2, "Base lists both");
+    ensure!(
+        at.rows(&listed(":memory")).await?.len() == 2,
+        "Base lists both"
+    );
     at.on_todo(&bread, "remove", &Typed::default()).await?;
     assert_eq!(shown(&at)?, ["Bread", "Milk"], "Base still lists Bread");
     assert!(
@@ -1965,7 +1972,10 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
         "draft lists nothing"
     );
     at.on_layer("memory", "visible").await?;
-    assert!(shown(&at)?.is_empty(), "with Base hidden, nothing lists either");
+    assert!(
+        shown(&at)?.is_empty(),
+        "with Base hidden, nothing lists either"
+    );
     at.on_layer("memory", "visible").await?;
     assert_eq!(shown(&at)?, ["Bread", "Milk"], "shown again");
 
