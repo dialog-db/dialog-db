@@ -424,3 +424,18 @@ met.
 measured and accepted), then "Macros as data", then milestone 2?
 
 **Answer.** Not answered. Option A (close 1.5 first, then this milestone, then 2) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
+
+## D9. How a refusal's code is written (delivers (d))
+
+Taken by the macros session on 2026-12-19, to confirm, while building plan pull request 1 (#1105), on the M1 supervisor session's standing instruction to take the recommendation and keep going.
+
+**Options.**
+
+- **A. A trailing keyword item:** `(refusal ?part "why" :svg/unknown-element)`.
+- **B. A labelled term:** `(refusal ?part "why" code: :svg/unknown-element)`. This brings back a labelled spelling, which R13 retired for formulas.
+- **C. A map:** `(refusal ?part {:why "…" :code :svg/x})`. This changes the existing two-item form.
+
+**Taken: A.** It adds one optional item and changes nothing a document writes today.
+
+- The code must be a namespaced keyword, as D2 decided for macro words. One that is not is refused where the rule is read, so nothing accepted fails later.
+- It is carried as `Error::Coded(code, message)`, the code written without its leading colon.
