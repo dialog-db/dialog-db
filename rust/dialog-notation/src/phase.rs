@@ -55,6 +55,7 @@ pub mod read;
 pub mod resolve;
 
 pub(crate) mod ask;
+pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod view;

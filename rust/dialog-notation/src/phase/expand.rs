@@ -140,14 +140,63 @@ use super::read::{facts, origin, written_path};
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
 /// How many steps one form may take to its core form. The prelude takes
-/// a step for a fact on its own, one for its written form, one for each
-/// `(unless …)` and one for each `!=`; a form that takes this many is one
-/// whose expansion does not end.
+/// a step for a send on its own, one for its written form, and one for
+/// each `(unless …)`; a form that takes this many is one whose expansion
+/// does not end.
 pub(crate) const STEPS: usize = 32;
 
-/// What one form may grow to on its way to its core form, as the older
-/// expander bounds it ([`crate::expand::DEEPEST`]): no deeper than a
-/// tree may nest, and at most sixteen times the parts of the form as
+/// How deep a tree may nest, given to the expander or made by it: as
+/// deep as a composite value nests, and a level of syntax is at least
+/// one of a composite, so nothing past it can be named or kept, and the
+/// stages that walk a tree are never given one deeper.
+pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
+
+/// What one form may expand to is at most sixteen times the parts of
+/// the top-level form it is in, and 1024 more: a template that writes a
+/// variable twice doubles a form each step, and is refused past this
+/// long before the steps run out.
+pub(crate) const GROWTH: usize = 16;
+pub(crate) const SPARE: usize = 1024;
+
+/// The tests a rule about syntax asks of a part beside `(expand …)`:
+/// `(:keyword ?k)` and the rest ([`is_shaped`]).
+pub(crate) const SHAPES: [&str; 9] = [
+    "keyword",
+    "application",
+    "vector",
+    "set",
+    "map",
+    "variable",
+    "fact",
+    "send",
+    "relation",
+];
+
+/// Whether `part` is what `kind`, one of [`SHAPES`], says.
+pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
+    match kind {
+        "keyword" => part.as_label().is_some(),
+        "application" => matches!(part, Syntax::Application(..)),
+        "vector" => matches!(part, Syntax::Tuple(_)),
+        "set" => crate::select::is_set(part),
+        "map" => matches!(part, Syntax::Map(_)) && !crate::select::is_set(part),
+        "variable" => matches!(part, Syntax::Variable(_)),
+        "fact" => {
+            crate::phase::is_fact(part)
+                || crate::phase::members(part).is_some_and(|members| {
+                    members.len() > 1 && members.iter().all(|member| crate::phase::is_fact(member))
+                })
+        }
+        "send" => crate::phase::subjectless(part),
+        "relation" => part
+            .as_label()
+            .is_some_and(crate::phase::claim::attribute_shape),
+        _ => false,
+    }
+}
+
+/// What one form may grow to on its way to its core form: no deeper than
+/// a tree may nest, and at most sixteen times the parts of the form as
 /// written, and 1024 more. A document's rule about syntax whose template
 /// writes a variable twice, `(syntax (grow [?x ?x]))`, doubles the form
 /// at each step, and would hold 2^32 parts by the last of [`STEPS`]; it
@@ -163,7 +212,7 @@ impl Bound {
     fn of(written: &Syntax) -> Bound {
         let (_, parts) = written.extent();
         Bound {
-            parts: crate::expand::SPARE.saturating_add(parts.saturating_mul(crate::expand::GROWTH)),
+            parts: SPARE.saturating_add(parts.saturating_mul(GROWTH)),
         }
     }
 
@@ -171,10 +220,9 @@ impl Bound {
     /// `None` where it is within.
     fn past(&self, made: &Syntax) -> Option<String> {
         let (depth, parts) = made.extent();
-        if depth > crate::expand::DEEPEST {
+        if depth > DEEPEST {
             Some(format!(
-                "the nesting limit of {} levels, with a result {depth} levels deep",
-                crate::expand::DEEPEST
+                "the nesting limit of {DEEPEST} levels, with a result {depth} levels deep"
             ))
         } else if parts > self.parts {
             Some(format!(
@@ -410,10 +458,10 @@ impl Rule {
         };
         let holds = |(kind, part): &(String, Syntax)| match part {
             Syntax::Variable(name) => match bindings.get(name) {
-                Some(Binding::One(part)) => crate::expand::is_shaped(kind, part),
+                Some(Binding::One(part)) => is_shaped(kind, part),
                 _ => false,
             },
-            part => crate::expand::is_shaped(kind, part),
+            part => is_shaped(kind, part),
         };
         if !self.when.iter().all(holds) || self.unless.iter().any(holds) {
             return Ok(None);
@@ -448,7 +496,7 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
             if operand.terms.is_empty()
                 && operator
                     .as_label()
-                    .is_some_and(|kind| crate::expand::SHAPES.contains(&kind)) =>
+                    .is_some_and(|kind| SHAPES.contains(&kind)) =>
         {
             Ok((
                 operator.as_label().unwrap_or_default().to_string(),
@@ -458,7 +506,7 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
         _ => Err(format!(
             "{form} is no test: a rule about syntax tests what a part is, `(:keyword ?k)`, \
              with one of {}",
-            crate::expand::SHAPES
+            SHAPES
                 .iter()
                 .map(|kind| format!("`:{kind}`"))
                 .collect::<Vec<_>>()
@@ -775,7 +823,7 @@ fn notation_word(word: &str) -> bool {
         .chain(crate::primitive::CARDINALITIES.iter())
         .chain(super::primitive::CONSTRAINTS.iter())
         .chain(formula::FORMULAS.iter())
-        .chain(["option", crate::primitive::RETIRED].iter())
+        .chain(["option"].iter())
         .any(|known| *known == word);
     primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }

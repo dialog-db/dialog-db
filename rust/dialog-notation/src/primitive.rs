@@ -65,14 +65,6 @@ pub fn type_uri(word: &str) -> String {
     }
 }
 
-/// The type words as a message lists them.
-pub fn type_words() -> String {
-    "`:text` `:natural` `:integer` `:float` `:boolean` `:entity` `:bytes` `:symbol`, \
-     or a sized number, `:natural8` to `:natural128`, `:integer8` to `:integer128`, \
-     `:float32` `:float64`"
-        .to_string()
-}
-
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a
 /// concept field's electors, which choose one of the claims a field of
@@ -83,10 +75,6 @@ pub const PICKS: [&str; 4] = ["last", "all", "max", "min"];
 /// The electors a concept's head may choose a field's claim by:
 /// `(max ?s)`.
 pub const ELECTORS: [&str; 3] = ["last", "max", "min"];
-
-/// The elector the notation no longer takes: `top` over a list is `max`
-/// over the list reversed, or `min` over the same list. A document that writes it is refused.
-pub const RETIRED: &str = "top";
 
 /// The cardinalities a term may be read under: `(:one ?x)`, `(:many ?x)`.
 pub const CARDINALITIES: [&str; 2] = ["one", "many"];
@@ -115,10 +103,6 @@ pub const LAYER_SCHEMES: [&str; 3] = ["memory:", "session:", "channel:"];
 pub fn is_layer(name: &str) -> bool {
     LAYER_SCHEMES.iter().any(|scheme| name.starts_with(scheme))
 }
-
-/// The formula that holds where `==` does not: `(!= ?a is: ?b)`, the
-/// absence of `(== ?a is: ?b)`.
-pub const UNEQUAL: &str = "!=";
 
 /// The wrapper of a concept's optional field: `(:optional ?x)`. A line
 /// spells it `optional: true`. A read binds the field present or
@@ -762,11 +746,6 @@ fn head(node: &Syntax) -> Result<Head, Error> {
         control(node, &read)?;
         return Ok(Head::Derive(read));
     }
-    if node.applies() == Some(crate::expand::ALL) {
-        return Err(Error::Refused(format!(
-            "{node} is several heads, and a primitive rule has one"
-        )));
-    }
     let inner = match node.operand().map(|operand| operand.items.as_slice()) {
         Some([inner]) => read(inner)?,
         _ => return Err(Error::Refused(format!("{node} is not a primitive head"))),
@@ -789,21 +768,6 @@ fn head(node: &Syntax) -> Result<Head, Error> {
         (Some("report"), _) => Ok(Head::Report(inner)),
         _ => Err(Error::Refused(format!("{node} is not a primitive head"))),
     }
-}
-
-/// The entity a command's claims derive when they are concluded of an
-/// entity nothing names: `(:id domain label: term …)` over the claims
-/// about to be written. Identical commands in one tick are one.
-fn derived(read: &Read) -> Term {
-    Term::Formula(Box::new(Formula {
-        name: "id".into(),
-        subject: Some(Term::Symbol(read.domain.clone())),
-        labelled: read
-            .fields
-            .iter()
-            .map(|field| (field.label.clone(), field.term.clone()))
-            .collect(),
-    }))
 }
 
 impl Rule {
@@ -842,19 +806,6 @@ impl Rule {
             } else {
                 rule.when.push(premise(part)?);
             }
-        }
-        // A command's head names no entity. Issued or deduced, its
-        // entity is derived from what it says.
-        let bound = rule.bound();
-        if let Head::Hold(read) | Head::Derive(read) = &mut rule.head
-            && read.fields.iter().all(Field::on_channel)
-            && match &read.entity {
-                Term::Variable(name) => !bound.contains(name),
-                Term::Blank => true,
-                _ => false,
-            }
-        {
-            read.entity = derived(read);
         }
         Ok(rule)
     }
@@ -921,9 +872,10 @@ mod tests {
     #[test]
     fn it_reads_a_rule_into_its_head_and_premises() {
         let form = forms(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
+            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next))))
                (xyz.counter.increment _ counter: (:channel ?c))
-               (xyz.counter ?c count: (:last (:natural ?n))))",
+               (xyz.counter ?c count: (:last (:natural ?n)))
+               (:math/sum of: ?n with: 1 is: ?next))",
         )
         .unwrap()
         .remove(0);
@@ -934,8 +886,7 @@ mod tests {
         assert_eq!(head.fields[0].attribute, "xyz.counter/count");
         assert_eq!(head.fields[0].kind.as_deref(), Some("natural"));
         assert_eq!(head.fields[0].pick.as_deref(), Some("last"));
-        assert!(matches!(&head.fields[0].term, Term::Formula(formula) if formula.name == "+"));
-        assert_eq!(rule.when.len(), 2);
+        assert_eq!(rule.when.len(), 3);
     }
 
     #[test]
@@ -958,28 +909,13 @@ mod tests {
         assert!(matches!(Rule::parse(&form), Err(Error::Refused(_))));
     }
 
-    /// How long a fact lasts belongs to its layer: `assert` of claims
-    /// on the channel issues a command, and the same head with no
-    /// word deduces one. Either way an entity nothing names is derived
-    /// from what the command says. A domain's name says nothing of it.
     #[test]
     fn it_issues_what_an_assert_on_the_channel_says() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
-        let derived = |read: &Read| {
-            matches!(&read.entity, Term::Formula(formula)
-                if formula.name == "id"
-                    && formula.subject == Some(Term::Symbol(read.domain.clone()))
-                    && formula.labelled == vec![("n".to_string(), Term::Variable("n".into()))])
-        };
         assert!(matches!(
-            head("(rule (assert (xyz.go ?c n: (:channel ?n))) (xyz.c ?d n: ?n))"),
-            Ok(Head::Hold(read)) if read.domain == "xyz.go" && derived(&read)
+            head("(rule (assert (xyz.go ?c n: (:channel ?n))) (xyz.c ?c n: ?n))"),
+            Ok(Head::Hold(read)) if read.domain == "xyz.go"
         ));
-        assert!(matches!(
-            head("(rule (xyz.go _ n: (:channel ?n)) (xyz.c ?d n: ?n))"),
-            Ok(Head::Derive(read)) if derived(&read)
-        ));
-        // An entity a premise binds is the one concluded.
         assert!(matches!(
             head("(rule (xyz.go ?d n: (:channel ?n)) (xyz.c ?d n: ?n))"),
             Ok(Head::Derive(read)) if read.entity == Term::Variable("d".into())
@@ -1076,21 +1012,12 @@ mod tests {
         ));
     }
 
-    /// A primitive rule has one head: no head and several are both refused.
+    /// A primitive rule has one head: no head is refused.
     #[test]
-    fn it_refuses_a_rule_of_no_head_and_of_several() {
+    fn it_refuses_a_rule_of_no_head() {
         let none = forms("(rule)").unwrap().remove(0);
         assert!(
             matches!(Rule::parse(&none), Err(Error::Refused(why)) if why.contains("has no head"))
-        );
-        let several = forms(&format!(
-            "(rule ({} (assert (xyz.a ?a n: ?n)) (retract (xyz.b ?a n: ?n))) (xyz.c ?a n: ?n))",
-            crate::expand::ALL
-        ))
-        .unwrap()
-        .remove(0);
-        assert!(
-            matches!(Rule::parse(&several), Err(Error::Refused(why)) if why.contains("has one"))
         );
     }
 

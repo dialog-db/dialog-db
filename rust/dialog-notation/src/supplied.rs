@@ -312,7 +312,6 @@ fn word(error: &Error) -> &'static str {
         Error::Concluded(_) => "concluded",
         Error::Placed(..) => "placed",
         Error::Subjectless(_) => "subjectless",
-        Error::Ambiguous(..) => "ambiguous",
         Error::Refused(_) => "refused",
         Error::Unplaced(_) => "unplaced",
         Error::UnknownLayer(..) => "unknown-layer",
@@ -325,7 +324,6 @@ fn word(error: &Error) -> &'static str {
         Error::Clash(..) => "clash",
         Error::Unsafe(_) => "unsafe",
         Error::Unchecked(_) => "unchecked",
-        Error::Twice(..) => "twice",
         Error::Several(..) => "several",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
@@ -462,8 +460,8 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(concept (t ?x name: ?n) (xyz.t/name of: ?x is: ?n as: :text cardinality: :one))
-             (select (t ?x name: ?n))",
+            "(claim (:t/name text) :xyz.t/name)
+             (select (?x :t/name ?n))",
         )?
         .iter()
         .map(Syntax::value)

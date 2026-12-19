@@ -260,7 +260,7 @@ async fn it_reads_a_peers_value_either_side_of_a_float32_bound_as_its_nearest() 
                 &held,
             ),
             (
-                format!("(select (?p {relation} ?v) (?v != {literal}))"),
+                format!("(select (?p {relation} ?v) (unless (?v = {literal})))"),
                 &others,
             ),
             (
@@ -297,7 +297,6 @@ async fn it_reads_a_peers_unrounded_float_under_unless_in_a_view() -> Result<()>
     let views = [
         ("(unless (?p :dst/f32 0.1))", vec!["x:2", "x:3"]),
         ("(?p :dst/f32 ?v) (unless (?v = 0.1))", vec!["x:2"]),
-        ("(?p :dst/f32 ?v) (unless (?v != 0.1))", vec!["x:1"]),
         ("(?p :dst/f32 ?v) (unless (?v <= 0.1))", vec!["x:2"]),
         ("(?p :dst/f32 ?v) (unless (?v > 0.1))", vec!["x:1"]),
     ];
