@@ -146,6 +146,14 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::exact_numbers`].
+    pub(crate) fn exact_numbers(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+        }
+    }
+
     /// See [`AttributeQueryAll::is_ranged`].
     pub(crate) fn is_ranged(&self) -> bool {
         match self {

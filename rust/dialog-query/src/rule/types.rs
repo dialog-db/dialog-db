@@ -223,7 +223,7 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
-                if let Err(reason) = ctx.unify(&lift(&slot_kind), &Inferred::Variable(var)) {
+                if let Err(reason) = ctx.unify_values(&lift(&slot_kind), &Inferred::Variable(var)) {
                     return Err(InferenceError::Conflict {
                         variable: var_name.to_string(),
                         reason: reason.to_string(),
@@ -572,7 +572,7 @@ impl TypeEnv {
             };
             let kind = term.kind().unwrap_or_else(|| Kind::from(Primitive::ALL));
             let var = ctx.var_for_name(name);
-            ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            ctx.unify_values(&lift(&kind), &Inferred::Variable(var))
                 .map(|_| ())
                 .map_err(|reason| InferenceError::Conflict {
                     variable: name.to_string(),
@@ -1495,7 +1495,9 @@ mod tests {
         assert_eq!(env.get("u"), Some(&f32_kind));
         assert_eq!(env.get("w"), Some(&f32_kind));
 
-        // Disjoint number types stay at their own types (no false conflict).
+        // Disjoint number types stay at their own types (no false
+        // conflict): `=` compares them by value (#1078), and a formula's
+        // output tied to a read keeps the type it is computed in.
         let nat_a: Premise = AttributeQuery::new(
             Term::from(the!("eq/nat")),
             Term::<Entity>::var("p"),

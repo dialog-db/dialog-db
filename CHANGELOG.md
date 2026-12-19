@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a value read as two number types holds what both hold, matched by exact value
+
+[#1078](https://github.com/dialog-db/dialog-db/issues/1078).
+
+A number type is the set of numbers it holds, and a value read as two holds what both hold (the maintainer, 2026-12-18). `(?p :a/n ?x) (?q :a/i ?x)` reads `?x` as a natural that is the integer too; `(?p :a/i ?x) (?q :a/f ?x)` as an integer that is the float too, so a stored `3.0` joins the integer `3` and a stored `3.5` joins nothing. Joined by one variable or tied by `=`, in either premise order, in a select, a `deduce`, a `rule` and a concept, alike.
+
+What this changes for you:
+
+- The check accepts a value read as `natural` and `integer`, `integer` and `float`, or `natural` and `float`, which it refused as `Error::Unsupported` ("planned for milestone 1.1"). Two types no value is of both, text and a natural, stay `Error::Refused`.
+- The variable takes the narrower type: a rule concluding it into a `natural` field or an `integer` field writes the number both reads hold, and a concept's member read so is declared that type.
+- Dialog-DB's inference meets the two types (`Primitive::meet_values`, `Type::meet_values`, `Context::unify_values`) where it raised `InferenceError::Conflict`, and ties by `=` narrow both sides to the meet where they were left apart.
+- Such a join matches by exact value whichever read binds the value first, and whichever join the planner picks: a read of one number type joined with a read of another keeps its own type and compares the number as it is, and two bindings of one number in two types combine to the narrower. A value a single typed read reads through its type, and a number written out, read through its lens as before (#1106 tracks a join of two reads of no type, which still compares through the first value's lens in one premise order).
+- A number written out tied to a variable read as two number types, `(?p :a/i ?x) (?q :a/f ?x) (?x = 3)`, is still refused as `Error::Unsupported`: in a rule each read would match the number through its own lens.
+
+#### Compatibility and migration
+
+- A stored rule whose body joins two number types was refused by inference and set aside (`dialog.rule/invalid`); it now compiles and answers. Nothing stored is rewritten, and no identity changes. An older release reading a rule this one writes refuses it, as it refused it before.
+- A tree that keys each number type in its own band (`value_encoding` 0) is read without the exact read's bounds, and the join keeps the rows of that number. This release does not write such a tree.
+
+Why: adding a type to a read should only ever remove rows, never change which values count as equal; refusing the pair made adding a type turn a working join into an error. Comparing floats above 2^53 exactly (the band keys a float as the decimal it prints) is left to a change of its own, since it re-keys stored floats.
+
 ### A select with a read that may be missing beside its first read answers
 
 [#1095](https://github.com/dialog-db/dialog-db/pull/1095).

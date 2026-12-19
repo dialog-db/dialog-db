@@ -402,8 +402,8 @@ fn admitted_placed(
         return Ok(None);
     }
     let mut extension = base.clone();
-    selector.merge(&mut extension, winner, standing, layer)?;
-    Ok(Some(extension))
+    let merged = selector.merge(&mut extension, winner, standing, layer);
+    Ok(super::all::agreed(merged)?.then_some(extension))
 }
 
 /// `base` extended by the winner of each cell of `input`, each row read
@@ -587,8 +587,9 @@ where
             return;
         }
         let mut row = base;
-        selector.merge(&mut row, winner, standing, stamp.as_ref())?;
-        yield row;
+        if super::all::agreed(selector.merge(&mut row, winner, standing, stamp.as_ref()))? {
+            yield row;
+        }
     }
 }
 
@@ -656,6 +657,14 @@ impl AttributeQueryOnly {
     pub(crate) fn with_type(self, kind: Kind) -> Self {
         Self {
             query: self.query.with_type(kind),
+            ranking: self.ranking,
+        }
+    }
+
+    /// See [`AttributeQueryAll::exact_numbers`].
+    pub(crate) fn exact_numbers(self) -> Self {
+        Self {
+            query: self.query.exact_numbers(),
             ranking: self.ranking,
         }
     }

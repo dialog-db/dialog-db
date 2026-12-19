@@ -1666,8 +1666,25 @@ pub(crate) fn variable_types(
     }
     claimed_kinds
         .into_iter()
-        .map(|(name, kinds)| (name, held(kinds)))
+        .map(|(name, kinds)| (name, narrowest_numbers(held(kinds))))
         .collect()
+}
+
+/// `kinds`, the types of the reads of one value, with the number types
+/// `natural`, `integer` and `float` it is read as kept to the narrowest of
+/// them: a value read as two holds what both hold (#1078), so one a
+/// natural and an integer read is a natural, and one an integer and a
+/// float read is an integer.
+fn narrowest_numbers(mut kinds: Vec<Type>) -> Vec<Type> {
+    const RANKED: [&str; 3] = ["natural", "integer", "float"];
+    let rank = |kind: &Type| match kind {
+        Type::Word(word) => RANKED.iter().position(|number| number == word),
+        _ => None,
+    };
+    if let Some(narrowest) = kinds.iter().filter_map(rank).min() {
+        kinds.retain(|kind| rank(kind).is_none_or(|at| at == narrowest));
+    }
+    kinds
 }
 
 /// The first equality of `premises` that must hold and ties a number
@@ -1810,9 +1827,9 @@ pub(crate) fn tied_across_number_types(
 /// every one is missing. A sized number, `float32` among them, reads every
 /// number, so it narrows nothing, while a natural and an integer read
 /// beside it still contradict.
-/// Two number types are compared only through one in milestone 1, as
-/// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
-/// them by exact value (#1078).
+/// Two number types meet as the numbers both hold ([`meet_values`]):
+/// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
+/// by exact value (#1078).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -1867,17 +1884,17 @@ pub(crate) fn read_as_disjoint_types(
             let (may, reads) = met
                 .entry(find(&root, &name))
                 .or_insert_with(|| (read, Vec::new()));
-            if *may & read == 0 {
+            let Some(both) = meet_values(*may, read) else {
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
                 let (first, was, _, there) = reads
                     .iter()
-                    .find(|(_, _, earlier, _)| earlier & read == 0)
+                    .find(|(_, _, earlier, _)| meet_values(*earlier, read).is_none())
                     .or(reads.last())?;
                 let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
                 return Some((premise.clone(), error));
-            }
-            *may &= read;
+            };
+            *may = both;
             reads.push((name, word, read, at));
         }
     }
@@ -2025,6 +2042,36 @@ fn primitives(word: &str) -> Option<u8> {
     })
 }
 
+/// The kinds of value both `a` and `b` hold ([`primitives`]), where a number
+/// type is the set of numbers it holds: a natural is an integer and a whole
+/// float is an integer, so a natural and an integer meet at the naturals,
+/// and a float and a whole number at the whole number (the maintainer,
+/// 2026-12-18; #1078). Dialog-DB's inference meets them alike
+/// (`Primitive::meet_values`). `None` where no value is of both.
+fn meet_values(a: u8, b: u8) -> Option<u8> {
+    const NUMBERS: u8 = 0b111;
+    let (left, right) = (a & NUMBERS, b & NUMBERS);
+    let mut both = a & b;
+    if left != 0 && right != 0 && left & right == 0 {
+        // Narrowest first: a number type of one side is in the meet when
+        // the other side holds it or a wider type.
+        for rank in 0..3 {
+            let bit = 1 << rank;
+            let other = if left & bit != 0 {
+                right
+            } else if right & bit != 0 {
+                left
+            } else {
+                continue;
+            };
+            if other >> rank != 0 {
+                both |= bit;
+            }
+        }
+    }
+    (both != 0).then_some(both)
+}
+
 /// The refusal of `premise`, which reads `?this` as `word` where `?first`,
 /// the same variable or one a `=` ties to it, is read as `was`, a type no
 /// value is of as well, by `premise` `itself` or another
@@ -2046,21 +2093,6 @@ fn disjoint_refused(
             "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
         ),
     };
-    if super::claim::number(word) && super::claim::number(was) {
-        // A number type is the set of numbers it holds, and a value read as
-        // two holds what both do, matched by its exact value as a read of
-        // `any` is: a natural and an integer meet at the naturals, a float
-        // and a whole number at the whole floats. Dialog-DB does not infer
-        // that meet yet (the maintainer, 2026-12-18; #1078, milestone 1.1).
-        return Error::Unsupported(format!(
-            "{read}: two number types are not compared with one another yet. Matching them \
-             by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
-             at the naturals, and a float matches a natural or an integer where it is a \
-             whole number equal to it. Until then, read the value through claims of one number \
-             type, or declare one of the claims with a type that holds them both (a sized type, \
-             float32 or any)"
-        ));
-    }
     Error::Refused(format!(
         "{read}: no value is both, so the premises would match nothing"
     ))
@@ -2211,14 +2243,16 @@ fn typed_members(
             // variable, as a variable read by several claims holds a value
             // of each ([`variable_types`]): the one of them that holds
             // every other, `float` of a `float` and an `any` read, so a
-            // write of the member is checked against each.
+            // write of the member is checked against each. Of the number
+            // types, the narrowest: a natural and an integer read meet at
+            // the naturals (#1078).
             let found = variable.and_then(|variable| {
-                let kinds: Vec<Type> = held(
+                let kinds: Vec<Type> = narrowest_numbers(held(
                     known
                         .iter()
                         .filter(|(name, _, _)| name == variable)
                         .map(|(_, kind, _)| kind.clone()),
-                );
+                ));
                 known.iter().find(|(name, _, _)| name == variable).map(
                     |(_, kind, bound_optional)| {
                         let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());

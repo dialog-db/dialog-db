@@ -184,6 +184,13 @@ pub struct ConceptNarrowing {
     /// numeric value read through the field's declared lens, so
     /// `merge_parameters` must check `Value::same_number` on those fields.
     pub(crate) exact_fields: Vec<String>,
+    /// Keys (as in `ConceptQuery::terms`) of the declared number fields
+    /// whose caller variable is of another number type, a join the rule
+    /// meets by value ([`Primitive::meet_values`]): the caller's value is
+    /// not seeded into the concept, so the field reads its own values and
+    /// `merge_parameters` keeps those that are the caller's number, where
+    /// a seeded value would match through the lens of its type.
+    pub(crate) unseeded: Vec<String>,
 }
 
 fn is_whole_number(vt: Type) -> bool {
@@ -257,11 +264,16 @@ fn narrow_arc_disjunction(
 /// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:32`
 /// field does not silently floor to `0` when bound into a variable narrowed by
 /// a `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
+///
+/// A parameter `unseeded` names ([`ConceptNarrowing::unseeded`]) was read
+/// without the caller's value: its value is kept where it is the number
+/// the caller's variable holds, and checked as an `exact` one otherwise.
 fn merge_parameters(
     base: &Match,
     result: &Match,
     terms: &Parameters,
     exact: &[String],
+    unseeded: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
     let mut merged = base.clone();
 
@@ -269,8 +281,17 @@ fn merge_parameters(
         if matches!(user_param, Term::Constant(_)) {
             continue;
         }
-        if !exact.is_empty()
-            && exact.iter().any(|name| name == param_name)
+        let read_alone = unseeded.iter().any(|name| name == param_name);
+        if read_alone
+            && let Some(value) = result.value_of(param_name)
+            && let Some(held) = user_param.name().and_then(|name| base.value_of(name))
+            && value.data_type().is_number()
+            && held.data_type().is_number()
+            && !held.same_number(value)
+        {
+            return Ok(None);
+        }
+        if (read_alone || exact.iter().any(|name| name == param_name))
             && let Some(kind) = user_param.kind()
             && let Some(value) = result.value_of(param_name)
             && value.data_type().is_number()
@@ -1194,7 +1215,10 @@ impl ConceptQuery {
             exact,
         } = reading;
         let key_operand = entry_key();
-        let into = self.seeds(elect.is_some());
+        let mut into = self.seeds(elect.is_some());
+        for name in exact.iter().flat_map(|narrowing| narrowing.unseeded.iter()) {
+            into.remove(name);
+        }
         let back = self.terms.clone();
         // A set-widened read keeps every caller to tell, once the plan
         // has run, which of them nothing matched.
@@ -1228,7 +1252,8 @@ impl ConceptQuery {
                         return Ok(None);
                     }
                     let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
-                    merge_parameters(&caller, &result, &back, exact_fields)
+                    let unseeded = exact.as_deref().map_or(&[][..], |n| &n.unseeded);
+                    merge_parameters(&caller, &result, &back, exact_fields, unseeded)
                         .map_err(|e| EvaluationError::Store(e.to_string()))
                 });
                 future::ready(merged.transpose())
@@ -1269,7 +1294,8 @@ impl ConceptQuery {
                 matched.insert(caller_id);
                 if elect.is_none() {
                     let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
-                    let merged = merge_parameters(&caller, &result, &back, exact_fields)
+                    let unseeded = exact.as_deref().map_or(&[][..], |n| &n.unseeded);
+                    let merged = merge_parameters(&caller, &result, &back, exact_fields, unseeded)
                         .map_err(|e| EvaluationError::Store(e.to_string()))?;
                     if let Some(merged) = merged {
                         yield merged;
@@ -1322,7 +1348,9 @@ impl ConceptQuery {
                             continue;
                         }
                         let exact_fields = exact.as_deref().map_or(&[][..], |n| &n.exact_fields);
-                        let merged = merge_parameters(&caller, &result, &back, exact_fields)
+                        let unseeded = exact.as_deref().map_or(&[][..], |n| &n.unseeded);
+                        let merged =
+                            merge_parameters(&caller, &result, &back, exact_fields, unseeded)
                             .map_err(|e| EvaluationError::Store(e.to_string()))?;
                         if let Some(merged) = merged {
                             yield merged;
@@ -1809,6 +1837,7 @@ impl ConceptQuery {
         let is_attribute = || self.predicate.attribute_field().is_some();
         let mut fields = Vec::new();
         let mut exact_fields = Vec::new();
+        let mut unseeded = Vec::new();
         for (name, field) in self.predicate.with().iter() {
             let Some(Term::Variable {
                 name: Some(_),
@@ -1828,11 +1857,18 @@ impl ConceptQuery {
                 }
                 let stripped = kind.without_interval();
                 if can_round_declared(declared, &stripped) {
+                    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
                     let canonical = if is_attribute() {
                         ConceptDescriptor::VALUE.to_string()
                     } else {
                         name.to_string()
                     };
+                    if let (Some(own), Some(caller)) =
+                        (numbers(&Kind::from(declared)), numbers(&stripped))
+                        && own.intersect(caller).is_none()
+                    {
+                        unseeded.push(canonical.clone());
+                    }
                     exact_fields.push(canonical);
                 }
                 continue;
@@ -1860,6 +1896,7 @@ impl ConceptQuery {
             Some(Arc::new(ConceptNarrowing {
                 fields,
                 exact_fields,
+                unseeded,
             }))
         }
     }
