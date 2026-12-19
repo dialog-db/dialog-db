@@ -1215,6 +1215,33 @@ fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result
     Ok(())
 }
 
+/// A person types into a text input, selects part of it and commits it
+/// (`change`) while still in it, and the host's answer sets the input to
+/// what they typed, as a rename does (milestone 1's demo, step 5): the
+/// input is the same element, keeps its focus, and keeps its selection.
+#[wasm_bindgen_test]
+fn it_keeps_an_inputs_focus_and_selection_through_the_answer_to_its_change() -> Result<(), JsValue>
+{
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("Oat milk");
+    input.set_selection_range(1, 4)?;
+    input.dispatch_event(&plain("change"))?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("Oat milk") } }]))?;
+    let after = page.at("input:not([type])")?;
+    assert!(after.is_same_node(Some(&input)), "the same element");
+    assert!(focused_on(&input)?, "its focus");
+    assert_eq!(input.value(), "Oat milk");
+    assert_eq!(
+        (input.selection_start()?, input.selection_end()?),
+        (Some(1), Some(4)),
+        "its selection"
+    );
+    Ok(())
+}
+
 /// An event whose answer set nothing leaves nothing behind: once the
 /// answer was applied, a later Set of the input, someone typing in it,
 /// leaves what they typed, as it would had the event never fired.
