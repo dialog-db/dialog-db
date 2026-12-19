@@ -100,6 +100,40 @@ fn it_rounds_the_ratio_once() {
     assert_eq!(read.decimal_round(2, Rounding::Floor), Ok(read));
 }
 
+/// Rounding a finite number never fails, whatever its length: a number
+/// with more places than any exact rescaling allows still rounds, in every
+/// mode, to what its leading digits and the sign of the rest say.
+#[dialog_common::test]
+fn it_rounds_a_number_of_any_length() {
+    let long = |sign: &str, digits: &str, fill: &str, tail: &str| {
+        decimal(&format!("{sign}0.{digits}{}{tail}", fill.repeat(300_000)))
+    };
+    for (value, places, floor, truncate, nearest) in [
+        (long("", "333", "0", "1"), 2, "0.33", "0.33", "0.33"),
+        (long("-", "333", "0", "1"), 2, "-0.34", "-0.33", "-0.33"),
+        (long("", "125", "0", "1"), 2, "0.12", "0.12", "0.13"),
+        (long("-", "125", "0", "1"), 2, "-0.13", "-0.12", "-0.13"),
+        (long("", "124", "9", "9"), 2, "0.12", "0.12", "0.12"),
+        (long("-", "1249", "0", "1"), 3, "-0.125", "-0.124", "-0.125"),
+        (long("-", "5", "0", "1"), 0, "-1", "0", "-1"),
+        (long("", "000", "7", ""), 2, "0", "0", "0"),
+        (long("-", "000", "7", ""), 2, "-0.01", "0", "0"),
+        (decimal("-1e-135000"), 2, "-0.01", "0", "0"),
+    ] {
+        for (mode, expected) in [
+            (Rounding::Floor, floor),
+            (Rounding::Truncate, truncate),
+            (Rounding::Nearest, nearest),
+        ] {
+            assert_eq!(
+                value.decimal_round(places, mode),
+                Ok(decimal(expected)),
+                "{mode:?} to {places}"
+            );
+        }
+    }
+}
+
 #[dialog_common::test]
 fn it_reports_undefined_results_and_limits() {
     let one = decimal("1");

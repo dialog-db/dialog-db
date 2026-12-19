@@ -378,6 +378,57 @@ async fn decimal_rules_derive_the_rounded_value_from_stored_data() -> anyhow::Re
     Ok(())
 }
 
+/// A read through `decimal:2` rounds down, toward negative infinity, as
+/// a read through `integer:` does: stored `4.369` reads as `4.36` and
+/// `-4.369` as `-4.37`, not `-4.36`. Infinity has no decimal and is the
+/// one number the read filters out.
+#[dialog_common::test]
+async fn a_decimal_read_rounds_a_negative_value_down() -> anyhow::Result<()> {
+    use serde_json::json;
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut tx = branch.transaction();
+    for value in [
+        Value::Decimal("4.369".parse()?),
+        Value::Decimal("-4.369".parse()?),
+        Value::Float(f64::INFINITY),
+        Value::Float(f64::NEG_INFINITY),
+    ] {
+        tx = tx.assert(AttributeStatement {
+            the: the!("source/n"),
+            of: Entity::new()?,
+            is: value,
+            cardinality: None,
+        });
+    }
+    tx.commit().publish().perform(&operator).await?;
+    let predicate: ConceptDescriptor = serde_json::from_value(
+        json!({ "with": { "value": field("source/n", Some("decimal:2")) } }),
+    )?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("who"));
+    terms.insert("value".into(), Term::var("value"));
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let rows = ConceptQuery { terms, predicate }
+        .evaluate(Match::new().seed(), &source)
+        .try_vec()
+        .await?;
+    let read = rows
+        .iter()
+        .map(|row| row.lookup(&Term::<Any>::var("value"))?.content())
+        .collect::<Result<Vec<Value>, crate::EvaluationError>>()?;
+    assert_eq!(read.len(), 2, "{read:?}");
+    for expected in ["4.36", "-4.37"] {
+        let expected = Value::Decimal(expected.parse()?);
+        assert!(
+            read.iter().any(|value| value.same_number(&expected)),
+            "{read:?} lacks {expected:?}"
+        );
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 fn decimal_writes_validate_the_declared_view() -> anyhow::Result<()> {
     let descriptor: AttributeDescriptor =

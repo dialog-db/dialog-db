@@ -250,11 +250,43 @@ impl Number {
         Self::from_parts(quotient, -i64::from(places))
     }
 
-    /// Round a finite decimal to a multiple of 10^-places.
+    /// Round a finite decimal to a multiple of 10^-places. Never fails on
+    /// a finite number, however many places it has, since a read through
+    /// a decimal or integer view rounds with it.
     pub fn decimal_round(&self, places: u32, mode: Rounding) -> Result<Self, DecimalError> {
         if self.decimal_scale().ok_or(DecimalError::NonFinite)? <= u64::from(places) {
             return Ok(self.clone());
         }
-        self.decimal_divide_rounded(&Self::from(1i128), places, mode)
+        self.shortened(places)
+            .decimal_divide_rounded(&Self::from(1i128), places, mode)
+    }
+
+    // Every mode rounds to `places` by the digits down to one base-100
+    // digit past the unit and by whether any digit below those is nonzero.
+    // Keep those and put a single low digit in place of the rest, so the
+    // rounding scales a short coefficient whatever the number's length.
+    // A number below the kept digits keeps its sign as that one digit at
+    // its own exponent, still under half a unit.
+    fn shortened(&self, places: u32) -> Self {
+        let Repr::Finite {
+            negative,
+            exponent,
+            digits,
+        } = &self.0
+        else {
+            return self.clone();
+        };
+        let keep = i64::from(*exponent) + i64::from(places.div_ceil(2)) + 1;
+        if keep >= digits.len() as i64 {
+            return self.clone();
+        }
+        // Trailing zero pairs are trimmed, so a dropped run is never zero.
+        let mut kept = digits[..keep.max(0) as usize].to_vec();
+        kept.push(1);
+        Self(Repr::Finite {
+            negative: *negative,
+            exponent: *exponent,
+            digits: kept,
+        })
     }
 }
