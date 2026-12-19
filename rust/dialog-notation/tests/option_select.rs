@@ -16,6 +16,9 @@ const CLAIMS: &str = r#"
 (claim (:a/t text) :xyz.a/t)
 (claim (:a/n natural) :xyz.a/n)
 (claim (:a/b boolean) :xyz.a/b)
+(claim (:a/s text) :xyz.a/s)
+(claim (:a/m* text) :xyz.a/m)
+(claim (:b/t text) :xyz.b/t)
 (claim (:c/t text) :xyz.c/n)
 (claim (:c/n natural) :xyz.c/t)
 (claim (:c/title text) :xyz.c/ttl)
@@ -27,6 +30,10 @@ const FACTS: &str = r#"
 (assert (z:1 :a/t "one"))
 (assert (z:1 :a/n 3))
 (assert (z:2 :a/t "two"))
+(assert (z:2 :a/s "two"))
+(assert (z:1 :a/m* "m1"))
+(assert (x:1 :a/s "one"))
+(assert (z:2 :b/t "two"))
 (assert (y:1 :c/t "one"))
 (assert (y:1 :c/n 3))
 (assert (y:2 :c/t "two"))
@@ -114,6 +121,52 @@ async fn it_reports_the_first_read_whatever_the_claims_call_their_attributes() -
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        rows.sort();
+        assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// Beside a filter, an `unless` or a read of another subject, which make
+/// the report read the first read's value through the row's record, the
+/// select answers too, with the optional fact and without; and a
+/// collection first read written with a variable answers.
+#[dialog_common::test]
+async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (select, expected) in [
+        (
+            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (?t != "one"))"#,
+            vec![r#"(z:2 :a/t "two")"#],
+        ),
+        (
+            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/n 3)))",
+            vec![r#"(z:2 :a/t "two")"#],
+        ),
+        (
+            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (unless (?p :a/s "two")))"#,
+            vec![r#"(z:1 :a/t "one")"#],
+        ),
+        (
+            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?q :a/s ?t))",
+            vec![r#"(z:1 :a/t "one")"#, r#"(z:2 :a/t "two")"#],
+        ),
+        (
+            // `?t` is bound by the required read, so the optional read
+            // of it holds only where its fact is there and equal: z:2.
+            "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?p :b/t (option ?t)))",
+            vec![r#"(z:2 :a/t "two")"#],
+        ),
+        (
+            "(select (?p :a/m* ?m) (?p :a/n (option ?n)))",
+            vec![r#"(z:1 :a/m* "m1")"#],
+        ),
+    ] {
+        let (mut rows, said) = notebook.submit(select).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{select}: {said:?}"
+        );
         rows.sort();
         assert_eq!(rows, expected, "{select}");
     }

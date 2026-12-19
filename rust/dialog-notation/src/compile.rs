@@ -948,9 +948,13 @@ impl Query {
                 })
                 .or_else(|| {
                     let bound = bound.as_deref()?;
-                    self.fields
-                        .iter()
-                        .find(|(_, _, slot)| matches!(slot, Slot::Bound(name) if name == bound))
+                    // Read straight from the match, or through the
+                    // record of the row a filter or `unless` reads it by.
+                    self.fields.iter().find(|(_, _, slot)| match slot {
+                        Slot::Bound(name) => name == bound,
+                        Slot::Field(_, key) => key == bound,
+                        _ => false,
+                    })
                 });
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
