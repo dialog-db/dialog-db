@@ -1145,7 +1145,16 @@ pub(crate) fn arithmetic_mixed(
     known.extend(holds.iter().map(|(formula, _)| formula.clone()));
     let types = bound_types(&known, relations);
     let formulas: Vec<Spelled<'_>> = holds.iter().chain(&fails).cloned().collect();
-    mixed(&formulas, &known, &types, writes, sent, relations)
+    // A hole read both where it must hold and under `unless` is not
+    // narrowed under `unless` (#1073), so it is no one type (#1071).
+    let positive: Vec<super::core::Member> = known
+        .iter()
+        .map(|premise| super::core::Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let mut both = super::resolve::any_reads(&positive, relations);
+    let negated = super::resolve::unless_holes(premises, unless, relations);
+    both.retain(|name| negated.contains(name));
+    mixed(&formulas, &known, &types, writes, sent, relations, &both)
 }
 
 /// What one term of arithmetic, an operand or its result, is read as
@@ -1193,12 +1202,22 @@ fn mixed(
     writes: &[Syntax],
     sent: &[(String, Type, String)],
     relations: &Relations,
+    unnarrowed: &BTreeSet<String>,
 ) -> Option<(Syntax, Error)> {
     let members: Vec<super::core::Member> = premises
         .iter()
         .map(|premise| super::core::Member::at(unelected(premise), Vec::new()))
         .collect();
     let mut reads = super::resolve::number_reads(&members, relations);
+    // A hole that `unless` reads too keeps `any` beside its other types.
+    let mut unnarrowed = unnarrowed.clone();
+    for name in &unnarrowed {
+        if let Some(kinds) = reads.get_mut(name)
+            && !kinds.contains(&Type::Any)
+        {
+            kinds.push(Type::Any);
+        }
+    }
     // Variables a positive `=` ties, directly or along a chain, are one
     // value, read by every read of each: `(?p :r/f ?a) (?p :r/f32 ?b)
     // (?a = ?b)` reads `?a` as `float` and `float32`, as `(?p :r/f ?a)
@@ -1222,8 +1241,16 @@ fn mixed(
             if kinds.is_empty() {
                 continue;
             }
-            // A hole tied to a typed read takes that type (#1071).
-            let mut kinds = super::resolve::held(kinds);
+            // A hole tied to a typed read takes that type (#1071), unless
+            // `unless` reads it too.
+            let mut kinds = match unnarrowed.contains(*a) || unnarrowed.contains(*b) {
+                true => {
+                    unnarrowed.insert((*a).clone());
+                    unnarrowed.insert((*b).clone());
+                    kinds
+                }
+                false => super::resolve::held(kinds),
+            };
             // In one order whatever order the reads came in, so the
             // merge settles.
             kinds.sort_by_key(|kind| kind.form().to_string());

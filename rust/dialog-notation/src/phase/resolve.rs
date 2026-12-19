@@ -1838,6 +1838,47 @@ fn lensed(
     }
 }
 
+/// The variables a read of a relation claimed as `any` reads under
+/// `unless`, among `premises` (each `(unless …)` looked into) and
+/// `unless` (what must not hold, given apart): holes Dialog-DB does not
+/// narrow, since it narrows nothing that must not hold (#1073).
+pub(crate) fn unless_holes(
+    premises: &[Syntax],
+    unless: &[Syntax],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    let mut negated: Vec<Member> = unless
+        .iter()
+        .map(|form| Member::at(form.clone(), Vec::new()))
+        .collect();
+    for premise in premises {
+        if premise.applies() == Some("unless")
+            && let Syntax::Application(_, operand) = premise
+        {
+            negated.extend(
+                operand
+                    .items
+                    .iter()
+                    .map(|item| Member::at(item.clone(), Vec::new())),
+            );
+        }
+    }
+    any_reads(&negated, relations)
+}
+
+/// The variables a read of a relation claimed as `any` reads among
+/// `written`: holes.
+pub(crate) fn any_reads(
+    written: &[Member],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    claimed(written, relations)
+        .into_iter()
+        .filter(|(_, kind, _)| matches!(kind, Type::Any))
+        .map(|(name, _, _)| name)
+        .collect()
+}
+
 /// The first equality of `premises` that must hold and ties a number
 /// written out to a variable that facts of claims of two number types
 /// read, `any` counted as one, with the refusal of it: `(?p :a/any ?x)
@@ -2001,27 +2042,21 @@ pub(crate) fn tied_across_number_types(
                 }
             }
         }
-        // A hole tied to a typed read takes that type (#1071), and the
-        // number must be one that type holds: `0.1` tied to a variable
-        // `any` and `natural` read is no value of both. A hole the number
-        // cannot be read through keeps `any`, and is refused below.
         let in_class = |set: &std::collections::BTreeSet<String>| {
             set.iter().any(|name| find(&root, name) == class)
         };
-        // A hole read as a member, or one read under `unless` beside one
-        // that must hold (which alone would be read through the type).
-        let member_hole = in_class(&members_of);
-        let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed));
-        if read.len() > 1 && lensable {
-            read.retain(|kind| !matches!(kind, Type::Any));
-        }
-        if !lensable
-            && !read.iter().any(|kind| matches!(kind, Type::Any))
-            && read.iter().any(|kind| matches!(kind, Type::Word(_)))
-        {
-            read.push(&any);
-        }
-        if let ([Type::Word(word)], Syntax::Constant(value)) = (read.as_slice(), constant)
+        // A hole tied to a typed read takes that type (#1071).
+        let narrowed: Vec<&Type> = match read.len() > 1 {
+            true => read
+                .iter()
+                .copied()
+                .filter(|kind| !matches!(kind, Type::Any))
+                .collect(),
+            false => read.clone(),
+        };
+        // The number must be one that type holds: `0.1` tied to a variable
+        // `any` and `natural` read is no value of both.
+        if let ([Type::Word(word)], Syntax::Constant(value)) = (narrowed.as_slice(), constant)
             && members.iter().any(|name| holes.contains(name.as_str()))
             && super::claim::number(word)
             && super::claim::as_number(word, value).is_none()
@@ -2035,6 +2070,28 @@ pub(crate) fn tied_across_number_types(
                      that holds {constant}"
                 )),
             ));
+        }
+        // A tied number is read through the narrowed type only where the
+        // check can write every hole read through it: plain reads of a
+        // fact's value, none under `unless` beside one that must hold
+        // (Dialog-DB narrows neither a concept's field nor what must not
+        // hold), and a float type, whose lens reads a number written out
+        // as a stored one; through `integer` or `natural` a stored
+        // fraction reads rounded down while the number matches it exactly.
+        // Any other is refused as before.
+        let float = matches!(
+            narrowed.as_slice(),
+            [Type::Word(word)] if crate::primitive::sized(word).0 == "float"
+        );
+        let member_hole = in_class(&members_of);
+        let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
+        if lensable {
+            read = narrowed;
+        } else if in_class(&holes)
+            && !read.iter().any(|kind| matches!(kind, Type::Any))
+            && read.iter().any(|kind| matches!(kind, Type::Word(_)))
+        {
+            read.push(&any);
         }
         if read.len() > 1 {
             let read: Vec<Type> = read.into_iter().cloned().collect();

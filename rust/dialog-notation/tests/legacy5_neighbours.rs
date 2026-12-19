@@ -509,9 +509,10 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
 /// compares in the type the reads share, so the rows would be wrong. One
 /// number type, and the same tie under `unless` or as `!=` (which
 /// compare through the join), are accepted. A read of a relation claimed
-/// as `any` is a hole the other read fills (#1071): tied to a number that
-/// type holds it is accepted, and tied to one it does not, `0.1` to a
-/// natural, it is refused as matching nothing.
+/// as `any` is a hole the other read fills (#1071): beside a float type,
+/// tied to a number that type holds, it is accepted; beside a natural it
+/// is refused as before, and tied to a number the type does not hold,
+/// `0.1` to a natural, it is refused as matching nothing.
 #[dialog_common::test]
 async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types() -> Result<()> {
     let mut wrong = Vec::new();
@@ -557,6 +558,9 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
             }
         }
     }
+    // A hole a `natural` read narrows reads a stored fraction rounded
+    // down, while a number tied to it matches exactly, so a number it holds
+    // is refused as before; one it does not hold is no value of both.
     for tie in ties {
         for document in forms("(?p :src/any ?x) (?p :src/n ?x)", tie) {
             let refused = refusals(&document);
@@ -565,7 +569,10 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
                     refused.as_slice(),
                     [Error::Refused(m)] if m.contains("no value is both")
                 ),
-                false => refused.is_empty(),
+                false => matches!(
+                    refused.as_slice(),
+                    [Error::Unsupported(m)] if m.contains("two number types")
+                ),
             };
             if !fits {
                 wrong.push(format!("{document}: {refused:?}"));

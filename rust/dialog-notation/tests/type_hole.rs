@@ -556,11 +556,15 @@ async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
 /// A hole tied to two typed variables takes both their types whatever
 /// order the ties are written in: concluded into a `float32` or an
 /// `integer` field it is `Mistyped` in every order, and into an `any`
-/// field accepted in every order. Before the fix the last tie written
-/// won, so one order was refused and another accepted.
+/// field it is treated alike in every order. Before the fix the last tie
+/// written won, so one order was refused and another accepted. (A
+/// `float32` read tied to an `integer` one is accepted with or without
+/// the hole, as before this change, and its rule and select disagree on
+/// a stored fraction: filed apart, not pinned here.)
 #[dialog_common::test]
 fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() {
     let mut wrong = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for head in [":r/f32", ":r/i", ":dst/any"] {
         for ties in [
             "(?v = ?w) (?v = ?u)",
@@ -571,14 +575,16 @@ fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() {
                 "(deduce (?p {head} ?v) (?p :a/any ?v) (?p :a/f32 ?w) (?p :a/i ?u) {ties})"
             );
             let refused = refusals(&rule);
-            let fits = match head {
-                ":dst/any" => refused.is_empty(),
-                _ => matches!(refused.as_slice(), [Error::Mistyped(_)]),
-            };
-            if !fits {
+            if head != ":dst/any" && !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
                 wrong.push(format!("{rule}: {refused:?}"));
             }
+            if head == ":dst/any" {
+                seen.push(format!("{refused:?}"));
+            }
         }
+    }
+    if seen.iter().any(|said| *said != seen[0]) {
+        wrong.push(format!(":dst/any: {seen:?}"));
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
@@ -718,4 +724,53 @@ async fn it_answers_a_peers_rule_of_a_hole_tied_to_a_number() -> Result<()> {
     assert_eq!(named(&rows), set(&["x:2"]), "{rows:?}");
     assert!(!quarantined(&notebook).await?.contains(&stored.this()));
     Ok(())
+}
+
+/// A whole number tied to a hole an `integer` or `natural` read narrows
+/// is refused as before, `Unsupported`: the hole reads a stored fraction
+/// rounded down while the number matches it exactly, so `1` and `1.0`,
+/// a select and a rule, would answer differently.
+#[dialog_common::test]
+fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
+    let mut wrong = Vec::new();
+    for body in [
+        "(?p :a/any ?v) (?p :a/i ?v) (?v = 1.0)",
+        "(?p :a/i ?v) (?p :a/any ?v) (?v = 1)",
+        "(?p :a/any ?v) (?p :a/i ?w) (?w = ?v) (?w = 1.0)",
+    ] {
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?p :dst/any ?v) {body})"),
+        ] {
+            let refused = refusals(&document);
+            if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Arithmetic of a hole that `unless` reads too, beside a read that must
+/// hold, is refused as before, `Unsupported`: Dialog-DB reads the hole
+/// through the narrowed type where it must hold and exactly under
+/// `unless` (#1073), so a fact and its negation would both hold.
+#[dialog_common::test]
+fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
+    let mut wrong = Vec::new();
+    for body in [
+        "(?p :a/any ?x) (?p :a/f32 ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
+        "(?p :a/f32 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
+    ] {
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?p :dst/any ?r) {body})"),
+        ] {
+            let refused = refusals(&document);
+            if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
