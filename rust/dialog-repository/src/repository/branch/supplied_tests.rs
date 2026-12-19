@@ -5,8 +5,11 @@
 //! rule holding one is refused when it is compiled and leaves nothing
 //! on the branch, a row that breaks its declaration fails the query, and
 //! a resolver that reads facts through the environment is followed by a
-//! subscription as a scan is. Storage is read on the volatile and the
-//! filesystem providers.
+//! subscription as a scan is. `syntax/analyze` is never asked from inside
+//! a rule: a rule a peer stored holding it is ill-typed and derives
+//! nothing, and what it reads through the environment is stored claims,
+//! never a concept a rule derives, so no read of a concept nests inside
+//! it. Storage is read on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -17,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Composite, Entity, Fact, Selector, Value};
+use dialog_corpus::{Changes, Composite, Entity, Fact, Instruction, Selector, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -33,6 +36,8 @@ use dialog_query::{
     Parameters, Premise, Proposition, ResolverQuery, Term, the,
 };
 use futures_util::TryStreamExt as _;
+use futures_util::stream;
+use ipld_core::ipld::Ipld;
 
 use crate::helpers::test_repo;
 use crate::rules::source_attr;
@@ -921,6 +926,265 @@ async fn it_gives_the_bindings_of_a_premise_row() -> Result<()> {
     assert_eq!(
         bindings.lookup(&Term::<Any>::var("this"))?,
         Binding::Present(Value::Entity(a))
+    );
+    Ok(())
+}
+
+/// `note/read(x) := out :- note/text(x) = out`: a rule whose body reads
+/// a concept and holds nothing supplied.
+fn note_read() -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "out": { "the": "note/read", "as": "text:", "cardinality": "many" } } },
+        "when": [{
+            "assert": { "with": { "text": { "the": "note/text", "as": "text:", "cardinality": "many" } } },
+            "where": { "this": { "?": { "name": "this" } }, "text": { "?": { "name": "out" } } }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// `body`, a rule's stored body, with `premise` added to the premises of
+/// its rule: the first list kept under `when`.
+fn with_premise(body: &[u8], premise: &Proposition) -> Result<Vec<u8>> {
+    fn push(node: &mut Ipld, premise: &Ipld) -> bool {
+        match node {
+            Ipld::Map(map) => {
+                if let Some(Ipld::List(when)) = map.get_mut("when") {
+                    when.push(premise.clone());
+                    return true;
+                }
+                map.values_mut().any(|value| push(value, premise))
+            }
+            Ipld::List(items) => items.iter_mut().any(|item| push(item, premise)),
+            _ => false,
+        }
+    }
+    let mut body: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    let premise: Ipld = serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(premise)?)?;
+    anyhow::ensure!(push(&mut body, &premise), "a body keeps its premises");
+    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+}
+
+/// Commits every fact asserting `rule` stages, its body replaced by
+/// `body`, as raw claims: the path a peer's rule takes, which no compile
+/// checks.
+async fn install_as<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+    body: Vec<u8>,
+) -> Result<()> {
+    let mut staged = Changes::new();
+    staged.assert(rule);
+    let instructions: Vec<_> = staged
+        .into_instructions()
+        .into_iter()
+        .map(|instruction| match instruction {
+            Instruction::Assert(mut fact, cardinality) if fact.the == source_attr() => {
+                fact.is = Value::Bytes(body.clone());
+                Instruction::Assert(fact, cardinality)
+            }
+            other => other,
+        })
+        .collect();
+    branch
+        .commit(stream::iter(instructions))
+        .perform(session)
+        .await?;
+    Ok(())
+}
+
+/// What `branch` answers under `dialog.rule/error`: each rule's entity
+/// and its text.
+async fn rule_errors<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(Entity, String)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": {
+                "text": { "the": "dialog.rule/error", "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut listed: Vec<(Entity, String)> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    listed.sort();
+    Ok(listed)
+}
+
+/// The values `branch` answers for `relation` of `of`, read as the
+/// concept of that one field.
+async fn values<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    relation: &str,
+    of: &Entity,
+) -> Result<Vec<Value>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::constant(of.clone()));
+    terms.insert("out".into(), Term::var("out"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: concept("out", relation),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut values: Vec<Value> = rows
+        .iter()
+        .filter_map(|row| row.source().value_of("out").cloned())
+        .collect();
+    values.sort_by_key(|value| format!("{value:?}"));
+    Ok(values)
+}
+
+/// `syntax/analyze` is never asked from inside a rule's body, so a read
+/// nested in a rule never reaches it: a rule a peer stored holding it,
+/// a body no compile checked, is ill-typed on the replica that holds
+/// it. It is answered under `dialog.rule/error`, naming the resolver,
+/// derives nothing, and the analyzer is never asked; the concept its
+/// body reads answers as before.
+async fn sets_aside_a_peer_rule_holding_the_resolver<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let analyzer = Arc::new(Defined::default());
+    supply_analyze(session, analyzer.clone());
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, session, the!("note/text"), &a, "hi").await?;
+
+    let rule = note_read()?;
+    let mut terms = Parameters::new();
+    terms.insert("forms".into(), Term::Constant(document(&["hi"])));
+    terms.insert("message".into(), Term::var("said"));
+    let analyze = Proposition::Resolver(Box::new(ResolverQuery::SyntaxAnalyze(
+        SyntaxAnalyzeQuery::new(terms)?,
+    )));
+    install_as(
+        &branch,
+        session,
+        &rule,
+        with_premise(&rule.encode(), &analyze)?,
+    )
+    .await?;
+
+    let errors = rule_errors(&branch, session).await?;
+    let [(entity, error)] = errors.as_slice() else {
+        anyhow::bail!("one rule answered under dialog.rule/error: {errors:?}");
+    };
+    assert_eq!(*entity, rule.this(), "the error is the rule's");
+    assert!(
+        error.starts_with("ill-typed: ") && error.contains("syntax/analyze"),
+        "{error}"
+    );
+    assert_eq!(
+        values(&branch, session, "note/read", &a).await?,
+        Vec::<Value>::new(),
+        "the rule derives nothing"
+    );
+    assert_eq!(
+        values(&branch, session, "note/text", &a).await?,
+        vec![text("hi")],
+        "what its body reads answers as before"
+    );
+    assert_eq!(
+        analyzer.analyzed.load(Ordering::SeqCst),
+        0,
+        "the analyzer is never asked from a rule"
+    );
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_sets_aside_a_peer_rule_holding_the_resolver_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sets_aside_a_peer_rule_holding_the_resolver(&session, &peer).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the
+/// browser a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_sets_aside_a_peer_rule_holding_the_resolver_on_a_volatile_branch`
+/// pins the same behavior there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peer_rule_holding_the_resolver_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sets_aside_a_peer_rule_holding_the_resolver(&session, &peer).await
+}
+
+/// What `syntax/analyze` reads through [`Facts`] is the claims stored,
+/// never a concept a rule derives: it evaluates no rule, so no read of a
+/// concept is made, and none nested, inside it. A `def/name` a rule
+/// derives answers a concept read, and the analyzer, which looks for a
+/// stored `def/name`, does not see it.
+///
+/// Were [`Facts`] ever to read concepts, a read inside the resolver
+/// would start a descent of its own (`concept::query::nesting`), and
+/// this test is where that change shows.
+#[dialog_common::test]
+async fn it_reads_stored_claims_and_no_derived_concept_through_facts() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    supply_analyze(&session, Arc::new(Defined::default()));
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, &session, the!("note/text"), &a, "hi").await?;
+    let defines: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "out": { "the": "def/name", "as": "text:", "cardinality": "many" } } },
+        "when": [{
+            "assert": { "with": { "text": { "the": "note/text", "as": "text:", "cardinality": "many" } } },
+            "where": { "this": { "?": { "name": "this" } }, "text": { "?": { "name": "out" } } }
+        }]
+    }))?;
+    branch
+        .transaction()
+        .assert(defines.compile()?)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    assert_eq!(
+        values(&branch, &session, "def/name", &a).await?,
+        vec![text("hi")],
+        "a rule derives the definition"
+    );
+    let query = PremiseQuery::new(vec![analyze_document(&["hi"])?], ["at", "out"])?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(&session)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        placed(&rows, "out"),
+        vec![(
+            Value::UnsignedInt(0),
+            text("nothing defines String(\"hi\")")
+        )],
+        "the analyzer does not see what the rule derives"
     );
     Ok(())
 }

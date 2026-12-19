@@ -112,6 +112,17 @@ pub enum RuleError {
         /// The concepts of the cycle it closed, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and a read went round a cycle through it and
+    /// the other rules the branch holds that the program analysis did
+    /// not see: the read would have descended without end, so the rule
+    /// is set aside from then on, as the analysis sets a rule of a cycle
+    /// it sees aside.
+    ReadsItself {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts the read went round, sorted.
+        cycle: Vec<Entity>,
+    },
     /// The rule compiles, and types a relation another rule the branch
     /// holds derives otherwise than that rule, which stands before it:
     /// the program analysis sets it aside, and the rule standing first
@@ -144,6 +155,7 @@ impl RuleError {
             RuleError::Placed { .. } => "placed",
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::Unlike { .. } => "unlike",
         }
     }
@@ -156,8 +168,26 @@ impl RuleError {
     pub fn depends_on_other_rules(&self) -> bool {
         matches!(
             self,
-            RuleError::Cycle { .. } | RuleError::Unlike { .. } | RuleError::Needs { .. }
+            RuleError::Cycle { .. }
+                | RuleError::ReadsItself { .. }
+                | RuleError::Unlike { .. }
+                | RuleError::Needs { .. }
         )
+    }
+
+    /// Why a rule a read went round a cycle through, which the program
+    /// analysis did not see, is set aside.
+    pub(crate) fn reads_itself(quarantine: &Quarantine) -> Self {
+        // What a read sets aside is a cycle's
+        // (`ProgramAnalysis::set_aside_over`); a typing is no cycle.
+        let cycle = match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. } => cycle.clone(),
+            QuarantineReason::Unlike { .. } => Vec::new(),
+        };
+        RuleError::ReadsItself {
+            concept: quarantine.concept.clone(),
+            cycle,
+        }
     }
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
@@ -168,7 +198,10 @@ impl RuleError {
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } | RuleError::Unlike { .. } | RuleError::Needs { .. } => None,
+            RuleError::Cycle { .. }
+            | RuleError::ReadsItself { .. }
+            | RuleError::Unlike { .. }
+            | RuleError::Needs { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -238,6 +271,16 @@ impl Display for RuleError {
                     write!(f, " {concept}")?;
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
+            }
+            RuleError::ReadsItself { concept, cycle } => {
+                write!(f, "a read went round a cycle through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
             }
             RuleError::Unlike {
                 concept,
