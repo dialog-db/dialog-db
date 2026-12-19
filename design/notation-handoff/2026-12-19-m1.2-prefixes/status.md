@@ -69,4 +69,22 @@ Not reserved until each moves to its command (decision 3):
 
 ## Pull requests
 
-None yet.
+- #1099 (`wip/m1.2-prefixes` into `feat/m1.2`, draft): the narrowed gate, engine
+  writes as machinery, tests. Independent review READY after one round.
+  Waiting on CI.
+
+## Found while building, for the maintainer
+
+- A channel is not a store, and engine-served commands an application
+  invokes are named under `dialog.` (`dialog.node.probe`), so dispatches
+  into channels are not refused.
+- R39 removes a capability: a rule's firing writing or retracting another
+  rule's storage. Its tests (the withdrawal oracle's firing fates) are
+  removed; a peer's such rule has its firings set aside.
+- Not yet covered: session stores applied directly (`Stack::session(..).apply`,
+  `Branch::overlay`), and Rust code calling `Update::record` for the
+  allowlisted names.
+- #1055 needs a choice of hash input: the fold's name hashes notation
+  syntax the repository never sees. Moving the input to the compiled
+  premise renames stored helpers (an upgrade path); moving the rendering
+  down a crate keeps names. Next pull request.
