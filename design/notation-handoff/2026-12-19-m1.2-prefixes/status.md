@@ -155,3 +155,14 @@ Open, for the maintainer: a concept read `:in ?layer` with the layer free
 elects across layers (one row), where a relation read so answers a row a
 layer. It predates C1; R45 does not say whether it covers concept reads.
 Not changed in #1109.
+
+## Scope, from the coordinator 2026-12-19 20:13 (maintainer: "our immediate priority is to get to agreed notation")
+
+This session owns C1, all of it: #1109 (R45), then `!` as `:channel`
+shorthand, `command` dropped, `:in` removed from a claim, an unmarked read
+and write meaning `:memory`, criterion 20's cardinality. Then R17's
+fixture port to direct markup heads, then source maps. C3 (number typing)
+moved to the M1.1 session; C4 to the macros session; C5 to the M3 session.
+
+#1109: independent re-review READY at 12f3ee5; head 2b3af2c (a doc link
+fix since). Lint Rust, Lints, Perf gate green; native debug running.
