@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
+
+Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the
+maintainer, 2026-12-19: "`:in ?layer` makes relation cardinality many now
+as opposed to one despite no * in the attribute name").
+
+A read of a relation that holds one value a subject, written `:in ?layer`
+with nothing else binding `?layer`, was refused at the check
+(`Error::EveryLayer`), since milestone 1 had no reading for "every
+layer's value". It now reads one value in each layer that holds one, so
+in the definition reading it the relation holds many values a subject: a
+select answers a row a layer, a starred concept a record a layer, a set
+in a view an element a layer. A single-valued place it alone feeds, an
+unstarred concept's field or one markup slot, is held to R11 and refused
+at the check with `ShapeError::Undetermined`, naming the remedies (an
+election or an aggregate, or a star). `:in _` reads across every layer
+and elects one value, as a bare read did.
+
+What this changes for you:
+
+- `Error::EveryLayer` is gone. Its cases are accepted, or refused with
+  `ShapeError::Undetermined` where one value is expected.
+- `:in _` is accepted on a read; it was refused as "needs a layer
+  compatible with its declaration".
+- A stored rule reading a one-valued relation in a layer variable it uses
+  nowhere else now binds each layer's value; before, the variable was
+  spelled as a blank and the read elected one value across layers. Such a
+  rule's identity changes (no document could store one: the check refused
+  it).
+
+Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
+of every layer; refusing it, or electing across layers in a rule but not
+in a select, answered the same read two ways.
+
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 
 Milestone 1.2 (`feat/m1.2`), R39 in `design/notation-requirements.md`;
@@ -8765,6 +8799,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored rule reading a one-valued relation `in` a layer variable used
+  nowhere else (only written through the Rust API: the notation refused
+  it) is read as binding each layer's value. Its identity under this
+  release differs from the entity an older one stored it under, so it
+  answers once `Branch::upgrade_rules` moves it, as any rule of a changed
+  identity. Nothing else stored changes, and an older release reads what
+  this one writes.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a

@@ -263,15 +263,17 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     Ok(())
 }
 
-/// Unstarred claim, read `:in ?layer` with the layer free: refused at the
-/// check, whatever order the premises are written in, since a read
-/// without a star is single-valued (the maintainer, 2026-12-13). Bound by
-/// another premise, written before or after it, the read is accepted. A
-/// starred read of the unstarred claim, for every layer's value, does not
-/// exist: the star belongs to the relation's declaration, and a read of
-/// `:todo/status*` is refused as misnamed, `Error::Misnamed`.
+/// Unstarred claim, read `:in ?layer` with the layer free: one value a
+/// layer, many a subject (R45, the maintainer, 2026-12-19, superseding
+/// 2026-12-13's refusal), accepted where a set holds them, whatever order
+/// the premises are written in. Bound by another premise, written before
+/// or after it, the read is one value and accepted too. A starred read of
+/// the unstarred claim does not exist: the star belongs to the relation's
+/// declaration, and a read of `:todo/status*` is refused as misnamed,
+/// `Error::Misnamed`. (`layer_cardinality.rs` pins what each answers, and
+/// the refusal of a single-valued place fed by every layer's value.)
 #[dialog_common::test]
-fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
+fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<()> {
     for body in [
         "(?b :board/todo* ?t) (?t :todo/status ?s :in ?layer)",
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
@@ -279,11 +281,7 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
         let refused = refusal(&format!(
             "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
         ))?;
-        assert!(
-            matches!(&refused, Some(Error::EveryLayer(relation, layer))
-                if relation == "app.todo/status" && layer == "layer"),
-            "{body}: {refused:?}"
-        );
+        assert!(refused.is_none(), "{body}: {refused:?}");
     }
     for body in [
         "(?t :todo/route ?layer) (?t :todo/status ?s :in ?layer)",
@@ -296,28 +294,15 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
     }
     // What does not bind the layer: another single-valued read in the same
     // free layer, a premise that must not hold, or the head naming it.
-    // Each would leave the layer to range over every layer, one row a
-    // layer, the reading of "every layer's value" that is not built.
-    for (text, relation) in [
-        (
-            "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
-            "app.todo/status",
-        ),
-        (
-            "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
-            "app.todo/status",
-        ),
-        (
-            "(concept (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
-            "app.todo/status",
-        ),
+    // Each leaves the layer to range over every layer, one row a layer,
+    // which a set or a starred concept holds.
+    for text in [
+        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
+        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
+        "(concept (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
     ] {
         let refused = refusal(&format!("{STATUS}\n{text}"))?;
-        assert!(
-            matches!(&refused, Some(Error::EveryLayer(named, layer))
-                if named == relation && layer == "layer"),
-            "{text}: {refused:?}"
-        );
+        assert!(refused.is_none(), "{text}: {refused:?}");
     }
     let starred = refusal(&format!(
         "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
@@ -332,9 +317,9 @@ fn an_unstarred_claim_read_in_a_free_layer_is_refused() -> Result<()> {
 /// two free layers, and a starred read's own `:in` produce nothing: a
 /// starred read in a free layer ranges over every layer holding a match,
 /// so `(?t :todo/tag* _ :in ?layer) (?t :todo/status ?s :in ?layer)`
-/// would read the status of every layer holding a tag, one row a layer,
-/// "every layer's value of an unstarred claim" through a side door. Each
-/// is refused, `Error::EveryLayer`.
+/// reads the status of every layer holding a tag, one row a layer. A
+/// starred concept holds each, so each is accepted (R45); bound, the
+/// read is one value, accepted as well.
 #[dialog_common::test]
 fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
     let tags = format!("{STATUS}\n(claim (:todo/tag* text) :app.todo/tag)");
@@ -347,11 +332,7 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
         let refused = refusal(&format!(
             "{tags}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
-        assert!(
-            matches!(&refused, Some(Error::EveryLayer(relation, _))
-                if relation == "app.todo/status" || relation == "app.todo/route"),
-            "{body}: {refused:?}"
-        );
+        assert!(refused.is_none(), "{body}: {refused:?}");
     }
     for body in [
         "(?t :todo/route ?r) (?layer = ?r) (?t :todo/status ?s :in ?layer)",
@@ -371,9 +352,8 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
 /// Either way the layer is free until the read has run in it, so the read
 /// ranges over every layer, one row a layer. A value read `(option ?r)`
 /// may be absent and does not produce `?r`: a read `:in ?r` would range
-/// over every layer where it is. Each is refused at the check with the
-/// variant a free layer is refused with, `Error::EveryLayer`, naming the
-/// read and its layer.
+/// over every layer where it is. Each is one value a layer, held by the
+/// starred concept, and accepted (R45).
 #[dialog_common::test]
 fn a_read_does_not_bind_its_own_layer() -> Result<()> {
     for (body, relation, layer) in [
@@ -412,9 +392,8 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
             "{STATUS}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
         assert!(
-            matches!(&refused, Some(Error::EveryLayer(named, free))
-                if named == relation && free == layer),
-            "{body}: {refused:?}"
+            refused.is_none(),
+            "{body} ({relation} in ?{layer}): {refused:?}"
         );
     }
     // The same reads with the layer produced by another read stay

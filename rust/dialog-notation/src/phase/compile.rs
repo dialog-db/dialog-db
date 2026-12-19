@@ -87,7 +87,17 @@ pub(crate) fn compile_with(
         _ => None,
     };
     let name = definition.key("name").cloned();
-    one_layer(definition, functional)?;
+    // A relation read `:in` a layer nothing else binds is read in every
+    // layer, one value a layer: in this definition it holds many a
+    // subject, star or none (R45).
+    let free = every_layer(definition, functional);
+    let narrowed: std::collections::BTreeSet<String>;
+    let functional = if free.is_empty() {
+        functional
+    } else {
+        narrowed = functional.difference(&free).cloned().collect();
+        &narrowed
+    };
     if let Some(shaped) = shaped(definition, shapes, functional)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
@@ -120,11 +130,15 @@ pub(crate) fn compile_with(
     })
 }
 
-/// Refuse a read of a relation holding one value a subject `:in` a layer
-/// variable no premise produces, whatever order the premises are written
-/// in ([`Error::EveryLayer`]): a read without a star is single-valued,
-/// elected across layers, or the value of the one layer something else
-/// names.
+/// The relations holding one value a subject that `definition` reads
+/// `:in` a layer variable no premise produces, whatever order the
+/// premises are written in: each such read ranges over every layer
+/// holding a match, one value a layer, so in this definition the relation
+/// holds many values a subject (R45, the maintainer, 2026-12-19: "`:in
+/// ?layer` makes relation cardinality many now as opposed to one despite
+/// no * in the attribute name"). A head field it alone feeds is then held
+/// to R11 ([`singular`]): an election or an aggregate says which value,
+/// or the concept is starred.
 ///
 /// A variable is produced by a fact read in any place but its layer (its
 /// subject, its value, a field), by a formula or a resolver whose inputs
@@ -134,19 +148,15 @@ pub(crate) fn compile_with(
 /// value, `(?t :todo/route ?layer :in ?layer)`, or through an equality
 /// leading back to itself, `(?t :todo/route ?r :in ?layer) (?r = ?layer)`.
 /// Nothing else produces one: a value read `(option …)`, which may be
-/// absent; a read's own `:in`, a starred
-/// read's included, ranges over every layer holding a match; a type
-/// premise, an order or inequality, and an equality between two free
-/// variables only check; a premise that must not hold binds nothing; and
-/// a head that names the layer is what the rule concludes, not what it
-/// reads. Accepted, any of these would leave the layer to range over
-/// every layer the stack holds, one row a layer, which is the reading of
-/// "every layer's value of an unstarred claim" that is not built
-/// (`design/notation-integration.md` §3).
-fn one_layer(
+/// absent; a read's own `:in`, a starred read's included, ranges over
+/// every layer holding a match; a type premise, an order or inequality,
+/// and an equality between two free variables only check; a premise that
+/// must not hold binds nothing; and a head that names the layer is what
+/// the rule concludes, not what it reads.
+fn every_layer(
     definition: &Definition,
     functional: &std::collections::BTreeSet<String>,
-) -> Result<(), Error> {
+) -> std::collections::BTreeSet<String> {
     use std::collections::BTreeSet;
     let variables = |form: &Syntax| {
         let mut found = Vec::new();
@@ -217,6 +227,7 @@ fn one_layer(
         }
         produced
     };
+    let mut free = BTreeSet::new();
     for (at, premise) in definition.when.iter().enumerate() {
         let Premise::Fact(fact) = premise else {
             continue;
@@ -224,10 +235,10 @@ fn one_layer(
         if let Some((layer, relation)) = read_in(fact)
             && !produced_without(at).contains(&layer)
         {
-            return Err(Error::EveryLayer(relation, layer));
+            free.insert(relation);
         }
     }
-    Ok(())
+    free
 }
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top

@@ -201,7 +201,8 @@ pub(crate) fn canonicalize(
     let named = loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
-        let once = once_used(conclusion, current, reduce, &named);
+        let mut once = once_used(conclusion, current, reduce, &named);
+        once.retain(|name| !reads_each_layer(current, name));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -448,7 +449,7 @@ pub(crate) fn canonicalize_writes(
         let named = variables(current);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| !in_head.contains(name.as_str()))
+            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -1873,6 +1874,21 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
     !field.is_optional()
         && field.descriptor().layer().is_some()
         && query.terms.get(name).is_some_and(Term::is_blank)
+}
+
+/// Whether a premise of `premises` reads a relation holding one value a
+/// subject in the layer `name`: such a read binds each layer's value, one
+/// row a layer, where a blank in its place elects one value across every
+/// layer (R45, `:in ?layer` against `:in _`), so the variable is not
+/// spelled as a blank though used once.
+fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
+    premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Attribute(query))
+        | Premise::Unless(Negation(Proposition::Attribute(query))) => {
+            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
+        }
+        _ => false,
+    })
 }
 
 /// Whether `premise` is a concept premise binding a required field read

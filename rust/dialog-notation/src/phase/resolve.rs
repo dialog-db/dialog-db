@@ -1271,12 +1271,16 @@ fn resolved(
             && matches!(at, Syntax::Constant(Value::Entity(layer))
                 if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
     };
+    // `:in _` reads across every layer, the value elected among them
+    // (R45, by R28); `:in ?layer` binds each layer's.
     let layer = if let Some(at) = super::applied_layer(form) {
-        if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
-            || claim
-                .layer
-                .as_ref()
-                .is_some_and(|fixed| at != &keyword(fixed) && !channel_named(at))
+        if !matches!(
+            at,
+            Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)) | Syntax::Blank
+        ) || claim
+            .layer
+            .as_ref()
+            .is_some_and(|fixed| at != &keyword(fixed) && !channel_named(at))
         {
             return Err((
                 member.written(&[Segment::Item(3)]),
