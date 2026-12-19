@@ -923,12 +923,22 @@ impl Query {
             // never a field of a name alike. A fact of one relation is
             // reported by its own read, whose one field is the relation.
             let label = crate::phase::ask::row_field(index);
-            let field = self.fields.iter().find(|(held, _, _)| *held == label).or(
-                match self.fields.as_slice() {
+            // A select whose other premises read more of the subject, one
+            // that may be missing among them, holds a field for each
+            // variable instead: the relation's is the variable it was
+            // written with.
+            let field = self
+                .fields
+                .iter()
+                .find(|(held, _, _)| *held == label)
+                .or(match self.fields.as_slice() {
                     [field] if self.said.len() == 1 => Some(field),
                     _ => None,
-                },
-            );
+                })
+                .or_else(|| match written {
+                    Syntax::Variable(name) => self.fields.iter().find(|(held, _, _)| held == name),
+                    _ => None,
+                });
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
                     // An optional relation the match finds absent is

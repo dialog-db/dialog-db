@@ -14,6 +14,16 @@ says how to cut a release.
 
 ## Unreleased
 
+### A select with a read that may be missing beside its first read answers
+
+A select whose first read is required and whose other premises read the same subject where it may be missing, `(select (?p :a/t ?t) (?p :a/n (option ?n)))`, now reports each subject, the one with the fact and the one without.
+
+What this changes for you:
+
+- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the report names each field by its variable.
+
+Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
 ### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
