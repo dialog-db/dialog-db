@@ -14,6 +14,7 @@ on:
       - feat/layered-todo-m1
       - feat/notation-integration
       - feat/m1.1
+      - feat/m1.2
 
 name: 'Test'
 
@@ -21,8 +22,8 @@ concurrency:
   # Each commit on main or an integration branch gets its own group, so
   # every merge runs to the end and keeps its artifacts. Other refs cancel
   # a run a newer push replaces.
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1') && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' }}
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/layered-todo-m1' || github.ref == 'refs/heads/feat/notation-integration' || github.ref == 'refs/heads/feat/m1.1' || github.ref == 'refs/heads/feat/m1.2') && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/layered-todo-m1' && github.ref != 'refs/heads/feat/notation-integration' && github.ref != 'refs/heads/feat/m1.1' && github.ref != 'refs/heads/feat/m1.2' }}
 
 # Read-only by default. `actions: read` lets the gates download the base
 # commit's sweep from its run; the one job that writes (the delta report
