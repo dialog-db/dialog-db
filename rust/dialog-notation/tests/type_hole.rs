@@ -1,0 +1,545 @@
+//! An undeclared value type is a type hole that usage narrows (#1071).
+//!
+//! A variable's type is what every use of it holds. A read of a relation
+//! whose claim declares a type adds that type; a read of one claimed as
+//! `any` adds nothing. So `(?p :a/any ?v) (?q :r/f32 ?v)` reads `?v` as
+//! `float32` in both reads, whatever order the premises are written in,
+//! and arithmetic of such a variable is computed in that type. Two
+//! declared number types on one variable, or a number written out that
+//! the type does not hold, are still refused at the check. A variable
+//! nothing narrows reads values as stored.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use dialog_notation::{Analyzer, Error, check};
+use dialog_query::Value;
+use dialog_query::query::Output as _;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = r#"
+(claim (:a/any any) :xyz.a/any)
+(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/i integer) :xyz.a/i)
+(claim (:a/t text) :xyz.a/t)
+(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/i integer) :xyz.r/i)
+(claim (:dst/any any) :xyz.dst/any)
+(claim (:app/page {:html any}) :xyz.app/page)"#;
+
+/// The refusals of `document` checked after [`CLAIMS`].
+fn refusals(document: &str) -> Vec<Error> {
+    let mut analyzer = Analyzer::new().expect("an analyzer");
+    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
+    check(&mut analyzer, document)
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect()
+}
+
+/// A notebook holding [`CLAIMS`] and each `(the, of, is)` written through
+/// the engine's own spelling, as a peer's facts arrive.
+async fn notebook(facts: &[(&str, &str, Value)]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(CLAIMS).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut statements = Vec::new();
+    for (the, of, is) in facts {
+        statements.push(dialog_query::AttributeStatement {
+            the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+                the.to_string(),
+            )?),
+            of: of.parse::<dialog_query::Entity>()?,
+            is: is.clone(),
+            cardinality: Some(dialog_query::Cardinality::One),
+        });
+    }
+    notebook
+        .branch
+        .transact(|mut transaction| {
+            let statements = statements.clone();
+            async move {
+                for statement in statements {
+                    transaction = transaction.assert(statement);
+                }
+                Ok::<_, dialog_repository::CommitError>(transaction)
+            }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    Ok(notebook)
+}
+
+/// The issue's case: a relation with no declared type holds `0.1` and
+/// `0.5` for x:2 and x:4; a `float32` relation holds them for y:1 and y:2,
+/// and for x:2 and x:4 on a relation of their own.
+async fn floats() -> Result<Notebook> {
+    notebook(&[
+        ("xyz.a/any", "x:2", Value::Float(0.1)),
+        ("xyz.a/any", "x:4", Value::Float(0.5)),
+        ("xyz.r/f32", "y:1", Value::Float(0.1)),
+        ("xyz.r/f32", "y:2", Value::Float(0.5)),
+        ("xyz.a/f32", "x:2", Value::Float(0.1)),
+        ("xyz.a/f32", "x:4", Value::Float(0.5)),
+    ])
+    .await
+}
+
+/// Every entity `x:…` or `y:…` named in `rows`, each once.
+fn named(rows: &[String]) -> BTreeSet<String> {
+    rows.iter()
+        .flat_map(|row| {
+            row.split(|c: char| c.is_whitespace() || "(){}[]".contains(c))
+                .filter(|word| word.starts_with("x:") || word.starts_with("y:"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn set(subjects: &[&str]) -> BTreeSet<String> {
+    subjects.iter().map(|subject| subject.to_string()).collect()
+}
+
+/// The rows `read` answers, none refused.
+async fn answered(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
+    let (rows, said) = notebook.submit(read).await?;
+    assert!(
+        said.iter().all(|said| said.refusal.is_none()),
+        "{read}: {said:?}"
+    );
+    Ok(rows)
+}
+
+/// The page a subscription to `select`, a select of a view's markup,
+/// kept on `notebook`'s branch, draws on its first frame.
+async fn drawn(notebook: &mut Notebook, select: &str) -> Result<String> {
+    let mut page = notebook
+        .page(select, dialog_html::StringHost::default())
+        .await?;
+    notebook.frame(&mut page).await?;
+    Ok(page.html.host().html())
+}
+
+/// Every spelling of a read of no declared type joined with a `float32`
+/// read answers both values, `0.1` and `0.5`, in every order of its
+/// premises: by one variable across two subjects, by one variable on one
+/// subject, and by two variables a `=` ties. A rule concludes both in
+/// every order; a select, whose first premise must read a relation,
+/// reports the rows of its first read. Before, the check took the
+/// undeclared read for a type of its own.
+#[dialog_common::test]
+async fn it_answers_every_spelling_of_a_hole_joined_with_float32_alike() -> Result<()> {
+    let mut wrong = Vec::new();
+    for premises in [
+        ["(?p :a/any ?v)", "(?q :r/f32 ?v)", ""],
+        ["(?p :a/any ?v)", "(?p :a/f32 ?v)", ""],
+        ["(?p :a/any ?v)", "(?q :r/f32 ?w)", "(?v = ?w)"],
+        ["(?p :a/any ?v)", "(?q :r/f32 ?w)", "(?w = ?v)"],
+    ] {
+        for order in [
+            [0, 1, 2],
+            [1, 0, 2],
+            [2, 0, 1],
+            [1, 2, 0],
+            [2, 1, 0],
+            [0, 2, 1],
+        ] {
+            let body = order
+                .iter()
+                .map(|at| premises[*at])
+                .filter(|premise| !premise.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut notebook = floats().await?;
+            let deduce = format!("(deduce (?p :dst/any ?v) {body})");
+            let refused = refusals(&deduce);
+            if !refused.is_empty() {
+                wrong.push(format!("{deduce}: refused {refused:?}"));
+                continue;
+            }
+            answered(&mut notebook, &deduce).await?;
+            let concluded = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            if named(&concluded) != set(&["x:2", "x:4"]) {
+                wrong.push(format!("{deduce}: {concluded:?}"));
+            }
+            let first = order
+                .iter()
+                .map(|at| premises[*at])
+                .find(|premise| !premise.is_empty())
+                .unwrap_or_default();
+            if first.contains(" = ") {
+                continue;
+            }
+            let select = format!("(select {body})");
+            let refused = refusals(&select);
+            if !refused.is_empty() {
+                wrong.push(format!("{select}: refused {refused:?}"));
+                continue;
+            }
+            let expected = match first.contains(":r/f32") {
+                true => set(&["y:1", "y:2"]),
+                false => set(&["x:2", "x:4"]),
+            };
+            let found = answered(&mut notebook, &select).await?;
+            if named(&found) != expected || found.len() != 2 {
+                wrong.push(format!("{select}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A view drawing the joined value draws both values, each read through
+/// `float32`: a subscription to its markup answers as the rule does.
+#[dialog_common::test]
+async fn it_subscribes_to_a_hole_joined_with_float32() -> Result<()> {
+    let mut notebook = floats().await?;
+    answered(
+        &mut notebook,
+        "(deduce (?p :app/page {:html [:p ?v]}) (?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w))",
+    )
+    .await?;
+    let html = drawn(&mut notebook, "(select (?p :app/page {:html ?h}))").await?;
+    assert!(
+        html.matches("<p>").count() == 2 && html.contains("0.5") && html.contains("0.1"),
+        "{html}"
+    );
+    Ok(())
+}
+
+/// A number written out meets a stored value alike: `0.1` tied to a
+/// variable a `float32` read narrows is the `float32` nearest it, whether
+/// the variable is read only as `float32` or also from a relation of no
+/// declared type, and in a concept's field as in the select.
+#[dialog_common::test]
+async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
+    let mut notebook = floats().await?;
+    for select in [
+        "(select (?p :a/f32 ?v) (?v = 0.1))",
+        "(select (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1))",
+        "(select (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1))",
+    ] {
+        assert!(
+            refusals(select).is_empty(),
+            "{select}: {:?}",
+            refusals(select)
+        );
+        let found = named(&answered(&mut notebook, select).await?);
+        assert_eq!(found, set(&["x:2"]), "{select}");
+    }
+    // In a rule, in every order, the number first included.
+    for body in [
+        "(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)",
+        "(?v = 0.1) (?p :a/any ?v) (?p :a/f32 ?v)",
+        "(?p :a/f32 ?v) (?v = 0.1) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?p :a/f32 ?w) (?w = ?v) (?v = 0.1)",
+    ] {
+        let mut notebook = floats().await?;
+        answered(&mut notebook, &format!("(deduce (?p :dst/any ?v) {body})")).await?;
+        let found = named(&answered(&mut notebook, "(select (?p :dst/any ?v))").await?);
+        assert_eq!(found, set(&["x:2"]), "{body}");
+    }
+    for (name, concept) in [
+        (
+            ":c/k",
+            "(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))",
+        ),
+        (
+            ":c/j",
+            "(concept (?p :c/j {:x ?x}) (?p :a/f32 ?x) (?p :a/any ?x))",
+        ),
+    ] {
+        answered(&mut notebook, concept).await?;
+        for read in [
+            format!("(select (?p {name} {{:x 0.1}}))"),
+            format!("(select (?p {name} {{:x ?x}}) (?x = 0.1))"),
+        ] {
+            let document = format!("{concept} {read}");
+            assert!(
+                refusals(&document).is_empty(),
+                "{document}: {:?}",
+                refusals(&document)
+            );
+            let found = named(&answered(&mut notebook, &read).await?);
+            assert_eq!(found, set(&["x:2"]), "{read}");
+        }
+    }
+    Ok(())
+}
+
+/// Arithmetic of a variable read from a relation of no declared type and
+/// from a `float32` one is computed in `float32`, in a select and in a
+/// rule, in every order: `0.5 + 1` is `1.5`.
+#[dialog_common::test]
+async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::Float(0.5)),
+        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+        ("xyz.r/f32", "x:1", Value::Float(1.5)),
+        ("xyz.a/any", "x:2", Value::Float(0.25)),
+        ("xyz.a/f32", "x:2", Value::Float(0.25)),
+        ("xyz.r/f32", "x:2", Value::Float(9.0)),
+    ])
+    .await?;
+    for body in [
+        "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/f32 ?x) (?p :a/any ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f32 ?x)",
+        "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ ?x : 1))",
+    ] {
+        let select = format!("(select {body})");
+        assert!(
+            refusals(&select).is_empty(),
+            "{select}: {:?}",
+            refusals(&select)
+        );
+        let found = named(&answered(&mut notebook, &select).await?);
+        assert_eq!(found, set(&["x:1"]), "{select}");
+    }
+    for order in [
+        "({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f32 ?x)",
+        "(?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x)",
+    ] {
+        let mut notebook = notebook_with(&format!("(deduce (?p :dst/any ?r) {order})")).await?;
+        let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+        assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{order}: {rows:?}");
+    }
+    let mut notebook = notebook_with(
+        "(deduce (?p :dst/any ?r) (?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r))",
+    )
+    .await?;
+    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{rows:?}");
+    Ok(())
+}
+
+/// A notebook holding x:1 as `0.5` in a relation of no declared type and
+/// in a `float32` one, and the rule `rule`.
+async fn notebook_with(rule: &str) -> Result<Notebook> {
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::Float(0.5)),
+        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+    ])
+    .await?;
+    answered(&mut notebook, rule).await?;
+    Ok(notebook)
+}
+
+/// Whether a refusal is the variant a case expects.
+type Expected = dyn Fn(&Error) -> bool;
+
+/// What still contradicts is refused at the check, and a rule so refused
+/// is not installed: arithmetic of a variable two declared number types
+/// read, also beside a read of no declared type, as `Mistyped`, as
+/// before; the same through a `=`, as `Unsupported`; a fraction added to
+/// a variable an integer read narrows, as `Mistyped`; and a `float32`
+/// sum read as an integer, as `Unsupported`.
+#[dialog_common::test]
+async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
+    let mistyped = |error: &Error| matches!(error, Error::Mistyped(_));
+    let unsupported = |error: &Error| matches!(error, Error::Unsupported(_));
+    let mut wrong = Vec::new();
+    let cases: [(&str, &Expected); 5] = [
+        (
+            "(?p :a/f32 ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?r)",
+            &mistyped,
+        ),
+        (
+            "(?p :a/any ?x) (?p :a/f32 ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?r)",
+            &mistyped,
+        ),
+        (
+            "(?p :a/any ?x) (?p :a/f32 ?y) (?p :a/i ?x) (?x = ?y) ({:of ?x :with 1} math/sum ?r)",
+            &unsupported,
+        ),
+        (
+            "(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 0.5} math/sum ?r)",
+            &mistyped,
+        ),
+        (
+            "(?p :a/any ?x) (?p :r/i ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/f32 ?x)",
+            &unsupported,
+        ),
+    ];
+    for (body, expected) in cases {
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?p :dst/any ?p) {body})"),
+        ] {
+            let refused = refusals(&document);
+            if !matches!(refused.as_slice(), [error] if expected(error)) {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::Float(0.5)),
+        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+        ("xyz.a/i", "x:1", Value::SignedInt(1)),
+    ])
+    .await?;
+    let submitted = notebook
+        .submit(
+            "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) (?p :a/i ?x) \
+             ({:of ?x :with 1} math/sum ?r))",
+        )
+        .await;
+    assert!(
+        matches!(
+            submitted
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<Error>()),
+            Some(Error::Mistyped(_))
+        ),
+        "{:?}",
+        submitted.map(|(rows, _)| rows)
+    );
+    assert!(
+        answered(&mut notebook, "(select (?p :dst/any ?v))")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A variable nothing narrows reads values as stored: a select of a
+/// relation of no declared type answers a natural, an integer and a
+/// float as each is.
+#[dialog_common::test]
+async fn it_reads_an_unnarrowed_hole_as_stored() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::UnsignedInt(2)),
+        ("xyz.a/any", "x:2", Value::SignedInt(-2)),
+        ("xyz.a/any", "x:3", Value::Float(0.1)),
+    ])
+    .await?;
+    let mut rows = answered(&mut notebook, "(select (?p :a/any ?v))").await?;
+    rows.sort();
+    assert_eq!(
+        rows,
+        ["(x:1 :a/any 2)", "(x:2 :a/any -2)", "(x:3 :a/any 0.1)"],
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+/// Pins today's lens, which #1071 leaves alone (the open question of
+/// milestone 1.2 on reads that round down): a relation of no declared
+/// type holding `2.5`, read through a variable an integer read narrows,
+/// is seen as the guide's lens sees it, `2`.
+#[dialog_common::test]
+async fn it_reads_a_fraction_through_an_integer_narrowed_hole_as_the_lens_does() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::Float(2.5)),
+        ("xyz.r/i", "y:1", Value::SignedInt(2)),
+    ])
+    .await?;
+    let rows = answered(&mut notebook, "(select (?p :a/any ?v) (?q :r/i ?v))").await?;
+    assert_eq!(named(&rows), set(&["x:1"]), "{rows:?}");
+    Ok(())
+}
+
+/// The rule `local` compiles to under [`CLAIMS`], each `(from, to)`
+/// relation in it then swapped: what a peer of another build, or one
+/// bypassing the check, stores.
+fn stored_as_a_peer(local: &str, swaps: &[(&str, &str)]) -> Result<dialog_query::DeductiveRule> {
+    use dialog_notation::Step;
+    use dialog_notation::phase;
+    let mut relations = phase::Relations::new();
+    let refused = phase::declare(&phase::read(&format!("{CLAIMS}\n{local}"))?, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    let mut stored = None;
+    for form in phase::read(local)? {
+        let Some(core) = phase::expand(&form).map_err(|(_, error)| error)? else {
+            continue;
+        };
+        let primitive = phase::resolve(&core, &relations)
+            .map_err(|(_, error)| error)?
+            .primitive;
+        for step in phase::compile(&primitive)?.steps {
+            if let Step::Deduce(rule) = step {
+                stored = Some(*rule);
+            }
+        }
+    }
+    let stored = stored.ok_or_else(|| anyhow::anyhow!("no rule compiled"))?;
+    let mut json = serde_json::to_string(&stored)?;
+    for (from, to) in swaps {
+        anyhow::ensure!(json.contains(from), "{json}");
+        json = json.replace(from, to);
+    }
+    Ok(serde_json::from_str(&json)?)
+}
+
+/// The rules set aside as quarantined on `notebook`'s branch.
+async fn quarantined(notebook: &Notebook) -> Result<Vec<dialog_query::Entity>> {
+    let predicate: dialog_query::ConceptDescriptor =
+        serde_json::from_value(serde_json::json!({ "with": {
+            "concept": { "the": "dialog.rule/quarantined", "as": "entity:" }
+        }}))?;
+    let mut terms = dialog_query::Parameters::new();
+    terms.insert(
+        "this".to_string(),
+        dialog_query::Term::<dialog_query::types::Any>::var("this"),
+    );
+    terms.insert(
+        "concept".to_string(),
+        dialog_query::Term::<dialog_query::types::Any>::var("concept"),
+    );
+    let rows = notebook
+        .branch
+        .select(dialog_query::ConceptQuery { predicate, terms })
+        .perform(&notebook.operator)
+        .try_vec()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.get::<dialog_query::Entity>("this").ok())
+        .collect())
+}
+
+/// As a peer: a stored rule summing a value read from a relation of no
+/// declared type and a `float32` one, landed as a peer's rule arrives,
+/// answers as the local rule does, `0.5 + 1 = 1.5`, is not set aside,
+/// and every other read answers as before. (A peer's rule whose body no
+/// type can read is set aside as `dialog.rule/invalid`, whatever its
+/// shape: `dialog-repository`'s `head_type_tests`.)
+#[dialog_common::test]
+async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
+    let local = "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) (?p :r/f32 ?x) \
+                 ({:of ?x :with 1} math/sum ?r))";
+    let narrowed = stored_as_a_peer(local, &[("xyz.r/f32", "xyz.a/any")])?;
+    let mut notebook = notebook(&[
+        ("xyz.a/any", "x:1", Value::Float(0.5)),
+        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+        ("xyz.a/i", "x:9", Value::SignedInt(-7)),
+    ])
+    .await?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        narrowed.clone().assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{rows:?}");
+    assert_eq!(
+        named(&answered(&mut notebook, "(select (?p :a/i ?x))").await?),
+        set(&["x:9"])
+    );
+    let set_aside = quarantined(&notebook).await?;
+    assert!(!set_aside.contains(&narrowed.this()), "{set_aside:?}");
+    Ok(())
+}

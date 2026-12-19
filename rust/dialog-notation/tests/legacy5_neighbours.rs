@@ -502,34 +502,38 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
 }
 
 /// A number written out tied by `=` to a variable that claims of two
-/// number types read, `any` counted as one, is refused at the check as
-/// unsupported, naming the equality, in a select, a rule and a concept
-/// alike, through a chain of equalities too, and a refused rule
-/// concludes nothing: each read would match the number as its own claim
-/// holds it while the join compares in the type the reads share, so the
-/// rows would be wrong. One number type, and the same tie under `unless`
-/// or as `!=` (which compare through the join), are accepted.
+/// declared number types read is refused at the check as unsupported,
+/// naming the equality, in a select, a rule and a concept alike, through
+/// a chain of equalities too, and a refused rule concludes nothing: each
+/// read would match the number as its own claim holds it while the join
+/// compares in the type the reads share, so the rows would be wrong. One
+/// number type, and the same tie under `unless` or as `!=` (which
+/// compare through the join), are accepted. A read of a relation claimed
+/// as `any` is a hole the other read fills (#1071): tied to a number that
+/// type holds it is accepted, and tied to one it does not, `0.1` to a
+/// natural, it is refused as matching nothing.
 #[dialog_common::test]
 async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types() -> Result<()> {
     let mut wrong = Vec::new();
+    let ties = [
+        "(?x = 0.1)",
+        "(0.1 = ?x)",
+        "(?x = ?y) (?y = 1)",
+        "(?y = ?x) (?y = 1)",
+    ];
+    let forms = |reads: &str, tie: &str| {
+        [
+            format!("(select {reads} {tie})"),
+            format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
+            format!("(concept (?p :c/v {{:x ?x}}) {reads} {tie})"),
+        ]
+    };
     for reads in [
-        "(?p :src/any ?x) (?p :src/f32 ?x)",
-        "(?p :src/f32 ?x) (?p :src/any ?x)",
         "(?p :src/f ?x) (?p :src/f32 ?x)",
         "(?p :src/n ?x) (?p :src/f ?x)",
-        "(?p :src/any ?x) (?p :src/n ?x)",
     ] {
-        for tie in [
-            "(?x = 0.1)",
-            "(0.1 = ?x)",
-            "(?x = ?y) (?y = 1)",
-            "(?y = ?x) (?y = 1)",
-        ] {
-            for document in [
-                format!("(select {reads} {tie})"),
-                format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
-                format!("(concept (?p :c/v {{:x ?x}}) {reads} {tie})"),
-            ] {
+        for tie in ties {
+            for document in forms(reads, tie) {
                 let refused = refusals(&document);
                 if !matches!(
                     refused.as_slice(),
@@ -537,6 +541,34 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
                 ) {
                     wrong.push(format!("{document}: {refused:?}"));
                 }
+            }
+        }
+    }
+    for reads in [
+        "(?p :src/any ?x) (?p :src/f32 ?x)",
+        "(?p :src/f32 ?x) (?p :src/any ?x)",
+    ] {
+        for tie in ties {
+            for document in forms(reads, tie) {
+                let refused = refusals(&document);
+                if !refused.is_empty() {
+                    wrong.push(format!("{document}: {refused:?}"));
+                }
+            }
+        }
+    }
+    for tie in ties {
+        for document in forms("(?p :src/any ?x) (?p :src/n ?x)", tie) {
+            let refused = refusals(&document);
+            let fits = match tie.contains("0.1") {
+                true => matches!(
+                    refused.as_slice(),
+                    [Error::Refused(m)] if m.contains("no value is both")
+                ),
+                false => refused.is_empty(),
+            };
+            if !fits {
+                wrong.push(format!("{document}: {refused:?}"));
             }
         }
     }
@@ -576,8 +608,15 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         dialog_query::Value::Float(0.1),
     )
     .await?;
+    planted(
+        &notebook,
+        "xyz.src/f",
+        "x:1",
+        dialog_query::Value::Float(0.1),
+    )
+    .await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f32 ?x) (?x = 0.1))")
+        .submit("(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/f32 ?x) (?x = 0.1))")
         .await;
     let refused = match &submitted {
         Ok((_, said)) => said
@@ -588,6 +627,13 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     assert!(refused, "{submitted:?}");
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert!(rows.is_empty(), "{rows:?}");
+    // The hole and `float32` tied to `0.1` concludes x:1 (#1071).
+    notebook
+        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f32 ?x) (?x = 0.1))")
+        .await?;
+    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with("(x:1 "), "{rows:?}");
     Ok(())
 }
 

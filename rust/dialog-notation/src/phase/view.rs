@@ -1222,6 +1222,8 @@ fn mixed(
             if kinds.is_empty() {
                 continue;
             }
+            // A hole tied to a typed read takes that type (#1071).
+            let mut kinds = super::resolve::held(kinds);
             // In one order whatever order the reads came in, so the
             // merge settles.
             kinds.sort_by_key(|kind| kind.form().to_string());
@@ -1891,15 +1893,26 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     let mut settled = false;
     loop {
         let mut learned = Vec::new();
+        let mut filled: Vec<(String, Bound)> = Vec::new();
         for premise in premises {
             let Some(parts) = formula_parts(premise) else {
                 continue;
             };
             match parts {
+                // Two variables `=` ties are one type, in both
+                // directions: one bound only as `any`, a hole, takes the
+                // other's type (#1071).
                 (Syntax::Variable(a), "=", Syntax::Variable(b)) => {
+                    let any = Bound::Typed(Type::Any);
                     match (types.get(a), types.get(b)) {
                         (Some(kind), None) => learned.push((b.clone(), kind.clone())),
                         (None, Some(kind)) => learned.push((a.clone(), kind.clone())),
+                        (Some(hole), Some(kind)) if *hole == any && *kind != any => {
+                            filled.push((a.clone(), kind.clone()))
+                        }
+                        (Some(kind), Some(hole)) if *hole == any && *kind != any => {
+                            filled.push((b.clone(), kind.clone()))
+                        }
                         _ => {}
                     }
                 }
@@ -1937,6 +1950,13 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
         for (name, kind) in learned {
             if let Entry::Vacant(entry) = types.entry(name) {
                 entry.insert(kind);
+                changed = true;
+            }
+        }
+        // A hole is filled by the type a tie gives it (#1071).
+        for (name, kind) in filled {
+            if types.get(&name) != Some(&kind) {
+                types.insert(name, kind);
                 changed = true;
             }
         }
