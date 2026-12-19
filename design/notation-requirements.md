@@ -1066,11 +1066,20 @@ description is ordinary metadata outside it"; 2026-12-03
 line 42), stored definitions under the `dialog.` prefix; his words (BB
 thread `thr_efgcrzvpyg`, 2026-12-04T04:22Z), "Yes we should put things under
 dialog. prefix because that is only one we have reserved".
-State: not built. `is_reserved` (`rust/dialog-corpus/src/tree.rs`) exempts
-`dialog.branch/tree` and `dialog.branch/revision` and admits other
-`dialog.*` names; a review showed a rule deriving a pointer fails a stack's
-commit and, on a bare branch, leaves a stack that cannot open. A peer can
-still sync such data, so the read side tolerates it (R2).
+Confirmed 2026-12-19, his words typed in the coordinator's session:
+"Rejecting is a right call". He was answering whether a commit that carries
+a copy of a query layer's changes (`branch.with(&rule).changes()`) should
+install the rule they hold. It is refused as `ReservedRelation` and writes
+nothing; a rule is installed as a statement (`assert(&rule)`).
+State: built on `feat/m1.2` by #1099 (e1d0272fe). `is_reserved` is narrowed
+to three declarations, and the engine's own writes are marked and committed
+as machinery. The query-layer refusal is pinned by `pattern_rule_tests.rs`
+on that branch. The full suite was green in CI on #1099's head. Before it,
+`is_reserved` (`rust/dialog-corpus/src/tree.rs`) exempted
+`dialog.branch/tree` and `dialog.branch/revision` and admitted other
+`dialog.*` names, so a rule deriving a pointer failed a stack's commit and,
+on a bare branch, left a stack that could not open. A peer can still sync
+such data, so the read side tolerates it (R2).
 
 ### Attributes, cardinality and same names
 
