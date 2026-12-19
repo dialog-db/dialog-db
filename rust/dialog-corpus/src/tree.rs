@@ -1691,9 +1691,9 @@ const ENGINE_WRITTEN: [&str; 9] = [
 /// attribute's entity (`the:<reference>`): its identifier (the relation,
 /// or a collection's domain and key kind), its type, its cardinality,
 /// the values it lists, and its description. The engine writes them when
-/// a rule naming the attribute is installed, and when the attribute is
-/// declared through its API (`dialog_query::attribute::Declaration`); no
-/// application does ([`is_reserved`]).
+/// an attribute is declared through its API
+/// (`dialog_query::attribute::Declaration`); no application does
+/// ([`is_reserved`]).
 pub const ATTRIBUTE_STORAGE: [&str; 5] = [
     "dialog.attribute/identifier",
     "dialog.attribute/type",

@@ -3,9 +3,9 @@
 //! [`dialog_query::attribute::declaration`]), and read back by identifier
 //! or by entity.
 //!
-//! The engine writes a declaration where a rule is installed, for every
-//! attribute the rule names, and where an application declares an
-//! attribute ([`Transaction::declare`]). A read trusts none of what it
+//! The engine writes a declaration where an application declares an
+//! attribute ([`Transaction::declare`]), which is what a document's claims
+//! go through. A read trusts none of what it
 //! finds: what a peer wrote that is no attribute is set aside and
 //! reported ([`Declared::set_aside`]), and every other declaration reads
 //! as before.
@@ -16,7 +16,7 @@ use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode};
-use dialog_corpus::{Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Value};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Relation, Selector, Value};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -29,8 +29,6 @@ use futures_util::TryStreamExt as _;
 
 use super::transaction::{Line, Transaction};
 use crate::Branch;
-use crate::rules::error::Hydrated;
-use crate::rules::{RuleCache, source_attr};
 
 /// What a branch declares of some attributes: each attribute its
 /// declarations decode to, and each declaration set aside.
@@ -252,34 +250,6 @@ fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
         }
     }
     declared
-}
-
-/// Declare, beside each rule `changes` installs into the primary, every
-/// attribute the rule names ([`Declaration::of_deductive`],
-/// [`Declaration::of_inductive`]), as the engine's own writes. A rule that
-/// is no rule here declares nothing: a commit refuses it before this.
-/// Declaring an attribute declared before writes the facts it holds.
-pub(crate) fn declare_installed(changes: &mut Changes, cache: &RuleCache) {
-    let source = source_attr();
-    let bodies: Vec<(Entity, Vec<u8>)> = changes
-        .iter()
-        .filter_map(|(of, the, change)| match change {
-            Change::Assert(Value::Bytes(bytes), _) if *the == source => {
-                Some((of.clone(), bytes.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    for (rule, bytes) in bodies {
-        let declarations = match cache.judged(&rule, &bytes) {
-            Ok(Hydrated::Deductive(rule)) => Declaration::of_deductive(&rule),
-            Ok(Hydrated::Inductive(rule)) => Declaration::of_inductive(&rule),
-            Err(_) => continue,
-        };
-        for declaration in declarations {
-            changes.assert(declaration);
-        }
-    }
 }
 
 impl<L: Line> Transaction<L> {

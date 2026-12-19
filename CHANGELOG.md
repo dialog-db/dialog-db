@@ -29,22 +29,16 @@ declaration as engine-written facts on the attribute's entity,
 `domain/[symbol]` or `domain/[position]`), `type` (the type's entity,
 `text:`, when it has one), `cardinality` (`one` or `many`), `among` (the
 values it lists, as a list, when it lists any) and `description` (when it
-says, cardinality one). The engine writes them where a rule is installed,
-for every attribute the rule's head and body name through a concept, and
-where an application declares an attribute. Two attributes over one
+says, cardinality one). The engine writes them where an application
+declares an attribute, which is what a document's claims are to go
+through; installing a rule declares nothing. Two attributes over one
 identifier under two types are two entities, and a read lists both.
 
 What this changes for you:
 
-- A transaction installing a deduction or an induction into the primary
-  also writes the declarations of the attributes it names, as the
-  engine's own writes. Installing it again writes the same facts. A
-  retracted rule leaves its declarations: other rules and documents name
-  the same attributes. A premise reading a relation directly names no
-  type and declares nothing; an attribute under `dialog.` is the
-  engine's and is not declared.
 - New: `Transaction::declare(&AttributeDescriptor)` declares an
-  attribute; `Branch::attributes()` reads them back:
+  attribute, as the engine's own writes; declaring it again writes the
+  same facts. `Branch::attributes()` reads them back:
   `.named(&The, env)` lists every attribute of an identifier, all types
   and cardinalities at once, `.get(&Entity, env)` the one on an entity,
   and `.all(env)` every declaration the branch holds. Each answers a
@@ -65,13 +59,13 @@ What this changes for you:
 
 #### Compatibility and migration
 
-- What a replica stores changes: a commit installing a rule writes
-  `dialog.attribute/*` facts beside the rule's own. Nothing stored is
-  rewritten, no key changes, and no rule's identity moves.
+- What a replica stores changes: a declaration writes
+  `dialog.attribute/*` facts. Nothing stored is rewritten, no key
+  changes, and no rule's identity moves.
 - An older replica holds no declarations. Opening it with this release
-  reads as before; `Branch::attributes` answers only what was installed
-  or declared since. The declarations of the rules it already holds are
-  written by `Branch::upgrade_rules` once C5-4 lands; until then an
+  reads as before; `Branch::attributes` answers only what was declared
+  since. The declarations of the rules it already holds are written by
+  the one-off upgrade C5-4 lands (`Branch::upgrade_rules`); until then an
   embedder can declare them with `Transaction::declare`.
 - An older release reading what this one writes ignores
   `dialog.attribute/*`: the names are reserved machinery, read by no

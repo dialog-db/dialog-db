@@ -227,7 +227,9 @@ impl Declaration {
     /// the concept it concludes, and each field of a concept its body
     /// reads, `when` and `unless` alike. An attribute under `dialog.` is
     /// the engine's own, and has none. A premise reading a relation
-    /// directly names no type, so declares nothing.
+    /// directly names no type, so declares nothing. Installing a rule
+    /// declares nothing by itself: this is what an upgrade declaring the
+    /// attributes of the rules a branch holds writes.
     pub fn of_deductive(rule: &DeductiveRule) -> Vec<Declaration> {
         let descriptor = rule.descriptor();
         let head = rule
@@ -448,6 +450,50 @@ mod tests {
             let read = read(declaration.entity(), &facts)?;
             assert_eq!(read, attribute);
         }
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    fn it_declares_each_attribute_a_rule_names_once() -> anyhow::Result<()> {
+        let deduction: crate::DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "text": { "the": "note/summary", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+        let induction: crate::InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "text": { "the": "doc/seen", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } }
+                }
+            }]
+        }))?;
+        let text = |relation: &str| -> anyhow::Result<Entity> {
+            Ok(Entity::from(AttributeDescriptor::new(
+                relation.parse()?,
+                "",
+                Cardinality::One,
+                Some(Type::String),
+            )))
+        };
+        let entities = |declarations: Vec<Declaration>| -> Vec<Entity> {
+            declarations.iter().map(|it| it.entity().clone()).collect()
+        };
+        assert_eq!(
+            entities(Declaration::of_deductive(&deduction)),
+            vec![text("note/summary")?, text("doc/title")?]
+        );
+        assert_eq!(
+            entities(Declaration::of_inductive(&induction)),
+            vec![text("doc/seen")?, text("doc/title")?]
+        );
         Ok(())
     }
 

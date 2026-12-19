@@ -1,10 +1,9 @@
-//! Attributes are stored on the branch (R54): a rule's install declares
-//! every attribute it names, an application declares one through
-//! `Transaction::declare`, and `Branch::attributes` reads them back by
-//! identifier, all types and cardinalities at once, or by entity.
+//! Attributes are stored on the branch (R54): an application declares one
+//! through `Transaction::declare`, and `Branch::attributes` reads them
+//! back by identifier, all types and cardinalities at once, or by entity.
 //!
-//! - installing a deduction and an induction declares the attributes
-//!   each names, and installing them again changes nothing held;
+//! - declaring attributes stores them, and declaring them again changes
+//!   nothing held; installing a rule declares nothing;
 //! - two attributes over one identifier under two types are two
 //!   declarations, both listed;
 //! - an application's own write of `dialog.attribute/*` is refused,
@@ -22,7 +21,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::declaration::{cardinality_attr, identifier_attr, type_attr};
 use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
-use dialog_query::{AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Type};
+use dialog_query::{AttributeStatement, Cardinality, DeductiveRule, Type};
 use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,23 +35,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A deduction concluding `note/summary`'s text from `doc/title`.
 fn deduction() -> Result<DeductiveRule> {
     Ok(serde_json::from_value(serde_json::json!({
-        "deduce": { "with": { "text": {
-            "the": "note/summary", "as": "text:", "description": "A note's summary"
-        } } },
-        "when": [{
-            "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
-            "where": {
-                "this": { "?": { "name": "this" } },
-                "title": { "?": { "name": "text" } }
-            }
-        }]
-    }))?)
-}
-
-/// An induction writing `doc/seen`'s text from `doc/title`.
-fn induction() -> Result<InductiveRule> {
-    Ok(serde_json::from_value(serde_json::json!({
-        "assert!": { "with": { "text": { "the": "doc/seen", "as": "text:" } } },
+        "deduce": { "with": { "text": { "the": "note/summary", "as": "text:" } } },
         "when": [{
             "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
             "where": {
@@ -116,71 +99,70 @@ async fn seeded<S: PeerSpace>(
     Ok((repo, branch))
 }
 
-/// Installing rules declares what they name, once.
-async fn install_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// Declaring attributes stores them, once: declaring them again holds
+/// what was held. Installing a rule declares nothing by itself.
+async fn declare_once_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
     let (_repo, branch) = seeded(session, peer, "main").await?;
     assert_eq!(
         branch.attributes().all(session).await?,
         Declared::default(),
-        "nothing is declared before a rule is installed"
+        "nothing is declared before anything is declared"
     );
-    let (deduction, induction) = (deduction()?, induction()?);
     branch
         .transaction()
-        .assert(&deduction)
-        .assert(&induction)
+        .assert(&deduction()?)
         .commit()
         .publish()
         .perform(session)
         .await?;
-
-    let summary = branch
-        .attributes()
-        .named(&identifier("note/summary")?, session)
-        .await?;
     assert_eq!(
-        summary.attributes,
-        vec![AttributeDescriptor::new(
-            "note/summary".parse()?,
-            "",
-            Cardinality::One,
-            Some(Type::String),
-        )],
-        "the deduction's head is declared; a stored rule body holds no description"
+        branch.attributes().all(session).await?,
+        Declared::default(),
+        "installing a rule declares nothing"
     );
-    assert!(summary.set_aside.is_empty());
-    for (relation, by) in [
-        ("doc/title", "both bodies"),
-        ("doc/seen", "the induction's head"),
-    ] {
-        let declared = branch
-            .attributes()
-            .named(&identifier(relation)?, session)
-            .await?;
+
+    let summary = AttributeDescriptor::new(
+        "note/summary".parse()?,
+        "A note's summary",
+        Cardinality::One,
+        Some(Type::String),
+    );
+    let level = attribute("note/level", Type::String)?.with_domain(vec![
+        Value::String("low".into()),
+        Value::String("high".into()),
+    ]);
+    let title = attribute("doc/title", Type::String)?;
+    let declare = || -> Result<_> {
+        Ok(branch
+            .transaction()
+            .declare(&summary)?
+            .declare(&level)?
+            .declare(&title)?)
+    };
+    declare()?.commit().publish().perform(session).await?;
+
+    for declared in [&summary, &level, &title] {
+        let named = branch.attributes().named(declared.the(), session).await?;
         assert_eq!(
-            declared.attributes,
-            vec![attribute(relation, Type::String)?],
-            "{relation}, named by {by}, is declared"
+            named,
+            Declared {
+                attributes: vec![declared.clone()],
+                set_aside: Vec::new(),
+            }
         );
     }
-
     let all = branch.attributes().all(session).await?;
     assert_eq!(all.attributes.len(), 3, "{all:?}");
-    let entity = Entity::from(attribute("doc/title", Type::String)?);
+    let entity = Entity::from(title.clone());
     let before = held(&branch, session, &entity).await?;
     assert_eq!(before.len(), 3, "identifier, type and cardinality");
 
-    // Installing both again, and declaring one of their attributes, holds
-    // what was held: the same entities and facts.
-    branch
-        .transaction()
-        .assert(&deduction)
-        .assert(&induction)
-        .declare(&attribute("doc/title", Type::String)?)?
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
+    // Declaring them again holds what was held: the same entities and
+    // facts.
+    declare()?.commit().publish().perform(session).await?;
     assert_eq!(branch.attributes().all(session).await?, all);
     assert_eq!(held(&branch, session, &entity).await?, before);
     Ok(())
@@ -423,17 +405,17 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 }
 
 #[dialog_common::test]
-async fn it_declares_what_an_installed_rule_names_on_a_volatile_branch() -> Result<()> {
+async fn it_declares_an_attribute_once_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    install_scenario(&session, &peer).await
+    declare_once_scenario(&session, &peer).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_declares_what_an_installed_rule_names_on_a_filesystem_branch() -> Result<()> {
+async fn it_declares_an_attribute_once_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    install_scenario(&session, &peer).await
+    declare_once_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
