@@ -120,6 +120,11 @@ pub struct Shaped {
     chains: Vec<(Chain, Vec<usize>)>,
     /// What is worth saying of the shape without refusing it.
     pub warnings: Vec<String>,
+    /// The rules of the folds its premises read (`crate::phase::fold`),
+    /// laid on the overlay while its levels are kept, as a standing
+    /// select lays its own: a peer that takes the stored fold rule away
+    /// never makes a view count `0` or gather nothing.
+    pub laid: Vec<dialog_query::DeductiveRule>,
 }
 
 /// A shape that cannot be laid out as levels.
@@ -1122,6 +1127,7 @@ impl Shaped {
             layers,
             chains,
             warnings: Vec::new(),
+            laid: Vec::new(),
         })
     }
 
@@ -1301,7 +1307,8 @@ impl Shaped {
     ) -> Result<super::leveled::Leveled, crate::live::LiveError> {
         let entity = entity.or(self.constant());
         let lowered = super::lower::Lowered::all(self.layered(), self.lines(), entity)?;
-        super::leveled::Leveled::over(live, &self.name, lowered)
+        let lease = live.laid(&self.laid)?;
+        Ok(super::leveled::Leveled::over(live, &self.name, lowered)?.holding(lease))
     }
 
     /// A host that folds the edits of its mount into its value.

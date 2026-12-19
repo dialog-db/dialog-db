@@ -220,6 +220,48 @@ fn an_event_read_its_field_cannot_hold_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// A browser's `.timeStamp` is fractional, so it fills a float field
+/// only: into a natural or an integer field it is refused at check,
+/// `Error::EventType`, never accepted there and refused at every click.
+/// Into a float, a sized float or `any` it is accepted.
+#[dialog_common::test]
+fn a_time_stamp_fills_a_float_field_only() -> Result<()> {
+    let stamped = |kind: &str| {
+        NOTEBOOK
+            .replace(
+                "(command (:item/check! {:item entity :done boolean}) :app.item/check)",
+                &format!(
+                    "(command (:item/check! {{:item entity :done boolean}}) :app.item/check)\n\
+                     (command (:item/stamp! {{:item entity :at {kind}}}) :app.item/stamp)"
+                ),
+            )
+            .replace(
+                "(:item/rename! {:item ?item :title .target.value})",
+                "(:item/stamp! {:item ?item :at .timeStamp})",
+            )
+    };
+    for kind in ["natural", "integer", "natural32", "integer64"] {
+        let notebook = stamped(kind);
+        assert!(
+            notebook.contains(":item/stamp!"),
+            "{kind}: the notebook changed"
+        );
+        let refused = refusals(&notebook)?;
+        assert!(
+            refused.iter().any(
+                |error| matches!(error, Error::EventType(handler, read_as, takes)
+                if handler.contains(":at") && handler.contains(".timeStamp")
+                    && read_as == "a float" && takes == kind)
+            ),
+            "{kind}: {refused:?}"
+        );
+    }
+    for kind in ["float", "float32", "any"] {
+        refused_none(&stamped(kind))?;
+    }
+    Ok(())
+}
+
 /// `notebook` is accepted whole.
 fn refused_none(notebook: &str) -> Result<()> {
     let refused = refusals(notebook)?;
