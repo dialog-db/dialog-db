@@ -84,17 +84,9 @@
 
 ; ---- Commands ----
 
-; A post carries who posts and when, as the old one did: the notation
-; reads no clock and no persona.
-; CHANGED: a create and a post carry the key of the entry they make,
-; `position`, as the todo list's create does. The old fixture derived it,
-; after the channel's newest key, with `(dialog/position ?m after: ?last
-; before: "" is: ?k)`.
-; WAITS: a formula of the agreed spelling that derives a position between
-; two keys. `dialog/position` is a formula of the older spelling alone
-; (`src/compile.rs`); the formulas a rule of the agreed spelling may apply
-; are `entity/from`, the constraints and Dialog-DB's
-; (`src/phase/resolve.rs`, `formula`).
+; A post carries who posts and when: the notation reads no clock and no
+; persona. A create and a post carry the key of the entry they make,
+; `position`, as the todo list's create does.
 
 ; Creating a channel, with its name.
 (command (:chat/create {:channel entity      ; The channel.
@@ -237,8 +229,7 @@
                       [:span {:class "chat-text"} ?x]]}]]))
 
 ; CHANGED: the old fixture's second way to page, sapling's, asked one
-; query once for each segment with that segment's keys as constants,
-; `(select (chat/span channel:general from: "…" to: "…" is: ?s))`, so a
+; query once for each segment with that segment's keys as constants, so a
 ; scroll wrote nothing. Bounds the asker supplies, which no premise
 ; binds, went with `query` (2026-12-13): a concept's premises bind every
 ; member of its record. The window above is how a page is paged.

@@ -15,8 +15,9 @@ use dialog_repository::{Branch, Transaction};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CONCEPT: &str = r#"(concept (r ?t o: ?o)
-  (xyz.r/o of: ?t is: ?o as: :text cardinality: :one))"#;
+const CLAIMS: &str = r#"(claim (:r/o text) :xyz.r/o)
+(claim (:d/v text) :xyz.d/v)
+(concept (?t :r/item {:o ?o}) (?t :r/o ?o))"#;
 
 /// The steps of `text`, refused if any form of it is.
 fn steps(analyzer: &mut Analyzer, text: &str) -> Vec<Step> {
@@ -51,7 +52,12 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    steps(&mut analyzer, CONCEPT);
+    staged(&branch, steps(&mut analyzer, CLAIMS))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
     staged(&branch, steps(&mut analyzer, stored))
         .commit()
         .publish()
@@ -59,19 +65,15 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
         .await?;
     branch.refresh(&operator).await?;
 
-    let probe = format!("(assert (xyz.seen x:9 v: ?v) {read})");
+    let probe = format!("(select {read})");
     let probed = steps(&mut analyzer, &probe);
-    let [Step::Write(write)] = probed.as_slice() else {
-        panic!("{probe} is no write");
+    let [Step::Query(query)] = probed.as_slice() else {
+        panic!("{probe} is no query: {probed:?}");
     };
     let answers = |rows: &[ConceptConclusion]| -> Result<Vec<String>> {
         let mut all = rows
             .iter()
-            .map(|row| {
-                Ok(write
-                    .statement(row)
-                    .map(|statement| format!("{:?}", statement.with[0].is))?)
-            })
+            .map(|row| Ok(query.row(row)?.to_string()))
             .collect::<Result<Vec<_>>>()?;
         all.sort();
         all.dedup();
@@ -80,13 +82,13 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
 
     let document = steps(&mut analyzer, document);
     assert!(
-        write.query.rule.is_none(),
+        query.rule.is_none(),
         "{read} reads through a rule of its own"
     );
     let transaction = staged(&branch, document.clone());
     let through: Vec<ConceptConclusion> = transaction
         .query()
-        .select(write.query.select.clone())
+        .select(query.select.clone())
         .perform(&operator)
         .try_vec()
         .await?;
@@ -100,11 +102,11 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
         .await?;
     branch.refresh(&operator).await?;
     let mut layer = branch.query();
-    if let Some(rule) = &write.query.rule {
+    if let Some(rule) = &query.rule {
         layer = layer.with(rule.clone());
     }
     let committed: Vec<ConceptConclusion> = layer
-        .select(write.query.select.clone())
+        .select(query.select.clone())
         .perform(&operator)
         .try_vec()
         .await?;
@@ -118,27 +120,27 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
 /// assert; and a relation a rule installed in the document derives.
 #[dialog_common::test]
 async fn it_reads_through_a_transaction_what_its_commit_holds() -> Result<()> {
-    let stored = r#"(assert (r x:1 o: "A"))"#;
+    let stored = r#"(assert (x:1 :r/o "A"))"#;
     let mut differ = Vec::new();
     for (document, read) in [
-        (r#"(assert (r x:1 o: "B"))"#, "(r x:1 o: ?v)"),
-        (r#"(assert (r x:1 o: "B"))"#, "(xyz.r x:1 o: ?v)"),
-        (r#"(retract (r x:1 o: "A"))"#, "(xyz.r x:1 o: ?v)"),
+        (r#"(assert (x:1 :r/o "B"))"#, "(x:1 :r/item {:o ?v})"),
+        (r#"(assert (x:1 :r/o "B"))"#, "(x:1 :r/o ?v)"),
+        (r#"(retract (x:1 :r/o "A"))"#, "(x:1 :r/o ?v)"),
         (
-            r#"(assert (r x:2 o: "A")) (assert (r x:2 o: "B"))"#,
-            "(xyz.r x:2 o: ?v)",
+            r#"(assert (x:2 :r/o "A")) (assert (x:2 :r/o "B"))"#,
+            "(x:2 :r/o ?v)",
         ),
         (
-            r#"(assert (xyz.r x:1 o: "C")) (retract (xyz.r x:1 o: "C"))"#,
-            "(xyz.r x:1 o: ?v)",
+            r#"(assert (x:1 :r/o "C")) (retract (x:1 :r/o "C"))"#,
+            "(x:1 :r/o ?v)",
         ),
         (
-            r#"(retract (xyz.r x:1 o: "A")) (assert (xyz.r x:1 o: "A"))"#,
-            "(xyz.r x:1 o: ?v)",
+            r#"(retract (x:1 :r/o "A")) (assert (x:1 :r/o "A"))"#,
+            "(x:1 :r/o ?v)",
         ),
         (
-            r#"(rule (xyz.d ?t v: ?v) (xyz.r ?t o: ?v)) (assert (xyz.r x:1 o: "C"))"#,
-            "(xyz.d x:1 v: ?v)",
+            r#"(deduce (?t :d/v ?v) (?t :r/o ?v)) (assert (x:1 :r/o "C"))"#,
+            "(x:1 :d/v ?v)",
         ),
     ] {
         let (through, committed) = compare(stored, document, read).await?;

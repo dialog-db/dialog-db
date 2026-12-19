@@ -18,11 +18,6 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const TODOS: &str = r#"
-    (concept (list ?l name: ?name)
-      (xyz.list/name of: ?l is: ?name as: :text cardinality: :one))
-    (concept (todo ?t list: ?l title: ?title)
-      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
     (claim (:list/name text) :xyz.list/name)
     (claim (:todo/list entity) :xyz.todo/list)
     (claim (:todo/title text) :xyz.todo/title)"#;
@@ -48,9 +43,9 @@ async fn it_draws_the_list_under_the_page_policy() -> Result<()> {
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     let (_, diagnostics) = notebook
         .submit(
-            r#"(assert (list list:1 name: "Errands"))
-               (assert (todo todo:1 list: list:1 title: "Buy milk"))
-               (assert (todo todo:2 list: list:1 title: "Ship it"))"#,
+            r#"(assert (list:1 :list/name "Errands"))
+               (assert (todo:1 :todo/list list:1 :todo/title "Buy milk"))
+               (assert (todo:2 :todo/list list:1 :todo/title "Ship it"))"#,
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");

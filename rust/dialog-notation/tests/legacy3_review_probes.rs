@@ -371,7 +371,7 @@ async fn it_reads_a_peers_edge_values_under_float32_as_their_nearest() -> Result
                 answer(&|v| v == c),
             ),
             (
-                format!("(select (?p :p/a ?v) (?v != {literal}))"),
+                format!("(select (?p :p/a ?v) (unless (?v = {literal})))"),
                 answer(&|v| v != c),
             ),
             (
@@ -503,7 +503,7 @@ async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
         "(deduce (?p :hit/a 1) (?p :src/n ?n) (?n > 2))",
         "(deduce (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math/sum ?m))",
         r#"(deduce (?p :app/title ?t) (?p :src/t ?t) (unless (?p :src/n 3)))"#,
-        r#"(assert (?p :app/title "x") (?p :src/n ?n) (?n != 4))"#,
+        r#"(assert (?p :app/title "x") (?p :src/n ?n) (unless (?n = 4)))"#,
         r#"(deduce (?p :x/keyed {"k" ?v}) (?p :src/f32 ?v))"#,
         "(deduce (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
     ] {
@@ -639,7 +639,10 @@ async fn it_compares_a_float32_read_with_a_literal_through_a_variable() -> Resul
             "(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
             vec!["x:1", "x:2"],
         ),
-        ("(select (?p :p/a ?v) (?w = 0.1) (?v != ?w))", vec!["x:3"]),
+        (
+            "(select (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
+            vec!["x:3"],
+        ),
         ("(select (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
         ("(select (?p :p/a ?v) (?w = 0.1) (?v > ?w))", vec!["x:3"]),
     ] {

@@ -566,8 +566,8 @@ impl Claim {
     }
 
     /// Read a `(claim …)` a document declares, written or expanded from
-    /// a `command` or a rule about syntax: its head in either spelling,
-    /// `(:grocery/done boolean)` or `(entity :grocery/done boolean)`.
+    /// a `command` or a rule about syntax: its head `(:grocery/done
+    /// boolean)`.
     ///
     /// A relation named in full in its head, `(:demo.grocery/done
     /// boolean)`, is refused: a claim names a short relation, and keeps
@@ -673,27 +673,12 @@ impl Claim {
                 _ => Err(refused(at(&[]), shape())),
             }
         };
-        // The head, `(:grocery/done boolean)`, or in the older spelling
-        // `(entity :grocery/done boolean)`: the name, the type as written,
-        // where each was written, and the layer it ends with. A record the
-        // head applies its name to, `(:todo/create {:title text})`, reads
-        // as the call of its fields, and is the record again.
+        // The head, `(:grocery/done boolean)`: the name, the type as
+        // written, where each was written, and the layer it ends with. A
+        // record the head applies its name to, `(:todo/create {:title
+        // text})`, reads as the call of its fields, and is the record
+        // again.
         let (name, value, name_at, value_at, head_layer) = match &**operator {
-            Syntax::Reference(word) if word == "entity" => {
-                let [name, value, ..] = parts.items.as_slice() else {
-                    return Err(refused(at(&[]), shape()));
-                };
-                if !parts.terms.is_empty() {
-                    return Err(refused(at(&[]), shape()));
-                }
-                (
-                    name,
-                    value.clone(),
-                    at(&[Segment::Item(0)]),
-                    at(&[Segment::Item(1)]),
-                    layered(2)?,
-                )
-            }
             name if name.as_label().is_some() => match (parts.items.as_slice(), &parts.terms) {
                 ([value, ..], terms) if terms.is_empty() => (
                     name,

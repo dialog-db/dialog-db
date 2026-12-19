@@ -51,6 +51,87 @@ fact names, not a kind of claim.
   meaning: a `!` name a document declared, by `command` or a concept,
   is read as declared.
 
+### Breaking: the older notation is gone, and a formula has one spelling
+
+[#1097](https://github.com/dialog-db/dialog-db/pull/1097) (milestone 1.2,
+criteria 4a to 4c; change C2 of the target notation).
+
+The notation read a document through two pipelines: the agreed phases,
+and, for every form they did not take, the older walker and its prelude
+(`src/expand.rs`, `src/prelude.clj`, `src/definition.rs`). The older one
+is deleted. A form in an older spelling now fails at the check as any
+form the notation does not know does, or by the ordinary rule it
+breaks; no refusal is written for an older form. A formula has one
+spelling, the relation from a record of its inputs to its output,
+`({:of ?x :with 1} math/sum ?s)`. Comparisons stay infix.
+
+What this changes for you:
+
+- The older spellings are refused at the check, most as
+  `Error::Unknown` ("nothing says what … is"): a concept head or read
+  with labels, `(concept (todo ?t title: ?x) …)`, `(todo ?t title: ?x)`,
+  `(todo {:of ?t …})`; a command declared as a concept, and a send by
+  labels, `(todo/add title: "x")`; labelled attribute lines,
+  `(xyz.todo/title of: ?t is: ?x as: :text cardinality: :one)`; domain
+  reads, `(xyz.todo ?t title: ?x)`; a positional select; `rule` in
+  every shape; `report`, `view`, `assert!`, `retract!` and `when`.
+  Write claims, facts, `concept`, `deduce`, `assert`, `retract`,
+  `command` and `(:todo/add! {…})`, as `tests/fixtures/layered-todo.clj`
+  does. The cases are in `rust/dialog-notation/tests/not_accepted.rs`.
+- The operator and labelled formulas are refused: `(+ ?x ?y)`,
+  `(+ ?a : ?b is: ?c)`, `(?r = (+ ?x : 1))`, `(text/concatenate … is:
+  ?y)`, `(dialog/position ?b after: ?lo before: ?hi is: ?at)`,
+  `(id ?t list: ?l text: ?x)`, `(syntax/read text: ?s …)`, and the
+  prefix comparisons `(== ?a is: ?b)`, `(= ?a ?b)`, `(< ?a : ?b)`.
+  Write `({:of ?x :with ?y} math/sum ?z)`, `({:member ?b :after ?lo
+  :before ?hi} dialog/position ?at)`, `({:list ?l :text ?x} entity/from
+  ?t)`, `({:text ?s} syntax/read {:at ?n :tree ?t})`, `(?a = ?b)`,
+  `(?a < ?b)`.
+- `!=` is gone, with the prelude's `:unequal` rules: `(?a != ?b)` is
+  refused as `Error::Unsupported`, as any formula the notation does not
+  have is. Write `(unless (?a = ?b))`.
+- A bare fact at the top level, `(todo:1 :todo/title "milk")`, is no
+  form: write `(assert (todo:1 :todo/title "milk"))`.
+- `(claim (entity :grocery/done boolean) …)` is refused as any claim
+  head that is no short name applied to a type is.
+- A part written with a label on a form that takes none, `(assert
+  (?t :todo/done true) once: true (?t :todo/list _))`, is refused
+  (`Error::Refused`, "is a named part, and nothing here takes one").
+  Before, the label was dropped and the rest of the form accepted.
+- Rust API: `dialog_notation::definition` (`Definition`, `Kind`),
+  `dialog_notation::Signature`, and `Error::Twice` and `Error::Ambiguous`
+  (which only the older pipeline raised) are removed.
+- `(retract rule:…)` is unchanged until a spelling for retracting a
+  stored rule is agreed.
+
+Why: the maintainer's ruling (2026-12-13) that the integration branch
+carries no older forms, and that a removed spelling fails as any unknown
+form does; and (2026-12-16) that a formula has one spelling, its
+relation form, any other at most a prelude macro.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A rule
+  installed from a document in either spelling is stored as the
+  primitive rule it compiled to, so it runs as before and keeps its
+  identity; an older release reads everything this one writes.
+- `definition:` entities the older pipeline wrote on a branch stay
+  there as ordinary facts; nothing reads them now.
+- A document's text in an older spelling is refused when it is checked
+  again: rewrite it in the agreed spelling (the migration map in
+  `design/updates/target-notation.md`, Part 2).
+- A rule a branch holds from a document in the older spelling keeps
+  running. Checking and applying its port installs the port's rule
+  beside it, under its own identity where the two differ (a derived
+  attribute, `dialog.n.c.<hash>`, always does), so both answer. Retract
+  the old one by its entity, `(retract rule:…)`.
+- An analyzed tree an embedder kept from an earlier release compiles with
+  `compile` unless it holds an operator formula (`+ - * /`), `!=`, `id`
+  or the labelled `position`, refused as no formula, or a rule that
+  writes into the channel under an entity no premise binds (what the
+  older pipeline made of a send in a rule), refused as an unbound head
+  variable.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the

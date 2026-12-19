@@ -19,30 +19,72 @@ use super::claim::Relations;
 use super::core::Member;
 use super::{Refusal, apply, formula_parts, is_fact};
 
-/// Whether any part of `tree` is written as a fact or as a formula of
-/// the agreed spelling.
-pub(crate) fn uses_facts(tree: &Syntax) -> bool {
-    if is_fact(tree) || formula_parts(tree).is_some() {
-        return true;
-    }
-    match tree {
-        Syntax::Application(operator, operand) => {
-            uses_facts(operator)
-                || operand.items.iter().any(uses_facts)
-                || operand.terms.values().any(uses_facts)
-        }
-        Syntax::Tuple(items) => items.iter().any(uses_facts),
-        Syntax::Map(entries) => entries
-            .iter()
-            .any(|(key, value)| uses_facts(key) || uses_facts(value)),
-        _ => false,
-    }
+/// Whether `item` is a primitive resolver fact, `(_ claim/one {:the … :of … :is …})`.
+fn is_resolver(item: &Syntax) -> bool {
+    matches!(super::primitive::Fact::read(item), Ok(Some(_)))
 }
 
-/// A `select` in the agreed spelling, its facts resolved and put as the
-/// engine reads them; `None` for one that does not use it.
+/// Whether any premise in `items` asks a supplied formula (`syntax/read`,
+/// `syntax/expand`, `syntax/analyze`).
+fn asks_supplied(items: &[Syntax]) -> bool {
+    items.iter().any(|item| {
+        formula_parts(item).is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+    })
+}
+
+/// Lowers an infix supplied formula `({:text ?s} syntax/read {:at ?n :tree ?t})`
+/// in a `select` into the internal keyword-headed application the supplied
+/// evaluator reads (`(:syntax.read text: ?s at: ?n tree: ?t)`).
+fn supplied_formula(
+    tree: &Syntax,
+    input: &Syntax,
+    supplied: &str,
+    output: &Syntax,
+) -> Result<Syntax, Error> {
+    let field_name = |key: &Syntax| -> Option<String> {
+        match key {
+            Syntax::Constant(dialog_corpus::Value::String(text)) => Some(text.clone()),
+            other => super::member(other)
+                .map(str::to_string)
+                .or_else(|| match other {
+                    Syntax::Reference(name) if name != crate::pattern::REST => Some(name.clone()),
+                    _ => None,
+                }),
+        }
+    };
+    let (Syntax::Map(inputs), Syntax::Map(outputs)) = (input, output) else {
+        return Err(Error::Refused(format!(
+            "{tree}: `{supplied}` takes a record of inputs and gives a record of outputs, \
+             `({{:text ?s}} syntax/read {{:at ?n :tree ?t}})`"
+        )));
+    };
+    let mut parts = BTreeMap::new();
+    for (key, value) in inputs.iter().chain(outputs.iter()) {
+        let name = field_name(key).ok_or_else(|| {
+            Error::Refused(format!(
+                "{tree} gives `{supplied}` a key {key} that is not a field name"
+            ))
+        })?;
+        parts.insert(name, value.clone());
+    }
+    let keyword = Syntax::Constant(dialog_corpus::Value::Entity(
+        dialog_corpus::Entity::try_from(format!("{}:", crate::supplied::keyword(supplied)))
+            .map_err(|err| Error::Refused(format!("{tree}: {err}")))?,
+    ));
+    Ok(Syntax::Application(
+        Box::new(keyword),
+        Parameters {
+            items: Vec::new(),
+            terms: parts,
+        },
+    ))
+}
+
+/// A `select` in the agreed spelling, its facts resolved and lowered
+/// directly to `(rule (report head) premise…)`; `None` for any form that
+/// is not a `select`.
 pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusal> {
-    if tree.applies() != Some("select") || !uses_facts(tree) {
+    if tree.applies() != Some("select") {
         return Ok(None);
     }
     let asking = Asking {
@@ -50,13 +92,53 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         keys: RefCell::new(super::compile::Keys::default()),
     };
     let mut operand = tree.operand().cloned().unwrap_or_default();
+    if !operand.terms.is_empty() {
+        return Err((
+            Path::new(),
+            Error::Refused(format!(
+                "{tree} has named parts: a select takes a fact and its premises"
+            )),
+        ));
+    }
+    let Some(first) = operand.items.first() else {
+        return Err((
+            Path::new(),
+            Error::Refused(format!(
+                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+            )),
+        ));
+    };
+    if !is_fact(first) && !is_resolver(first) {
+        return Err((vec![Segment::Item(0)], Error::Unknown(first.to_string())));
+    }
+    // A select asking a supplied formula (`syntax/read`, `syntax/expand`)
+    // cannot store its shape as a `concept` (Dialog-DB refuses a stored
+    // rule holding a supplied formula), so an undeclared single-relation
+    // fact head `(?c :cell/form {:at ?n …})` projects the row from what
+    // the premises bind.
+    let mut projected = if asks_supplied(&operand.items[1..])
+        && let Some((Some(subject), relation, value)) = super::fact_parts(first)
+        && let Some(name) = relation.as_label()
+        && relations.claims(name).is_empty()
+    {
+        Some(Syntax::Application(
+            Box::new(Syntax::Reference(crate::select::ROW.into())),
+            Parameters {
+                items: vec![subject.clone()],
+                terms: BTreeMap::from([("is".into(), value)]),
+            },
+        ))
+    } else {
+        None
+    };
     // A select reports its first part, and a report holds a value in each
     // field: a `_` in the value of a fact reported, `(select (?p :a/f32
     // _))`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
-    if let Some(Syntax::Application(_, fact)) =
-        operand.items.first_mut().filter(|first| is_fact(first))
+    if projected.is_none()
+        && let Some(Syntax::Application(_, fact)) =
+            operand.items.first_mut().filter(|first| is_fact(first))
         && let Some(value) = fact.items.get_mut(1)
     {
         let mut blanks = 0;
@@ -66,11 +148,15 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     // value it matched (A5): every part of a pattern the fact writes is
     // named, so that the row can say the whole value it matched, and
     // the row is the notation's own, a field a relation.
-    let row = match operand.items.first() {
-        Some(first) if !reports_a_group(&operand.items) => {
-            asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)]))?
+    let mut row = if projected.is_none() {
+        match operand.items.first() {
+            Some(first) if !reports_a_group(&operand.items) => {
+                asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)]))?
+            }
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
     };
     if let Some(row) = &row {
         operand.items[0] = row.named.clone();
@@ -78,76 +164,117 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             operand.items.insert(1 + at, taken.clone());
         }
     }
+    let check_from = usize::from(projected.is_some());
+    let checked = &operand.items[check_from..];
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
-    if let Some((formula, error)) = super::view::arithmetic_misfit(&operand.items, &[], relations) {
-        let at = operand
-            .items
+    if let Some((formula, error)) = super::view::arithmetic_misfit(checked, &[], relations) {
+        let at = checked
             .iter()
             .position(|item| *item == formula)
-            .map(|at| vec![Segment::Item(at)])
+            .map(|at| vec![Segment::Item(at + check_from)])
             .unwrap_or_default();
         return Err((at, error));
     }
-    if let Some((tie, error)) = super::resolve::tied_across_number_types(&operand.items, relations)
-    {
-        let at = operand
-            .items
+    if let Some((tie, error)) = super::resolve::tied_across_number_types(checked, relations) {
+        let at = checked
             .iter()
             .position(|item| *item == tie)
-            .map(|at| vec![Segment::Item(at)])
+            .map(|at| vec![Segment::Item(at + check_from)])
             .unwrap_or_default();
         return Err((at, error));
     }
     // One value read as two types no value is of, as in a rule.
-    if let Some((read, error)) = super::resolve::read_as_disjoint_types(&operand.items, relations) {
-        let at = operand
-            .items
+    if let Some((read, error)) = super::resolve::read_as_disjoint_types(checked, relations) {
+        let at = checked
             .iter()
             .position(|item| *item == read)
-            .map(|at| vec![Segment::Item(at)])
+            .map(|at| vec![Segment::Item(at + check_from)])
             .unwrap_or_default();
         return Err((at, error));
     }
     // Arithmetic not of one number type, as in a rule.
-    if let Some((formula, error)) =
-        super::view::arithmetic_mixed(&operand.items, &[], &[], &[], relations)
+    if let Some((formula, error)) = super::view::arithmetic_mixed(checked, &[], &[], &[], relations)
     {
-        let at = operand
-            .items
+        let at = checked
             .iter()
             .position(|item| *item == formula)
-            .map(|at| vec![Segment::Item(at)])
+            .map(|at| vec![Segment::Item(at + check_from)])
             .unwrap_or_default();
         return Err((at, error));
     }
+    // Close equalities across the select's head and premises: refuses a
+    // variable tied to two constants or a self-held list, and substitutes
+    // constants tied through variables before float comparison rounding.
+    let no_optional = std::collections::BTreeSet::new();
+    if let Some(report) = &mut projected {
+        let (closed_head, closed_body) =
+            super::closure::closed(report, &operand.items[1..], &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        *report = closed_head;
+        operand.items.truncate(1);
+        operand.items.extend(closed_body);
+    } else if let Some(row) = &mut row {
+        let (closed_head, closed_body) =
+            super::closure::closed(&row.report, &operand.items, &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        row.report = closed_head;
+        operand.items = closed_body;
+    } else if operand.items.len() > 1 {
+        let (closed_head, closed_body) =
+            super::closure::closed(&operand.items[0], &operand.items[1..], &no_optional)
+                .map_err(|error| (Path::new(), error))?;
+        operand.items = std::iter::once(closed_head).chain(closed_body).collect();
+    }
+    let checked = &operand.items[check_from..];
     // A number written out that a comparison sets against a variable read
     // as a float is that float type's nearest value, as in a rule.
-    if super::view::compares_a_number(&operand.items) {
-        let types = super::view::bound_types(&operand.items, relations);
-        for item in &mut operand.items {
+    if super::view::compares_a_number(checked) {
+        let types = super::view::bound_types(checked, relations);
+        for item in &mut operand.items[check_from..] {
             if let Some(near) = super::view::compared_nearest(item, &types) {
                 *item = near;
             }
         }
     }
-    let mut read = asking.premises(&operand.items, 0, &Path::new())?;
+    let mut read = asking.premises(&operand.items, check_from, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of
     // a select is: `(select (?b :board/name ?n) (?b :board/score* ?x))`
     // reads both and reports the name, and writing the report again as a
     // premise reads it once more, which answers the same.
-    if let Some(row) = row {
+    if let Some(report) = projected {
+        read.insert(0, report);
+    } else if let Some(row) = row {
         read.insert(0, row.report);
-    } else if (operand.items.len() == 1 || operand.items.first().is_some_and(is_fact))
+    } else if (operand.items.len() == 1
+        || operand
+            .items
+            .first()
+            .is_some_and(|first| is_fact(first) || is_resolver(first)))
         && !reports_a_group(&operand.items)
         && read.len() > 1
         && let Some(first) = read.first().cloned()
     {
         read.insert(0, first);
     }
-    Ok(Some(with(apply("select", read), &operand.terms)))
+    let Some((head, premises)) = read.split_first() else {
+        return Err((
+            Path::new(),
+            Error::Refused(format!(
+                "{tree} asks nothing: write `(select (?t :rel ?v) …)`"
+            )),
+        ));
+    };
+    let mut items = Vec::with_capacity(1 + premises.len().max(1));
+    items.push(apply("report", vec![head.clone()]));
+    if premises.is_empty() {
+        items.push(head.clone());
+    } else {
+        items.extend(premises.iter().cloned());
+    }
+    Ok(Some(apply("rule", items)))
 }
 
 /// `tree`, a fact's value, with a `_` that is the value, or a member of
@@ -247,14 +374,6 @@ fn reports_a_group(items: &[Syntax]) -> bool {
             && super::fact_parts(item)
                 .is_some_and(|(_, _, value)| super::wrapped(&value, "option").is_some())
     })
-}
-
-/// `tree` with `terms` as its named parts.
-fn with(mut tree: Syntax, terms: &BTreeMap<String, Syntax>) -> Syntax {
-    if let Some(operand) = tree.operand_mut() {
-        operand.terms = terms.clone();
-    }
-    tree
 }
 
 /// The fields of `read`, a read as the engine reads it.
@@ -385,15 +504,12 @@ impl Asking<'_> {
                 for one in super::read::split(item, &at)? {
                     read.push(self.fact(&one)?);
                 }
-            } else if let Some((left, "!=", right)) = formula_parts(item) {
-                // What holds where `=` does not: the notation's own.
-                read.push(Syntax::Application(
-                    Box::new(Syntax::Reference("!=".into())),
-                    Parameters {
-                        items: vec![left.clone()],
-                        terms: BTreeMap::from([("is".into(), right.clone())]),
-                    },
-                ));
+            } else if let Some((input, supplied, output)) = formula_parts(item)
+                && crate::supplied::NAMES.contains(&supplied)
+            {
+                let lowered = supplied_formula(item, input, supplied, output)
+                    .map_err(|error| (at.clone(), error))?;
+                read.push(lowered);
             } else if formula_parts(item).is_some() || super::typed(item).is_some() {
                 let member = Member::at(item.clone(), at);
                 let (premise, _) = super::resolve::premise(&member, self.relations)?;
@@ -403,10 +519,16 @@ impl Asking<'_> {
             } else if item.applies() == Some("unless")
                 && let Some(operand) = item.operand()
             {
+                if !operand.terms.is_empty() || operand.items.is_empty() {
+                    return Err((
+                        at,
+                        Error::Refused(format!("{item}: `unless` takes a premise")),
+                    ));
+                }
                 let inner = self.premises(&operand.items, 0, &at)?;
-                read.push(with(apply("unless", inner), &operand.terms));
+                read.push(apply("unless", inner));
             } else {
-                read.push(item.clone());
+                return Err((at, Error::Unknown(item.to_string())));
             }
         }
         Ok(together(read))

@@ -814,11 +814,6 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 vec![left.clone()],
                 BTreeMap::from([("is".into(), super::handler::encoded(right)?)]),
             )),
-            "!=" => Ok(application(
-                Syntax::Reference("!=".into()),
-                vec![left.clone()],
-                BTreeMap::from([("is".into(), right.clone())]),
-            )),
             "<" | "<=" | ">" | ">=" => Ok(application(
                 Syntax::Reference(name.clone()),
                 vec![left.clone()],
@@ -927,26 +922,17 @@ mod tests {
     use crate::parse::parse;
 
     /// The notation and the engine derive one entity from one record: a
-    /// send's invocation worked out here, `(:id entity.from …)` of the
-    /// same parts, and the engine's `entity/from` a rule runs
-    /// (`dialog_query::formula::entity::record`) name the same entity, so
-    /// a command the host sends and a rule that reads it agree.
+    /// send's invocation worked out here and the engine's `entity/from`
+    /// a rule runs (`dialog_query::formula::entity::record`) name the
+    /// same entity, so a command the host sends and a rule that reads it
+    /// agree.
     #[dialog_common::test]
     fn it_derives_one_entity_in_the_notation_and_the_engine() -> Result<(), Error> {
-        for (record, parts) in [
-            (
-                "{:relation :demo.grocery/toggle :payload {:item item:1}}",
-                "relation: :demo.grocery/toggle payload: {:item item:1}",
-            ),
-            (
-                r#"{:relation :app.todo/create :payload {:title "Buy milk" :position "a"}}"#,
-                r#"payload: {:title "Buy milk" :position "a"} relation: :app.todo/create"#,
-            ),
-            ("{:todo todo:1}", "todo: todo:1"),
-            (
-                r#"{:list list:1 :title "Oats"}"#,
-                r#"title: "Oats" list: list:1"#,
-            ),
+        for record in [
+            "{:relation :demo.grocery/toggle :payload {:item item:1}}",
+            r#"{:relation :app.todo/create :payload {:title "Buy milk" :position "a"}}"#,
+            "{:todo todo:1}",
+            r#"{:list list:1 :title "Oats"}"#,
         ] {
             let premise = Premise::Formula {
                 input: parse(record)?.remove(0),
@@ -959,12 +945,6 @@ mod tests {
                 .and_then(dialog_query::formula::entity::record)
                 .expect("the engine's entity of a record");
             assert_eq!(sent, engine, "{record}: a send and the engine");
-            let id = parse(&format!("(:id entity.from {parts} is: ?e)"))?.remove(0);
-            let primitive::Premise::Formula(id) = primitive::premise(&id)? else {
-                panic!("{record}: a formula");
-            };
-            let id = crate::compile::derived(&id)?.expect("an entity from constants");
-            assert_eq!(id, engine, "{record}: (:id entity.from …) and the engine");
         }
         Ok(())
     }

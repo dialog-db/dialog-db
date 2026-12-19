@@ -254,11 +254,11 @@ async fn it_negates_every_spelling_of_arithmetic_over_a_peers_mistyped_values() 
 async fn spellings(junk: bool) -> Result<()> {
     let mut notebook = operands(junk).await?;
     let mut tally = Tally::default();
-    for (infix, name, second) in [
-        ("+", "math/sum", "with"),
-        ("-", "math/difference", "subtract"),
-        ("*", "math/product", "times"),
-        ("/", "math/quotient", "by"),
+    for (name, second) in [
+        ("math/sum", "with"),
+        ("math/difference", "subtract"),
+        ("math/product", "times"),
+        ("math/quotient", "by"),
     ] {
         for x in KINDS {
             for y in KINDS {
@@ -268,33 +268,11 @@ async fn spellings(junk: bool) -> Result<()> {
                         .await
                         .expect("the premises alone");
                     let by_name = format!("({{:of ?x :{second} ?y}} {name} ?r)");
-                    let infixed = format!("(?r = ({infix} ?x : ?y))");
-                    let nested = format!("(?r = ({infix} (+ ?x : 0) : ?y))");
                     // The same operator by a divisor or operand written out.
-                    let written = format!("(?r = ({infix} ?x : 2))");
+                    let written = format!("({{:of ?x :{second} 2}} {name} ?r)");
                     for (positive, negated) in [
                         (by_name.clone(), vec![format!("(unless {by_name})")]),
-                        (
-                            infixed.clone(),
-                            vec![
-                                format!("(unless {infixed})"),
-                                format!("(?r != ({infix} ?x : ?y))"),
-                            ],
-                        ),
-                        (
-                            nested.clone(),
-                            vec![
-                                format!("(unless {nested})"),
-                                format!("(?r != ({infix} (+ ?x : 0) : ?y))"),
-                            ],
-                        ),
-                        (
-                            written.clone(),
-                            vec![
-                                format!("(unless {written})"),
-                                format!("(?r != ({infix} ?x : 2))"),
-                            ],
-                        ),
+                        (written.clone(), vec![format!("(unless {written})")]),
                     ] {
                         complement(
                             &mut notebook,
@@ -305,25 +283,6 @@ async fn spellings(junk: bool) -> Result<()> {
                             &mut tally,
                         )
                         .await;
-                    }
-                    // By the engine's name and infix ask one question.
-                    let one =
-                        answer(&mut notebook, &format!("(select {premises} {by_name})")).await;
-                    let other =
-                        answer(&mut notebook, &format!("(select {premises} {infixed})")).await;
-                    // Both refused at the check, each as a mix of number
-                    // types (the maintainer, 2026-12-16, "Approve
-                    // narrowing"), ask one question too, said of each.
-                    let refused = |formula: &str| {
-                        matches!(
-                            refusals(&format!("(select {premises} {formula})")).as_slice(),
-                            [Error::Unsupported(_) | Error::Mistyped(_)]
-                        )
-                    };
-                    if one != other && !(refused(&by_name) && refused(&infixed)) {
-                        tally.wrong.push(format!(
-                            "{premises}: {by_name} {one:?} but {infixed} {other:?}"
-                        ));
                     }
                 }
             }
@@ -365,16 +324,17 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
                 let all = answer(&mut notebook, &format!("(select {premises})"))
                     .await
                     .expect("the premises alone");
-                for infix in ["+", "*", "/"] {
-                    let positive = format!("(?r = ({infix} ?x : ?y))");
+                for (name, second) in [
+                    ("math/sum", "with"),
+                    ("math/product", "times"),
+                    ("math/quotient", "by"),
+                ] {
+                    let positive = format!("({{:of ?x :{second} ?y}} {name} ?r)");
                     complement(
                         &mut notebook,
                         &premises,
                         &positive,
-                        &[
-                            format!("(unless {positive})"),
-                            format!("(?r != ({infix} ?x : ?y))"),
-                        ],
+                        &[format!("(unless {positive})")],
                         &all,
                         &mut tally,
                     )
@@ -446,8 +406,6 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     for (read, expected) in [
         ("(select (?p :a/any ?x) (?p :a/f32 ?x))", vec!["x:1", "x:2"]),
         ("(select (?p :a/f32 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
-        ("(select (?p :a/any ?x) (?p :a/f32 ?x) (?x != 0.1))", vec![]),
-        ("(select (?p :a/f32 ?x) (?p :a/any ?x) (?x != 0.1))", vec![]),
         (
             "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1", "x:2"],
@@ -510,16 +468,12 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     let mut wrong = Vec::new();
     for (one, other) in [
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/f ?z) (?x = (+ ?z : 0)))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = (+ ?z : 0)))",
-        ),
-        (
             "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
             "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math/sum ?x))",
         ),
         (
-            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/n ?z) (?x = (+ ?z : 0.1)))",
-            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/n ?z) (?x = (+ ?z : 0.1)))",
+            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
+            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math/sum ?x))",
         ),
         (
             "(select (?p :a/any ?x) (?p :a/f32 ?x) ({:of 0.05 :with 0.05} math/sum ?x))",
@@ -576,7 +530,7 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
         "(select (?p :a/f32 ?v) (unless (?p :a/f32 0)))",
         "(select (?p :a/f32 ?v) (unless (?p :a/f32 0.0)))",
         "(select (?p :a/f32 ?v) (unless (?p :a/f32 -0.0)))",
-        "(select (?p :a/f32 ?v) (?v != 0))",
+        "(select (?p :a/f32 ?v) (unless (?v = 0)))",
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = ["x:2".to_string()].into();
@@ -612,7 +566,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/n", "x:2", n(2)),
                 ("xyz.r/f32", "x:2", n(7)),
             ],
-            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f32 ?r) (?r = (+ ?x : ?y)))",
+            "(select (?p :a/n ?x) (?p :b/n ?y) (?p :r/f32 ?r) ({:of ?x :with ?y} math/sum ?r))",
         ),
         (
             vec![
@@ -623,7 +577,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/any", "x:2", n(0)),
                 ("xyz.r/any", "x:2", Value::Float(0.6)),
             ],
-            "(select (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) (?r = (* ?x : ?y)))",
+            "(select (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math/product ?r))",
         ),
         (
             vec![
@@ -632,7 +586,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.a/n", "x:2", n(3)),
                 ("xyz.r/n", "x:2", n(1)),
             ],
-            "(select (?p :a/n ?x) (?p :r/n ?r) (?r = (/ ?x : 2)))",
+            "(select (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math/quotient ?r))",
         ),
     ] {
         let mut notebook = notebook().await?;

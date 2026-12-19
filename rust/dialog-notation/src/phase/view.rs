@@ -892,25 +892,6 @@ fn computed(
     Some(result.into())
 }
 
-/// The arithmetic infix `tree` applies, `(+ ?x : 1)`, as the engine's
-/// formula it is compiled to, its operand with no parameter name and the
-/// name of the cell of the other ([`crate::compile`]): `None` for any
-/// other tree.
-fn infix(tree: &Syntax) -> Option<(&'static str, &'static str, &Syntax, &Syntax)> {
-    let (formula, second) = match tree.applies()? {
-        "+" => ("math/sum", "with"),
-        "-" => ("math/difference", "subtract"),
-        "*" => ("math/product", "times"),
-        "/" => ("math/quotient", "by"),
-        _ => return None,
-    };
-    let operand = tree.operand()?;
-    match (operand.items.as_slice(), operand.terms.get("")) {
-        ([of], Some(by)) if operand.terms.len() == 1 => Some((formula, second, of, by)),
-        _ => None,
-    }
-}
-
 /// Whether `name` is arithmetic: Dialog-DB's formulas of numbers.
 fn is_arithmetic(name: &str) -> bool {
     matches!(
@@ -926,151 +907,68 @@ fn is_arithmetic(name: &str) -> bool {
     )
 }
 
-/// Each arithmetic application `tree` holds, by the engine's name,
-/// `({:of ?x :with 1} math/sum ?r)`, or infix, `(?r = (+ ?x : 1))`, each
-/// as the engine's formula the compile makes of it
-/// ([`crate::compile`]), into `into`: infix inside an `=` or a `!=` of a
-/// term makes the term, and any other infix, inside another or in a
-/// comparison, makes a variable of its own, named by `made`. What a `!=`
-/// sets arithmetic against is what must not be made, so it goes into
-/// `negated`, as does arithmetic `unless` holds.
-fn applications(
-    tree: &Syntax,
-    negated: bool,
-    made: &mut usize,
-    into: &mut Vec<Syntax>,
-    negations: &mut Vec<Syntax>,
-) {
-    fn spelled(name: &str, second: &str, of: Syntax, by: Syntax, is: Syntax) -> Syntax {
-        Syntax::Application(
-            Box::new(Syntax::Map(vec![
-                (Syntax::Reference("of".into()), of),
-                (Syntax::Reference(second.into()), by),
-            ])),
-            Parameters {
-                items: vec![Syntax::Reference(name.into()), is],
-                terms: Default::default(),
-            },
-        )
-    }
-    // The term an infix application stands for: what it is set equal to,
-    // or a variable of its own.
-    fn lifted(
-        tree: &Syntax,
-        is: Option<&Syntax>,
-        negated: bool,
-        made: &mut usize,
-        into: &mut Vec<Syntax>,
-        negations: &mut Vec<Syntax>,
-    ) -> Syntax {
-        let Some((name, second, of, by)) = infix(tree) else {
-            walk(tree, negated, made, into, negations);
-            return tree.clone();
-        };
-        let of = lifted(of, None, negated, made, into, negations);
-        let by = lifted(by, None, negated, made, into, negations);
-        let is = is.cloned().unwrap_or_else(|| {
-            *made += 1;
-            Syntax::Variable(format!("({} …)#{made}", tree.applies().unwrap_or_default()))
-        });
-        let formula = spelled(name, second, of, by, is.clone());
-        match negated {
-            true => negations.push(formula),
-            false => into.push(formula),
-        }
-        is
-    }
-    fn walk(
-        tree: &Syntax,
-        negated: bool,
-        made: &mut usize,
-        into: &mut Vec<Syntax>,
-        negations: &mut Vec<Syntax>,
-    ) {
+/// Each arithmetic application `tree` holds, in the named-record relation
+/// form `({:of ?x :with 1} math/sum ?r)`, into `into` (or `negations`
+/// when under `unless`).
+fn applications(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
+    fn walk(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
         if tree.applies() == Some("unless") {
             for item in tree
                 .operand()
                 .map(|operand| &operand.items[..])
                 .unwrap_or_default()
             {
-                walk(item, true, made, into, negations);
+                walk(item, true, into, negations);
             }
             return;
         }
-        if let Some((input, name, output)) = formula_parts(tree) {
-            match name {
-                "=" | "!=" => {
-                    let negated = negated || name == "!=";
-                    match (infix(input), infix(output)) {
-                        (None, Some(_)) => {
-                            lifted(output, Some(input), negated, made, into, negations);
-                            walk(input, negated, made, into, negations);
-                            return;
-                        }
-                        (Some(_), None) => {
-                            lifted(input, Some(output), negated, made, into, negations);
-                            walk(output, negated, made, into, negations);
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-                name if is_arithmetic(name) => match negated {
-                    true => negations.push(tree.clone()),
-                    false => into.push(tree.clone()),
-                },
-                _ => {}
+        if let Some((_, name, _)) = formula_parts(tree)
+            && is_arithmetic(name)
+        {
+            match negated {
+                true => negations.push(tree.clone()),
+                false => into.push(tree.clone()),
             }
-        }
-        if infix(tree).is_some() {
-            lifted(tree, None, negated, made, into, negations);
             return;
         }
         match tree {
             Syntax::Application(operator, operand) => {
-                walk(operator, negated, made, into, negations);
+                walk(operator, negated, into, negations);
                 for item in &operand.items {
-                    walk(item, negated, made, into, negations);
+                    walk(item, negated, into, negations);
                 }
                 for term in operand.terms.values() {
-                    walk(term, negated, made, into, negations);
+                    walk(term, negated, into, negations);
                 }
             }
             Syntax::Map(entries) => {
                 for (key, value) in entries {
-                    walk(key, negated, made, into, negations);
-                    walk(value, negated, made, into, negations);
+                    walk(key, negated, into, negations);
+                    walk(value, negated, into, negations);
                 }
             }
             Syntax::Tuple(items) => {
                 for item in items {
-                    walk(item, negated, made, into, negations);
+                    walk(item, negated, into, negations);
                 }
             }
             _ => {}
         }
     }
-    walk(tree, negated, made, into, negations);
+    walk(tree, negated, into, negations);
 }
 
 /// Arithmetic spelled as the engine's formula it is compiled to, and the
 /// premise it was written in ([`spelled_arithmetic`]).
 type Spelled<'a> = (Syntax, &'a Syntax);
 
-/// `premises` with each arithmetic application written infix among those
-/// that must hold, `(?r = (+ ?x : 1))`, spelled beside them as the engine's
-/// formula it is compiled to, `({:of ?x :with 1} math/sum ?r)`, and the
-/// arithmetic each holds that must not hold, under `unless` or set
-/// against by a `!=`: what types a variable and what is checked of
-/// arithmetic, at check as at the compile, whichever way it is written
-/// ([`bound_types`], [`arithmetic_misfit`]). Each premise is given with
-/// the premise it was written in.
+/// Each arithmetic formula among `premises`, and each under `unless`,
+/// paired with the premise it was written in.
 fn spelled_arithmetic(premises: &[Syntax]) -> (Vec<Spelled<'_>>, Vec<Spelled<'_>>) {
-    let mut made = 0;
     let (mut holds, mut fails) = (Vec::new(), Vec::new());
     for premise in premises {
         let (mut into, mut negations) = (Vec::new(), Vec::new());
-        applications(premise, false, &mut made, &mut into, &mut negations);
+        applications(premise, false, &mut into, &mut negations);
         holds.extend(into.into_iter().map(|formula| (formula, premise)));
         fails.extend(negations.into_iter().map(|formula| (formula, premise)));
     }
@@ -1797,7 +1695,7 @@ pub(crate) fn compared_nearest(
     types: &BTreeMap<String, Bound>,
 ) -> Option<Syntax> {
     let (left, name, right) = formula_parts(premise)?;
-    if !matches!(name, "=" | "!=" | "<" | "<=" | ">" | ">=") {
+    if !matches!(name, "=" | "<" | "<=" | ">" | ">=") {
         return None;
     }
     let near = |variable: &Syntax, constant: &Syntax| {
@@ -1830,7 +1728,7 @@ pub(crate) fn compared_nearest(
 pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
     premises.iter().any(|premise| {
         formula_parts(premise).is_some_and(|(left, name, right)| {
-            matches!(name, "=" | "!=" | "<" | "<=" | ">" | ">=")
+            matches!(name, "=" | "<" | "<=" | ">" | ">=")
                 && [left, right]
                     .iter()
                     .any(|side| matches!(side, Syntax::Constant(value) if numeric(value)))

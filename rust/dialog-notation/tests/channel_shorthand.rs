@@ -61,7 +61,7 @@ async fn it_reads_bang_as_the_channel() -> Result<()> {
              (assert (?i :demo/ping {:n ?n} :in :channel) (?i :demo/go ?n))",
         )
         .await?;
-    notebook.submit(r#"(x:1 :demo/go "b")"#).await?;
+    notebook.submit(r#"(assert (x:1 :demo/go "b"))"#).await?;
     let heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
     assert!(
         matches!(heard.as_slice(), [one] if one.ends_with(r#":demo/heard* "b")"#)),
@@ -217,7 +217,7 @@ async fn it_lets_a_concept_of_the_bang_name_take_it_in_either_order() -> Result<
             let (_, said) = notebook.submit(document).await?;
             assert!(said.is_empty(), "{order:?}: {said:?}");
         }
-        notebook.submit(r#"(t:1 :demo/m "a")"#).await?;
+        notebook.submit(r#"(assert (t:1 :demo/m "a"))"#).await?;
         let read = rows(&mut notebook, "(select (?t :demo/ping! {:n ?n}))").await?;
         assert_eq!(read, [r#"(t:1 :demo/ping! {:n "a"})"#], "{order:?}");
     }
@@ -258,14 +258,14 @@ async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
     Ok(())
 }
 
-/// A `!` fact written as data with its subject and a layer is refused
+/// A `!` fact asserted as data with its subject and a layer is refused
 /// as any `!` fact naming a layer, `Error::Sent`, and nothing is written.
 #[dialog_common::test]
 async fn it_refuses_a_bang_datum_naming_a_layer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(PING).await?;
     let refused = notebook
-        .submit(r#"(x:1 :demo/ping! {:n "a"} :in :memory)"#)
+        .submit(r#"(assert (x:1 :demo/ping! {:n "a"} :in :memory))"#)
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(matches!(&refused, Err(Ok(Error::Sent(_)))), "{refused:?}");

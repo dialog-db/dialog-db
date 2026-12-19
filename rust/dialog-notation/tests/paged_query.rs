@@ -229,8 +229,7 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
 /// The bounds read from the window's `session:` facts by a concept of
 /// its span (spike finding 2): the keys of the members of the window's
 /// list in its range, which a `deduce` concludes. The bounds were the
-/// query's own parameters, `(select (list/span list:todos from: "b" to:
-/// "d" is: ?k))`; parameters no premise binds went with `query`
+/// query's own parameters; parameters no premise binds went with `query`
 /// (2026-12-13), and the window holds them. Moving the window moves the
 /// span.
 #[dialog_common::test]

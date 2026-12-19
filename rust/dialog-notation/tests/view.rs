@@ -1351,7 +1351,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
         (claim (:list/x {:html any}) :app.list/x)"#;
     let cases: [(&str, Refuses); 5] = [
         (
-            "(view/html todo :row [:li ?title] (todo ?t title: ?title))",
+            "(view/html todo :row [:li ?title] (?t :todo/title ?title))",
             |error| {
                 matches!(error, Error::Refused(why)
                 if why.starts_with("todo is no head of a view") && why.contains("(?item :grocery/row [:li ?name])"))
