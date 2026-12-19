@@ -1803,9 +1803,13 @@ pub(crate) fn tied_across_number_types(
 /// author can act on it and named in the author's terms ([`typed_reads`]).
 /// `any` takes nothing away. A fact whose value may be missing, `(?p :a/n
 /// (option ?y))`, is typed as its claim reads it, as a record's member
-/// that may be missing is (#1077): a missing value matches no other read,
-/// so what it holds where it is there must agree with them. A sized number, `float32` among them, reads every number, so it narrows
-/// nothing, while a natural and an integer read beside it still contradict.
+/// that may be missing is (#1077). Beside a read that requires the value,
+/// a fact that must be there or a `=` tying it, a missing value matches
+/// nothing, so what the fact holds where it is there must agree with that
+/// read. Reads that all may be missing are not compared: they match where
+/// every one is missing. A sized number, `float32` among them, reads every
+/// number, so it narrows nothing, while a natural and an integer read
+/// beside it still contradict.
 /// Two number types are compared only through one in milestone 1, as
 /// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
 /// them by exact value (#1078).
