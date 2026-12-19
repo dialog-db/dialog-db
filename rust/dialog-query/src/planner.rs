@@ -128,6 +128,14 @@ impl Planner {
                     .or(narrowed)
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
+                let cost = ranging_cost(
+                    cost,
+                    premise,
+                    &binds,
+                    &bound,
+                    &remaining,
+                    self.relative.as_deref(),
+                );
                 // Of two premises estimated alike, the one whose bindings
                 // let more of the remaining filters run is taken: the
                 // filters then cut the rows the other is read for. Only
@@ -499,6 +507,57 @@ fn relative_cost(
     }
     Some(premise.estimate(bound)?.saturating_sub(1))
 }
+
+/// `cost`, the estimate of `premise` with `bound` bound, moved for the key
+/// ranges of comparisons of two variables ([`RelativeBound`]):
+///
+/// - A collection read whose key range waits on a variable not yet bound
+///   costs [`AWAITED_RANGE_COST`] more, so the premise that binds it is
+///   planned first where it can be. Read now, it would scan the whole
+///   collection; read after, it scans the range.
+/// - A premise that binds such a variable for a collection read still to
+///   plan costs no more than a ranged scan, [`RANGE_SCAN_COST`]. A window
+///   is a few facts that range a long list, and the estimate has no count of
+///   either: without this, a read of every member of the list, which costs
+///   the same, is planned before the window and reads the whole list.
+///
+/// Neither applies to a rule that compares no two variables, which plans as
+/// before.
+fn ranging_cost(
+    cost: usize,
+    premise: &Premise,
+    binds: &Environment,
+    bound: &Environment,
+    remaining: &[Premise],
+    relative: Option<&[RelativeBound]>,
+) -> usize {
+    let Some(relative) = relative else {
+        return cost;
+    };
+    if let Premise::Assert(Proposition::Concept(query)) = premise
+        && query.awaits_relative_bound(bound, relative)
+    {
+        return cost.saturating_add(AWAITED_RANGE_COST);
+    }
+    let supplies = remaining.iter().any(|other| {
+        !std::ptr::eq(other, premise)
+            && matches!(other, Premise::Assert(Proposition::Concept(query))
+            if query.awaits_relative_bound(bound, relative)
+                && relative.iter().any(|range| {
+                    binds.contains(&range.other) && query.compares_key_with(range)
+                }))
+    });
+    if supplies {
+        cost.min(RANGE_SCAN_COST)
+    } else {
+        cost
+    }
+}
+
+/// What [`ranging_cost`] adds to a collection read whose key range waits on
+/// a variable not yet bound: more than any estimate of a concept read with
+/// nothing bound, so the premise that binds the variable comes first.
+const AWAITED_RANGE_COST: usize = 10 * RANGE_SCAN_COST;
 
 /// The variables whose scan states an interval of its own in its term. That interval
 /// meets a comparison's in inference, and it filters nothing by itself, so a range

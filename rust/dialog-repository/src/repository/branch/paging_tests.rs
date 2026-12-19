@@ -841,27 +841,33 @@ async fn two_windows(held: Held) -> Result<(Vec<u64>, usize)> {
     Ok((positions(&delta.asserted)?, rows_read(&subscription)?))
 }
 
-/// Two windows of one list, read by one rule with the windows free: each
-/// answers its own rows, with the list named and with nothing named. What
-/// they read is pinned, and it is the whole list many times. A key range
-/// from facts is taken only where the read of the list has one incoming row,
-/// as a window named by its entity has: its plan is built from that row's
-/// bounds. Two windows give the read of the list other rows, or the planner
-/// reads every body first (with nothing named, the window's concept
-/// estimates above a read of every message's body), and no range reaches a
-/// scan. Reading each window of a page's view by its own bounds is the next
-/// step of milestone 3 (`plan.md`, PR 1b).
+/// Two windows of one list, read by one rule with the windows free and the
+/// list named, as a page's view names its channel. The windows are read
+/// first, one row each, and each row ranges the list's scan by its own
+/// bounds: each window answers its own rows, and the two read two windows'
+/// worth of the 10,000 entries. A scan ranged by the first row's bounds for
+/// every row would answer the first window's rows twice and lose the
+/// second's. Before, the list was read first, and the two read 200,000 rows.
 #[dialog_common::test]
-async fn it_pins_the_rows_two_windows_read_with_the_windows_free() -> Result<()> {
+async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
-    for held in [Held::FactEachWindowOfList, Held::FactEachWindow] {
-        let (answered, read) = two_windows(held).await?;
-        assert_eq!(answered, expected, "{held:?}");
-        assert_eq!(
-            read, 200_000,
-            "two windows of {WIDTH}, {held:?}, over 10,000 entries"
-        );
-    }
+    let (answered, read) = two_windows(Held::FactEachWindowOfList).await?;
+    assert_eq!(answered, expected);
+    assert_eq!(read, 416, "two windows of {WIDTH} over 10,000 entries");
+    Ok(())
+}
+
+/// The two windows with nothing named, neither window nor list. The windows
+/// are read first all the same: a premise that binds a bound of the list's
+/// key range is planned before a read of every member, which costs the
+/// same, so each window answers its own rows and the two read two windows'
+/// worth. Before, every message's body was read first, 200,000 rows.
+#[dialog_common::test]
+async fn it_reads_each_window_by_its_own_bounds_with_nothing_named() -> Result<()> {
+    let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
+    let (answered, read) = two_windows(Held::FactEachWindow).await?;
+    assert_eq!(answered, expected);
+    assert_eq!(read, 412, "two windows of {WIDTH}, nothing named, over 10,000 entries");
     Ok(())
 }
 
