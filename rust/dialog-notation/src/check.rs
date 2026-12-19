@@ -1260,6 +1260,7 @@ mod tests {
             Error::Subjectless(_) => "subjectless",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
+            Error::Coded(..) => "coded",
             Error::Unplaced(_) => "unplaced",
             Error::UnknownLayer(..) => "unknown-layer",
             Error::Unkeyed(..) => "unkeyed",

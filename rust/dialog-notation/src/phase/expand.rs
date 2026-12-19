@@ -212,8 +212,10 @@ enum Answer {
     /// where it concludes several, as a `concept` its claim and its
     /// `deduce`.
     Syntax(Vec<Syntax>),
-    /// `(refusal ?part "why")`: the form is refused, at the part.
-    Refusal(Syntax, String),
+    /// `(refusal ?part "why")`: the form is refused, at the part; with
+    /// the code its author chose where the refusal names one, `(refusal
+    /// ?part "why" :svg/unknown-element)`.
+    Refusal(Syntax, String, Option<String>),
 }
 
 /// A rule about syntax:
@@ -271,12 +273,38 @@ impl Rule {
             (
                 Some("refusal"),
                 Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
-            ) => Ok(Answer::Refusal(part.clone(), why.clone())),
+            ) => Ok(Answer::Refusal(part.clone(), why.clone(), None)),
+            (
+                Some("refusal"),
+                Some(
+                    [
+                        part,
+                        Syntax::Constant(dialog_corpus::Value::String(why)),
+                        code,
+                    ],
+                ),
+            ) => match code.as_label().filter(|code| code.contains('/')) {
+                Some(code) => Ok(Answer::Refusal(
+                    part.clone(),
+                    why.clone(),
+                    Some(code.to_string()),
+                )),
+                None => Err(refusal(
+                    conclusion,
+                    format!(
+                        "it refuses with the code {code}, and a refusal's code is a \
+                         namespaced keyword its author chooses, `:svg/unknown-element`: a code \
+                         without a namespace is the notation's"
+                    ),
+                )),
+            },
             _ => Err(refusal(
                 conclusion,
                 format!(
                     "it concludes {}, and a rule about syntax concludes `(syntax \
-                         template)`, one or several, or `(refusal ?part \"why\")`",
+                         template)`, one or several, or `(refusal ?part \"why\")`, with a code \
+                         after it where the author chooses one, `(refusal ?part \"why\" \
+                         :svg/unknown-element)`",
                     conclusion.form
                 ),
             )),
@@ -1116,7 +1144,7 @@ impl Rules {
                     };
                     bound.hold(made, site, &rule.name)?
                 }
-                Answer::Refusal(part, why) => {
+                Answer::Refusal(part, why, code) => {
                     let part = bound.hold(
                         fill_in(part, &bindings, &tag, Order::Written)
                             .map_err(|error| refused(site, error))?,
@@ -1128,7 +1156,11 @@ impl Rules {
                         Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
                         part => part,
                     };
-                    let error = Error::Refused(format!("{part} {why}"));
+                    let said = format!("{part} {why}");
+                    let error = match code {
+                        Some(code) => Error::Coded(code.clone(), said),
+                        None => Error::Refused(said),
+                    };
                     return Err(refused(&part, error));
                 }
             };
