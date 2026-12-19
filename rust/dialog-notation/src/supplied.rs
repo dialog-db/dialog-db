@@ -340,7 +340,6 @@ fn word(error: &Error) -> &'static str {
         Error::Unlike(..) => "unlike",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
-        Error::EveryLayer(..) => "every-layer",
         Error::StarredView(_) => "starred-view",
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
