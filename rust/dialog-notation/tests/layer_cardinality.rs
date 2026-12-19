@@ -45,8 +45,9 @@ async fn answered(text: &str) -> Result<Vec<String>> {
     Ok(rows)
 }
 
-/// The layer free: a select answers one row a layer, and a starred
-/// concept one record a layer, with the layer in its head or not.
+/// The layer free: a select answers one row a layer, beside another
+/// premise too, and a starred concept one record a layer, with the layer
+/// in its head or not.
 #[dialog_common::test]
 async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(
@@ -77,6 +78,14 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
             r#"(todo:1 :todo/titled* {:layer :memory :title "memory"})"#,
             r#"(todo:1 :todo/titled* {:layer :session :title "session"})"#
         ]
+    );
+    let joined = answered("(select (?t :todo/title ?x :in ?layer) (?t :todo/title _))").await?;
+    assert_eq!(joined.len(), 2, "a row a layer beside a join: {joined:?}");
+    let elected = answered("(select (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
+    assert_eq!(
+        elected.len(),
+        1,
+        "one row elected beside a join: {elected:?}"
     );
     Ok(())
 }
@@ -365,6 +374,34 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         ))
         .await?;
         assert_eq!(rows.len(), 1, "{body}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// `:in _` names every layer, so it is refused, by the layer's
+/// declaration, where one layer is all a form can name: a read of a
+/// command, which is in its channel alone, and a deduction's head, which
+/// is in no layer.
+#[dialog_common::test]
+fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
+    for text in [
+        "(command (:mail/send {:to text}) :demo.mail/send)
+         (claim (:mail/to* text) :demo.mail/to)
+         (assert (?i :mail/to* ?t) (?i :mail/send {:to ?t} :in _))",
+        "(claim (:todo/title text) :app.todo/title)
+         (claim (:todo/seen text) :app.todo/seen)
+         (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))",
+    ] {
+        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Refused(why)]
+                if why.ends_with(":in _) needs a layer compatible with its declaration")),
+            "{text}: {errors:?}"
+        );
     }
     Ok(())
 }

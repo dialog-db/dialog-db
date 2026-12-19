@@ -36,8 +36,11 @@ What this changes for you:
 
 - `Error::EveryLayer` is gone. Its cases are accepted, or refused with
   `ShapeError::Undetermined` where one value is expected.
-- `:in _` is accepted on a read; it was refused as "needs a layer
-  compatible with its declaration".
+- `:in _` is accepted on a read, `(?t :todo/title ?x :in _)`, the one
+  value elected across every layer, as a bare read; it was refused as
+  "needs a layer compatible with its declaration". It is still refused on
+  a write or a retraction (`Error::Unplaced`), on a claim declared for
+  one layer, and in a deduction's head.
 - A rule electing a value `(max ?l)` or `(min ?l)` in a layer variable it
   uses nowhere else, `(concept (?t :todo/top* {:label ?l}) (?t
   :todo/label* (max ?l) :in ?layer))`, now compiles to a rule that elects
@@ -59,8 +62,14 @@ What this changes for you:
   the same identity, and goes on electing across every layer. It needs
   no `Branch::upgrade_rules`. Submitting the document again compiles the
   per-layer rule, under a new identity, beside the stored one until that
-  one is withdrawn. An older release reads what this one stores; it
-  refuses a document spelling `:in _`, which it does not know.
+  one is withdrawn. A rule built through the Rust API reading so is the
+  same case: its body holds the blank, and it keeps its identity and its
+  answer.
+- 0.5.0 refuses every format 6 body by its format number, as before. A
+  build of `feat/m1.2` before this change decodes a per-layer rule this
+  one stores, blanks its once-used layer and computes another identity,
+  so the rule is inert there, with nothing reported; it refuses a
+  document spelling `:in _`.
 
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
@@ -8817,13 +8826,6 @@ and names the rule.
 
 ### Compatibility and migration
 
-- A stored rule reading a one-valued relation `in` a layer variable used
-  nowhere else (only written through the Rust API: the notation refused
-  it) is read as binding each layer's value. Its identity under this
-  release differs from the entity an older one stored it under, so it
-  answers once `Branch::upgrade_rules` moves it, as any rule of a changed
-  identity. Nothing else stored changes, and an older release reads what
-  this one writes.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a
