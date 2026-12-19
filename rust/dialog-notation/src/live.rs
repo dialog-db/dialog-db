@@ -244,7 +244,7 @@ fn standing(overlay: &Ephemeral, entity: &Entity) -> (bool, bool, usize) {
 /// The rules a selection kept standing or a view watched holds on the
 /// overlay: its holds are let go when it is dropped, and a rule the
 /// notation laid and no one holds is taken off.
-struct Lease {
+pub(crate) struct Lease {
     overlay: Ephemeral,
     /// The holder's name, written beside each rule it holds.
     holder: Value,
@@ -433,6 +433,14 @@ impl Live {
             lease.held.push(entity);
         }
         Ok(())
+    }
+
+    /// `rules` laid on the overlay and held by a lease of their own:
+    /// what a view's levels hold while they are kept.
+    pub(crate) fn laid(&self, rules: &[DeductiveRule]) -> Result<Lease, LiveError> {
+        let mut lease = self.lease();
+        self.lay(&mut lease, rules, None)?;
+        Ok(lease)
     }
 
     /// A lease of nothing yet, on this branch's overlay.

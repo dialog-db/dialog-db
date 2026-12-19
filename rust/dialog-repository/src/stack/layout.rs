@@ -81,6 +81,8 @@ struct State {
     rebuilt_at: u64,
     /// Durable layers added since `rebuilt_at`, ordered by generation.
     attached: Vec<(u64, Entity)>,
+    /// The ticket of the resolution it holds ([`Layout::tickets`]).
+    ticket: u64,
 }
 
 impl State {
@@ -138,6 +140,10 @@ pub(crate) struct Layout {
     state: RwLock<State>,
     durables: RwLock<Arc<Durables>>,
     generation: AtomicU64,
+    /// One per resolution begun, in the order they began: a resolution
+    /// that ends after a later one began, which read a head at least as
+    /// new, leaves the state as the later one leaves it.
+    tickets: AtomicU64,
     scheduled: Arc<AtomicBool>,
 }
 
@@ -161,6 +167,7 @@ impl Layout {
             }),
             durables: RwLock::new(Arc::new(Durables::new(primary, Vec::new(), profile))),
             generation: AtomicU64::new(0),
+            tickets: AtomicU64::new(0),
             scheduled,
         }
     }
@@ -177,8 +184,10 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<(), CommitError> {
+        let ticket = self.ticket();
         let (committed, overlaid, sequence) = self.read(head, store, true, true).await?;
         let mut state = self.state.write();
+        state.ticket = ticket;
         state.at = head.map(|head| head.tree.clone());
         state.committed = committed.unwrap_or_default();
         state.overlaid = overlaid.unwrap_or_default();
@@ -221,6 +230,7 @@ impl Layout {
         store: &dyn TreeEnv,
     ) -> Result<bool, CommitError> {
         let at = head.map(|head| head.tree.clone());
+        let ticket = self.ticket();
         let sequence = self.primary.overlay().revision().sequence;
         let (tree, overlay) = {
             let state = self.state.read();
@@ -231,6 +241,13 @@ impl Layout {
         }
         let (committed, overlaid, sequence) = self.read(head, store, tree, overlay).await?;
         let mut state = self.state.write();
+        // A resolution begun later, at a head as new or newer, ended
+        // first: what it left stands, and the next resolve at an older
+        // place than it finds nothing to do.
+        if ticket < state.ticket {
+            return Ok(false);
+        }
+        state.ticket = ticket;
         if let Some(committed) = committed {
             state.committed = committed;
             state.at = at;
@@ -258,6 +275,7 @@ impl Layout {
         if state.at.as_ref() != base {
             return Ok(());
         }
+        state.ticket = self.ticket();
         state.at = Some(tip.clone());
         if writes.is_empty() {
             return Ok(());
@@ -289,6 +307,11 @@ impl Layout {
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, false)?;
         Ok(())
+    }
+
+    /// A ticket for a resolution beginning now ([`Layout::tickets`]).
+    fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Hold `declaration`, the stack's own, and build what it changes.

@@ -629,6 +629,66 @@ async fn it_never_answers_from_a_missing_fold_rule_on_a_filesystem_branch() -> R
     never_answers_from_a_missing_fold_rule(operator, here, there).await
 }
 
+/// A view reading a fold lays the fold's rule while it is kept, as a
+/// standing select lays its own: once a peer takes the stored rule away
+/// (its facts retracted as data, not through the check), the view still
+/// shows every board's count and set, never `0` or `#{}` for each board
+/// as an empty group would, and other reads answer as before.
+async fn keeps_a_view_reading_a_fold_a_peer_took_away<E: Writer>(
+    operator: E,
+    branch: Branch,
+) -> Result<()> {
+    let mut replica = Replica::new(operator, branch)?;
+    replica.write(SCORES).await?;
+    let view = "(claim (:p/page {:html any}) :app.p/page)
+(view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
+  (?h = [:p ?m \" \" ?n]))";
+    let rule = fold_rule(&replica.analyzer, view)?;
+    replica.write(view).await?;
+    let pages = "(select (?b :p/page ?v))";
+    let shown = [
+        "(b:1 :p/page {:html [:p \"Home\" \" \" 2]})",
+        "(b:2 :p/page {:html [:p \"Away\" \" \" 0]})",
+        "(b:3 :p/page {:html [:p \"Solo\" \" \" 1]})",
+    ];
+    assert_eq!(replica.rows(pages).await?, shown);
+    let names = "(select (?b :board/name ?m))";
+    let named = replica.rows(names).await?;
+
+    retracted_as_a_peer(&replica.branch, &replica.operator, &rule).await?;
+    assert_eq!(
+        replica.rows(pages).await?,
+        shown,
+        "the view lays the fold it reads"
+    );
+    assert_eq!(
+        replica.rows(names).await?,
+        named,
+        "other reads answer as before"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_view_reading_a_fold_a_peer_took_away_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("here").open().perform(&operator).await?;
+    keeps_a_view_reading_a_fold_a_peer_took_away(operator, branch).await
+}
+
+/// On the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_view_reading_a_fold_a_peer_took_away_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, mut branches) = support::filesystem::branches(root.path(), &["here"]).await?;
+    let Some(branch) = branches.pop() else {
+        bail!("one branch");
+    };
+    keeps_a_view_reading_a_fold_a_peer_took_away(operator, branch).await
+}
+
 /// A fold rule a peer took away arrives again by sync: the peer stores
 /// the definition again, which stores its fold's rule again, and the
 /// replica that only pulls, never checking the definition, answers

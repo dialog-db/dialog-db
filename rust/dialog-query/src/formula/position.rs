@@ -32,16 +32,16 @@ use crate::Formula;
 use crate::corpus::Entity;
 use crate::formula::Input;
 
-/// Resolve an optional bound: empty means open, anything else must
-/// parse as a position (a malformed bound projects nothing, mirroring
-/// the forged-record convention).
-fn bound(text: &str) -> Result<Option<fractional::Position>, ()> {
+/// Resolve an optional bound: empty means open, and so does a text that
+/// does not parse as a position. A peer can write any text where a
+/// position is kept; a bound read from it that does not parse is left
+/// out, and the member is placed as if that neighbour were not there,
+/// so one malformed position never stops every later insert.
+fn bound(text: &str) -> Option<fractional::Position> {
     if text.is_empty() {
-        return Ok(None);
+        return None;
     }
-    fractional::Position::try_from(text)
-        .map(Some)
-        .map_err(|_| ())
+    fractional::Position::try_from(text).ok()
 }
 
 /// Derive the fractional position for `member` inserted between the
@@ -65,12 +65,10 @@ pub struct Position {
 }
 
 impl Position {
-    /// One row carrying the derived position; malformed bounds or an
-    /// exhausted range project nothing.
+    /// One row carrying the derived position, a bound that does not
+    /// parse read as open; an exhausted range projects nothing.
     pub fn compute(input: Input<Self>) -> Vec<Self> {
-        let (Ok(after), Ok(before)) = (bound(&input.after), bound(&input.before)) else {
-            return Vec::new();
-        };
+        let (after, before) = (bound(&input.after), bound(&input.before));
         let bias = Bias::derive(input.member.to_string().as_bytes());
         use std::ops::Bound;
         let bound = |position: &Option<fractional::Position>| match position {
@@ -172,11 +170,20 @@ mod tests {
         assert_ne!(here, other);
     }
 
-    /// Malformed bounds project nothing.
+    /// A bound that does not parse is read as open: the member is placed
+    /// as if that neighbour were not there, so a peer's malformed
+    /// position never stops an insert.
     #[dialog_common::test]
-    fn it_rejects_malformed_bounds() {
-        assert_eq!(derive(&member("x"), "not a position!", ""), None);
-        assert_eq!(derive(&member("x"), "", "0leadingdigit"), None);
+    fn it_reads_a_malformed_bound_as_open() {
+        let open = derive(&member("x"), "", "").expect("derives");
+        assert_eq!(
+            derive(&member("x"), "not a position!", ""),
+            Some(open.clone())
+        );
+        assert_eq!(derive(&member("x"), "", "0leadingdigit"), Some(open));
+        let first = derive(&member("a"), "", "").expect("derives");
+        let after = derive(&member("x"), &first, "zzz").expect("derives");
+        assert!(after.as_str() > first.as_str(), "{after} after {first}");
     }
 
     /// Attribute decomposition filters to valid positions.

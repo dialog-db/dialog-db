@@ -169,6 +169,11 @@ export function mount(root, fire) {
     const next = before === null ? null : nodes.get(before);
     if (before !== null && !next) throw new Error(`no node ${before} to place before`);
     under.insertBefore(node, next);
+    // A select's value is set when it is made, before its options are
+    // there to take it: each option placed under it takes it again.
+    if (under.tagName === "SELECT" && under.hasAttribute("value") && !focused(under)) {
+      under.value = under.getAttribute("value");
+    }
   }
 
   function remove(id, dropped) {
@@ -242,7 +247,16 @@ export function connect(root, transport, said) {
     } else if (since.nonce !== nonce || since.from !== after) {
       return;
     }
-    page.apply(since.ops);
+    // Ops applied up to one that throws are not undone, and the page no
+    // longer stands where `after` says: the next request asks for the
+    // stream from its `Begin`, which draws the page again.
+    try {
+      page.apply(since.ops);
+    } catch (error) {
+      nonce = "0";
+      after = 0;
+      throw error;
+    }
     after += since.ops.length;
   }
 

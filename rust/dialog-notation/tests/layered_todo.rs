@@ -2538,6 +2538,47 @@ async fn it_adds_a_todo_at_a_whole_or_a_fractional_time() -> Result<()> {
     Ok(())
 }
 
+/// A position a peer wrote that does not parse, `"zzz"`, never stops a
+/// todo being added: the greatest position of the list is that text, and
+/// `dialog/position` reads a bound it cannot parse as open, so the next
+/// add is placed and listed (S-M3). Written as a peer's data arrives,
+/// with no check of the notation's.
+#[dialog_common::test]
+async fn it_adds_a_todo_after_a_position_a_peer_wrote_that_does_not_parse() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let milk = at.add("Milk", 1200.0).await?;
+    let entity = milk.parse::<dialog_query::Entity>()?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        dialog_query::the!("app.todo/position")
+            .of(entity)
+            .is("zzz".to_string())
+            .assert(&mut changes);
+    }
+    dialog_repository::arrive(at.host.branch(), &env, changes).await?;
+    at.host.branch().refresh(&env).await?;
+    at.host.step(&env).await?;
+    at.page.sync(&at.host)?;
+    at.add("Bread", 1300.0).await?;
+    at.add("Tea", 1400.0).await?;
+    let mut titles = at.titles()?;
+    titles.sort();
+    assert_eq!(
+        titles,
+        [
+            pair("Bread", "Base"),
+            pair("Milk", "Base"),
+            pair("Tea", "Base")
+        ],
+        "every add after the malformed position is listed"
+    );
+    Ok(())
+}
+
 /// The names no layer can have (`layer/memory`): empty, which is Base's,
 /// with a space, shaped like a path, or holding a `:`.
 const NO_LAYER: [&str; 6] = ["", "my draft", "../x", "a/b", "..", "a:b"];

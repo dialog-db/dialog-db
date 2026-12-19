@@ -269,6 +269,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         }
     }
     let laid = lay_folds(&mut steps, &mut forms, trial.folded());
+    hold_folds(&mut steps, &forms, &mut trial);
     stored.retain(|(origin, _, rules)| {
         !rules
             .iter()
@@ -397,6 +398,35 @@ fn lay_folds(
     *steps = kept_steps;
     *forms = kept_forms;
     entities
+}
+
+/// Give each view of `steps` the rules of the folds it reads, kept in
+/// `analyzer` with it: the rules `steps` install of the same form, which
+/// a view's form installs for its folds alone (`Expander::check`). They
+/// stay installed as well, for whatever else reads the fold; a view lays
+/// them while it is watched ([`Shaped::laid`](crate::view::shape::Shaped)),
+/// so a peer that takes the stored rule away does not change what it
+/// shows.
+fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
+    let mut folds: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
+    for (step, origin) in steps.iter().zip(forms) {
+        if let Step::Deduce(rule) = step {
+            folds.entry(*origin).or_default().push((**rule).clone());
+        }
+    }
+    if folds.is_empty() {
+        return;
+    }
+    for (step, origin) in steps.iter_mut().zip(forms) {
+        if let Step::Shaped(shaped) = step
+            && let Some(rules) = folds.get(origin)
+        {
+            shaped.laid = rules.clone();
+            if analyzer.shapes().contains_key(&shaped.name) {
+                analyzer.keep_shape(shaped);
+            }
+        }
+    }
 }
 
 /// The entities of the rules `steps` install on a branch.
@@ -791,6 +821,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         &mut checked.step_forms,
         analyzer.folded(),
     );
+    hold_folds(&mut checked.steps, &checked.step_forms, analyzer);
     said(&mut checked.steps, &checked.step_forms, &trees);
     checked.repeats = analysis
         .repeats
