@@ -13,8 +13,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
-    Statement, sort_key,
+    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -253,7 +253,10 @@ impl<'a> QueryLayer<'a> {
     /// into the overlay — the query resolves it as a transient rule
     /// without persisting it.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
-        statement.assert(&mut self.changes);
+        // Laid over the read and never committed: nothing in it is kept
+        // apart as the engine's (R39), so a copy of it committed is the
+        // application's write.
+        statement.assert(&mut Overlaid(&mut self.changes));
         self
     }
 
@@ -269,7 +272,7 @@ impl<'a> QueryLayer<'a> {
             ours.memories.extend(theirs.memories);
             ours.layout = ours.layout.or(theirs.layout);
         }
-        other.changes.assert(&mut self.changes);
+        other.changes.assert(&mut Overlaid(&mut self.changes));
         self
     }
 

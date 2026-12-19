@@ -70,7 +70,9 @@ What this changes for you:
   stored as before. `branch.commit(stream)` of raw rule facts, or
   `transaction.integrate` of a batch read back from its serialized form,
   is an application's write and is refused: install a rule as a
-  statement (`transaction.assert(&rule)`).
+  statement (`transaction.assert(&rule)`). So is a copy of a query
+  layer's changes (`branch.with(&rule).changes()`): what is laid over a
+  read is data, and committing it no longer installs the rule.
 - The line is drawn for documents and rules. Rust code that implements
   `Statement` and calls `Update::record` can still write a rule's
   storage, the transient marker, command and provider rows and a layer's

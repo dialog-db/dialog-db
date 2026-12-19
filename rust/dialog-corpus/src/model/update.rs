@@ -2,13 +2,14 @@ use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
 use crate::layer::LayerId;
-use crate::tree::is_engine_written;
+use crate::tree::{is_engine_written, is_reserved};
 use crate::{Asset, Entity, Fact, Instruction, Relation, Value};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
+use hashbrown::{HashMap as FastMap, HashSet as FastSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
 use std::pin::Pin;
@@ -441,12 +442,121 @@ pub struct Changes {
     /// engine's only while every write of it in the batch is: an
     /// application's write of it makes it the application's. Never
     /// serialized: a batch read back is the application's, all of it.
-    engine: HashSet<Cell>,
+    engine: Marks,
 }
 
-/// A cell of a [`Changes`] batch: the layer it is written into (none for
-/// the primary), its entity and its attribute.
-type Cell = (Option<Entity>, Entity, Relation);
+/// The cells of a [`Changes`] batch the engine alone wrote: by entity and
+/// attribute, for the primary and for each layer, so a cell is looked up
+/// by reference and nothing is cloned but what a new mark holds.
+///
+/// Keyed by `hashbrown`'s default hasher, seeded per process: a lookup
+/// per cell of every batch the engine writes into, where the standard
+/// hasher cost a rule's install 2% more to commit.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Marks {
+    primary: FastMap<Entity, FastSet<Relation>>,
+    layers: BTreeMap<Entity, FastMap<Entity, FastSet<Relation>>>,
+}
+
+impl Marks {
+    fn is_empty(&self) -> bool {
+        self.primary.is_empty() && self.layers.is_empty()
+    }
+
+    fn contains(&self, layer: Option<&Entity>, of: &Entity, the: &Relation) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        match layer {
+            None => Some(&self.primary),
+            Some(layer) => self.layers.get(layer),
+        }
+        .and_then(|cells| cells.get(of))
+        .is_some_and(|attributes| attributes.contains(the))
+    }
+
+    fn insert(&mut self, layer: Option<&Entity>, of: &Entity, the: &Relation) {
+        let cells = match layer {
+            None => &mut self.primary,
+            Some(layer) => self.layers.entry(layer.clone()).or_default(),
+        };
+        match cells.get_mut(of) {
+            Some(attributes) => {
+                if !attributes.contains(the) {
+                    attributes.insert(the.clone());
+                }
+            }
+            None => {
+                cells.insert(of.clone(), FastSet::from_iter([the.clone()]));
+            }
+        }
+    }
+
+    fn remove(&mut self, layer: Option<&Entity>, of: &Entity, the: &Relation) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let cells = match layer {
+            None => &mut self.primary,
+            Some(layer) => match self.layers.get_mut(layer) {
+                Some(cells) => cells,
+                None => return false,
+            },
+        };
+        let Some(attributes) = cells.get_mut(of) else {
+            return false;
+        };
+        let removed = attributes.remove(the);
+        if attributes.is_empty() {
+            cells.remove(of);
+        }
+        if let Some(layer) = layer
+            && self.layers.get(layer).is_some_and(FastMap::is_empty)
+        {
+            self.layers.remove(layer);
+        }
+        removed
+    }
+}
+
+/// An [`Update`] that takes every write as an ordinary one, the engine's
+/// ([`Update::record`]) included: for a batch laid over a read, which is
+/// never committed, so nothing in it is kept apart as the engine's and
+/// it pays nothing for marking.
+pub struct Overlaid<'a, U>(pub &'a mut U);
+
+impl<U: Update> Update for Overlaid<'_, U> {
+    fn associate(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality) {
+        self.0.associate(the, of, is, cardinality);
+    }
+
+    fn dissociate(&mut self, the: Relation, of: Entity, is: Value) {
+        self.0.dissociate(the, of, is);
+    }
+
+    fn associate_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+    ) {
+        self.0.associate_in(layer, the, of, is, cardinality);
+    }
+
+    fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
+        self.0.dissociate_in(layer, the, of, is);
+    }
+
+    fn import(&mut self, asset: Asset) {
+        self.0.import(asset);
+    }
+
+    fn discard(&mut self, asset: Asset) {
+        self.0.discard(asset);
+    }
+}
 
 /// [`ChangesWithAssets`] borrowed from a batch, for encoding without
 /// copying its facts or any asset's bytes.
@@ -572,22 +682,14 @@ impl Changes {
     /// is bound for the primary. The commit routes each share to its
     /// layer.
     pub fn take_shares(&mut self) -> Vec<(Entity, Changes)> {
-        let mut engine = HashSet::new();
-        self.engine.retain(|cell| match cell {
-            (None, ..) => true,
-            (Some(_), ..) => {
-                engine.insert(cell.clone());
-                false
-            }
-        });
+        let mut marks = take(&mut self.engine.layers);
         take(&mut self.layers)
             .into_iter()
             .map(|(layer, facts)| {
-                let engine = engine
-                    .iter()
-                    .filter(|(at, ..)| at.as_ref() == Some(&layer))
-                    .map(|(_, of, the)| (None, of.clone(), the.clone()))
-                    .collect();
+                let engine = Marks {
+                    primary: marks.remove(&layer).unwrap_or_default(),
+                    layers: BTreeMap::new(),
+                };
                 (
                     layer,
                     Changes {
@@ -610,21 +712,19 @@ impl Changes {
     /// own engine cells with it.
     pub fn take_machinery(&mut self) -> Changes {
         let mut taken = Changes::new();
-        for (layer, of, the) in take(&mut self.engine) {
-            if layer.is_some() {
-                self.engine.insert((layer, of, the));
-                continue;
+        for (of, attributes) in take(&mut self.engine.primary) {
+            for the in attributes {
+                let Some(cells) = self.facts.get_mut(&of) else {
+                    continue;
+                };
+                let Some(cell) = cells.remove(&the) else {
+                    continue;
+                };
+                if cells.is_empty() {
+                    self.facts.remove(&of);
+                }
+                taken.facts.entry(of.clone()).or_default().insert(the, cell);
             }
-            let Some(attributes) = self.facts.get_mut(&of) else {
-                continue;
-            };
-            let Some(cell) = attributes.remove(&the) else {
-                continue;
-            };
-            if attributes.is_empty() {
-                self.facts.remove(&of);
-            }
-            taken.facts.entry(of).or_default().insert(the, cell);
         }
         taken
     }
@@ -632,10 +732,21 @@ impl Changes {
     /// Whether the engine alone wrote the cell `the` of `of`, bound for
     /// `layer` (none for the primary): see [`Update::record`].
     pub fn records(&self, layer: Option<&Entity>, the: &Relation, of: &Entity) -> bool {
-        !self.engine.is_empty()
-            && self
-                .engine
-                .contains(&(layer.cloned(), of.clone(), the.clone()))
+        self.engine.contains(layer, of, the)
+    }
+
+    /// The attribute of the first cell bound for the primary that the
+    /// application wrote under a name it may not write
+    /// ([`is_reserved`](crate::tree::is_reserved)): what a commit refuses
+    /// before it writes a batch holding cells the engine alone wrote in
+    /// one pass, under [`WriteScope::Machinery`](crate::tree::WriteScope::Machinery),
+    /// rather than in two.
+    pub fn reserved_application_write(&self) -> Option<&Relation> {
+        self.facts.iter().find_map(|(of, attributes)| {
+            attributes
+                .keys()
+                .find(|the| is_reserved(the.as_str()) && !self.records(None, the, of))
+        })
     }
 
     /// Whether the engine alone wrote any cell of this batch (see
@@ -661,39 +772,33 @@ impl Changes {
         .and_then(|facts| facts.get(of))
         .is_some_and(|attributes| attributes.contains_key(the));
         if !held {
-            self.engine
-                .insert((layer.cloned(), of.clone(), the.clone()));
+            self.engine.insert(layer, of, the);
         }
     }
 
     /// Mark the cell an engine write lands in as the engine's, when
     /// nothing else has written it in this batch.
-    fn engine_write(&mut self, layer: Option<Entity>, the: &Relation, of: &Entity) {
+    fn engine_write(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity) {
         // Only a name the engine writes through a statement is marked:
         // any other is the application's (see `is_engine_written`).
         if !is_engine_written(the.as_str()) {
-            self.application_write(layer.as_ref(), the, of);
+            self.application_write(layer, the, of);
             return;
         }
-        let cell = (layer, of.clone(), the.clone());
-        let facts = match &cell.0 {
+        let written = match layer {
             None => Some(&self.facts),
             Some(layer) => self.layers.get(layer),
-        };
-        let written = facts
-            .and_then(|facts| facts.get(of))
-            .is_some_and(|attributes| attributes.contains_key(the));
+        }
+        .and_then(|facts| facts.get(of))
+        .is_some_and(|attributes| attributes.contains_key(the));
         if !written {
-            self.engine.insert(cell);
+            self.engine.insert(layer, of, the);
         }
     }
 
     /// The cell an application write lands in is the application's.
     fn application_write(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity) {
-        if !self.engine.is_empty() {
-            self.engine
-                .remove(&(layer.cloned(), of.clone(), the.clone()));
-        }
+        self.engine.remove(layer, of, the);
     }
 
     /// This batch with every write bound for the primary moved into
@@ -706,23 +811,17 @@ impl Changes {
         }
         // A cell stays the engine's in the layer only where the layer's
         // own cell is too, or the layer has none.
-        let primary: Vec<(Entity, Relation)> = self
-            .engine
-            .iter()
-            .filter(|(at, ..)| at.is_none())
-            .map(|(_, of, the)| (of.clone(), the.clone()))
-            .collect();
-        let primary_engine: HashSet<(Entity, Relation)> = primary.iter().cloned().collect();
-        for (of, the) in primary {
-            self.engine.remove(&(None, of.clone(), the.clone()));
-            let held = self
-                .layers
-                .get(&layer)
-                .and_then(|facts| facts.get(&of))
-                .is_some_and(|attributes| attributes.contains_key(&the));
-            let cell = (Some(layer.clone()), of, the);
-            if !held || self.engine.contains(&cell) {
-                self.engine.insert(cell);
+        let primary = take(&mut self.engine.primary);
+        for (of, attributes) in &primary {
+            for the in attributes {
+                let held = self
+                    .layers
+                    .get(&layer)
+                    .and_then(|facts| facts.get(of))
+                    .is_some_and(|cells| cells.contains_key(the));
+                if !held || self.engine.contains(Some(&layer), of, the) {
+                    self.engine.insert(Some(&layer), of, the);
+                }
             }
         }
         // An application's cell moved onto one the engine wrote in the
@@ -730,9 +829,8 @@ impl Changes {
         if !self.engine.is_empty() {
             for (of, attributes) in &facts {
                 for the in attributes.keys() {
-                    if !primary_engine.contains(&(of.clone(), the.clone())) {
-                        self.engine
-                            .remove(&(Some(layer.clone()), of.clone(), the.clone()));
+                    if !primary.get(of).is_some_and(|marked| marked.contains(the)) {
+                        self.engine.remove(Some(&layer), of, the);
                     }
                 }
             }
@@ -888,13 +986,14 @@ impl Changes {
         // engine's; what it was is noted beside what it held.
         if !self.engine.is_empty() || !other.engine.is_empty() {
             for (layer, entity, attribute, before, was) in &mut noted {
-                let cell = (layer.clone(), entity.clone(), attribute.clone());
-                *was = self.engine.contains(&cell);
-                let engine = other.engine.contains(&cell) && (before.is_none() || *was);
+                let layer = layer.as_ref();
+                *was = self.engine.contains(layer, entity, attribute);
+                let engine =
+                    other.engine.contains(layer, entity, attribute) && (before.is_none() || *was);
                 if engine {
-                    self.engine.insert(cell);
+                    self.engine.insert(layer, entity, attribute);
                 } else if *was {
-                    self.engine.remove(&cell);
+                    self.engine.remove(layer, entity, attribute);
                 }
             }
         }
@@ -910,11 +1009,10 @@ impl Changes {
             .rev()
             .flat_map(|noted| noted.into_iter().rev());
         for (layer, entity, attribute, before, was) in cells {
-            let cell = (layer.clone(), entity.clone(), attribute.clone());
             if was {
-                self.engine.insert(cell);
-            } else if !self.engine.is_empty() {
-                self.engine.remove(&cell);
+                self.engine.insert(layer.as_ref(), &entity, &attribute);
+            } else {
+                self.engine.remove(layer.as_ref(), &entity, &attribute);
             }
             let facts = match &layer {
                 None => &mut self.facts,
@@ -1032,9 +1130,8 @@ impl Changes {
         if !self.engine.is_empty() {
             for (entity, attributes) in &taken.facts {
                 for attribute in attributes.keys() {
-                    let cell = (None, entity.clone(), attribute.clone());
-                    if self.engine.remove(&cell) {
-                        taken.engine.insert(cell);
+                    if self.engine.remove(None, entity, attribute) {
+                        taken.engine.insert(None, entity, attribute);
                     }
                 }
             }
@@ -1313,7 +1410,7 @@ impl Update for Changes {
         is: Value,
         cardinality: Cardinality,
     ) {
-        self.engine_write(Some(layer.clone()), &the, &of);
+        self.engine_write(Some(&layer), &the, &of);
         let cell = self
             .layers
             .entry(layer)
@@ -1326,7 +1423,7 @@ impl Update for Changes {
     }
 
     fn unrecord_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
-        self.engine_write(Some(layer.clone()), &the, &of);
+        self.engine_write(Some(&layer), &the, &of);
         self.layers
             .entry(layer)
             .or_default()
@@ -1502,8 +1599,7 @@ impl Statement for Changes {
         let engine = take(&mut self.engine);
         for (entity, attributes) in self.facts {
             for (attribute, changes) in attributes {
-                let recorded = !engine.is_empty()
-                    && engine.contains(&(None, entity.clone(), attribute.clone()));
+                let recorded = engine.contains(None, &entity, &attribute);
                 for change in changes {
                     match (change, recorded) {
                         (Change::Assert(value, cardinality), false) => {
@@ -1525,12 +1621,7 @@ impl Statement for Changes {
         for (layer, facts) in self.layers {
             for (entity, attributes) in facts {
                 for (attribute, changes) in attributes {
-                    let recorded = !engine.is_empty()
-                        && engine.contains(&(
-                            Some(layer.clone()),
-                            entity.clone(),
-                            attribute.clone(),
-                        ));
+                    let recorded = engine.contains(Some(&layer), &entity, &attribute);
                     for change in changes {
                         let (layer, the, of) = (layer.clone(), attribute.clone(), entity.clone());
                         match (change, recorded) {

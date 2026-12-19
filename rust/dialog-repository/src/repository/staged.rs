@@ -26,6 +26,7 @@
 //! so a query takes the transaction's view without copying it.
 
 use core::fmt;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
 use std::sync::{Arc, OnceLock};
@@ -71,8 +72,11 @@ struct State {
     /// found by the range's entity and attribute bounds.
     electing: ElectingCells,
     /// The log's writes by cell, in the order the transaction made
-    /// them: what a read settles one cell by.
-    by_cell: HashMap<(Relation, Entity), Vec<Change>>,
+    /// them: what a read settles one cell by. Beside each, whether the
+    /// engine alone wrote the cell
+    /// ([`Update::record`](dialog_corpus::Update::record)): what the
+    /// commit writes as machinery.
+    by_cell: HashMap<(Relation, Entity), (Vec<Change>, bool)>,
     /// The settlement of these writes a read or commit made, with what
     /// it observed of the lines. Shared by the clones a query takes; a
     /// write to a shared store detaches its own copy, which keeps
@@ -88,10 +92,6 @@ struct State {
     /// The layer this store's own facts are read as (`in:`), when it
     /// holds one layer's share; the primary's writes have none.
     layer: Option<Entity>,
-    /// The cells of the log the engine alone wrote
-    /// ([`Update::record`](dialog_corpus::Update::record)): what the
-    /// commit writes as machinery. The shares keep theirs themselves.
-    engine: HashSet<(Relation, Entity)>,
 }
 
 /// A settlement of a store's writes under one observation of the lines.
@@ -154,7 +154,7 @@ impl State {
     /// read over the
     /// transaction settles the same way (see
     /// [`succession`](crate::repository::branch::transaction)).
-    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
+    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change, recorded: bool) {
         // A write that repeats the cell's latest write exactly, value and
         // cardinality alike, is the same write: the facts already hold the
         // value, the tree would fold the two asserts into one claim, and
@@ -163,12 +163,10 @@ impl State {
         // transaction and then evaluates the document that asserts the
         // same facts, so every cell of a library install arrives twice.
         if matches!(change, Change::Assert(..))
-            && self
-                .by_cell
-                .get(&(the.clone(), of.clone()))
-                .and_then(|writes| writes.last())
-                .is_some_and(|latest| latest == change)
+            && let Some((writes, engine)) = self.by_cell.get_mut(&(the.clone(), of.clone()))
+            && writes.last().is_some_and(|latest| latest == change)
         {
+            *engine &= recorded;
             return;
         }
         // A settlement survives the writes after it: the log is
@@ -200,10 +198,16 @@ impl State {
             }
         }
         self.log.push((the.clone(), of.clone(), change.clone()));
-        self.by_cell
-            .entry((the.clone(), of.clone()))
-            .or_default()
-            .push(change.clone());
+        match self.by_cell.entry((the.clone(), of.clone())) {
+            Entry::Occupied(cell) => {
+                let (writes, engine) = cell.into_mut();
+                writes.push(change.clone());
+                *engine &= recorded;
+            }
+            Entry::Vacant(cell) => {
+                cell.insert((Vec::new(), recorded)).0.push(change.clone());
+            }
+        }
     }
 
     fn apply(&mut self, instruction: Instruction) {
@@ -269,37 +273,20 @@ impl Staged {
         writes.sort_by(|(of, the, _), (other_of, other_the, _)| {
             (*of, *the).cmp(&(*other_of, *other_the))
         });
-        // A cell is the engine's while every write of it is: one the
-        // batch's engine wrote stays so where nothing else wrote it
-        // before; any other write of it makes it the application's.
-        // A batch of the application's writes alone, into a store that
-        // holds none of the engine's, marks nothing and pays nothing.
-        let marking = changes.has_recorded() || !state.engine.is_empty();
-        let mut previous: Option<(&Entity, &Relation)> = None;
+        // A cell is the engine's while every write of it is
+        // (`State::apply_change`); a batch of the application's writes
+        // alone looks no mark up.
+        let marking = changes.has_recorded();
         for (entity, attribute, change) in writes {
-            if marking && previous != Some((entity, attribute)) {
-                previous = Some((entity, attribute));
-                let cell = (attribute.clone(), entity.clone());
-                let recorded = changes.records(None, attribute, entity);
-                let fresh = !state.by_cell.contains_key(&cell);
-                if recorded && (fresh || state.engine.contains(&cell)) {
-                    state.engine.insert(cell);
-                } else if !state.engine.is_empty() {
-                    state.engine.remove(&cell);
-                }
-            }
-            state.apply_change(attribute, entity, change);
+            let recorded = marking && changes.records(None, attribute, entity);
+            state.apply_change(attribute, entity, change, recorded);
         }
     }
 
     /// Apply one write, as [`apply`](Self::apply) does for a batch: the
     /// application's.
     pub(crate) fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
-        let state = Arc::make_mut(&mut self.0);
-        if !state.engine.is_empty() {
-            state.engine.remove(&(the.clone(), of.clone()));
-        }
-        state.apply_change(the, of, change);
+        Arc::make_mut(&mut self.0).apply_change(the, of, change, false);
     }
 
     /// The hash of the rule facts this store holds and retracts, or
@@ -363,25 +350,17 @@ impl Staged {
     }
 
     fn put_cells<F: Fn(&Relation) -> bool>(&self, changes: &mut Changes, selects: F) {
-        let mut cells: Vec<(Relation, Entity)> = Vec::new();
-        let mut writes: HashMap<(Relation, Entity), Vec<Change>> = HashMap::new();
-        for (the, of, change) in &self.0.log {
+        // Each cell's writes in the order the transaction made them, as
+        // the log holds them: a batch keeps its cells in a hash map, so
+        // the order the cells are put in is no order of the commit's.
+        for ((the, of), (writes, engine)) in &self.0.by_cell {
             if !selects(the) {
                 continue;
             }
-            let key = (the.clone(), of.clone());
-            if !writes.contains_key(&key) {
-                cells.push(key.clone());
+            if *engine {
+                changes.mark_recorded(None, the, of);
             }
-            writes.entry(key).or_default().push(change.clone());
-        }
-        for key in cells {
-            let cell = writes.remove(&key).unwrap_or_default();
-            if !self.0.engine.is_empty() && self.0.engine.contains(&key) {
-                changes.mark_recorded(None, &key.0, &key.1);
-            }
-            let (the, of) = key;
-            changes.put_cell(the, of, squash(cell, &|_| true));
+            changes.put_cell(the.clone(), of.clone(), squash(writes.clone(), &|_| true));
         }
     }
 
@@ -444,7 +423,7 @@ impl Staged {
         self.0
             .by_cell
             .get(&(the.clone(), of.clone()))
-            .cloned()
+            .map(|(writes, _)| writes.clone())
             .unwrap_or_default()
     }
 

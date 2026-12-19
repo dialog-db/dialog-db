@@ -1658,16 +1658,26 @@ impl DurableLayer {
         env: &Env,
     ) -> Result<Option<Revision>, CommitError> {
         let lineage = lineage.clone();
-        let mut changes = changes;
         // What the engine alone wrote into the layer is machinery
-        // (`Update::record`); the rest is the application's.
-        let machinery = changes.take_machinery().into_instructions();
+        // (`Update::record`); the rest is the application's. A batch
+        // holding any is checked here and written whole as machinery, in
+        // one pass.
+        let scope = if changes.has_recorded() {
+            if let Some(the) = changes.reserved_application_write() {
+                return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                    the.to_string(),
+                )));
+            }
+            WriteScope::Machinery
+        } else {
+            WriteScope::Application
+        };
         let outcome = Mint {
             view: self.view_at(base),
             changes: changes.into_stream(),
             entries: Vec::new(),
-            machinery,
-            scope: WriteScope::Application,
+            machinery: Vec::new(),
+            scope,
             allow_empty: false,
             canonicalize: false,
             amend: None,

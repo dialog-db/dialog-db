@@ -88,8 +88,8 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
-    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Selector, Speculation, State, Statement,
-    ValueKey,
+    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Overlaid, Selector, Speculation, State,
+    Statement, ValueKey,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
@@ -660,7 +660,7 @@ impl<Q: Application> Subscription<Q> {
     /// takes away. What is laid is part of the subscription's
     /// [`identity`](Self::identity).
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
-        statement.assert(&mut self.laid);
+        statement.assert(&mut Overlaid(&mut self.laid));
         if self.initialized {
             self.relaid = true;
             // The retained fixpoint was reached without what is laid.

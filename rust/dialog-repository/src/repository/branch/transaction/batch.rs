@@ -1743,16 +1743,27 @@ where
     }
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
-    // `Update::record`) is machinery too; the rest is the application's,
-    // and a `dialog.` relation in it is refused.
-    machinery.extend(changes.take_machinery().into_instructions());
+    // `Update::record`) is machinery; the rest is the application's, and
+    // a `dialog.` relation in it is refused. A link holding any is
+    // checked here and written whole as machinery, in one pass; one
+    // holding none is written as the application's, the tree refusing.
+    let scope = if changes.has_recorded() {
+        if let Some(the) = changes.reserved_application_write() {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                the.to_string(),
+            )));
+        }
+        WriteScope::Machinery
+    } else {
+        WriteScope::Application
+    };
     let rule_cache = view.rule_cache();
     let outcome = Mint {
         view,
         changes: changes.into_stream(),
         entries: Vec::new(),
         machinery,
-        scope: WriteScope::Application,
+        scope,
         allow_empty,
         canonicalize,
         amend,
