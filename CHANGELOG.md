@@ -152,7 +152,8 @@ What this changes for you:
   (`(select (?t :todo/meta* {"tag" ?v}))`) answers. Likewise a top-level
   read of a relation with no rules of its own reads the entries written
   under it alone. Treat a relation and the entry under its name as one
-  only where one kind of rule derives it; this is a known limit.
+  only in a rule's body, and only where one kind of rule derives it;
+  this is a known limit.
 - A rule set aside over a cycle the analysis missed is reported
   (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
   the cycle named by the relations it runs through, `xyz.todo/_symbol`,

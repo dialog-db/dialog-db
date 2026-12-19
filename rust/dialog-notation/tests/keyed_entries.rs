@@ -603,12 +603,12 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
 /// install order: the ends agree on the rules set aside, each read leaves
 /// out only those, and none of them runs.
 ///
-/// The reader installed first (or both in one document): the concluder
-/// is set aside, and `todo/tag` answers what the reader derives. The
-/// concluder installed first: the reader, the newer, is set aside; with
-/// no rule of its own left, `todo/tag` falls through to the entry under
-/// its name, which the concluder concludes under its own negation, so the
-/// concluder goes too, and only the stored tag answers.
+/// The concluder is a negation cycle on its own: its `unless` reads the
+/// entry under `"tag"`, which it concludes, so it is set aside in every
+/// order. The reader goes too only where it is the newer rule of the
+/// cycle the two close: installed first (or in one document with the
+/// concluder), `todo/tag` answers what the reader derives; installed
+/// second, it is set aside as well and only the stored tag answers.
 #[dialog_common::test]
 async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_end() -> Result<()> {
     const READER: &str = r#"(deduce (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;

@@ -1601,8 +1601,9 @@ impl ProgramAnalysis {
     /// derives the relation (by its name), and the attribute concept of
     /// the keyed collection it reads an entry of where it stays an
     /// attribute read (a derived relation read by name among them) and
-    /// `derived` says some rule concludes entries of the collection. A relation whose node `known` holds is left out,
-    /// so a walk that reached it builds no read of it again. A walk of the
+    /// `derived` says some rule concludes entries of the collection. A
+    /// relation whose node `known` holds is left out, so a walk that
+    /// reached it builds no read of it again. A walk of the
     /// program that resolves these reaches every rule an evaluation of
     /// `rule` can reach, so an analysis rooted anywhere on a cycle sees
     /// the whole cycle; what no rule derives is read as written and
