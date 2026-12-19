@@ -10,8 +10,14 @@ Nothing yet.
 
 ## Open
 
+- #1077, typed fact-level `option`: draft PR #1086. First review NOT
+  READY (two option reads of no common type refused); fixed, second
+  review running. Perf gate red from #1063's accepted cost, re-recorded
+  in #1087.
 - #1071, an undeclared value type is a type hole that usage narrows:
-  draft PR #1085 (`wip/m1.1-1071` into `feat/m1.1`). Check-side change
+  draft PR #1085. Two reviews NOT READY (tie order, `unless`, concept
+  field, formula results); fixed, third review after the full suite.
+  Previously: draft PR #1085 (`wip/m1.1-1071` into `feat/m1.1`). Check-side change
   in `dialog-notation`, tests in `tests/type_hole.rs`. The full
   `dialog-notation` suite and clippy pass locally. Independent review
   running. Existing expectations flip and need the maintainer's approval
@@ -32,11 +38,22 @@ maintainer before it changes. Each is a case the issue names.
 | same test: `any` and `natural` tied to `0.1` | refused, `Unsupported` ("two number types") | refused, `Refused` ("no value is both"); tied to `1`, accepted |
 | same test: the refused rule writes nothing | used `any` and `float32` | uses `float` and `float32`, still refused |
 
-## Decisions needed
+## Decisions taken by the M1.1 session, to confirm
 
-- Arithmetic of a variable that only `any` reads (nothing narrows it)
-  stays refused as `Unsupported`, as in milestone 1. The issue's rule
-  says such a variable "reads values as stored", which is about reads;
-  arithmetic of it could mix a float with a whole number row by row,
-  which #1079 keeps refused. Kept as is unless the maintainer says
-  otherwise.
+The supervisor session relayed on 2026-12-19 that the M1.1 session
+decides and records rather than waiting; each below is "taken by the
+M1.1 session 2026-12-19, to confirm".
+
+- The changed expectations of #1085 and #1086 (tables in each pull
+  request's body and above) stand as proposed.
+- Arithmetic of a variable only `any` reads, which nothing narrows,
+  stays `Unsupported`: row by row it could mix a float with a whole
+  number, which #1079 keeps refused.
+- The fact-level `option` problems found while testing #1077 (A to E in
+  #1086's body) are fixed in M1.1 where each is small, and filed as
+  issues otherwise.
+- A number tied to an `any` read the check cannot read it through (a
+  concept's field, a record member, or a read under `unless` beside one
+  that must hold) stays `Unsupported`, as before #1071.
+- Without a tied number, a hole read under `unless` is not narrowed, by
+  #1073's design; recorded in #1085 for the maintainer, not changed.
