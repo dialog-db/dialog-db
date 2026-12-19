@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A window over a keyed collection read by its entries reads a window's worth too
 
-Branch `wip/m3-attribute-bound` (no pull request yet).
+[#1116](https://github.com/dialog-db/dialog-db/pull/1116) (branch `wip/m3-attribute-bound`).
 
 A rule that reads a keyed collection by an attribute premise of its
 entries, as the notation writes `(?c :channel/log {?k ?m})`, and
