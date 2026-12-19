@@ -52,7 +52,10 @@ fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
 fn it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply() -> Result<()> {
     let refused = refusals(&format!("{SLOW}\n(app/slow #{{1 2 3 4 5 6 7}})"))?;
     assert!(
-        !refused.is_empty() && !refused.iter().any(|error| matches!(error, Error::Endless(_))),
+        !refused.is_empty()
+            && !refused
+                .iter()
+                .any(|error| matches!(error, Error::Endless(_))),
         "{refused:?}"
     );
     Ok(())

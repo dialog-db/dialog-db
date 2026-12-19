@@ -14,6 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: dialog-html makes SVG elements in the SVG namespace
+
+The milestone "Macros as data", delivery (f), the driver half: the
+`dialog-html` driver can draw a display whose elements are SVG's.
+
+A template's elements now carry the namespace a page makes them in. An
+`[:svg …]` element and everything under it is SVG's. A template's root
+may name its namespace with `:xmlns "http://www.w3.org/2000/svg"`, as a
+row view drawn inside another view's `[:svg …]` must, since its template
+is read on its own. `:xmlns` is read as the namespace and never set as an
+attribute. The wire contract is now version 5: an element says its
+namespace, and the page's applier and the in-browser host make an SVG
+element with `createElementNS`.
+
+What this changes for you:
+
+- `dialog_html::HtmlNode::Element` has a new field, `namespace:
+  dialog_html::Namespace` (`Html` or `Svg`). A struct literal of it
+  needs the field, and a pattern needs it or `..`.
+- `dialog_notation::view::Element` has a new field, `namespace`, and the
+  crate exports `Namespace`, `HTML_NAMESPACE` and `SVG_NAMESPACE`.
+- The wire contract is version 5. A page applier of version 4 refuses a
+  version 5 stream whole, as it refuses any other version, so the page's
+  `applier.js` and the host move together. An element read with no
+  `namespace` is HTML's.
+- An `:xmlns` that names a namespace other than HTML's or SVG's, or is
+  no constant text, is refused where the template is read.
+- `view/html` is unchanged: the HTML display's policy still refuses
+  `svg`. Nothing a document writes today makes an SVG element; a display
+  that does (`view/svg`) comes with a later change, with the safety
+  floor every display keeps (no script, no handler attributes, no SVG
+  animation of another element's attributes).
+
+Why: a second display drawn by the same driver, SVG's, needs its
+elements made where a page draws them.
+
 ### A rule about syntax whose set pattern tries too many ways to match is refused at the check
 
 The milestone "Macros as data", delivery (a): a peer's looping macro is

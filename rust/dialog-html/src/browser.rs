@@ -433,9 +433,13 @@ impl HtmlHost for BrowserHost {
     fn create(&mut self, value: HtmlNode) -> Result<Node, HtmlError> {
         let node = match &value {
             HtmlNode::Text(text) => Node::from(self.document.create_text_node(text)),
-            HtmlNode::Element { tag, .. } => {
-                Node::from(self.document.create_element(tag).map_err(dom)?)
-            }
+            HtmlNode::Element { tag, namespace, .. } => Node::from(match namespace {
+                crate::Namespace::Html => self.document.create_element(tag).map_err(dom)?,
+                crate::Namespace::Svg => self
+                    .document
+                    .create_element_ns(Some(dialog_notation::view::SVG_NAMESPACE), tag)
+                    .map_err(dom)?,
+            }),
         };
         self.fresh.push(node.clone());
         if let HtmlNode::Element { .. } = value {
@@ -456,6 +460,7 @@ impl HtmlHost for BrowserHost {
                 tag,
                 attributes,
                 events,
+                ..
             } => {
                 let element = node
                     .dyn_ref::<Element>()

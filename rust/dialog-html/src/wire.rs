@@ -16,7 +16,9 @@
 //! - **`Begin { version }`**: forget every node, and empty the mount
 //!   root.
 //! - **`Create { id, node }`**: make a detached node under `id`. A text
-//!   node's text is set as text; an element is made by its tag, each
+//!   node's text is set as text; an element is made by its tag, in the
+//!   SVG namespace where its `namespace` is `Svg` (`createElementNS`) and
+//!   as a page's own element otherwise, each
 //!   attribute with a value set with `setAttribute`, never written as
 //!   markup, one with none (`null`) left out, and each of its `events`
 //!   attached as below.
@@ -94,7 +96,7 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 /// `posts`: a handler that only prevents the default, `{:prevent-default
 /// true}` on `dragover`, posts nothing, which a version 3 applier would
 /// not read, and would send back every such event.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A page's applier of this contract, in JavaScript, for an embedder to
 /// serve as a module: `mount(root, fire)` gives an applier whose

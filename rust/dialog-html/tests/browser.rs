@@ -1113,7 +1113,7 @@ fn title_of(value: &str) -> serde_json::Value {
 
 fn two_controls() -> serde_json::Value {
     serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": title_of("") } },
         { "Create": { "id": 1, "node": bound("input", serde_json::json!([["type", "checkbox"]]), 2, "Checked") } },
         { "Place": { "id": 0, "parent": null, "before": null } },
@@ -1272,7 +1272,7 @@ async fn it_forgets_an_event_once_its_answer_was_applied() -> Result<(), JsValue
 fn it_sets_a_selects_value() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("select", serde_json::json!([])) } },
         { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
         { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
@@ -1296,7 +1296,7 @@ fn it_sets_a_selects_value() -> Result<(), JsValue> {
 fn it_shows_the_value_a_select_is_made_with() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } },
         { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
         { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
@@ -1322,13 +1322,13 @@ async fn it_asks_for_the_stream_again_after_ops_it_cannot_apply() -> Result<(), 
     } });
     let replies = serde_json::json!([
         { "status": 200, "json": { "nonce": "7", "from": 0, "ops": [
-            { "Begin": { "version": 4 } },
+            { "Begin": { "version": 5 } },
             { "Create": { "id": 1, "node": span } },
             { "Place": { "id": 1, "parent": null, "before": null } },
             { "Set": { "id": 9, "node": element("span", serde_json::json!([])) } },
         ] } },
         { "status": 200, "json": { "nonce": "8", "from": 0, "ops": [
-            { "Begin": { "version": 4 } },
+            { "Begin": { "version": 5 } },
             { "Create": { "id": 1, "node": span } },
             { "Place": { "id": 1, "parent": null, "before": null } },
         ] } },
@@ -1434,7 +1434,7 @@ fn element(tag: &str, attributes: serde_json::Value) -> serde_json::Value {
 fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("p", serde_json::json!([])) } },
         { "Create": { "id": 1, "node": { "Text": "kept" } } },
         { "Place": { "id": 0, "parent": null, "before": null } },
@@ -1465,12 +1465,42 @@ fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Res
     assert!(refused.is_err());
     assert_eq!(page.html(), "<p>kept</p>");
 
-    page.apply(serde_json::json!([{ "Begin": { "version": 4 } }]))?;
+    page.apply(serde_json::json!([{ "Begin": { "version": 5 } }]))?;
     assert_eq!(page.html(), "", "Begin empties the root");
     let forgotten = page.apply(serde_json::json!([
         { "Set": { "id": 1, "node": { "Text": "again" } } },
     ]));
     assert!(forgotten.is_err(), "Begin forgot the nodes it held");
+    Ok(())
+}
+
+/// An element the stream says is SVG's is made in the SVG namespace, so
+/// the page draws it; one it says nothing of is a page's own element.
+#[wasm_bindgen_test]
+fn it_makes_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let svg = |tag: &str, attributes: serde_json::Value| {
+        serde_json::json!({ "Element": {
+            "tag": tag, "namespace": "Svg", "attributes": attributes, "events": []
+        } })
+    };
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": element("div", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": svg("svg", serde_json::json!([["viewBox", "0 0 10 10"]])) } },
+        { "Create": { "id": 2, "node": svg("circle", serde_json::json!([["r", "4"]])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 1, "before": null } },
+    ]))?;
+    let svg_namespace = Some("http://www.w3.org/2000/svg".to_string());
+    assert_eq!(page.at("svg")?.namespace_uri(), svg_namespace);
+    assert_eq!(page.at("circle")?.namespace_uri(), svg_namespace);
+    assert_eq!(page.at("circle")?.get_attribute("r").as_deref(), Some("4"));
+    assert_eq!(
+        page.at("div")?.namespace_uri().as_deref(),
+        Some("http://www.w3.org/1999/xhtml")
+    );
     Ok(())
 }
 
@@ -1481,7 +1511,7 @@ fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Res
 fn it_creates_a_detached_node_setting_attributes_as_given() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("a", serde_json::json!([
             ["href", "/x?y=<z>"], ["title", null], ["class", "link"]
         ])) } },
@@ -1514,7 +1544,7 @@ fn it_creates_a_detached_node_setting_attributes_as_given() -> Result<(), JsValu
 fn it_sets_only_the_attributes_it_lists() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("p", serde_json::json!([
             ["class", "a"], ["title", "old"]
         ])) } },
@@ -1552,7 +1582,7 @@ fn it_leaves_a_focused_inputs_value_to_whoever_is_typing() -> Result<(), JsValue
     let page = Applied::new()?;
     let input_of = |value: &str| element("input", serde_json::json!([["value", value]]));
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": input_of("first") } },
         { "Place": { "id": 0, "parent": null, "before": null } },
     ]))?;
@@ -1584,7 +1614,7 @@ fn it_places_before_a_sibling_and_moves_the_same_node() -> Result<(), JsValue> {
     let page = Applied::new()?;
     let item = |name: &str| element("li", serde_json::json!([["id", name]]));
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
         { "Create": { "id": 1, "node": item("a") } },
         { "Create": { "id": 2, "node": item("b") } },
@@ -1617,7 +1647,7 @@ fn it_places_before_a_sibling_and_moves_the_same_node() -> Result<(), JsValue> {
 fn it_removes_a_node_and_forgets_what_it_drops() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
         { "Create": { "id": 1, "node": element("li", serde_json::json!([])) } },
         { "Create": { "id": 2, "node": element("p", serde_json::json!([])) } },
@@ -1658,7 +1688,7 @@ fn it_stops_an_event_going_further_where_the_binding_says() -> Result<(), JsValu
     let with = |tag: &str, events: serde_json::Value| serde_json::json!({ "Element": { "tag": tag, "attributes": [], "events": events } });
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": with("div", serde_json::json!([bound(1, false)])) } },
         { "Create": { "id": 1, "node": with("button", serde_json::json!([bound(2, true)])) } },
         { "Place": { "id": 0, "parent": null, "before": null } },
@@ -1697,7 +1727,7 @@ fn it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing()
 -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": { "Element": {
             "tag": "li",
             "attributes": [],
@@ -1730,7 +1760,7 @@ fn it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing()
 fn it_sends_back_what_a_bound_event_reads_as_datums() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": { "Element": {
             "tag": "input",
             "attributes": [["value", "hi"]],
@@ -1796,7 +1826,7 @@ fn it_sends_back_what_a_bound_event_reads_as_datums() -> Result<(), JsValue> {
 fn it_sends_a_number_json_cannot_spell_as_unreadable() -> Result<(), JsValue> {
     let page = Applied::new()?;
     page.apply(serde_json::json!([
-        { "Begin": { "version": 4 } },
+        { "Begin": { "version": 5 } },
         { "Create": { "id": 0, "node": { "Element": {
             "tag": "div",
             "attributes": [],
