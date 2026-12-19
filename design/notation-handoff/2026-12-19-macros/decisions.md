@@ -124,7 +124,11 @@ data.
 at the check unless its word is namespaced (`app/query`, `view/svg`), with
 R8's `query` example becoming namespaced?
 
-**Answer.** Not answered. Option A (namespaced words only; R8's `query` becomes namespaced) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
+**Answer.** Decided by the maintainer, 2026-12-19: "Unnamespaced macros are reserved for the dialog core, user space defines namespaced ones". The quote was relayed to this session by the M1 supervisor session; it was not read here first-hand. Option A.
+
+What follows:
+- R8's example becomes namespaced, `(app/query …)`, and so does its test, `a_document_may_define_a_macro_named_query` in `tests/query_word.rs`. A bare `(query …)` still fails as any undefined form does.
+- `notation-requirements.md` is not edited here (`common.md`). Its owner updates R8's example and R40's "to confirm for macros".
 
 ## D3. How a macro asks for resolution (delivers (c))
 
