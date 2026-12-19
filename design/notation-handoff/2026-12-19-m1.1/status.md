@@ -14,17 +14,24 @@ branch: `feat/m1.1`, cut from `feat/layered-todo-m1` at c2e7dc36.
   491467a into `feat/m1.1` (2026-12-19). Review READY after three
   rounds; Lint Rust, Lints and native debug green on dafbf46. Problems
   B to G filed as #1091–#1094.
+- #1071, an undeclared value type is a type hole that usage narrows:
+  PR #1085, squash d61b6e4 into `feat/m1.1` (2026-12-19). Review READY
+  after eight rounds; Lint Rust, Lints and native debug green on
+  bdc7bc4. Includes an engine fix: a scan pinned under a sized float is
+  kept out of merge joins. Issues filed from its reviews: #1100, #1101,
+  #1106, #1110, #1111.
 
 ## Open
 
-- #1071, an undeclared value type is a type hole that usage narrows:
-  PR #1085 at 132bc10. Six reviews NOT READY, each fixed (tie order,
-  `unless`, concept fields, formula results, integer ties, unsized
-  `float`, member holes decided per read). Seventh review running;
-  full suite and clippy pass locally. Older inconsistencies the reviews
-  found are filed as #1100 (spellings of one number test disagree) and
-  #1101 (misleading refusal messages).
-- Next: #1078, then #1079. #1082–#1084 wait for the supervisor's go.
+- #1078, number types meet as the numbers both hold: draft PR #1114.
+  Independent review running. Exact comparison above 2^53 left to its
+  own PR (re-keys stored floats); the new perf scenario needs a baseline
+  file, the maintainer's.
+- float:32 cost estimate sent to the coordinator for the maintainer's
+  call (R78, 6).
+- Next: #1079 (natural with integer in arithmetic, exact already; checked
+  against R78 before starting). #1082–#1084 wait for the
+  supervisor's go.
 
 ## Changed expectations awaiting the maintainer's approval
 
