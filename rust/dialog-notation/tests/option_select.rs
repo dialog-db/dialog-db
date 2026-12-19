@@ -31,30 +31,45 @@ async fn notebook() -> Result<Notebook> {
 }
 
 /// The select reports its first read for each subject, the one with the
-/// optional fact and the one without, in either kind of value and with
-/// two optional reads.
+/// optional fact and the one without, whatever its variables are called:
+/// as the attributes, unrelated to them, swapped, or named after another
+/// attribute of the same read. Before, the report looked for the first
+/// read's field by position, and the merged read names its fields by
+/// attribute.
 #[dialog_common::test]
 async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
     let mut notebook = notebook().await?;
+    let mut wrong = Vec::new();
     for select in [
         "(select (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(select (?p :a/t ?x) (?p :a/n (option ?y)))",
+        "(select (?p :a/t ?title) (?p :a/n (option ?count)))",
+        "(select (?p :a/t ?n) (?p :a/n (option ?t)))",
+        "(select (?p :a/t ?n) (?p :a/n (option ?m)))",
+        "(select (?p :a/t ?r1) (?p :a/n (option ?r0)))",
         "(select (?p :a/t ?t) (?p :a/b (option ?b)))",
-        "(select (?p :a/t ?t) (?p :a/n (option ?n)) (?p :a/b (option ?b)))",
+        "(select (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
+        "(select (?p :a/t _) (?p :a/n (option ?n)))",
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
-        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         rows.sort();
-        assert_eq!(
-            rows,
-            [r#"(z:1 :a/t "one")"#, r#"(z:2 :a/t "two")"#],
-            "{select}"
-        );
+        if said.iter().any(|said| said.refusal.is_some())
+            || rows != [r#"(z:1 :a/t "one")"#, r#"(z:2 :a/t "two")"#]
+        {
+            wrong.push(format!("{select}: {rows:?} {said:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     // A required read of the same relation keeps only the subject that
-    // has it, as before.
+    // has it, as before; and a first read of a natural beside a boolean
+    // that may be missing reports the natural, not the boolean.
     let (rows, _) = notebook
         .submit("(select (?p :a/t ?t) (?p :a/n ?n))")
         .await?;
     assert_eq!(rows, [r#"(z:1 :a/t "one")"#]);
+    let (rows, _) = notebook
+        .submit("(select (?p :a/n ?b) (?p :a/b (option ?n)))")
+        .await?;
+    assert_eq!(rows, ["(z:1 :a/n 3)"]);
     Ok(())
 }

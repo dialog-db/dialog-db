@@ -924,19 +924,21 @@ impl Query {
             // reported by its own read, whose one field is the relation.
             let label = crate::phase::ask::row_field(index);
             // A select whose other premises read more of the subject, one
-            // that may be missing among them, holds a field for each
-            // variable instead: the relation's is the variable it was
-            // written with.
+            // that may be missing among them, merges them into one read of
+            // the domain, whose fields are named by attribute: the
+            // relation's is its attribute's, `t` of `a/t`, whatever the
+            // variable it was written with.
+            let attribute = relation.rsplit_once('/').map(|(_, name)| name);
             let field = self
                 .fields
                 .iter()
                 .find(|(held, _, _)| *held == label)
+                .or_else(|| {
+                    let attribute = attribute?;
+                    self.fields.iter().find(|(held, _, _)| held == attribute)
+                })
                 .or(match self.fields.as_slice() {
                     [field] if self.said.len() == 1 => Some(field),
-                    _ => None,
-                })
-                .or_else(|| match written {
-                    Syntax::Variable(name) => self.fields.iter().find(|(held, _, _)| held == name),
                     _ => None,
                 });
             let value = match (field, written) {

@@ -16,11 +16,13 @@ says how to cut a release.
 
 ### A select with a read that may be missing beside its first read answers
 
+[#1095](https://github.com/dialog-db/dialog-db/pull/1095).
+
 A select whose first read is required and whose other premises read the same subject where it may be missing, `(select (?p :a/t ?t) (?p :a/n (option ?n)))`, now reports each subject, the one with the fact and the one without.
 
 What this changes for you:
 
-- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the report names each field by its variable.
+- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field by the relation's attribute, whatever the variable is called, and a blank first read, `(?p :a/t _)`, answers too.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
