@@ -171,9 +171,8 @@ fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
 /// What some value is of both reads is accepted and answers: a keyword
 /// read beside an entity, a record's member that may be missing beside
 /// its own type, a value wrapped in a type beside a sized number, and a
-/// fact whose whole value may be missing beside a sized number, and
-/// beside a read of another number type, which meets it at the numbers
-/// both hold (#1078).
+/// fact whose whole value may be missing beside a sized number. Beside a
+/// read of another number type it is refused (#1078).
 #[dialog_common::test]
 async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -194,7 +193,6 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
         ("(select (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
         ("(select (?p :a/any (natural ?x)) (?q :a/n8 ?x))", "z:6"),
         ("(select (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))", "z:7"),
-        ("(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))", "z:7"),
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -204,6 +202,15 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "{document}: {rows:?}"
         );
     }
+    // A fact whose value may be missing, read as another number type than
+    // the value it is tied to, is refused: Dialog-DB would read it through
+    // the natural's type (#1078).
+    let document = "(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
+    let refused = refusals(document)?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("may be missing")),
+        "{document}: {refused:?}"
+    );
     Ok(())
 }
 

@@ -2242,7 +2242,12 @@ pub(crate) fn read_as_disjoint_types(
             .filter_map(|member| match fact_parts(&member.form) {
                 Some((_, _, value)) => match option(&value) {
                     Some(Syntax::Variable(name)) => Some(name.clone()),
-                    _ => None,
+                    // A type written inside, `(option (float ?y))`.
+                    Some(inner) => match typed(inner) {
+                        Some((_, Syntax::Variable(name))) => Some(name.clone()),
+                        _ => None,
+                    },
+                    None => None,
                 },
                 None => None,
             })
@@ -2274,14 +2279,12 @@ pub(crate) fn read_as_disjoint_types(
             // it does not yet do: it reads the fact through the other read's
             // type. Refused, as before #1078 met number types.
             let crossed = |a: u8, b: u8| a & b & 0b111 == 0 && a & 0b111 != 0 && b & 0b111 != 0;
-            // Bound apart and tied by `=`, the two are compared by the
-            // equality, by value, and are kept.
+            // Tied by `=` alike: a rule's closure makes the two one
+            // variable, so its reads would meet as above.
             if let Some((first, was, _, there, _)) =
-                reads
-                    .iter()
-                    .find(|(first, _, earlier, _, earlier_optional)| {
-                        *first == name && (optional || *earlier_optional) && crossed(*earlier, read)
-                    })
+                reads.iter().find(|(_, _, earlier, _, earlier_optional)| {
+                    (optional || *earlier_optional) && crossed(*earlier, read)
+                })
             {
                 let error =
                     optional_across_refused(premise, &name, &word, first, was, *there == at);
@@ -2491,8 +2494,7 @@ fn optional_across_refused(
     Error::Unsupported(format!(
         "{read}, one of them a fact that may be missing: a value read through a fact that may \
          be missing and through a claim of another number type is not matched by its exact \
-         value yet; read it through claims of one number type, or bind it apart, `(option ?z)`, \
-         and tie the two, `(?z = ?{this})`"
+         value yet (#1078); read it through claims of one number type"
     ))
 }
 

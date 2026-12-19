@@ -160,6 +160,8 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        // The variables a read whose whole value may be missing binds.
+        let mut missing: HashSet<String> = HashSet::new();
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -223,7 +225,20 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
-                if let Err(reason) = ctx.unify_values(&lift(&slot_kind), &Inferred::Variable(var)) {
+                // A read whose whole value may be missing meets every other
+                // read of its variable in one number type only, whichever
+                // comes first: Dialog-DB reads it through the other read's
+                // type, so across number types it would match through that
+                // type's lens and not by value.
+                if slot_kind.is_optional() {
+                    missing.insert(var_name.to_string());
+                }
+                let unified = if missing.contains(var_name) {
+                    ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
+                } else {
+                    ctx.unify_values(&lift(&slot_kind), &Inferred::Variable(var))
+                };
+                if let Err(reason) = unified {
                     return Err(InferenceError::Conflict {
                         variable: var_name.to_string(),
                         reason: reason.to_string(),
@@ -1521,5 +1536,55 @@ mod tests {
         assert_eq!(env.get("a"), Some(&Kind::from(ValueType::UnsignedInt)));
         assert_eq!(env.get("b"), Some(&Kind::from(ValueType::Float)));
         Ok(())
+    }
+
+    /// A read whose value may be missing meets another read of its
+    /// variable in one number type only (#1078): Dialog-DB reads it
+    /// through the other read's type, so a float fact that may be missing
+    /// beside a natural read is refused, as a peer's rule of that shape is
+    /// set aside rather than answered through the natural lens. Two reads
+    /// that must hold meet at the natural.
+    #[dialog_common::test]
+    fn it_refuses_a_read_that_may_be_missing_across_number_types() {
+        let natural = |var: &str| -> Premise {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var(var).with_kind(Kind::from(ValueType::UnsignedInt)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .into()
+        };
+        let float_required: Premise = AttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let float_optional: Premise = OptionalAttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let env = TypeEnv::infer(&[natural("x"), float_required]).expect("meets");
+        assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+        for premises in [
+            vec![natural("x"), float_optional.clone()],
+            vec![float_optional, natural("x")],
+        ] {
+            assert!(
+                matches!(
+                    TypeEnv::infer(&premises),
+                    Err(InferenceError::Conflict { .. })
+                ),
+                "{premises:?}"
+            );
+        }
     }
 }
