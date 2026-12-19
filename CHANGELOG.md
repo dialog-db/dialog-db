@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value read through a fact-level `(option …)` keeps its type
+
+[#1077](https://github.com/dialog-db/dialog-db/issues/1077).
+
+A read of one fact whose value may be missing, `(?p :a/n (option ?v))`, is now compiled with its value typed as the claim reads it, and the check compares that type with the value's other reads, as it already did for a record's member that may be missing. Before, the compile dropped the type from the rule it stored, leaving Dialog-DB's inference to type the value as the claim's type or missing, and the check skipped the read, so a contradiction was refused only by the engine, in its own terms.
+
+What this changes for you:
+
+- An `option` read whose type a read that requires the value does not share (a read of a fact that must be there, or a `=` tying the value) is refused at the check in the notation's terms: text against natural is `Error::Refused` ("no value is both"); natural against integer is `Error::Unsupported`, the number pair #1076 refuses until #1078. Reads that all may be missing are not refused, whatever their types: they answer where every one is missing.
+  - Where the two reads share one variable, this was refused before too, by Dialog-DB's inference, as `Error::Refused` naming a variable of its own (`c0`) and the bits of its types; only the refusal's wording and, for numbers, its variant change.
+  - Newly refused where the reads are tied by `=`: a text and a natural in a rule, which was accepted and answered nothing (the same select was already refused by the engine, naming `c0`), and a natural and an integer, which was accepted and answered rows where both held one number: `(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))` answered `(z:1 :a/n 3 :a/i 3)`, and now is `Error::Unsupported` until #1078 meets the two, in a select, a rule and a concept alike.
+  - In a concept, option reads that all may be missing and that `=` ties are accepted, whatever their types: the concept's body ties the variables into one before the check. They answer where every one is missing, or where all hold one value.
+- An `option` read that agrees with the value's other reads answers as before, whether the fact is there or not. A value it binds is read through the claim's type.
+- A rule compiled now from a document with such a read is a new rule, with a new identity: its body holds the type. A rule stored before keeps its spelling and identity and answers as before.
+
+Why: what the check accepts must run, and a refusal is said where the author can act on it, in the author's terms (`.claude/rules/design-principles.md`). The scope note is `design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`, step 1.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. The rule head takes no new field: the type is on the value's variable, which older builds already decode, so an older build reads a rule this one writes. A stored rule with an untyped `option` read, a peer's included, keeps answering as it did. The same document submitted again installs a second rule of a new identity beside the stored one, which answers the same rows; nothing need be run.
+
 ### The layered todo's list lives in the layer edits go to
 
 [#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
