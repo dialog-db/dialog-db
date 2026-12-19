@@ -276,7 +276,9 @@ fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
 /// the fix of 240c1c231): where no head parameter is of the class, the
 /// variable standing as the read's layer names it, so a refusal of that
 /// read names the layer as its author wrote it, `?l` and not `?v`,
-/// whichever side of the equality it is on. And the name the class is
+/// whichever side of the equality it is on. Tied to the title it reads,
+/// the layer is an entity and a text at once, and the refusal is its
+/// types'. And the name the class is
 /// kept under is no part of the rule: a layer tied through an equality
 /// to the variable a premise binds, either way round, or named by
 /// another name, is one rule of one identity.
@@ -286,9 +288,12 @@ fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() 
         let refused = layered(&format!(
             "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
         ));
+        // The layer is the title's own value, an entity and a text at
+        // once: Dialog-DB's type inference refuses the rule, naming the
+        // layer `?l` as written, never `?v`.
         assert!(
-            matches!(&refused, Err(Error::EveryLayer(relation, layer))
-                if relation == "app.todo/title" && layer == "l"),
+            matches!(&refused, Err(Error::Refused(said))
+                if said.contains("variable ?l has conflicting kinds")),
             "{body}: {refused:?}"
         );
     }

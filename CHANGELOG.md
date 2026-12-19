@@ -14,6 +14,67 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
+
+Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the
+maintainer, 2026-12-19: "`:in ?layer` makes relation cardinality many now
+as opposed to one despite no * in the attribute name").
+
+A read of a relation that holds one value a subject, written `:in ?layer`
+with nothing else binding `?layer`, was refused at the check
+(`Error::EveryLayer`), since milestone 1 had no reading for "every
+layer's value". It now reads one value in each layer that holds one, so
+in the definition reading it the relation holds many values a subject: a
+select answers a row a layer, a starred concept a record a layer, a set
+in a view an element a layer. A single-valued place it alone feeds, an
+unstarred concept's field or one markup slot, is held to R11 and refused
+at the check with `ShapeError::Undetermined`, naming the remedies (an
+election or an aggregate, or a star). `:in _` reads across every layer
+and elects one value, as a bare read did.
+
+What this changes for you:
+
+- `Error::EveryLayer` is gone. Its cases are accepted, or refused with
+  `ShapeError::Undetermined` where one value is expected.
+- `:in _` is accepted on a read, `(?t :todo/title ?x :in _)`, the one
+  value elected across every layer, as a bare read; it was refused as
+  "needs a layer compatible with its declaration". It is still refused on
+  a write or a retraction (`Error::Unplaced`), on a claim declared for
+  one layer, and in a deduction's head.
+- A rule electing a value `(max ?l)` or `(min ?l)` in a layer variable it
+  uses nowhere else, `(concept (?t :todo/top* {:label ?l}) (?t
+  :todo/label* (max ?l) :in ?layer))`, now compiles to a rule that elects
+  in each layer: a record a layer where it answered one record, the value
+  elected across every layer. A select of the same read already answered
+  a row a layer; the rule and the select now agree. The rule it compiled
+  to before is the one `:in _` spells now.
+- Any other rule reading a one-valued relation in a once-used layer
+  variable keeps the variable where it was spelled as a blank. The check
+  refused such rules before (`Error::EveryLayer`), so only a rule built
+  another way (the Rust API) can hold one.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule changes what it
+  answers. A rule body holds the rule's canonical spelling, in which a
+  once-used layer variable was a blank, so a rule stored from `(max ?l)
+  :in ?layer` decodes as the rule `(max ?l) :in _` compiles to now, under
+  the same identity, and goes on electing across every layer. It needs
+  no `Branch::upgrade_rules`. Submitting the document again compiles the
+  per-layer rule, under a new identity, beside the stored one until that
+  one is withdrawn. A rule built through the Rust API reading so is the
+  same case: its body holds the blank, and it keeps its identity and its
+  answer.
+- 0.5.0 refuses every format 6 body by its format number, as before. A
+  build of `feat/m1.2` before this change decodes a per-layer rule this
+  one stores, blanks its once-used layer and computes another identity,
+  so the rule is inert there, with nothing reported; it refuses a
+  document spelling `:in _`.
+
+Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
+of every layer; refusing it, or electing across layers in a rule but not
+in a select, answered the same read two ways.
+
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 
 Milestone 1.2 (`feat/m1.2`), R39 in `design/notation-requirements.md`;

@@ -108,9 +108,9 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
-            "election table: a root showing a read `:in` a free layer",
+            "election table: a root showing a read `:in` a free layer, one value a layer (R45)",
             r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
-            Then::Refused(|error| matches!(error, Error::EveryLayer(..))),
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read of a blank subject",
