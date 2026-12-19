@@ -1,0 +1,72 @@
+# Milestone 1.2, reserved `dialog.` names: status and decisions
+
+Track brief: `2026-12-19-tracks/m1.2-prefixes.md`. Integration branch
+`feat/m1.2`; work on `wip/m1.2-prefixes`.
+
+## What the code held on 2026-12-19
+
+`dialog_corpus::tree::is_reserved` refused every `dialog.` attribute but
+six carve-outs, each of which an application could write:
+
+| Carve-out | Written today by |
+|---|---|
+| `dialog.rule/` storage (6 attributes) | the engine, installing a rule through its API, through the application path |
+| `dialog.concept/*` | the engine, the `dialog.concept/transient` marker of a command |
+| `dialog.layer/*` | the engine (`revision`, `branch`, `store`) and documents: `dialog.layer/type` declares a durable memory layer (the milestone 1 demo's create-layer rule, `layered-todo.clj`; `tests/layers/end_to_end.rs`) |
+| `dialog.command/*` | the stack (`invoked`, `answered`, `failed`, `unhandled`, `progress`) and documents: `dialog.command/status` (`haiku-todo.clj`, `tests/commands.rs`) |
+| `dialog.provider/*` | the stack, `dialog.provider/command` |
+| `dialog.site.param/*` | documents: a page's path parameters (`tests/pages.rs`) |
+
+## Decisions
+
+The maintainer, 2026-12-19, in this session: "I think maybe layer
+changes should be going as command on :control and then written by the
+system into branch that way state is readonly from the query engine
+perspective".
+
+The rest, answered by the M1 supervisor session on 2026-12-19 and taken
+by the M1.2 session the same day, **to confirm** with the maintainer:
+
+1. A layer change is an ordinary command on `channel:` (not a revived
+   `control:`, which an upgrade renames to `channel:`), answered by a
+   provider the stack registers, through the existing provider,
+   `dialog.command/answered` and `dialog.command/failed` rows. The system
+   writes the declaration as machinery. Taken, to confirm.
+2. The layer is declared a tick later. The application passes the layer
+   entity it mints, as it does today; the sidebar shows the row from the
+   application's own facts (label, position) at once. A declaration that
+   fails (a name already declared) arrives as `dialog.command/failed`.
+   Taken, to confirm.
+3. The principle covers `dialog.site.param/*` (a command the page host
+   sends) and `dialog.command/status` (derived by the engine from
+   `answered` and `failed`). Taken, to confirm.
+4. `layered-todo.clj` and `tests/layers/end_to_end.rs` change on
+   `feat/m1.2` only, after milestone 1's close lands (#1087, then #1025).
+   Until then, the engine side. Taken, to confirm.
+5. A peer's synced fact under a reserved name is set aside and reported
+   on the read side, whatever the answers above. Taken, to confirm.
+6. #1055: check the fold's hash; refuse at the local commit, set a
+   peer's rule aside. Taken, to confirm.
+7. #1057: no separate pull request to `main`; pinned by tests on
+   `feat/m1.2`, closed when milestone 1 lands. Taken, to confirm.
+
+## How the line is drawn
+
+As for `dialog.branch/*` since 4a7bb5bea: an application write commits
+under `WriteScope::Application`, which `is_reserved` refuses, and the
+engine's writes go in the same mint's machinery stream. Extended so a
+statement the engine defines (a rule, the transient marker, a layer
+declaration, a pointer, a command's or a provider's row, a rule fact an
+upgrade or `(retract rule:…)` withdraws) writes its cells as the
+engine's (`Update::record`). A change batch keeps those cells apart, and
+the commit writes them as machinery. A cell anything else writes in the
+same batch is the application's. A raw instruction stream, a batch
+read back from its serialized form and a document's `assert` are the
+application's.
+
+Not reserved until each moves to its command (decision 3):
+`dialog.layer/type`, `dialog.command/status`, `dialog.site.param/*`.
+
+## Pull requests
+
+None yet.
