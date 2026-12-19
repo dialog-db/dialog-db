@@ -32,10 +32,12 @@ member and of the bindings it copies, as does a rest for the members left
 to it and a map pattern for each key it compares. A form past that is refused as `Error::Endless`, naming the rules
 it went through. The forms of a document are bounded together too: a
 check may spend eight times that bound, enough for every walk the check
-makes of one form, and 1,024 units more for each part of the document.
-So a short use of a costly rule repeated through a document spends little
-more than one use does. A form refused because the document's work ran
-out, not its own, says so.
+makes of one form, and 8,192 units more for each walk of a form it makes.
+So a short use of a costly rule repeated through a document spends a
+little more per walk, not a whole bound per use, and a document's
+legitimate forms (at most 4,952 units a walk in this crate's tests) are
+never refused for the document's bound. A form refused because the
+document's work ran out, not its own, says so.
 
 What this changes for you:
 

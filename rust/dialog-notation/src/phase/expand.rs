@@ -152,29 +152,27 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// passes with the bound at 200,000. The bound is ten times the heaviest.
 pub(crate) const WORK: usize = 1 << 22;
 
-/// How much more work a check may spend for each part of the document it
-/// checks, beyond [`WORK`] ([`document_work`]): the forms of a document
-/// together are bounded by its size, as each is by [`WORK`], so a short
-/// use of a costly rule repeated through a document spends little more
-/// than one use does. Measured 2026-12-19: the layered todo notebook,
-/// 89 forms and 22 KB, spends 812,046 in all and at most 4,952 on any one
-/// expansion, far below the bound of either.
-pub(crate) const WORK_PER_PART: usize = 1 << 10;
-
-/// How many times a check expands one form, at most: to declare, to
-/// define, to derive, to trace and to compile it, each walk bounded by
-/// [`WORK`] (the layered todo notebook takes 543 walks for its 89 forms).
+/// How many walks of one form a check makes, at most: to declare, to
+/// define, to derive, to trace and to compile it. A document's base work
+/// is [`WORK`] for each ([`DOCUMENT_WORK`]), so that a form spending its
+/// whole bound in every walk is refused for its own bound, not the
+/// document's.
 pub(crate) const WALKS: usize = 8;
 
-/// The work a check of `trees` may spend on the patterns of its rules about
-/// syntax in all: [`WORK`] for each walk of one form ([`WALKS`]), so that
-/// a form spending its whole bound is refused for that and not for the
-/// document's, and [`WORK_PER_PART`] more for each part of the document.
-pub(crate) fn document_work(trees: &[Syntax]) -> usize {
-    let parts: usize = trees.iter().map(|tree| tree.extent().1).sum();
-    WORK.saturating_mul(WALKS)
-        .saturating_add(WORK_PER_PART.saturating_mul(parts))
-}
+/// The work a check of a document may spend on the patterns of its rules
+/// about syntax before any walk's grant ([`WALK_GRANT`]).
+pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
+
+/// How much work each walk of a form grants the document, beyond
+/// [`DOCUMENT_WORK`]. The checker walks a document's forms more than once
+/// each, and more as the document grows (a chain of 200 concepts takes
+/// 33,905 walks), so the document's bound grows with the walks it makes:
+/// a use of a costly rule repeated through a document spends a grant a
+/// walk past the base, where bounded form by form it would spend
+/// [`WORK`]. Measured 2026-12-19: the most one walk of the crate's tests
+/// spends, the 31-conclusion rule aside, is 4,952, the layered todo
+/// notebook's; a chain of 200 concepts spends at most 1,081.
+pub(crate) const WALK_GRANT: usize = 1 << 13;
 
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
@@ -1258,7 +1256,7 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::bounded(WORK, || self.once(form, form, &Bound::of(form)))
+        crate::pattern::bounded(WORK, WALK_GRANT, || self.once(form, form, &Bound::of(form)))
             .0
             .map_err(|refused| refused.0)
     }
@@ -1338,7 +1336,7 @@ impl Rules {
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
         // One form's expansion is bounded as a whole, every rule and step.
-        crate::pattern::bounded(WORK, || self.walked_within(form)).0
+        crate::pattern::bounded(WORK, WALK_GRANT, || self.walked_within(form)).0
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

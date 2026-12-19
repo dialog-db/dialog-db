@@ -282,9 +282,9 @@ impl Analyzer {
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
         let mut trial = self.expander.clone();
         // The document's forms are bounded together, each within its own
-        // bound (`phase::expand::document_work`).
+        // bound and a grant for each (`phase::expand::WALK_GRANT`).
         let (analyzed, diagnostics) =
-            crate::pattern::bounded(crate::phase::expand::document_work(trees), || {
+            crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
                 trial.check(trees.to_vec())
             })
             .0;
@@ -337,8 +337,8 @@ impl Analyzer {
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
         // The document's forms are bounded together, each within its own
-        // bound (`phase::expand::document_work`).
-        crate::pattern::bounded(crate::phase::expand::document_work(trees), || {
+        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
             self.analyze_forms_within(trees)
         })
         .0

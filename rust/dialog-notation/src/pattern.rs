@@ -386,15 +386,16 @@ pub(crate) fn exhausted() -> bool {
 /// does not apply, and [`exhausted`] says so, so the caller refuses the
 /// form rather than take it as unmatched.
 ///
-/// Bounds nest: inside a bounded run, a bounded `run` may spend at most
-/// the lesser of its `limit` and what the outer run has left, and what it
-/// spends is taken from the outer run too. A check bounds the whole
-/// document, and each expansion of a form within it, so no form may spend
-/// more than its own limit and the forms together no more than the
-/// document's. Matching is synchronous, so the work is counted per
+/// Bounds nest: inside a bounded run, a bounded `run` first adds its
+/// `grant` to what the outer run has left, then may spend at most the
+/// lesser of its `limit` and that, and what it spends is taken from the
+/// outer run too. A check bounds the whole document, and each expansion
+/// of a form within it, so no form may spend more than its own limit,
+/// and the forms together no more than the document's base and a grant
+/// for each expansion the check makes. Matching is synchronous, so the work is counted per
 /// thread, and the outer bound is put back when `run` ends, a panic
 /// included.
-pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
+pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
     struct Restore {
         outer: Option<usize>,
         outer_spent: bool,
@@ -410,7 +411,12 @@ pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
             CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    let outer = WORK.with(|work| work.get());
+    // An inner run brings its grant to the outer run's work first: each
+    // walk of a form grants the document a little more, so the work the
+    // document may do grows with the work the check itself does.
+    let outer = WORK
+        .with(|work| work.get())
+        .map(|left| left.saturating_add(grant));
     let start = outer.map_or(limit, |left| limit.min(left));
     let _restore = Restore {
         outer,
