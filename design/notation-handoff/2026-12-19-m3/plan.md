@@ -29,6 +29,9 @@ PR 2 needs PR 1. PR 4 needs PR 2 and PR 3. PR 5 needs PR 4.
 
 ## PR 1. A window held as facts narrows its keyed scan
 
+State 2026-12-19: built on `wip/m3-key-bound`; two independent reviews,
+the second READY; `dialog-query` and `dialog-repository` lib suites green.
+
 **Meets:** criterion 5, rows scanned, for a range window. The paging
 pins are the gate.
 
@@ -74,6 +77,29 @@ relative ranges, in place of the spike's encoding),
 **Perf gate:** this should only lower rows read. If the Perf gate's
 `window-joined` scenario moves, it moves down. A baseline is
 re-recorded only with the maintainer's approval (`perf-baselines.md`).
+
+## PR 1b. Each window of a view by its own bounds
+
+Found while building PR 1 (2026-12-19). PR 1 ranges a list's read by
+facts only where that read has one incoming row, a window named by its
+entity: the plan is built from that row's bounds. A rule that reads
+every page's window at once (the window's entity free) still reads the
+whole list. It reads 200,000 rows for two windows over 10,000 entries,
+whether the list is named or not, and the answers are right
+(`it_pins_the_rows_two_windows_read_with_the_windows_free`). The cause
+is not traced to the end:
+
+- With nothing named, the planner reads every message's body first.
+- With the list named, the window rows still do not reach a ranged scan.
+  A rule that can yield several rows per message is read through the
+  per-field relation path, not the one-plan path.
+
+The chat's visible-entries concept reads `?p` free, so PR 2 either
+reads each page's window with the page named (one subscription per
+page), or PR 1b lands first and plans a range per row, or per group of
+rows with equal bounds.
+
+**Size:** M.
 
 ## PR 2. The chat at 10,000 messages
 
