@@ -281,7 +281,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     assert_eq!(
         ops,
         [
-            WireOp::Begin { version: 4 },
+            WireOp::Begin { version: 5 },
             WireOp::Create {
                 id: 0,
                 node: HtmlNode::Element {
