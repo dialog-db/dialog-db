@@ -560,7 +560,10 @@ instead with our views". Milestone 3 builds it.
 State: not built on the integration branch. The spike is on
 `spike/paged-views` (`2adbbc5a`, `tests/paged_query.rs`,
 `tests/fixtures/paged-query.clj`), in the notation of
-`feat/notation-poc`, which has since changed.
+`feat/notation-poc`, which has since changed. How the window is keyed
+(the M3 session's Q1, option E: a log keyed by the post counter, the
+window as numbers in `session:`) is an agent's call, listed under
+"Taken by agents, to confirm".
 
 ### Collections
 
@@ -1327,7 +1330,10 @@ item; a closed item names the R entry that closed it.
 11. Whether claims are stored and synced, NI §5 [none on record; R33's
     sources bear on it; the target spec (`design/updates/target-notation.md`
     on `design/target-notation`, §1) reads R54 and R61 as needing claims
-    stored on the branch, an agent's reading].
+    stored on the branch, an agent's reading; the macros session reads
+    it as settled by OQ5 and OQ9 (R53, R54), recorded in the target spec
+    as change C5, 2026-12-19, `2026-12-19-macros/decisions.md` D4; his
+    words do not say "stored", so it stays open until he confirms].
 12. Milestone 2's conflict policy, NI L14 [policy E, observation then
     last, recommended in `design/notation-handoff/2026-12-19-m2/policy.md`;
     all five questions of `2026-12-19-m2/decisions.md` unanswered]. What
@@ -1382,7 +1388,8 @@ until he says so; each names who took it and where. Scan and overrule.
 
 | Taken by, date | The call | Where |
 |---|---|---|
-| macros session, 2026-12-19 | D1: one stored macro definition per word, elected like an unstarred definition; D3: a macro resolves through check clauses after declaration, inferred types as obligations; D5: a macro stored as its source bytes under `dialog.syntax/*`, expanded in Rust; D6: a peer's macro that cannot be read is set aside, one that loops refuses each use (he asked what D6 means, 2026-12-19); D7: `view/svg` under the same `:html` key, namespace by ancestry, a Rust safety floor; D8: 1.5, then macros as data, then 2. (D2 and D4 he decided: R40, R43.) | `design/notation-handoff/2026-12-19-macros/decisions.md` |
+| macros session, 2026-12-19 | D1: first A (one stored macro definition per word, elected), then, the same day, C: a word with two or more definitions in force is refused at the check with each listed, and the compiled form is stored inlined (C5); taken from his name-resolution words of 2026-12-14 (R54), so ambiguous between "a layer overrides a macro silently" and "ambiguity is refused"; D4's backstop: a fired payload is also checked against the claim at the commit, for a host that skips the analyzer (plan 6b, waits on C5); D3: a macro resolves through check clauses after declaration, inferred types as obligations; D5: a macro stored as its source bytes under `dialog.syntax/*`, expanded in Rust; D6: a peer's macro that cannot be read is set aside, one that loops refuses each use (he asked what D6 means, 2026-12-19); D7: `view/svg` under the same `:html` key, namespace by ancestry, a Rust safety floor; D8: 1.5, then macros as data, then 2. (D2 and D4 he decided: R40, R43.) | `design/notation-handoff/2026-12-19-macros/decisions.md` |
+| M3 session, 2026-12-19 | Q0: the run-time key bound is milestone 3's first PR; Q1: option E (revised from B the same day), a chat log keyed by the post counter as a fixed-width number, the window as numbers in `session:` that a rule turns into two key bounds, scroll commands move it, B the fallback; Q2: a thread is a channel rooted at a message, in a second pane; Q3: view-written spacers, a window that grows to 150 rows before it slides | `design/notation-handoff/2026-12-19-m3/questions.md` |
 | milestone 2 track, 2026-12-19 | Policy E, every eligible candidate observed, E as the engine's "last", `:in (last ?layer)` and `:seen ?seen`, session candidates by version: recommendations only, not taken | `design/notation-handoff/2026-12-19-m2/policy.md`, `decisions.md` |
 | coordinator (updates topic), 2026-12-13 to 14 | Approach E's storage first; a name holds a set of effects (Q8, "adds"); removal is `(retract FACT)`, `void` withdrawn (Q12); a concept reading an instant is just a concept (Q15); `:in channel:<name>` addresses an outside consumer (Q19); `effect/on` as the trigger's relation (Q26, now R61's "resolved attribute"); a declared subject checked against sends left open (Q2) | `design/updates/questions.md`, `journal.md` on `design/updates` |
 | coordinator, 2026-12-14 | The election made visible through a starred read of the candidates; an attribute does not imply cardinality (overruled by his OQ9, R53); refuse two types of one identifier in one document (replaced by his R54) | `design/updates/journal.md` lines 790 to 799, 693 to 697 |
