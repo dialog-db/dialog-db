@@ -2825,3 +2825,375 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
     );
     Ok(())
 }
+
+/// Milestone 1's demo (`design/notation-requirements.md`, "Milestone 1",
+/// "**Demo.**"), run by CI in place of a person running the example and
+/// reporting: steps 1 to 6 in order in one notebook, on the filesystem
+/// provider the example keeps its notebook on, driven through the
+/// example's own host and the controls its page draws, each step checked
+/// for what the demo says to see. Step 7, running this file, is CI's.
+///
+/// Step 5's other half, that the title's input keeps its focus and caret
+/// while the page applies the rename's `Set`, is the applier's and is
+/// tested in a browser by `dialog-html`'s `tests/browser.rs`:
+/// `it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite`
+/// and `it_leaves_a_focused_inputs_value_to_whoever_is_typing` (a `Set`
+/// of a focused input changes the same element in place), and
+/// `it_moves_an_input_keeping_what_was_typed_its_selection_and_focus`.
+///
+/// Native only: the filesystem provider is the native one, and step 4
+/// stops and starts it again. In the browser the volatile provider runs
+/// the table's rows a to e, `it_runs_the_interaction_table_on_a_volatile_stack`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_the_milestone_1_demo() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = store::open(root.path()).await?;
+
+    // Step 1. A fresh start: a sidebar with Base, an empty todo list, a
+    // form under each.
+    let mut at = Session::open(branch, true, &env).await?;
+    assert_eq!(
+        at.layers()?,
+        [Layer {
+            layer: "memory".into(),
+            label: "Base".into(),
+            visible: true,
+            editing: true,
+        }],
+        "step 1: the sidebar shows Base alone, shown, edits going to it"
+    );
+    ensure!(at.todos()?.is_empty(), "step 1: the todo list is empty");
+    let tag = |id: u32| match at.page.nodes.get(&id) {
+        Some(HtmlNode::Element { tag, .. }) => tag.clone(),
+        _ => String::new(),
+    };
+    let sidebar = at.page.find(None, "layers")?;
+    let list = at.page.find(None, "todos")?;
+    assert_eq!(
+        (
+            tag(at.page.find(Some(sidebar), "create-layer")?),
+            tag(at.page.find(Some(list), "add")?)
+        ),
+        ("form".to_string(), "form".to_string()),
+        "step 1: a form under the sidebar and one under the list"
+    );
+
+    // Step 2, row a. Base holds T = "Milk", open; create draft above
+    // Base and select it.
+    let t = at.add("Milk", 1.0).await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    at.create("draft", 2.0).await?;
+    at.on_layer("memory:draft", "edit").await?;
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.editing))
+            .collect::<Vec<_>>(),
+        [("Base", false), ("draft", true)],
+        "row a: the sidebar shows both, draft selected"
+    );
+    ensure!(
+        at.title_in("memory:draft", &t).await?.is_empty(),
+        "row a: draft alone has no title for T"
+    );
+
+    // Row b. Rename T to "Oat milk" and add U = "Bread".
+    at.rename(&t, "Oat milk").await?;
+    let u = at.add("Bread", 3.0).await?;
+    let shown = |at: &Session<'_, _>, item: &str| -> Result<Todo> {
+        at.todos()?
+            .into_iter()
+            .find(|todo| todo.item == item)
+            .with_context(|| format!("{item} is not shown"))
+    };
+    let todo = |item: &str, title: &str, source: &str, done: bool| Todo {
+        item: item.into(),
+        title: title.into(),
+        source: source.into(),
+        done,
+    };
+    let by_item = |mut todos: Vec<Todo>| {
+        todos.sort_by(|a, b| a.item.cmp(&b.item));
+        todos
+    };
+    assert_eq!(
+        at.todos()?,
+        by_item(vec![
+            todo(&t, "Oat milk", "draft", false),
+            todo(&u, "Bread", "draft", false)
+        ]),
+        "row b: T once, its title from draft; U appears"
+    );
+    assert_eq!(
+        at.rows(&format!(
+            "(select (:memory claim/one {{:the :app.todo/done :of {t} :is ?done}}))"
+        ))
+        .await?,
+        [format!("(app.todo {t} done: false)")],
+        "row b: T's status is Base's"
+    );
+    assert_eq!(
+        at.title_in(":memory", &t).await?,
+        titled(&t, "Milk"),
+        "row b: Base alone still reads Milk"
+    );
+    ensure!(
+        at.title_in(":memory", &u).await?.is_empty(),
+        "row b: Base has no U"
+    );
+
+    // Row c. Create review above draft, select it, rename T to "Tea".
+    at.create("review", 4.0).await?;
+    at.on_layer("memory:review", "edit").await?;
+    at.rename(&t, "Tea").await?;
+    let tea = by_item(vec![
+        todo(&t, "Tea", "review", false),
+        todo(&u, "Bread", "draft", false),
+    ]);
+    assert_eq!(
+        at.todos()?,
+        tea,
+        "row c: title and source are Tea from review; U still from draft"
+    );
+
+    // Row d. Hide review, hide draft, show review with draft hidden, then
+    // show draft.
+    at.on_layer("memory:review", "visible").await?;
+    assert_eq!(shown(&at, &t)?.title, "Oat milk", "row d: review hidden");
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(
+        at.todos()?,
+        [todo(&t, "Milk", "Base", false)],
+        "row d: draft hidden too, U goes with it"
+    );
+    at.on_layer("memory:review", "visible").await?;
+    assert_eq!(
+        at.todos()?,
+        [todo(&t, "Tea", "review", false)],
+        "row d: review shown, draft hidden"
+    );
+    assert_eq!(
+        at.layers()?
+            .iter()
+            .map(|l| (l.label.as_str(), l.visible))
+            .collect::<Vec<_>>(),
+        [("Base", true), ("draft", false), ("review", true)],
+        "row d: a hidden layer stays in the sidebar"
+    );
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(
+        at.todos()?,
+        tea,
+        "row d: showing draft restores U, Tea stays on top"
+    );
+
+    // Row e. All three shown, select Base and rename T to "Coffee".
+    at.on_layer("memory", "edit").await?;
+    assert_eq!(at.todos()?, tea, "row e: selecting changed no title");
+    at.rename(&t, "Coffee").await?;
+    assert_eq!(
+        at.titles_in_each(&t).await?,
+        [
+            titled(&t, "Coffee"),
+            titled(&t, "Oat milk"),
+            titled(&t, "Tea")
+        ],
+        "row e: Base alone reads Coffee"
+    );
+    assert_eq!(at.todos()?, tea, "row e: the list still says Tea");
+    at.on_layer("memory:review", "visible").await?;
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(
+        at.todos()?,
+        [todo(&t, "Coffee", "Base", false)],
+        "row e: hiding review and draft shows Coffee"
+    );
+    at.on_layer("memory:review", "visible").await?;
+    at.on_layer("memory:draft", "visible").await?;
+    assert_eq!(at.todos()?, tea);
+
+    // Step 3. Move a layer with Down and Up: the row moves and the list
+    // re-elects T's title, which the order decides; U's, which one layer
+    // holds, stays.
+    at.on_layer("memory:review", "lower").await?;
+    assert_eq!(at.labels()?, ["Base", "review", "draft"], "step 3: Down");
+    assert_eq!(
+        at.todos()?,
+        by_item(vec![
+            todo(&t, "Oat milk", "draft", false),
+            todo(&u, "Bread", "draft", false)
+        ]),
+        "step 3: draft above review wins T"
+    );
+    at.on_layer("memory:review", "raise").await?;
+    assert_eq!(at.labels()?, ["Base", "draft", "review"], "step 3: Up");
+    assert_eq!(at.todos()?, tea, "step 3: review wins T again");
+
+    // Tick T with draft selected: draft holds it done and no other layer
+    // changes; draft is above Base, so T shows done.
+    at.on_layer("memory:draft", "edit").await?;
+    at.on_todo(&t, "done", &Typed::default()).await?;
+    let done_in = |layer: &str| {
+        format!("(select ({layer} claim/one {{:the :app.todo/done :of {t} :is ?done}}))")
+    };
+    assert_eq!(
+        (
+            at.rows(&done_in(":memory")).await?,
+            at.rows(&done_in("memory:draft")).await?,
+            at.rows(&done_in("memory:review")).await?,
+        ),
+        (
+            vec![format!("(app.todo {t} done: false)")],
+            vec![format!("(app.todo {t} done: true)")],
+            Vec::new(),
+        ),
+        "step 3: the tick lands in draft alone"
+    );
+    assert!(shown(&at, &t)?.done, "step 3: T shows done");
+
+    // Remove T, then U, with draft selected. Base lists T and draft does
+    // not, so T stays shown; draft alone lists U, so U goes. No other
+    // layer's list changes.
+    let listed = |layer: &str| format!("(select (cfg:sidebar :todo/item* ?todo :in {layer}))");
+    let lists = async |at: &mut Session<'_, _>| -> Result<Vec<Vec<String>>> {
+        let mut held = Vec::new();
+        for layer in [":memory", "memory:draft", "memory:review"] {
+            held.push(at.rows(&listed(layer)).await?);
+        }
+        Ok(held)
+    };
+    let before = lists(&mut at).await?;
+    ensure!(
+        before[0].len() == 1 && before[0][0].contains(&t),
+        "Base lists T: {before:?}"
+    );
+    ensure!(
+        before[1].len() == 1 && before[1][0].contains(&u),
+        "draft lists U: {before:?}"
+    );
+    at.on_todo(&t, "remove", &Typed::default()).await?;
+    assert_eq!(
+        lists(&mut at).await?,
+        before,
+        "step 3: draft holds no T to remove, and Base's list is left"
+    );
+    assert_eq!(
+        shown(&at, &t)?.title,
+        "Tea",
+        "step 3: T stays shown while Base lists it"
+    );
+    at.on_todo(&u, "remove", &Typed::default()).await?;
+    assert_eq!(
+        lists(&mut at).await?,
+        [before[0].clone(), Vec::new(), before[2].clone()],
+        "step 3: U is taken off draft alone"
+    );
+    assert_eq!(
+        at.todos()?,
+        [todo(&t, "Tea", "review", true)],
+        "step 3: U goes, no shown layer lists it"
+    );
+
+    // Step 4. Stop and start again, without a fresh notebook: row f.
+    let labels = at.rows("(select (?layer :layer/label ?label))").await?;
+    let ranks = at.ranks().await?;
+    let titles = at.titles_in_each(&t).await?;
+    let lists_held = lists(&mut at).await?;
+    let todos = at.todos()?;
+    drop(at);
+    drop(env);
+    let (env, branch) = store::open(root.path()).await?;
+    let revision = branch.revision();
+    ensure!(revision.is_some(), "step 4: the branch is there again");
+    let mut at = Session::open(branch.clone(), false, &env).await?;
+    assert_eq!(
+        branch.revision(),
+        revision,
+        "step 4: opening wrote nothing, no document sent again"
+    );
+    assert_eq!(
+        at.labels()?,
+        ["Base", "draft", "review"],
+        "step 4: the three layers are back"
+    );
+    assert_eq!(
+        (
+            at.rows("(select (?layer :layer/label ?label))").await?,
+            at.ranks().await?
+        ),
+        (labels, ranks),
+        "step 4: the same layers, at the same positions"
+    );
+    assert_eq!(
+        (at.titles_in_each(&t).await?, lists(&mut at).await?),
+        (titles, lists_held),
+        "step 4: each layer's contents are back"
+    );
+    assert_eq!(at.todos()?, todos, "step 4: the same todo, as it was shown");
+
+    // Step 5. Rename T where its title is elected from: the response is
+    // one `Set`, of T's title input, now showing the new title.
+    at.on_layer("memory:review", "edit").await?;
+    let title = at
+        .page
+        .find(Some(at.page.row("todo", "data-item", &t)?), "title")?;
+    let ops = at.rename(&t, "Green tea").await?;
+    ensure!(
+        matches!(ops.as_slice(), [WireOp::Set { id, .. }] if *id == title),
+        "step 5: the rename sends one Set, of T's title: {ops:?}"
+    );
+    assert_eq!(at.page.value(title), Some("Green tea"));
+    assert_eq!(
+        at.title_in("memory:review", &t).await?,
+        titled(&t, "Green tea")
+    );
+
+    // Step 6. Notation sent from the page's field: `(query …)` is refused
+    // as `(frobnicate …)` is, as a form nothing says what it is, and
+    // neither writes. The page is shown the refusal's message; the check
+    // the host runs, on the notebook's analyzer, gives the variant.
+    let revision = at.host.branch().revision();
+    let len = at.host.len();
+    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    ensure!(
+        dialog_notation::check(&mut analyzer, NOTEBOOK)
+            .refusals()
+            .next()
+            .is_none(),
+        "the notebook checks"
+    );
+    for text in ["(query (?t :todo/title ?x))", "(frobnicate 1)"] {
+        let checked = dialog_notation::check(&mut analyzer.clone(), text);
+        let refusals: Vec<_> = checked
+            .refusals()
+            .filter_map(|refused| refused.refusal.clone())
+            .collect();
+        ensure!(
+            matches!(
+                refusals.as_slice(),
+                [dialog_notation::Error::Unknown(form)] if form == text
+            ),
+            "step 6: {text} is a form nothing says what it is: {refusals:?}"
+        );
+        let error = at.host.send(text, &env).await.expect_err("step 6: refused");
+        let unknown = dialog_notation::Error::Unknown(text.into()).to_string();
+        ensure!(
+            matches!(
+                error.downcast_ref::<HostError>(),
+                Some(HostError::Refused(said)) if *said == unknown
+            ),
+            "step 6: the page is told {unknown:?}: {error:#}"
+        );
+        let (_, shown) = at.host.answer(at.page.at(), &Err::<(), _>(error));
+        assert_eq!(shown, Some(unknown), "step 6: the page's answer");
+    }
+    assert_eq!(
+        at.host.branch().revision(),
+        revision,
+        "step 6: nothing written"
+    );
+    assert_eq!(at.host.len(), len, "step 6: no op sent");
+    Ok(())
+}
