@@ -127,6 +127,13 @@ pub(crate) fn sort_order_of(
         // EAV: entity, attribute, value.
         [free_variable(of), free_variable(the), free_variable(is)]
     } else if value_bound {
+        // A range read through a term of no name, a value pinned under a
+        // sized float, holds several stored values, each with its
+        // entities: it is sorted on the value, which names no variable,
+        // and not on the entity that follows it. (A constant is one value.)
+        if !matches!(is, Term::Constant(_)) && free_variable(is).is_none() {
+            return SortOrder::None;
+        }
         // VAE: value, attribute, entity.
         [free_variable(is), free_variable(the), free_variable(of)]
     } else {
@@ -260,5 +267,27 @@ mod tests {
             Term::blank(),
         );
         assert_eq!(query.sort_order(), SortOrder::On("number".into()));
+    }
+
+    /// A value pinned under a sized float is a range of no name: the
+    /// stored numbers that read as the pin, several of them, each with its
+    /// entities. The scan comes in value order, so it carries no order a
+    /// merge on the entity can use, under `all` and under `last` (#1071).
+    #[dialog_common::test]
+    fn it_reports_no_order_for_a_value_pinned_under_a_sized_float() {
+        use crate::{AttributeQuery, Cardinality};
+        let pin = Kind::from(ValueType::F32)
+            .pin(&Value::Float(f64::from(0.1f32)))
+            .expect("float:32 pins its own number");
+        for cardinality in [Cardinality::Many, Cardinality::One] {
+            let query = AttributeQuery::new(
+                constant::<Relation>(),
+                Term::<Entity>::var("this"),
+                Term::<Any>::blank().with_kind(pin.clone()),
+                Term::blank(),
+                Some(cardinality),
+            );
+            assert_eq!(query.sort_order(), SortOrder::None, "{cardinality:?}");
+        }
     }
 }
