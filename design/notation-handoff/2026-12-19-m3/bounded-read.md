@@ -193,3 +193,36 @@ SPIKE_TRACE=1 cargo test -p dialog-repository --lib -- spike_m3 --nocapture 2>&1
 
 For the baseline, copy the spike's `paging_tests.rs` onto `d9745cad5`
 and run the same test.
+
+## The chat as the notation compiles it (2026-12-19, PR 2)
+
+Measured on `wip/m3-chat-scale` at `a16a5c85a` (on PR 1b, not pushed):
+`rust/dialog-notation/tests/chat_scale.rs` writes channels of 512 and
+10,000 messages out of key order and subscribes a page's
+`(page:… :chat/visible* …)` the way `Live` does, counting rows.
+
+| step | rows read at 512 | rows read at 10,000 | nodes drawn, both sizes |
+|---|---|---|---|
+| open | 666 | 10,154 | 255 created |
+| move by one | 668 | 10,156 | 5 / 5 |
+| adjacent window | 668 | 10,156 | 250 / 250 |
+| move back | 668 | 10,156 | 250 / 250 |
+
+**Drawing is bounded; reading is not.** Each step reads the channel's
+whole log, one row per entry. The notation compiles `(?c :channel/log {?k
+?m})` to an **attribute premise** of a keyed collection, not a concept
+read. No rule concludes log entries, so it stays a read of written facts
+(`collection_read` / `written_only`,
+`rust/dialog-query/src/attribute/query/dynamic.rs`). The run-time key
+range of #1102 and PR 1b applies only to a concept premise reading the
+collection as a field (`relative_cost`, `ConceptQuery::relative_bounds`).
+`paging_tests.rs` measured 206 rows because it writes the log read as a
+concept premise. The scan is `Selector { entity: channel:…,
+attribute_prefix: "xyz.chat.channel.log/", attribute_range: None }`.
+
+**The fix, PR 1c:** give a keyed collection's attribute premise the same
+run-time key range: relative bounds on the attribute read's key, costed
+in the planner, ranged per incoming row. The other way, lowering keyed
+reads to concept premises in the notation, touches the notation's
+compile, which milestone 1.1 owns. PR 2's test pins the numbers above,
+and its pins move when PR 1c lands.

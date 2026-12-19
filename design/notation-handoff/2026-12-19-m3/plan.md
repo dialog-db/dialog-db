@@ -101,6 +101,19 @@ rows with equal bounds.
 
 **Size:** M.
 
+## PR 1c. The same range for a keyed read the notation writes
+
+Found by PR 2 (2026-12-19, `bounded-read.md`, "The chat as the notation
+compiles it"). The notation compiles `(?c :channel/log {?k ?m})` to an
+attribute premise of a keyed collection, which #1102 and PR 1b do not
+range: the chat's page reads its whole log on every step (10,154 rows at
+10,000 messages, 666 at 512). PR 1c gives that premise the run-time key
+range, the planner cost, and the per-row read, in
+`rust/dialog-query/src/attribute/query/dynamic.rs` and `planner.rs`. Its
+gate is PR 2's `chat_scale.rs`: equal rows at 512 and 10,000.
+
+**Size:** M.
+
 ## PR 2. The chat at 10,000 messages
 
 **Meets:** criterion 1 (open and post, out-of-order fixtures in key
