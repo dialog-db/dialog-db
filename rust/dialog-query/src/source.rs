@@ -3,6 +3,7 @@ use dialog_capability::Command;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
 use crate::error::EvaluationError;
+use crate::rule::statement::Reach;
 
 /// Command for acquiring deductive rules for a concept.
 ///
@@ -15,20 +16,82 @@ impl Command for SelectRules {
     type Output = Result<ConceptRules, EvaluationError>;
 }
 
-/// Command asking whether some rule may derive a relation: `false` only
-/// when no rule the environment holds derives it, so a read of the
-/// relation is the facts written under it and asks for no rules.
+/// Command asking whether some rule may derive a fact inside a
+/// [`Reach`]: `false` only when no rule the environment holds derives
+/// one, so a read of it is the facts written there and asks for no
+/// rules.
+///
+/// A relation is reached by a rule deriving it and by one concluding
+/// entries of the keyed collection it is an entry of (the half of its
+/// domain its name's shape is in); a domain half, the entries of a
+/// collection, by a rule concluding entries of it.
 ///
 /// An environment answers from what it keeps beside its rules: the
-/// relations its rules derive, gathered when its rule set is and kept
-/// as long as that set stands, so asking touches no storage while the
-/// rules are unchanged. `true` sends the read to [`SelectRules`], which
-/// may still find no rule (one that does not compile, say).
+/// relations and collections its rules derive, gathered when its rule
+/// set is and kept as long as that set stands, so asking touches no
+/// storage while the rules are unchanged. `true` sends the read to
+/// [`SelectRules`], which may still find no rule (one that does not
+/// compile, say).
 pub struct DerivesRelation;
 
 impl Command for DerivesRelation {
-    type Input = dialog_corpus::Relation;
+    type Input = Reach;
     type Output = Result<bool, EvaluationError>;
+}
+
+/// Command telling the environment that a read went round a cycle of
+/// rules its program analysis did not see
+/// ([`EvaluationError::ReadsItself`]): the input is the [`MissedCycle`]
+/// the read met. The environment sets a rule of the cycle aside, leaves
+/// it out of every evaluation from then on, and reports it, as it does a
+/// rule its analysis sets aside.
+///
+/// `true` when the read is to run again: the environment set a rule
+/// aside now, or the rules it has set aside changed since the read began
+/// ([`AsideEpoch`]), in which case it sets nothing aside, since the read
+/// may have gone round a cycle another reader broke meanwhile. A rule is
+/// chosen only by a read that ran, from beginning to end, without the
+/// rules set aside when it is chosen. `false` leaves the read's error
+/// standing: the environment has no rule of the cycle to set aside.
+///
+/// Every `true` follows a change of what the environment has set aside,
+/// made by this read or by another since this read began, so a read
+/// runs again at most once per such change.
+pub struct SetAside;
+
+impl Command for SetAside {
+    type Input = MissedCycle;
+    type Output = Result<bool, EvaluationError>;
+}
+
+/// A cycle of rules a read went round that the environment's program
+/// analysis did not see: what the read tells the environment
+/// ([`SetAside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissedCycle {
+    /// The cycle's concepts, as the read named them.
+    pub cycle: Vec<crate::Entity>,
+    /// The environment's [`AsideEpoch`] when the read began: which rules
+    /// it ran without.
+    pub under: u64,
+}
+
+/// Command asking the environment for the epoch of the rules it has set
+/// aside over cycles its analysis did not see ([`SetAside`]): a count
+/// that moves whenever that set changes, and stands while it does not.
+/// A read asks before it begins and hands the answer back with a cycle
+/// it meets ([`MissedCycle::under`]), so the environment can tell a read
+/// that ran without the rules now set aside from one that began before
+/// another reader set a rule aside.
+///
+/// An environment that sets nothing aside answers a constant. One that
+/// does answers without waiting
+/// ([`Resume::now`](dialog_capability::Resume::now)): every read asks.
+pub struct AsideEpoch;
+
+impl Command for AsideEpoch {
+    type Input = ();
+    type Output = u64;
 }
 
 #[cfg(test)]
@@ -162,8 +225,23 @@ pub(crate) mod test {
 
     #[dialog_capability::provider]
     impl Provider<DerivesRelation> for TestEnv<'_> {
-        async fn execute(&self, input: dialog_corpus::Relation) -> Result<bool, EvaluationError> {
+        async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
             self.rules.derives_relation(&input)
+        }
+    }
+
+    /// A registry's analysis sees every rule it holds: nothing is set
+    /// aside after the fact.
+    #[dialog_capability::provider]
+    impl Provider<SetAside> for TestEnv<'_> {
+        async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
+            Ok(false)
+        }
+    }
+
+    impl Provider<AsideEpoch> for TestEnv<'_> {
+        fn execute(&self, _: ()) -> Resume<'_, u64> {
+            Resume::now(0)
         }
     }
 

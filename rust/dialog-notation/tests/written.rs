@@ -4,8 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, compile_with, parse};
+use dialog_notation::{Analyzer, Step, compile, parse};
 
+// legacy-only: goes with the older pipeline
 /// A tree the analyzer made, which derives an attribute, compiles in
 /// the process that made it for as long as the process runs, however
 /// many derived attributes are named after it: what may be compiled
@@ -29,9 +30,12 @@ fn it_compiles_a_derived_attribute_made_long_ago() -> Result<()> {
         .analyze(&parse(&format!("{list}\n{many}"))?);
     assert!(later.diagnostics.is_empty(), "{:?}", later.diagnostics);
     for tree in &first.analyzed {
-        let steps = compile_with(tree, &dialog_html::policies())
-            .map_err(|error| anyhow::anyhow!("{tree}: {error}"))?;
-        assert!(steps.iter().all(|step| !matches!(step, Step::View(_))));
+        let steps = compile(tree).map_err(|error| anyhow::anyhow!("{tree}: {error}"))?;
+        assert!(
+            steps
+                .iter()
+                .all(|step| !matches!(step, Step::Subscribed(_)))
+        );
     }
     Ok(())
 }
@@ -63,6 +67,7 @@ fn relabelled(tree: dialog_notation::Syntax, from: &str, to: &str) -> dialog_not
     }
 }
 
+// legacy-only: goes with the older pipeline
 /// A tree built through the public API and given to `compile` writes
 /// nothing a document cannot: no field under the notation's namespace,
 /// whatever its head's domain, and no field of a name that is no
@@ -82,7 +87,7 @@ fn it_compiles_no_tree_that_writes_what_a_document_cannot() -> Result<()> {
     ] {
         let text = format!("(rule {head} (xyz.list ?l name: ?n))");
         let tree = relabelled(parse(&text)?.remove(0), "x", label);
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_) | Error::Refused(_))),
             "{tree}: {:?}",
@@ -123,6 +128,7 @@ fn ruled(word: Option<&str>, relation: &str, label: &str) -> dialog_notation::Sy
     )
 }
 
+// legacy-only: goes with the older pipeline
 /// A tree built by hand may name a derived attribute as the analyzer
 /// does, `dialog.n.c/list/label`, as a head that derives it or as a
 /// read, and nothing else: an assert, a retract, a command or a field
@@ -131,20 +137,14 @@ fn ruled(word: Option<&str>, relation: &str, label: &str) -> dialog_notation::Sy
 #[test]
 fn it_compiles_a_derived_attribute_built_by_hand_only_where_one_is_derived() -> Result<()> {
     use dialog_notation::Error;
-    let derives = compile_with(
-        &ruled(None, "dialog.n.c/list/label", "is"),
-        &dialog_html::policies(),
-    )?;
+    let derives = compile(&ruled(None, "dialog.n.c/list/label", "is"))?;
     assert!(
         matches!(derives.as_slice(), [Step::Deduce(_)]),
         "{derives:?}"
     );
     let reads = parse("(rule (xyz.out ?l v: ?n) (xyz.list ?l name: ?n))")?.remove(0);
     let reads = relabelled_relation(reads, "xyz.list", "dialog.n.c/list/label", "name", "is");
-    assert!(
-        compile_with(&reads, &dialog_html::policies()).is_ok(),
-        "{reads}"
-    );
+    assert!(compile(&reads).is_ok(), "{reads}");
     let mut refused = vec![
         ruled(Some("assert"), "dialog.n.c/list/label", "is"),
         ruled(Some("retract"), "dialog.n.c/list/label", "is"),
@@ -165,7 +165,7 @@ fn it_compiles_a_derived_attribute_built_by_hand_only_where_one_is_derived() -> 
         refused.push(ruled(None, "xyz.a", &format!("{malformed}/is")));
     }
     for tree in refused {
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_) | Error::Refused(_))),
             "{tree}: {:?}",
@@ -219,6 +219,7 @@ fn relabelled_relation(
     }
 }
 
+// legacy-only: goes with the older pipeline
 /// What a document may not write, a hand-built tree may not either:
 /// for each write the analyzer refuses, the same primitive rule built by
 /// hand is refused by `compile`, as the same kind of refusal. The
@@ -276,7 +277,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
             .find_map(|refused| refused.refusal.clone())
             .ok_or_else(|| anyhow::anyhow!("{document} was not refused"))?;
         let tree = ruled(word, relation, label);
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(error) if kind(error) == kind(&refused)),
             "{tree}: {:?} where the document is refused as {refused:?}",
@@ -287,17 +288,12 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
     // is refused too.
     for word in [None, Some("assert")] {
         let tree = ruled(word, "xyz.out", "syntax.meta/description");
-        assert!(
-            matches!(
-                compile_with(&tree, &dialog_html::policies()),
-                Err(Error::Reserved(_))
-            ),
-            "{tree}"
-        );
+        assert!(matches!(compile(&tree), Err(Error::Reserved(_))), "{tree}");
     }
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// `check_forms` takes an embedder's forms, as text: each forgery
 /// `compile` refuses, written out as a form and given to `check_forms`,
 /// is refused there too, as the same kind of refusal, and nothing of it
@@ -351,9 +347,9 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         forged.push(ruled(None, malformed, "is"));
         forged.push(ruled(None, "xyz.a", &format!("{malformed}/is")));
     }
-    // A derived attribute concluded on the control layer.
+    // A derived attribute concluded on the channel.
     let derived =
-        parse("(rule (xyz.list ?l name: (:control ?n)) (xyz.list ?l name: ?n))")?.remove(0);
+        parse("(rule (xyz.list ?l name: (:channel ?n)) (xyz.list ?l name: ?n))")?.remove(0);
     forged.push(relabelled_relation(
         derived,
         "xyz.list",
@@ -361,8 +357,8 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         "name",
         "is",
     ));
-    // A command into a derived attribute: its value on the control layer.
-    let issued = parse("(rule (assert (xyz.list ?l name: (:control ?n))) (xyz.list ?l name: ?n))")?
+    // A command into a derived attribute: its value on the channel.
+    let issued = parse("(rule (assert (xyz.list ?l name: (:channel ?n))) (xyz.list ?l name: ?n))")?
         .remove(0);
     forged.push(relabelled_relation(
         issued,
@@ -372,7 +368,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
         "is",
     ));
     for tree in forged {
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         let Err(refused) = &compiled else {
             panic!("{tree} compiles: {:?}", compiled.map(|steps| steps.len()));
         };
@@ -408,6 +404,7 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A hand-built tree is held to what a document may write: a derived
 /// attribute under a concept no document can declare, `count`, is no
 /// derived attribute; and a head into the record of descriptions written
@@ -416,9 +413,9 @@ fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
 #[test]
 fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     use dialog_notation::Error;
-    for word in ["count", "select", "is"] {
+    for word in ["count", "select"] {
         let tree = ruled(None, &format!("dialog.n.c/{word}/x"), "is");
-        let compiled = compile_with(&tree, &dialog_html::policies());
+        let compiled = compile(&tree);
         assert!(
             matches!(&compiled, Err(Error::Reserved(_))),
             "{tree}: {:?}",
@@ -435,7 +432,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("the document is not refused"))?;
     let tree =
         parse("(rule (syntax.meta/description ?t is: ?n) (xyz.list ?t name: ?n))")?.remove(0);
-    let compiled = compile_with(&tree, &dialog_html::policies());
+    let compiled = compile(&tree);
     assert!(
         matches!((&compiled, &said), (Err(Error::Reserved(a)), Error::Reserved(b)) if a == b),
         "{compiled:?} against {said:?}"
@@ -443,6 +440,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A pin of a split that is meant: a hand-built head may write a field
 /// named by another domain's attribute, `xyz.b/c:`, which writes that
 /// attribute of the entity, because the primitive forms read a parameter name with a `/`
@@ -452,10 +450,7 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
 #[test]
 fn it_pins_a_tree_built_by_hand_that_writes_another_domains_attribute() -> Result<()> {
     let tree = ruled(Some("assert"), "xyz.a", "xyz.b/c");
-    assert!(
-        compile_with(&tree, &dialog_html::policies()).is_ok(),
-        "{tree}"
-    );
+    assert!(compile(&tree).is_ok(), "{tree}");
     let document = dialog_notation::check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         &tree.printed()?,

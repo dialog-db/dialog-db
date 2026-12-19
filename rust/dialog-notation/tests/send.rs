@@ -36,22 +36,17 @@ const DOCUMENT: &str = r#"
     (select (xyz.todo/seen of: ?t is: ?s as: :boolean))
 "#;
 
-/// A select that gathers, so it is a `Selection` with a fold, and a view,
-/// so it is a `Plan`.
+/// A select of a concept joined to a fact, so it is a `Query` with a
+/// rule of its own, and a select of a view, so it is a `Subscription`.
 const ASKED: &str = r#"
-    (concept (task ?t title: ?title)
-      (xyz.task/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (task/tag ?t tag: ?g)
-      (xyz.task/tag of: ?t is: ?g as: :text cardinality: :many))
-    (query (task/card ?t is: ?card)
-      (task ?t title: ?title)
-      (task/tag ?t tag: (distinct ?tags))
-      (is ?card {:title ?title :tags ?tags}))
-    (select (task/card ?t is: ?card))
-    (query (task/row ?t is: ?row)
-      (task ?t title: ?title)
-      (view ?row [:li ?title]))
-    (select (task/row ?t is: ?row))
+    (claim (:task/title text) :xyz.task/title)
+    (concept (?t :task/named ?title) (?t :task/title ?title))
+    (select (?t :task/named ?n) (?t :task/title ?n))
+    (claim (:task/row {:html any}) :xyz.task/row)
+    (view/html (?t :task/row ?row)
+      (?t :task/title ?title)
+      (?row = [:li ?title]))
+    (select (?t :task/row {:html ?row}))
 "#;
 
 /// A branch, its session, and `text` checked with nothing refused.
@@ -166,48 +161,49 @@ async fn it_reads_each_store_in_a_spawned_task() -> Result<()> {
     Ok(())
 }
 
-/// `Live`'s one-shot reads, `select` and `render`, and the polls of a
+/// `Live`'s one-shot reads, `select` and `once`, and the polls of a
 /// standing select and a watched view, each spawned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_reads_and_polls_live_in_a_spawned_task() -> Result<()> {
     let (session, branch, checked) = opened(ASKED).await?;
-    let selection = checked
+    let select = checked
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::Select(selection) => Some((**selection).clone()),
+            Step::Query(query) => Some((**query).clone()),
             _ => None,
         })
-        .ok_or_else(|| anyhow!("a select that gathers: {:?}", checked.steps()))?;
-    let plan = checked
+        .ok_or_else(|| anyhow!("a select of a concept: {:?}", checked.steps()))?;
+    let subscription = checked
         .steps()
         .iter()
         .find_map(|step| match step {
-            Step::View(plan) => Some((**plan).clone()),
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
             _ => None,
         })
         .ok_or_else(|| anyhow!("a view: {:?}", checked.steps()))?;
     let live = Live::new(branch.clone());
 
     let selected = tokio::spawn({
-        let (session, live, selection) = (session.clone(), live.clone(), selection.clone());
-        async move { Ok(live.select(&selection, &session).await?.len()) }
+        let (session, live, select) = (session.clone(), live.clone(), select.clone());
+        async move { Ok(live.select(&select, &session).await?.len()) }
     });
     joined(selected).await?;
 
     let rendered = tokio::spawn({
-        let (session, live, plan) = (session.clone(), live.clone(), plan.clone());
+        let (session, live, subscription) = (session.clone(), live.clone(), subscription.clone());
         async move {
-            live.render(&plan, None, &session).await?;
+            live.once(&subscription, &dialog_html::policies(), &session)
+                .await?;
             Ok(())
         }
     });
     joined(rendered).await?;
 
     let polled = tokio::spawn({
-        let (session, live, selection) = (session.clone(), live.clone(), selection.clone());
+        let (session, live, select) = (session.clone(), live.clone(), select.clone());
         async move {
-            let mut standing = live.standing(selection)?;
+            let mut standing = live.standing(select)?;
             standing.poll(&session).await?;
             Ok(())
         }
@@ -215,9 +211,9 @@ async fn it_reads_and_polls_live_in_a_spawned_task() -> Result<()> {
     joined(polled).await?;
 
     let watched = tokio::spawn({
-        let (session, live, plan) = (session.clone(), live.clone(), plan.clone());
+        let (session, live, subscription) = (session.clone(), live.clone(), subscription.clone());
         async move {
-            let mut watched = live.watch(plan, None)?;
+            let mut watched = live.watch(&subscription)?;
             watched.poll(&session).await?;
             Ok(())
         }

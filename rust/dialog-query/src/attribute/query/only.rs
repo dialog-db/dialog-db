@@ -312,6 +312,52 @@ fn admitted(
         None => winner.layer().cloned(),
     };
     let layer = stamp.as_ref();
+    // A scan whose value is pinned under a sized float carries the row's
+    // own value in its kind ([`super::all::pinned_value`]), so what it
+    // places is decided for this row alone: decided once, every later
+    // row would be checked against the first row's value.
+    // Whether it is pinned is the row's own, not the scan's: probed
+    // once per row of the step before it, the scan pins a value a
+    // sized float reads apart from what is stored and not another, so
+    // only the unpinned placement is decided once and kept.
+    if selector.pins_value() {
+        return admitted_pinned(selector, base, winner, constraint, layer);
+    }
+    let placement = placement.get_or_insert_with(|| selector.placement());
+    admitted_placed(selector, placement, base, winner, constraint, layer)
+}
+
+/// [`admitted`] of a winner whose value is pinned, by the placement
+/// decided for it alone. Out of line, so that a scan of unpinned rows
+/// holds no second placement.
+#[inline(never)]
+fn admitted_pinned(
+    selector: &AttributeQueryAll,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    admitted_placed(
+        selector,
+        &selector.placement(),
+        base,
+        winner,
+        constraint,
+        layer,
+    )
+}
+
+/// [`admitted`] by `placement`.
+#[inline(always)]
+fn admitted_placed(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.
@@ -319,7 +365,6 @@ fn admitted(
         None => {
             // Decided on the first winner, not per scan: a scan probed
             // once per row of the step before it often elects nothing.
-            let placement = placement.get_or_insert_with(|| selector.placement());
             match selector.place(placement, base, winner)? {
                 Placed::InPlace(row, standing, viewed) => {
                     let mut extension = base.clone();
@@ -343,9 +388,11 @@ fn admitted(
             winner
         }
     };
-    let Some((winner, standing)) = materialize_winner(winner)?
-        .and_then(|(winner, standing)| selector.admit(winner).map(|winner| (winner, standing)))
-    else {
+    let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
+        selector
+            .admit_placed(placement, winner)
+            .map(|winner| (winner, standing))
+    }) else {
         return Ok(None);
     };
     // A constant value admits the winner a reader of the constant's
@@ -805,6 +852,9 @@ impl AttributeQueryOnly {
                 if entity_known || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
                     let value_constraint = resolved.is().as_constant().cloned();
+                    // A value pinned under a sized float is no constant: the
+                    // resolved scan's own `admit` checks each winner reads as it.
+                    let electing = if resolved.pins_value() { &resolved } else { &selector };
 
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
@@ -826,7 +876,7 @@ impl AttributeQueryOnly {
                     if scan.binds_layer() {
                         let layered = Box::pin(elect_layered(
                             env,
-                            &selector,
+                            electing,
                             &base,
                             input,
                             value_constraint.as_ref(),
@@ -843,13 +893,13 @@ impl AttributeQueryOnly {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
-                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                            if let Some(extension) = admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
                                 yield extension;
                             }
                         }
                         let last = window
                             .take()
-                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .map(|winner| admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
                             .transpose()?
                             .flatten();
                         if let Some(extension) = last {
@@ -857,6 +907,13 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
+                    // A value pinned under a sized float is bound already:
+                    // the resolved scan elects and checks each winner, and
+                    // binds no value over it.
+                    // Boxed, and only where it pins, so the stream holds
+                    // no third query inline across its awaits.
+                    let pinned: Option<Box<AttributeQueryAll>> =
+                        resolved.pins_value().then(|| Box::new(resolved.clone()));
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
                     // Pipeline the challenges as the probes are: each
@@ -885,7 +942,10 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                selector.clone(),
+                                match &pinned {
+                                    Some(pinned) => (**pinned).clone(),
+                                    None => selector.clone(),
+                                },
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,

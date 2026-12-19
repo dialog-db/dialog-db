@@ -322,7 +322,6 @@ async fn pair<S: PeerSpace>(
         Mode::Stacked => {
             branch
                 .transaction()
-                .assert(LayerDeclaration::new(session_a(), LayerType::Session))
                 .assert(LayerDeclaration::new(notes(), LayerType::Branch))
                 .commit()
                 .publish()

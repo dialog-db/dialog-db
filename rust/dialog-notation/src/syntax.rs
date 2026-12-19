@@ -62,19 +62,6 @@ use crate::data;
 use crate::form::{Form, Kind, Mark, Part};
 use crate::written::{Note, Path, Segment, Slot, Written};
 
-/// A name under the notation's namespace, `namespaced!("report.q")`,
-/// or the namespace itself, `namespaced!()`: every family is spelled
-/// from the one namespace here.
-macro_rules! namespaced {
-    () => {
-        "dialog.n"
-    };
-    ($rest:literal) => {
-        concat!("dialog.n", ".", $rest)
-    };
-}
-pub(crate) use namespaced;
-
 /// Everything the notation names for itself is under this namespace,
 /// which a document cannot name: the relations it derives, reports and
 /// lays out views in. The engine keeps `dialog.` for its own and refuses
@@ -82,14 +69,14 @@ pub(crate) use namespaced;
 /// compared with it by whole segment, never by a plain string prefix:
 /// the engine has `dialog.node.*`, which shares the letters and no
 /// segment.
-pub const NAMESPACE: &str = namespaced!();
+pub const NAMESPACE: &str = dialog_query::notation::NAMESPACE;
 
 /// The prefix of every derived attribute's domain: `(list/count-open ?l
 /// ?n)` derives and reads `dialog.n.c.<hash>/is`, the hash [`derived`]
 /// makes of `list` and `count-open`. It is under `dialog.`, where the
 /// engine refuses every write but a rule's, and `c` is no other family
 /// of the notation's names. A concept's domain is concluded only.
-pub const DERIVED: &str = namespaced!("c");
+pub const DERIVED: &str = dialog_query::notation::DERIVED;
 
 /// The bytes of a reference a derived attribute's domain takes: 128 bits.
 const DERIVED_BYTES: usize = 16;
@@ -112,7 +99,7 @@ pub fn derived(concept: &str, name: &str) -> Result<String, Error> {
 /// The prefix of a derived attribute as the analyzer names it in the
 /// trees it gives, `dialog.n.c/list/count-open`: by what was written,
 /// under a name no document can write.
-pub const DERIVED_READ: &str = concat!(namespaced!("c"), "/");
+pub const DERIVED_READ: &str = dialog_query::notation::DERIVED_READ;
 
 /// A derived attribute as the analyzer names it: `dialog.n.c/` and the
 /// concept and the field as written, `dialog.n.c/list/count-open`.
@@ -489,31 +476,25 @@ pub fn declarable(name: &str) -> bool {
     named(name) == Named::Declarable
 }
 
-/// The notation's own words: its forms, the words of the plans it makes
-/// of a query, `call`, `required`, `missing`, the formula of a position,
+/// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. `it_lists_every_word_the_notation_defines_in_forms`
 /// fails when the notation defines a word this lacks, or this holds one
-/// it does not define. A concept, a command or a query declared under one would
+/// it does not define. A concept or a command declared under one would
 /// shadow what the notation means by it, so none may be.
-pub const FORMS: [&str; 37] = [
+pub const FORMS: [&str; 30] = [
     "concept",
     "claim",
     "deduce",
     "induce",
     "select",
-    "query",
     "rule",
     "assert",
     "retract",
     "report",
     "unless",
     "once",
-    "is",
     "this",
-    "all",
     "when",
-    "view",
-    "rows",
     "expand",
     "syntax",
     "warning",
@@ -521,8 +502,6 @@ pub const FORMS: [&str; 37] = [
     "quote",
     "collect",
     "distinct",
-    "call",
-    "required",
     "dialog/position",
     "syntax/read",
     "syntax/expand",
@@ -731,7 +710,7 @@ pub(crate) fn tree(
         comments: mark.comments.clone(),
         closing: mark.closing.clone(),
         after: mark.after.clone(),
-        restated: mark.restated,
+        record: mark.record.clone(),
         ..Note::default()
     });
     let inside = |at: usize| mark.and_then(|mark| mark.parts.get(at));
@@ -773,7 +752,14 @@ fn made<'a>(
     Ok(match form {
         Form::Text(text) => Syntax::Constant(Value::String(text.clone())),
         Form::Number(text) => Syntax::Constant(number(text)?),
-        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:"))?),
+        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:")).map_err(|error| {
+            if name.contains('/')
+                && let Err(invalid) = dialog_query::Relation::validate(name)
+            {
+                return Error::InvalidRelation(invalid.to_string());
+            }
+            error
+        })?),
         Form::Symbol(name) if name == "true" || name == "false" => {
             Syntax::Constant(Value::Boolean(name == "true"))
         }
@@ -1062,8 +1048,9 @@ impl Syntax {
         self.applies().is_some_and(|name| match named(name) {
             Named::Domain | Named::Derived => true,
             // The notation's own relations, `dialog.n.query.row`, are
-            // read in the trees it gives.
-            Named::Reserved => !name.contains('/'),
+            // read in the trees it gives; what holds several trees is
+            // none ([`crate::expand::ALL`]).
+            Named::Reserved => !name.contains('/') && name != crate::expand::ALL,
             _ => false,
         })
     }
@@ -1223,6 +1210,58 @@ impl Syntax {
     /// then the named parts by parameter name.
     pub fn form(&self) -> Form {
         match self {
+            // A spread of rows as the check reads it is written as the
+            // spread it was, `[... {?at ROW}]` where it stands alone, and
+            // a gathering as it was written, `(distinct ?x)`.
+            Syntax::Application(_, operand)
+                if crate::view::shape::spread::Gather::of(self).is_some() =>
+            {
+                let word = crate::view::shape::spread::Gather::of(self)
+                    .map_or("", crate::view::shape::spread::Gather::word);
+                Form::Application(
+                    Box::new(Form::symbol(word)),
+                    operand
+                        .items
+                        .iter()
+                        .map(|item| Part::Bare(item.form()))
+                        .collect(),
+                )
+            }
+            Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
+                Form::Vector(spread_forms(self))
+            }
+            // A relation applied to a record, `(:todo/add! {:list ?l})`,
+            // which the reader keeps as the call of its fields, is said
+            // as the record it was written as, never by labels (F10): it
+            // reads back as the same call.
+            Syntax::Application(operator, operand)
+                if operator.as_label().is_some()
+                    && operand.items.is_empty()
+                    && !operand.terms.is_empty() =>
+            {
+                let mut parts: Vec<Part> = Vec::new();
+                let record = Syntax::Map(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| {
+                            // As a record's key is said in an answer
+                            // (`compile::written`): a type word as the
+                            // keyword, which a bare word, a dictionary's
+                            // key type, is not.
+                            let key = match crate::phase::is_type_word(label) {
+                                true => entity(&format!("{label}:"))
+                                    .map(Syntax::Constant)
+                                    .unwrap_or_else(|_| Syntax::Reference(label.clone())),
+                                false => Syntax::Reference(label.clone()),
+                            };
+                            (key, term.clone())
+                        })
+                        .collect(),
+                );
+                parts.push(Part::Bare(record.form()));
+                Form::Application(Box::new(operator.form()), parts)
+            }
             Syntax::Application(operator, operand) => {
                 let mut parts: Vec<Part> = operand
                     .items
@@ -1267,9 +1306,37 @@ impl Syntax {
                     .map(|(key, value)| (key.form(), value.form()))
                     .collect(),
             ),
-            Syntax::Tuple(items) => Form::Vector(items.iter().map(Syntax::form).collect()),
+            Syntax::Tuple(items) => Form::Vector(
+                items
+                    .iter()
+                    .flat_map(|item| {
+                        match crate::view::shape::spread::is_rows(item)
+                            && crate::view::shape::spread::Gather::of(item).is_none()
+                        {
+                            true => spread_forms(item),
+                            false => vec![item.form()],
+                        }
+                    })
+                    .collect(),
+            ),
         }
     }
+}
+
+/// The forms a spread of rows the check read is written as: `...` and
+/// `{?at ROW}`, or `...` and `#{ROW}`.
+fn spread_forms(tree: &Syntax) -> Vec<Form> {
+    let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
+        return vec![Form::Symbol(crate::pattern::REST.into())];
+    };
+    let entry = match key {
+        Some(key) => (Form::Variable(key.to_string()), row.form()),
+        None => (Form::symbol(""), row.form()),
+    };
+    vec![
+        Form::Symbol(crate::pattern::REST.into()),
+        Form::Map(vec![entry]),
+    ]
 }
 
 /// What bytes are shown as where a tree that holds them is shown: a
@@ -1510,36 +1577,6 @@ impl Signature {
         }
     }
 
-    /// The constant `call` writes where a head holds one under `label`:
-    /// `None` where the call leaves that place open, with a variable,
-    /// `_`, or nothing.
-    fn written<'a>(call: &'a Parameters, label: &str) -> Option<&'a Syntax> {
-        let term = match label {
-            OF => call.items.first(),
-            label => call.terms.get(label),
-        };
-        term.filter(|term| matches!(term, Syntax::Constant(_)))
-    }
-
-    /// Whether `call` fits a definition of this signature: it applies
-    /// the name, writes no parameter name the definition has not, and
-    /// writes no constant other than the one the definition's head holds
-    /// at the same place. A call that leaves such a place open fits, and
-    /// so does one that writes a constant where the head has a variable.
-    pub fn fits(&self, call: &Syntax) -> bool {
-        let (Some(name), Some(operand)) = (call.applies(), call.operand()) else {
-            return false;
-        };
-        name == self.name
-            && operand
-                .terms
-                .keys()
-                .all(|label| self.parameters.contains(label))
-            && self.constants.iter().all(|(label, constant)| {
-                Self::written(operand, label).is_none_or(|written| written.to_string() == *constant)
-            })
-    }
-
     /// The signature as a value: a map.
     #[cfg(any(test, feature = "inspect"))]
     pub fn value(&self) -> Result<Value, Error> {
@@ -1575,73 +1612,6 @@ impl Signature {
         ))
         .map_err(|error| refused("not an entity", error))
     }
-}
-
-/// What a call that fits several of a query's definitions, the ones
-/// whose heads are `heads`, is refused with: each head, and what the
-/// call writes to choose each, its constants and its parameter names
-/// that the others do not share.
-pub(crate) fn several(call: &Syntax, heads: &[&Syntax]) -> Error {
-    let signatures: Vec<Signature> = heads
-        .iter()
-        .filter_map(|head| Signature::of(head, "query"))
-        .collect();
-    let shared = |label: &str, constant: Option<&String>| {
-        signatures
-            .iter()
-            .all(|signature| signature.constants.get(label) == constant)
-    };
-    let mut choices = Vec::new();
-    let mut unchosen = Vec::new();
-    for (head, signature) in heads.iter().zip(&signatures) {
-        let mut written: Vec<String> = signature
-            .constants
-            .iter()
-            .filter(|(label, constant)| !shared(label, Some(constant)))
-            .map(|(label, constant)| match label.as_str() {
-                OF => format!("`{constant}` as the entity"),
-                label => format!("`{label}: {constant}`"),
-            })
-            .collect();
-        written.extend(
-            signature
-                .parameters
-                .iter()
-                .filter(|label| {
-                    !signature.constants.contains_key(*label)
-                        && signatures
-                            .iter()
-                            .any(|other| !other.parameters.contains(*label))
-                })
-                .map(|label| format!("`{label}:`")),
-        );
-        match written.is_empty() {
-            true => unchosen.push(head.to_string()),
-            false => choices.push(written.join(" with ")),
-        }
-    }
-    let mut write = match choices.as_slice() {
-        [] => String::new(),
-        choices => format!(
-            "write in the call what chooses the one it asks for, {}",
-            choices.join(" or ")
-        ),
-    };
-    if !unchosen.is_empty() {
-        if !write.is_empty() {
-            write.push_str("; ");
-        }
-        write.push_str(&format!(
-            "nothing a call writes chooses {} over the others: give it a name or a constant of \
-             its own",
-            unchosen.join(" or ")
-        ));
-    }
-    Error::Several(
-        call.to_string(),
-        heads.iter().map(ToString::to_string).collect(),
-        write,
-    )
 }
 
 impl Form {
@@ -2179,7 +2149,8 @@ mod tests {
                 crate::parse(called)?[0].value()?,
                 "{structured}"
             );
-            assert_eq!(crate::print(&trees, &written).trim_end(), called);
+            // Printed with what was written, it is printed as written.
+            assert_eq!(crate::print(&trees, &written).trim_end(), structured);
             assert_eq!(trees[0].to_string(), called);
         }
         Ok(())

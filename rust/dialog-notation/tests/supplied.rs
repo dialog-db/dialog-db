@@ -5,8 +5,8 @@
 //! with [`supply`], read is asked by a document's `select` over texts a
 //! branch holds, a row a form, each place in an editor's terms, a line
 //! and a character from zero, the character counted in UTF-16 units. A
-//! select asking it is kept current as the texts change, and a form a
-//! rule would hold it in is refused, saying where it may be asked.
+//! form a rule would hold it in is refused, saying where it may be
+//! asked.
 
 #![allow(deprecated)]
 
@@ -16,8 +16,7 @@ use dialog_notation::live::Live;
 use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Segment, Selection, Step, apply, check,
-    compile_with, parse,
+    Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, check, compile, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -43,10 +42,9 @@ const FORMS: &str = r#"
       (syntax/read text: ?s at: ?n start-line: ?l start-character: ?h
                      end-line: ?tl end-character: ?th))"#;
 
-/// The places of the forms of each cell's text, as a query a select
-/// asks.
+/// The places of the forms of each cell's text, as a select asks them.
 const PLACES: &str = r#"
-    (query (cell/places ?c is: ?n)
+    (select (cell/places ?c is: ?n)
       (cell ?c source: ?s)
       (syntax/read text: ?s at: ?n))"#;
 
@@ -91,23 +89,22 @@ impl Notebook {
     async fn answers(&mut self, select: &str) -> Result<Vec<String>> {
         let mut all = Vec::new();
         for form in self.apply(select).await?.answers.forms {
-            if let Answer::Rows(rows) = form.answered? {
-                all.extend(rows.iter().map(ToString::to_string));
-            }
+            let rows = form.answered?;
+            all.extend(rows.iter().map(ToString::to_string));
         }
         all.sort();
         Ok(all)
     }
 
-    /// The selection `select` compiles to, as the notebook's analyzer
-    /// reads it.
-    fn selection(&mut self, select: &str) -> Result<Selection> {
+    /// The query `select` compiles to, as the notebook's analyzer reads
+    /// it.
+    fn query(&mut self, select: &str) -> Result<Query> {
         let analyzed = self.analyzer.analyze(&parse(select)?);
         if let Some(refused) = analyzed.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
-        match compile_with(&analyzed.analyzed[0], &dialog_html::policies())?.pop() {
-            Some(Step::Select(selection)) => Ok(*selection),
+        match compile(&analyzed.analyzed[0])?.pop() {
+            Some(Step::Query(query)) => Ok(*query),
             other => anyhow::bail!("not a select: {other:?}"),
         }
     }
@@ -315,49 +312,44 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
 #[path = "support/premised.rs"]
 mod premised;
 
-/// A query asking `syntax/read` is asked with no rule, and the premises
-/// it is asked with ([`dialog_notation::Query::premised`]), the read
-/// among them, answer what it answers: a view over parsed text lowers
-/// onto those premises.
+/// A select asking `syntax/read` is asked with no rule, and the
+/// premises it is asked with ([`dialog_notation::Query::premised`]), the
+/// read among them, answer what it answers: a view over parsed text
+/// lowers onto those premises.
 #[dialog_common::test]
-async fn it_answers_a_query_asking_read_through_its_premises() -> Result<()> {
+async fn it_answers_a_select_asking_read_through_its_premises() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook.apply(PLACES).await?;
     notebook.write("x:1", "(a ?x) (b ?y)").await?;
-    let selection = notebook.selection("(select (cell/places ?c is: ?n))")?;
-    let mut rows = 0;
-    for query in &selection.queries {
-        assert!(query.asked_query().is_some(), "{query:?}");
-        // The author's variables, as the premises bind them: the cell is
-        // the row's entity, the place a variable of its own.
-        let (_, variables, entity) = query.premised();
-        // The cell is the entity a row is about, bound as `this`.
-        assert_eq!(entity.as_deref(), Some("this"));
-        assert_eq!(
-            variables.get("c").map(String::as_str),
-            Some("this"),
-            "{variables:?}"
-        );
-        assert!(
-            variables.get("n").is_some_and(|bound| bound != "this"),
-            "{variables:?}"
-        );
-        rows += premised::agree(&notebook.branch, query, &notebook.operator).await?;
-    }
+    let query = notebook.query(PLACES)?;
+    assert!(query.rule.is_none(), "{query:?}");
+    assert!(query.asked_query().is_some(), "{query:?}");
+    // The author's variables, as the premises bind them: the cell is
+    // the row's entity, the place a variable of its own.
+    let (_, variables, entity) = query.premised();
+    // The cell is the entity a row is about, bound as `this`.
+    assert_eq!(entity.as_deref(), Some("this"));
+    assert_eq!(
+        variables.get("c").map(String::as_str),
+        Some("this"),
+        "{variables:?}"
+    );
+    assert!(
+        variables.get("n").is_some_and(|bound| bound != "this"),
+        "{variables:?}"
+    );
+    let rows = premised::agree(&notebook.branch, &query, &notebook.operator).await?;
     assert_eq!(rows, 2, "a row for each of the cell's two forms");
     Ok(())
 }
 
-/// A select of a query asking `syntax/read`, kept standing, answers
-/// again as a cell's text is edited: a form written goes, a form added
-/// comes.
+/// A select asking `syntax/read`, kept standing, answers again as a
+/// cell's text is edited: a form written goes, a form added comes.
 #[dialog_common::test]
 async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook.apply(PLACES).await?;
     notebook.write("x:1", "(a ?x)").await?;
     let live = Live::new(notebook.branch.clone());
-    let mut standing = live.standing(notebook.selection("(select (cell/places ?c is: ?n))")?)?;
+    let mut standing = live.standing(notebook.query(PLACES)?)?;
     let first = standing.poll(&notebook.operator).await?.unwrap_or_default();
     let first: Vec<String> = first.iter().map(ToString::to_string).collect();
     assert_eq!(first, vec!["(cell/places x:1 is: 0)"]);
@@ -376,40 +368,13 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     Ok(())
 }
 
-/// What a query gathers of a query asking `syntax/read` is gathered
-/// from that query's rows: the places of a cell's forms, as a set.
-#[dialog_common::test]
-async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.write("x:1", "(a ?x)\n(b ?y)").await?;
-    notebook.write("x:2", "(c ?z)").await?;
-    let places = notebook
-        .answers(
-            r#"(query (cell/place ?c is: ?n)
-                 (cell ?c source: ?s)
-                 (syntax/read text: ?s at: ?n))
-               (query (cell/all ?c is: ?places)
-                 (cell ?c source: ?s)
-                 (cell/place ?c is: (distinct ?places)))
-               (select (cell/all ?c is: ?places))"#,
-        )
-        .await?;
-    assert_eq!(
-        places,
-        vec![
-            "(cell/all x:1 is: #{0 1})".to_string(),
-            "(cell/all x:2 is: #{0})".to_string(),
-        ]
-    );
-    Ok(())
-}
-
-/// `syntax/read` is asked by a `select`, and by a query a select asks,
-/// alone: a rule is stored and read back from its body, and Dialog-DB
-/// refuses a rule holding a formula whose code is the notation's, and a
-/// write's premises and a view's layer are rules. A rule, a write and a
-/// view holding it are refused, saying so, and nothing of the document
-/// is applied.
+/// `syntax/read` is asked by a `select` alone: a rule is stored and read
+/// back from its body, and Dialog-DB refuses a rule holding a formula
+/// whose code is the notation's, and a write's premises, a concept and a
+/// view are rules. A rule and a write holding it are refused, saying
+/// where it may be asked; a concept or a view holding it is refused
+/// naming the formula, since their premises ask only the engine's
+/// formulas; and nothing of the document is applied.
 #[dialog_common::test]
 async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -417,10 +382,6 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         "(rule (cell/bad ?c at: ?n) (cell ?c source: ?s) (syntax/read text: ?s at: ?n))",
         "(assert (cell x:3 source: \"written\")) \
          (assert (cell x:3 source: ?k) (cell ?c source: ?s) (syntax/read text: ?s at: ?k))",
-        "(assert (cell x:3 source: \"written\")) \
-         (query (cell/shown ?c is: ?v) (cell ?c source: ?s) (syntax/read text: ?s at: ?n) \
-           (view ?v [:p ?n])) \
-         (select (cell/shown ?c is: ?v))",
         "(rule (cell/bad ?c said: ?r) (cell ?c source: ?s) (syntax/read text: ?s tree: ?t) \
            (syntax/expand tree: ?t said: ?r))",
     ] {
@@ -434,6 +395,34 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         assert!(
             matches!(&refused.refusal, Some(Error::Refused(why))
                 if why.contains("…) is asked in a `select` alone")),
+            "{text}: {refused:?}"
+        );
+    }
+    // A concept's and a view's premises ask only the engine's formulas,
+    // so a concept or a view holding `syntax/read` is refused naming the
+    // formula.
+    for text in [
+        "(assert (cell x:3 source: \"written\")) \
+         (claim (:cell/source text) :xyz.cell/source) \
+         (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read ?n)) \
+         (select (?c :cell/place* ?n))",
+        "(assert (cell x:3 source: \"written\")) \
+         (claim (:cell/source text) :xyz.cell/source) \
+         (claim (:cell/shown {:html any}) :xyz.cell/shown) \
+         (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
+           (?v = [:p ?n])) \
+         (select (?c :cell/shown {:html ?v}))",
+    ] {
+        let refused = match notebook.apply(text).await {
+            Err(ApplyError::Refused(refused)) => refused,
+            other => panic!(
+                "{text} is refused: {:?}",
+                other.map(|applied| applied.revision)
+            ),
+        };
+        assert!(
+            matches!(&refused.refusal, Some(Error::Unsupported(why))
+                if why.contains("applies the formula syntax/read")),
             "{text}: {refused:?}"
         );
     }

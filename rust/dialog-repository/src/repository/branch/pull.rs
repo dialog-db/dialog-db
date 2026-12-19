@@ -5,15 +5,17 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex};
 
+use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::ArchiveDelta;
 use dialog_corpus::Entity;
-use dialog_corpus::history::{Context, History as _, region_writes};
+use dialog_corpus::history::{Context, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
-use dialog_effects::authority::{Attest, Identify, OperatorExt};
+use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use futures_util::TryStreamExt as _;
@@ -378,7 +380,12 @@ impl<'a> Pull<'a> {
 /// `download` names of the head it would adopt is fetched, and of every
 /// tree that head points the durable layers `pointing` at, all before any
 /// cell is written. A download that fails fails the pull, the head where
-/// it was.
+/// it was, a pointed tree's as the head's: a tree the pull cannot bring
+/// as `download` asks, because no store it reaches holds it or for any
+/// other reason, is refused as [`PullError::Unbrought`], naming the layer
+/// and the tree, and nothing moves. [`Download::MinimalRanges`] brings
+/// nothing of any tree, the head's or a pointed one's, and adopts them by
+/// reference.
 async fn prepare_downloaded<'a, Env: PullEnv>(
     branch: &'a Branch,
     upstream: Upstream,
@@ -399,16 +406,23 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
             .perform(env)
             .await?;
         if *download != Download::MinimalRanges && !pointing.is_empty() {
-            for (tree, held) in pointed_trees(branch, &upstream, revision, pointing, env).await? {
+            for (layer, tree, held) in
+                pointed_trees(branch, &upstream, revision, pointing, env).await?
+            {
                 DownloadBranch::prepared(
                     branch,
                     upstream.clone(),
                     revision.clone(),
                     download.clone(),
                 )
-                .tree(tree, held)
+                .tree(tree.clone(), held)
                 .perform(env)
-                .await?;
+                .await
+                .map_err(|error| PullError::Unbrought {
+                    layer,
+                    tree,
+                    reason: Box::new(error),
+                })?;
             }
         }
     }
@@ -417,23 +431,23 @@ async fn prepare_downloaded<'a, Env: PullEnv>(
 
 /// The trees `revision`, a head a pull of `branch` would adopt from
 /// `upstream`, points the durable layers `layers` at, each with the tree
-/// the branch's head points the layer at, the one the replica holds: what
-/// the pull downloads beside the head. A tree the head already points at
-/// is left out.
+/// the branch's head points the layer at, the one the replica holds, and
+/// the first layer `revision` points at it: what the pull downloads beside
+/// the head. A tree the head already points at is left out.
 async fn pointed_trees<Env: PullEnv>(
     branch: &Branch,
     upstream: &Upstream,
     revision: &Revision,
     layers: &[Entity],
     env: &Env,
-) -> Result<Vec<(TreeReference, Option<TreeReference>)>, PullError> {
+) -> Result<Vec<(Entity, TreeReference, Option<TreeReference>)>, PullError> {
     use crate::stack::durable::{elected, pointed};
     // The head's blocks may be held by reference, from the upstream.
     let _loan = routes::lend(branch.routes(), branch.of(), &upstream.fallback());
     let archive = branch.archive();
     let store = erased(env);
     let head = branch.revision();
-    let mut trees: Vec<(TreeReference, Option<TreeReference>)> = Vec::new();
+    let mut trees: Vec<(Entity, TreeReference, Option<TreeReference>)> = Vec::new();
     for layer in layers {
         let held = match &head {
             Some(head) => elected(&pointed(&archive, &head.tree, layer, store).await?)
@@ -442,9 +456,9 @@ async fn pointed_trees<Env: PullEnv>(
         };
         for claim in pointed(&archive, &revision.tree, layer, store).await? {
             if Some(&claim.tree) != held.as_ref()
-                && trees.iter().all(|(tree, _)| *tree != claim.tree)
+                && trees.iter().all(|(_, tree, _)| *tree != claim.tree)
             {
-                trees.push((claim.tree, held.clone()));
+                trees.push((layer.clone(), claim.tree, held.clone()));
             }
         }
     }
@@ -1154,23 +1168,12 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     crate::branch_of(branch.of(), authority.profile(), branch.name());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
-                let mut revision = local.merge(
+                let revision = local.merge(
                     &upstream_revision,
                     merged_tree.clone(),
                     branch_entity.clone(),
                     authority.did(),
                 );
-                let mut record = RevisionRecord::create(
-                    &revision,
-                    authority.profile(),
-                    vec![local.version(), upstream_revision.version()],
-                    Vec::new(),
-                );
-                record.signature = Attest::new(record.payload()?).perform(env).await?;
-                // The record's key carries its value through the tree's own
-                // inline-vs-spill threshold, so read it off the tree rather
-                // than assuming the default.
-                let manifest = merged.format_manifest(store, &delta).await?;
                 // The merged head's context is the union of both sides' plus
                 // its own version. The stitched tree's
                 // context region is pieced from both sides' regions, so the
@@ -1178,19 +1181,22 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 let mut context = Context::clone(&local_context);
                 context.merge(theirs);
                 context.record(revision.version());
-                let mut entries = record.entries(&manifest)?;
-                entries.entries.extend(region_writes(
-                    revision.version(),
+                let revision = record_merge::<_, PullError>(
+                    revision,
+                    (
+                        authority.profile(),
+                        vec![local.version(), upstream_revision.version()],
+                    ),
                     &context,
                     &[
                         held(local, &local_context),
                         held(&upstream_revision, theirs),
                     ],
-                ));
-                merged.record(&store, &mut delta, entries).await?;
-                revision.tree = TreeReference::from(*merged.root().as_bytes());
-                revision.publish_region(own_count(&revision, &context));
-                revision.signature = Attest::new(revision.payload()).perform(env).await?;
+                    (&mut merged, &mut delta),
+                    store,
+                    env,
+                )
+                .await?;
 
                 persist(&subject, &mut delta, env).await?;
 
@@ -1329,23 +1335,12 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     crate::branch_of(branch.of(), authority.profile(), branch.name());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
-                let mut revision = local.merge(
+                let revision = local.merge(
                     &upstream_revision,
                     merged_tree.clone(),
                     branch_entity.clone(),
                     authority.did(),
                 );
-                let mut record = RevisionRecord::create(
-                    &revision,
-                    authority.profile(),
-                    vec![local.version(), upstream_revision.version()],
-                    Vec::new(),
-                );
-                record.signature = Attest::new(record.payload()?).perform(env).await?;
-                // The record's key carries its value through the tree's own
-                // inline-vs-spill threshold, so read it off the tree rather
-                // than assuming the default.
-                let manifest = merged.format_manifest(store, &delta).await?;
                 // The merged head's context is the union of both sides' plus
                 // its own version. The merged tree started as
                 // theirs, so its context region is theirs, and the entries it
@@ -1353,16 +1348,19 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 let mut context = Context::clone(&local_context);
                 context.merge(theirs);
                 context.record(revision.version());
-                let mut entries = record.entries(&manifest)?;
-                entries.entries.extend(region_writes(
-                    revision.version(),
+                let revision = record_merge::<_, PullError>(
+                    revision,
+                    (
+                        authority.profile(),
+                        vec![local.version(), upstream_revision.version()],
+                    ),
                     &context,
                     &[held(&upstream_revision, theirs)],
-                ));
-                merged.record(&store, &mut delta, entries).await?;
-                revision.tree = TreeReference::from(*merged.root().as_bytes());
-                revision.publish_region(own_count(&revision, &context));
-                revision.signature = Attest::new(revision.payload()).perform(env).await?;
+                    (&mut merged, &mut delta),
+                    store,
+                    env,
+                )
+                .await?;
 
                 persist(&subject, &mut delta, env).await?;
 
@@ -1379,16 +1377,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         }
 
         // Integrate the *upstream's* changes since the sync base onto
-        // the local tree in two screened passes — history first, so
-        // incoming coverage records retire the claims they supersede
-        // (R3) before any data change can contest those slots; then the
-        // data regions under the context screen (R1), with the tree's
-        // byte-guarded removes as R2 throughout. Local novelty is
-        // preserved by construction — the merge starts from the local
-        // tree — and each differential only reads blocks on paths where
-        // base and upstream actually differ within its region.
-        let tree_store = store;
-        let screen_store = store;
+        // the local tree (see [`integrate`]).
         // The trees, aligned. An upstream head laid out the earlier way is
         // not adopted here: the head minted below descends from it over
         // its rewrite, so this replica's head is one it writes into.
@@ -1397,90 +1386,22 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         let local_index = aligned(branch, local_index, &store, env).await?;
         let upstream_rewritten =
             upstream_tree.root() != &NodeHash::from(*upstream_revision.tree.hash());
-        let mut merged = local_index.clone();
-        let local_snapshot = local_index.clone();
-
-        // History changes are screened + emitted first, data changes
-        // second; chaining them into one stream integrated in a single
-        // pass keeps that order (so R3's coverage removes precede the
-        // R1 data adds that would otherwise contest the same slots)
-        // without an intermediate persist. `integrate` applies changes
-        // in stream order.
-        let history_scope = merge::history_scope();
-        let data_scope = merge::data_scope();
-        // Streamed to completion over a hydrating store: eager prefetch
-        // fetches each frontier level in one network round trip instead
-        // of one per block (the serial chain a fresh clone otherwise
-        // degenerates into).
-        let history_changes = base_tree.differentiate_within_with(
-            &upstream_tree,
-            &history_scope,
-            &tree_store,
-            &tree_store,
-            dialog_search_tree::Prefetch::Eager,
-        );
-        let data_changes = base_tree.differentiate_within_with(
-            &upstream_tree,
-            &data_scope,
-            &tree_store,
-            &tree_store,
-            dialog_search_tree::Prefetch::Eager,
-        );
-        let screened_history = if unacquainted {
-            Either::Left(history_changes)
-        } else {
-            Either::Right(merge::screen_history(
-                history_changes,
-                local_snapshot,
-                screen_store,
-            ))
-        };
-        // Collect the version of every revision record riding the delta
-        // into `observed` while the data differential streams anyway.
-        // Those records are exactly the upstream-ancestry revisions we
-        // may lack (records at or below the sync base arrived with the
-        // pulls that established it), so the local context absorbing
-        // `observed` is the context of a head that adopts or merges this
-        // upstream — derived at zero extra reads, in place of the
-        // ancestry walk.
-        let observed = Arc::new(Mutex::new(BTreeSet::new()));
-        let observed_data =
-            merge::observe_revisions(data_changes, observed.clone(), store, branch.archive());
-        let screened_data = if unacquainted {
-            Either::Left(observed_data)
-        } else {
-            Either::Right(merge::screen_data(observed_data, local_context.clone()))
-        };
-        let screened = futures_util::StreamExt::chain(screened_history, screened_data);
-
-        let mut delta = ArchiveDelta::zero();
-        merged = Box::pin(merged.edit().integrate(screened, &tree_store))
-            .await?
-            .persist(delta.nodes())?;
-
-        let merged_tree = TreeReference::from(*merged.root().as_bytes());
-
-        // The merged head's context, derived incrementally: the local
-        // context absorbing every revision that rode the delta
-        // (collected by `observe_revisions` while the differential
-        // streamed; `absorb` screens them against the local watermark,
-        // so both the editions and the revision counts land exactly).
-        // The records in the delta are exactly the upstream-ancestry
-        // revisions we may have lacked, so this equals the ancestry walk
-        // without paying it.
         // The local context as it stood: the merged tree started as ours, so
         // its context region is what this held.
         let local_full = Arc::clone(&local_context);
-        let merged_context = {
-            let mut context = Arc::unwrap_or_clone(local_context);
-            let observed = mem::take(
-                &mut *observed
-                    .lock()
-                    .expect("the revision observer mutex is never poisoned"),
-            );
-            context.absorb(observed);
-            context
-        };
+        let Integrated {
+            mut merged,
+            mut delta,
+            context: merged_context,
+        } = integrate::<PullError>(
+            (&base_tree, &upstream_tree, local_index),
+            local_context,
+            unacquainted,
+            branch.archive(),
+            store,
+        )
+        .await?;
+        let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
         let had_local_head = local_revision.is_some();
         let new_revision = match local_revision {
@@ -1515,7 +1436,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     crate::branch_of(branch.of(), authority.profile(), branch.name());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
-                let (mut revision, parents) = match &local {
+                let (revision, parents) = match &local {
                     Some(local) => (
                         local.merge(
                             &upstream_revision,
@@ -1537,19 +1458,6 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         vec![upstream_revision.version()],
                     ),
                 };
-                // A merge records no skip table: a skip chain must never
-                // cross a revision with more than one parent, or leaping
-                // it would lose the ancestry entering through the other
-                // parent (see `dialog_corpus::history::skip`). Sign the
-                // record before it enters the tree, and the head once the
-                // merged root is final — same order as `Commit`.
-                let mut record =
-                    RevisionRecord::create(&revision, authority.profile(), parents, Vec::new());
-                record.signature = Attest::new(record.payload()?).perform(env).await?;
-                // The record's key carries its value through the tree's own
-                // inline-vs-spill threshold, so read it off the tree rather
-                // than assuming the default.
-                let manifest = merged.format_manifest(store, &delta).await?;
                 // The minted head publishes its watermark: the merged
                 // context plus its own version, its active set signed with
                 // the rest of the head and the whole of it in the tree's
@@ -1559,16 +1467,16 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 let mut context = merged_context.clone();
                 context.record(revision.version());
                 let started = local.as_ref().and_then(|local| held(local, &local_full));
-                let mut entries = record.entries(&manifest)?;
-                entries
-                    .entries
-                    .extend(region_writes(revision.version(), &context, &[started]));
-                merged.record(&store, &mut delta, entries).await?;
-                revision.tree = TreeReference::from(*merged.root().as_bytes());
-                revision.publish_region(own_count(&revision, &context));
-                revision.signature = Attest::new(revision.payload()).perform(env).await?;
-
-                revision
+                record_merge::<_, PullError>(
+                    revision,
+                    (authority.profile(), parents),
+                    &context,
+                    &[started],
+                    (&mut merged, &mut delta),
+                    store,
+                    env,
+                )
+                .await?
             }
         };
 
@@ -1606,6 +1514,171 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             base,
         })))
     }
+}
+
+/// What [`integrate`] leaves: the merged tree, its new nodes in `delta`
+/// (persisted into it, not yet into the archive), and the merged head's
+/// causal context, the local context absorbing every revision the
+/// upstream brought.
+pub(crate) struct Integrated {
+    pub(crate) merged: Index,
+    pub(crate) delta: ArchiveDelta,
+    pub(crate) context: Context,
+}
+
+/// Integrate the *upstream's* changes since the sync base onto the local
+/// tree in two screened passes — history first, so incoming coverage
+/// records retire the claims they supersede (R3) before any data change
+/// can contest those slots; then the data regions under the context
+/// screen (R1), with the tree's byte-guarded removes as R2 throughout.
+/// Local novelty is preserved by construction — the merge starts from
+/// the local tree — and each differential only reads blocks on paths
+/// where base and upstream actually differ within its region. With the
+/// empty tree as the base, every claim and record the upstream holds is
+/// integrated, screened as on a first contact.
+///
+/// The trees come aligned (see [`aligned`]), and `local_context` is the
+/// local head's full context. `unacquainted` integrates unscreened, for
+/// sides that have never observed one another (`merge::unacquainted`).
+/// A branch pull and the merge of a durable layer two replicas moved
+/// (`stack::durable::merge`) both merge through this.
+pub(crate) async fn integrate<E>(
+    (base_tree, upstream_tree, local_index): (&Index, &Index, Index),
+    local_context: Arc<Context>,
+    unacquainted: bool,
+    archive: ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Integrated, E>
+where
+    E: From<dialog_corpus::DialogCorpusError> + From<dialog_search_tree::DialogSearchTreeError>,
+{
+    let tree_store = store;
+    let screen_store = store;
+    let mut merged = local_index.clone();
+    let local_snapshot = local_index;
+
+    // History changes are screened + emitted first, data changes
+    // second; chaining them into one stream integrated in a single
+    // pass keeps that order (so R3's coverage removes precede the
+    // R1 data adds that would otherwise contest the same slots)
+    // without an intermediate persist. `integrate` applies changes
+    // in stream order.
+    let history_scope = merge::history_scope();
+    let data_scope = merge::data_scope();
+    // Streamed to completion over a hydrating store: eager prefetch
+    // fetches each frontier level in one network round trip instead
+    // of one per block (the serial chain a fresh clone otherwise
+    // degenerates into).
+    let history_changes = base_tree.differentiate_within_with(
+        upstream_tree,
+        &history_scope,
+        &tree_store,
+        &tree_store,
+        dialog_search_tree::Prefetch::Eager,
+    );
+    let data_changes = base_tree.differentiate_within_with(
+        upstream_tree,
+        &data_scope,
+        &tree_store,
+        &tree_store,
+        dialog_search_tree::Prefetch::Eager,
+    );
+    let screened_history = if unacquainted {
+        Either::Left(history_changes)
+    } else {
+        Either::Right(merge::screen_history(
+            history_changes,
+            local_snapshot,
+            screen_store,
+        ))
+    };
+    // Collect the version of every revision record riding the delta
+    // into `observed` while the data differential streams anyway.
+    // Those records are exactly the upstream-ancestry revisions we
+    // may lack (records at or below the sync base arrived with the
+    // pulls that established it), so the local context absorbing
+    // `observed` is the context of a head that adopts or merges this
+    // upstream — derived at zero extra reads, in place of the
+    // ancestry walk.
+    let observed = Arc::new(Mutex::new(BTreeSet::new()));
+    let observed_data = merge::observe_revisions(data_changes, observed.clone(), store, archive);
+    let screened_data = if unacquainted {
+        Either::Left(observed_data)
+    } else {
+        Either::Right(merge::screen_data(observed_data, local_context.clone()))
+    };
+    let screened = futures_util::StreamExt::chain(screened_history, screened_data);
+
+    let mut delta = ArchiveDelta::zero();
+    merged = Box::pin(merged.edit().integrate(screened, &tree_store))
+        .await?
+        .persist(delta.nodes())?;
+
+    // The merged head's context, derived incrementally: the local
+    // context absorbing every revision that rode the delta
+    // (collected by `observe_revisions` while the differential
+    // streamed; `absorb` screens them against the local watermark,
+    // so both the editions and the revision counts land exactly).
+    // The records in the delta are exactly the upstream-ancestry
+    // revisions we may have lacked, so this equals the ancestry walk
+    // without paying it.
+    let context = {
+        let mut context = Arc::unwrap_or_clone(local_context);
+        let observed = mem::take(
+            &mut *observed
+                .lock()
+                .expect("the revision observer mutex is never poisoned"),
+        );
+        context.absorb(observed);
+        context
+    };
+    Ok(Integrated {
+        merged,
+        delta,
+        context,
+    })
+}
+
+/// Record the merge `revision`, minted at the merged tree as it stood,
+/// into `merged`, and finalize it: its record, naming `parents` and the
+/// profile that authorized it, signed before it enters the tree; the
+/// entries `context`, the head's full context with its own version,
+/// needs in the tree's context region beyond what `held` already holds;
+/// and the head signed once the merged root is final, the same order as
+/// `Commit`. A merge records no skip table: a skip chain must never
+/// cross a revision with more than one parent, or leaping it would lose
+/// the ancestry entering through the other parent (see
+/// `dialog_corpus::history::skip`).
+pub(crate) async fn record_merge<Env, E>(
+    mut revision: Revision,
+    (profile, parents): (&Did, Vec<Version>),
+    context: &Context,
+    held: &[Option<Held<'_>>],
+    (merged, delta): (&mut Index, &mut ArchiveDelta),
+    store: &dyn TreeEnv,
+    env: &Env,
+) -> Result<Revision, E>
+where
+    Env: Provider<Attest> + ConditionalSync,
+    E: From<dialog_corpus::DialogCorpusError>
+        + From<dialog_search_tree::DialogSearchTreeError>
+        + From<AuthorityError>,
+{
+    let mut record = RevisionRecord::create(&revision, profile, parents, Vec::new());
+    record.signature = Attest::new(record.payload()?).perform(env).await?;
+    // The record's key carries its value through the tree's own
+    // inline-vs-spill threshold, so read it off the tree rather than
+    // assuming the default.
+    let manifest = merged.format_manifest(store, delta).await?;
+    let mut entries = record.entries(&manifest)?;
+    entries
+        .entries
+        .extend(region_writes(revision.version(), context, held));
+    merged.record(&store, delta, entries).await?;
+    revision.tree = TreeReference::from(*merged.root().as_bytes());
+    revision.publish_region(own_count(&revision, context));
+    revision.signature = Attest::new(revision.payload()).perform(env).await?;
+    Ok(revision)
 }
 
 /// Whether the local head and the upstream head are rival merges of one

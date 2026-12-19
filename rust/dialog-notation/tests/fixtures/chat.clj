@@ -6,19 +6,11 @@
 ; `tests/chat.rs` runs it.
 ;
 ; What repeats a part of a view once per row, the channel list and the
-; page that holds it and the log, is in `chat-list.clj`: a stored list is
-; a fold, which this branch does not store.
+; page that holds it and the log, is in `chat-list.clj`.
 ;
 ; A line starting `; CHANGED:` says where this document departs from the
 ; old one and why; a line starting `; WAITS:` says what the old one did
 ; that the agreed spelling has no form for yet.
-
-
-; ---- Standard library ----
-
-; Markup a query binds. Nothing stores it.
-(claim (:html/render any)
-  {:the :dialog.html/render :cardinality :one})
 
 
 ; ---- Data ----
@@ -38,7 +30,7 @@
 ; A channel's log: a message at each key, so a channel's messages sit
 ; side by side in key order. One message per key.
 (claim (:channel/log {text entity})
-  {:the :xyz.chat.channel/log :cardinality :one})
+  {:the :xyz.chat.channel.log :cardinality :one})
 
 ; The channel a message was posted to.
 (claim (:message/channel entity)
@@ -77,14 +69,14 @@
 
 ; A channel, as one record.
 (claim (:chat/channel {:name text :head natural :last text})
-  {:the :xyz.chat/channel :cardinality :many})
+  {:the :xyz.chat/channel})
 
 (concept (?c :chat/channel {:name ?name :head ?head :last ?last})
   (?c :channel/name ?name :channel/head ?head :channel/last ?last))
 
 ; A message, as one record.
 (claim (:chat/message {:channel entity :author entity :time natural :text text})
-  {:the :xyz.chat/message :cardinality :many})
+  {:the :xyz.chat/message})
 
 (concept (?m :chat/message {:channel ?c :author ?a :time ?t :text ?x})
   (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x))
@@ -179,7 +171,7 @@
   (_ :chat/open {:page ?p :channel ?c}))
 
 ; Paging, held as facts: the window is facts on the page, in `session:`,
-; and a query reads it. A scroll is a command that moves the window, so
+; and a concept and a view read it. A scroll is a command that moves the window, so
 ; it is a write.
 
 ; A scroll moves the window.
@@ -193,42 +185,25 @@
 
 ; One message as a line, 20px high, as sapling draws it.
 (claim (:chat/line {:html any})
-  {:the :xyz.chat/line :cardinality :many})
+  {:the :xyz.chat/line})
 
-(view (?m :chat/line {:html ?view})
+(view/html (?m :chat/line ?view)
   (?m :message/author ?a :message/text ?x)
   (?a :person/name ?name)
   (?view = [:li {:class "chat-line" :style "height: 20px;"}
              [:span {:class "chat-author"} ?name]
              [:span {:class "chat-text"} ?x]]))
 
-; CHANGED: the old channel item read the page to open the channel on from
-; `.currentTarget.dataset.page`, which no element of the list set. A
-; handler holds only what its row binds (`design/views/event-bindings.md`,
-; §2: "say the row's variable"), so an item is of a page, and the page is
-; its subject.
-
-; A channel in a page's list of channels: `#name` and its count, and a
-; click opens it on the page.
-(claim (:chat/channel-item {:channel entity :html any})
-  {:the :xyz.chat/channel-item :cardinality :many})
-
-(view (?p :chat/channel-item {:channel ?c :html ?view})
-  (?p :page/channel _)
-  (?c :channel/name ?name :channel/head ?head)
-  (?view = [:li {:class "chat-channel"}
-             [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
-             [:span {:class "chat-count"} ?head]]))
-
-
-; ---- Queries ----
+; ---- Concepts of the page ----
 
 ; CHANGED: the old line of a page's window was a query of markup, one
-; row a line; here the rows are records and one page holds them.
+; row a line; here the rows are records, a concept of many a page, and
+; one page holds them.
 
 ; The entries of the channel a page shows that its window holds: each
-; key, who posted it and what it says.
-(query (?p :chat/visible {:key ?k :author ?name :text ?x})
+; key, who posted it and what it says. The window's bounds are facts on
+; the page, in `session:`, which the premises read.
+(concept (?p :chat/visible* {:key ?k :author ?name :text ?x})
   (?p :page/channel ?c :window/from ?lo :window/to ?hi)
   (?c :channel/log {?k ?m})
   (?lo <= ?k)
@@ -236,23 +211,34 @@
   (?m :message/author ?a :message/text ?x)
   (?a :person/name ?name))
 
+;
+; CHANGED: the transcript was a query that read `:chat/visible` and
+; bound its markup by `:html/render`. It is a view that reads the window
+; and the log itself.
+
 ; The channel a page shows, its name and the lines its window holds, in
 ; key order.
-(query (?p :chat/transcript ?view)
-  (?p :page/channel ?c)
-  (?c :channel/name ?name)
-  (?p :chat/visible {:key ?k :author ?author :text ?x})
-  (?view :html/render
-    [:section {:class "chat-channel-view"}
-      [:h2 "#" ?name]
-      [:ol {:class "chat-log"}
-        (... [:li {:class "chat-line" :data-key ?k}
-               [:span {:class "chat-author"} ?author]
-               [:span {:class "chat-text"} ?x]])]]))
+(claim (:chat/transcript {:html any})
+  {:the :xyz.chat/transcript})
 
-; WAITS: the old fixture's second way to page, sapling's: one query asked
-; once for each segment with that segment's keys as constants,
+(view/html (?p :chat/transcript ?view)
+  (?p :page/channel ?c :window/from ?lo :window/to ?hi)
+  (?c :channel/name ?name)
+  (?c :channel/log {?k ?m})
+  (?lo <= ?k)
+  (?k < ?hi)
+  (?m :message/author ?a :message/text ?x)
+  (?a :person/name ?author)
+  (?view = [:section {:class "chat-channel-view"}
+             [:h2 "#" ?name]
+             [:ol {:class "chat-log"}
+               ... {?k [:li {:class "chat-line" :data-key ?k}
+                      [:span {:class "chat-author"} ?author]
+                      [:span {:class "chat-text"} ?x]]}]]))
+
+; CHANGED: the old fixture's second way to page, sapling's, asked one
+; query once for each segment with that segment's keys as constants,
 ; `(select (chat/span channel:general from: "…" to: "…" is: ?s))`, so a
-; scroll writes nothing. A query of the agreed spelling has no place for
-; a parameter: its head is one relation of one subject, and a member of
-; its record that no premise binds is refused when it is asked.
+; scroll wrote nothing. Bounds the asker supplies, which no premise
+; binds, went with `query` (2026-12-13): a concept's premises bind every
+; member of its record. The window above is how a page is paged.

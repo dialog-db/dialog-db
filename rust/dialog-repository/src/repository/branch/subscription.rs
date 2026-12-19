@@ -80,7 +80,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::placement::{branch_revision_attr, branch_tree_attr, layer_type_attr};
+use crate::placement::{branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr};
 use crate::repository::fetch::Driven;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
@@ -112,7 +112,7 @@ use serde::Serialize;
 use super::session::{Composite, QueryEnv, QueryLayer};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
-use crate::{Branch, Ephemeral, Index, RemoteSite, Revision, Stack};
+use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
 
 mod kept;
 use kept::Kept;
@@ -577,6 +577,11 @@ pub struct Subscription<Q: Application> {
     /// Whether something was laid after an evaluation: what is retained
     /// was evaluated without it, so the next poll evaluates afresh.
     relaid: bool,
+    /// What the retained results left out: what the last full evaluation
+    /// reported, and every poll maintained since added to it. A full
+    /// evaluation begins a new one, so a rule left out that is gone since
+    /// is no longer said.
+    report: Report,
 }
 
 impl Branch {
@@ -639,6 +644,7 @@ impl<Q: Application> Subscription<Q> {
             window: MAINTAIN_WINDOW,
             laid: Changes::new(),
             relaid: false,
+            report: Report::default(),
         }
     }
 
@@ -726,6 +732,7 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
     let mut asserted = Vec::new();
     let mut retracted = Vec::new();
     let mut seen = BTreeSet::new();
+    let declares = layer_type_attr();
     for instant in instants {
         for (arriving, facts) in [(true, instant.asserted), (false, instant.retracted)] {
             for fact in facts {
@@ -734,7 +741,12 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
                     AttributeKey::from_fact(&fact, &manifest).into_key(),
                     ValueKey::from_fact(&fact, &manifest).into_key(),
                 ];
-                if keys.iter().any(|key| demand.covers_decided(key)) {
+                // A session layer's or a channel's discovery record
+                // declares nothing: the layer reads as empty before it
+                // exists, so its coming to exist changes no read's
+                // meaning, and the record is a fact like any other.
+                let recorded = fact.the == declares && is_discovery(&fact.of, &fact.is);
+                if !recorded && keys.iter().any(|key| demand.covers_decided(key)) {
                     return Touched::Decided;
                 }
                 // A key outside the ranges of what decided the read is a
@@ -950,6 +962,14 @@ where
         &self.demand
     }
 
+    /// What the retained results left out: what the last full evaluation
+    /// reported, and what each poll maintained since reported, each once.
+    /// The evaluation that gave the rows reported it, so reading it
+    /// evaluates nothing again.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
     /// This subscription, counting the rows that its evaluations read from
     /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
     /// that does not count pays nothing for it.
@@ -1052,6 +1072,13 @@ where
         let generation = self.resolve(env, current.as_ref()).await?;
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
+        // A session layer the stack created since the last poll, by the
+        // first write into it, stood empty at sequence 0 when it was
+        // pinned: the stack lists its layers in the order it created
+        // them, so the new ones are the last.
+        if self.memory_sequences.len() < sequences.len() {
+            self.memory_sequences.resize(sequences.len(), 0);
+        }
         // A fixed read can keep its rows across unrelated catalog changes.
         // Still run the normal data-diff path: a title write and a layer
         // declaration can be coalesced into this very poll.
@@ -1139,6 +1166,8 @@ where
         // another head, which only a head moved outside the stack leaves.
         self.repoint(env, current.as_ref()).await?;
         let demand = Demand::new().counting_on(&self.demand);
+        // A full evaluation says afresh what it leaves out.
+        self.report = Report::default();
         let results = self.evaluate(env, &demand, &self.query).await?;
         self.recomputes += 1;
 
@@ -1555,9 +1584,13 @@ where
                 // clone, no generator-local borrows) so the poll
                 // future stays Send-general on native — see the note
                 // on `QueryEnv::branches`.
-                let query_env: QueryEnv<'a> =
-                    QueryEnv::over(self.composite(), overlay.clone(), env)
-                        .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = QueryEnv::reporting(
+                    self.composite(),
+                    overlay.clone(),
+                    env,
+                    self.report.clone(),
+                )
+                .with_demand(self.demand.clone());
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -1648,9 +1681,13 @@ where
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
                 // Named env lifetime, as for a concept above.
-                let query_env: QueryEnv<'a> =
-                    QueryEnv::over(self.composite(), overlay.clone(), env)
-                        .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = QueryEnv::reporting(
+                    self.composite(),
+                    overlay.clone(),
+                    env,
+                    self.report.clone(),
+                )
+                .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
@@ -1771,7 +1808,8 @@ where
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
             let mut query_env: QueryEnv<'a> =
-                QueryEnv::over(self.composite(), overlay, env).with_demand(demand.clone());
+                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
+                    .with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
             // across polls: a recompute rebuilds into the retained
             // table so a later additions-only poll can extend it.
@@ -1836,12 +1874,13 @@ where
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let query_env: QueryEnv<'a> = QueryEnv::over(self.composite(), overlay, env)
-                .with_demand(self.demand.clone())
-                .with_fixpoint(
-                    concept.this(),
-                    Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
-                );
+            let query_env: QueryEnv<'a> =
+                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
+                    .with_demand(self.demand.clone())
+                    .with_fixpoint(
+                        concept.this(),
+                        Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
+                    );
             // Driven for the same reason `evaluate` is: the
             // continuation's reads warm through the ambient queue.
             let queue = Provider::<Speculation>::execute(env, ()).await;
@@ -3006,6 +3045,81 @@ mod tests {
             assert_eq!(priorities(&delta.retracted)?, vec![winner], "{pick}");
             assert_eq!(priorities(&delta.asserted)?, vec![next], "{pick}");
         }
+        Ok(())
+    }
+
+    /// A subscription standing on a ranked attribute read, the read a
+    /// `claim/max` premise makes, keeps electing by rank when a write
+    /// re-derives one entity: the restricted re-read keeps the ranking.
+    /// A newer claim of a lower rank leaves the elected claim as it is,
+    /// and a claim of a higher rank replaces it. Unranked, the re-read
+    /// would elect the newer claim, whatever its rank.
+    #[dialog_common::test]
+    async fn it_keeps_electing_by_rank_when_a_ranked_read_is_rederived() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc = Entity::new()?;
+        let rank = |rank: u32| the!("doc/rank").of(doc.clone()).is(rank);
+        branch
+            .transaction()
+            .assert(rank(10))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let proposition: dialog_query::Proposition = serde_json::from_value(serde_json::json!({
+            "assert": {
+                "the": { "symbol:": "doc/rank" },
+                "cardinality": "one",
+                "pick": { "aggregate": "max", "listed": [] }
+            },
+            "where": { "of": { "?": { "name": "of" } }, "is": { "?": { "name": "is" } } }
+        }))?;
+        let dialog_query::Proposition::Attribute(query) = proposition else {
+            anyhow::bail!("an attribute read: {proposition:?}");
+        };
+        let mut subscription = branch.subscribe(*query);
+        let elected = |claims: &[Claim]| -> Vec<Value> {
+            claims.iter().map(|claim| claim.is.clone()).collect()
+        };
+        let initial = subscription.poll(&operator).await?.expect("initial");
+        assert_eq!(elected(&initial.asserted), vec![Value::from(10u32)]);
+
+        // A newer claim of a lower rank: the election stands.
+        branch
+            .transaction()
+            .assert(rank(3))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        if let Some(delta) = subscription.poll(&operator).await? {
+            assert!(
+                delta.asserted.is_empty() && delta.retracted.is_empty(),
+                "a lower rank moves nothing: {delta:?}"
+            );
+        }
+        assert_eq!(elected(subscription.results()), vec![Value::from(10u32)]);
+
+        // A claim of a higher rank replaces the elected one.
+        branch
+            .transaction()
+            .assert(rank(20))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let delta = subscription.poll(&operator).await?.expect("a higher rank");
+        assert_eq!(elected(&delta.retracted), vec![Value::from(10u32)]);
+        assert_eq!(elected(&delta.asserted), vec![Value::from(20u32)]);
+        assert_eq!(elected(subscription.results()), vec![Value::from(20u32)]);
+        assert_eq!(
+            subscription.recomputes(),
+            1,
+            "each write was re-derived for its entity, through the restricted read"
+        );
         Ok(())
     }
 
@@ -6505,7 +6619,7 @@ mod sequence_tests;
 
 mod fold;
 pub use fold::{
-    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode,
-    LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage,
-    NestedFoldSubscription, RowKey, Standing,
+    DeepSubscription, FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange,
+    LevelCounts, LevelNode, LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription,
+    Lifted, Lineage, NestedFoldSubscription, RowKey, Standing,
 };

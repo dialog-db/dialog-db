@@ -1036,6 +1036,119 @@ impl Type {
             || self.view(value.clone()).is_some()
     }
 
+    /// The sized number type this type reads its numbers through, a
+    /// sized float (see [`Self::float_view`]) or a sized natural or
+    /// integer, `natural:8` or `integer:16`, if it reads them through
+    /// one: a number it reads is that type's value of it, a number past
+    /// a sized integer's range none. An unrefined type reads through
+    /// none.
+    pub(crate) fn sized_view(&self) -> Option<ValueType> {
+        match self {
+            Type::Primitive(_) => None,
+            Type::Refined(_, refinement) => refinement.views.iter().find(|view| view.is_view()),
+        }
+    }
+
+    /// This type without any comparison interval: range pushdown for an
+    /// interval is decided separately by `ConceptQuery::bounds` (which
+    /// checks `pushes_interval`), whereas every other part of the type
+    /// (primitive membership, sized views, prefix, name shape, conformance)
+    /// can narrow an inner concept scan directly.
+    pub(crate) fn without_interval(&self) -> Self {
+        match self {
+            Type::Primitive(primitive) => Type::Primitive(*primitive),
+            Type::Refined(primitive, refinement) if refinement.interval.is_some() => {
+                let mut stripped = refinement.clone();
+                stripped.interval = None;
+                if stripped.is_empty() {
+                    Type::Primitive(*primitive)
+                } else {
+                    Type::Refined(*primitive, stripped)
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// The sized float type this type reads its numbers through,
+    /// `float:32` or `float:64`, if it reads them through one: a number
+    /// it reads is that float's value nearest it, so many stored numbers
+    /// read as one. An unrefined type reads through none, and is not
+    /// asked anything more.
+    pub(crate) fn float_view(&self) -> Option<ValueType> {
+        match self {
+            Type::Primitive(_) => None,
+            Type::Refined(_, refinement) => refinement
+                .views
+                .iter()
+                .find(|view| matches!(view, ValueType::F32 | ValueType::F64)),
+        }
+    }
+
+    /// The float type a number written out takes its nearest value of
+    /// where it is compared with a variable of this type, if any: the
+    /// sized float it reads through ([`Self::float_view`]), or a float
+    /// where it reads every number as one (`float:`, which reads the
+    /// natural 2^53 + 1 as 2^53). A literal compared with what such a
+    /// type reads is compared as the value that type would read of it,
+    /// so `0.1` is the `float:32` nearest it under `float:32`. `None`
+    /// for every other type, whose literal adapts as written.
+    pub(crate) fn literal_reading(&self) -> Option<ValueType> {
+        if let Some(view) = self.float_view() {
+            return Some(view);
+        }
+        (self.primitive_part().required() == Primitive::from(ValueType::Float))
+            .then_some(ValueType::Float)
+    }
+
+    /// The type of a scan's value pinned to `read`, a value this type
+    /// reads through its sized float ([`Self::float_view`]): this type's
+    /// members and views, narrowed to the one value `read`, so the scan
+    /// reads the interval of stored numbers that read as it and keeps
+    /// those that do ([`Self::pinned`]). `None` where this type reads
+    /// through no sized float, or `read` is no finite number of it.
+    pub fn pin(&self, read: &Value) -> Option<Type> {
+        let Type::Refined(primitive, refinement) = self else {
+            return None;
+        };
+        self.float_view()?;
+        if !matches!(read, Value::Float(float) if float.is_finite()) {
+            return None;
+        }
+        let bare = Type::Refined(
+            *primitive,
+            Refinement {
+                views: refinement.views,
+                ..Refinement::default()
+            },
+        );
+        bare.with_interval(read, true, true)?
+            .with_interval(read, true, false)
+    }
+
+    /// The value a scan's value is pinned to ([`Self::pin`]): a type
+    /// reading through a sized float whose interval holds that one value.
+    /// An interval is advisory where a comparison states it, which checks
+    /// each row itself; a pin has no comparison behind it, so the scan
+    /// checks it.
+    pub(crate) fn pinned(&self) -> Option<Value> {
+        let Type::Refined(_, refinement) = self else {
+            return None;
+        };
+        let interval = refinement.interval.as_deref()?;
+        let (Some(lower), Some(upper)) = (&interval.lower, &interval.upper) else {
+            return None;
+        };
+        if !(lower.inclusive && upper.inclusive && lower.encoded == upper.encoded) {
+            return None;
+        }
+        self.float_view()?;
+        match decode_value(interval.value_type, &lower.encoded) {
+            Some((value, [])) => Some(value),
+            _ => None,
+        }
+    }
+
     /// True when the given runtime value inhabits this type: the
     /// value's data type is a member of the primitive part, and the
     /// refinement (if any) admits the value itself.

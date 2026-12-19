@@ -1598,6 +1598,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]
@@ -1689,6 +1690,7 @@ dependencies = [
  "dialog-capability",
  "dialog-common",
  "dialog-corpus",
+ "dialog-credentials",
  "dialog-effects",
  "dialog-html",
  "dialog-notation",
@@ -1856,6 +1858,7 @@ dependencies = [
  "futures-util",
  "ipld-core",
  "merkle-reference",
+ "pin-project-lite",
  "serde",
  "serde_ignored",
  "serde_ipld_dagcbor",

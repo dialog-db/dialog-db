@@ -1,35 +1,34 @@
 //! A view shows a list. The haiku todo list's view of a list repeats a
-//! row for each task, `(... [:li …])`, and that one form is two rules
-//! (`prelude.clj`, `repeat`): a deduction whose write folds a row for
-//! each task into one value, `(list ?row by: ?position)`, ordered by the
-//! position each task sits at in the list's keyed collection, and the
-//! view drawing the list around that value, which it reads as one that
-//! may be missing, so that a list with no tasks is drawn with none.
-//! `dialog-html` draws a list standing as a child as its rows, in order.
+//! row for each task, `... {?position [:li …]}`, and that
+//! one form is one rule whose head holds its markup (`prelude.clj`,
+//! `repeat`), kept as the shape of its value
+//! (`design/views/differential-subscriptions.md`): a task's row is told
+//! apart by the task and stands at the position the task sits at in the
+//! list's keyed collection. A select of the view answers the fold of its
+//! subscription, and a page of it is drawn by that subscription's edits,
+//! the list with no tasks drawn with none.
 //!
-//! Through a standing selection the drawn list moves as tasks are added,
-//! moved and removed, down to no task and back; a button drawn in a row
-//! sends the command of that row's task; the two rules are the form's,
-//! and retracting the two takes away all of it; and the two are named
-//! by what they are, whatever the view's variables are called.
+//! The drawn list moves as tasks are added, moved and removed, down to no
+//! task and back; a button drawn in a row sends the command of that row's
+//! task; the view stores no rule, and defined again it is drawn as the
+//! new definition says.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_corpus::Entity;
-use dialog_html::markup::Markup;
-use dialog_html::wire::{WireHost, WireOp};
-use dialog_html::{Fired, HtmlNode};
+use dialog_html::{Fired, HtmlMount, StringHost};
 use dialog_notation::apply::{Installation, Writer};
-use dialog_notation::live::Reader;
+use dialog_notation::live::Live;
 use dialog_notation::phase::{self, Core};
-use dialog_notation::{
-    Analyzer, Answer, ApplyError, Did, Error, Query, Step, Syntax, apply, check,
-};
+use dialog_notation::view::leveled::Leveled;
+use dialog_notation::view::mount::{Edit, Mount};
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::{ShapeError, Subscription};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
-use dialog_query::ConceptQuery;
-use dialog_repository::{Branch, Subscription};
+use dialog_repository::Branch;
 
 /// The haiku todo list.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
@@ -62,62 +61,49 @@ fn core_form(text: &str) -> Syntax {
 fn view() -> Result<Syntax> {
     phase::read(LISTED)?
         .into_iter()
-        .find(|form| form.applies() == Some("view"))
+        .find(|form| form.applies() == Some("view/html"))
         .ok_or_else(|| anyhow!("no view"))
 }
 
-/// The view, written in the agreed spelling, expands by two rules about
-/// syntax, `repeat` and then `view`, to two core forms: the deduction
-/// listing a row for each task by its position, of an entity derived
-/// from the view's relation and the list, and the view drawing the list
-/// around the rows, read as a list that may be missing and an empty one
-/// where it is. The button in a row sends the row's task, its invocation
-/// derived in the deduction that builds the row.
+/// The view, written in the agreed spelling, expands in three steps, the
+/// display macro, the rule `markup` that puts the markup a premise binds
+/// in the concept's head, and then the rule `concept`, to one core form:
+/// the deduction of
+/// the list's view whose head holds its markup, the repeat in it, and
+/// the button in a row the event a page posts, `:on/click`, with the
+/// row's task.
 #[dialog_common::test]
-fn it_expands_a_view_that_repeats_to_a_fold_of_its_rows_and_a_drawing() -> Result<()> {
+fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> Result<()> {
     let view = view()?;
     let steps: Vec<String> = phase::steps(&view)
         .map_err(|(_, error)| error)?
         .into_iter()
         .map(|step| step.rule)
         .collect();
-    assert_eq!(steps, ["repeat", "view"]);
-    // What the template names apart, `?row[0]`, is compared untagged:
-    // a tagged name does not read back as text.
+    assert_eq!(steps, ["view/html", "bound", "concept"]);
     let cores: Vec<String> = phase::expand_all(&view)
         .map_err(|(_, error)| error)?
         .iter()
-        .map(|core| core.form().to_string().replace("[0]", ""))
+        .map(|core| core.form().to_string())
         .collect();
     assert_eq!(
         cores,
-        [
-            core_form(
-                r#"(deduce
-                     {:when   #{(?list :list/item {?position ?todo})
-                                (?todo :todo/title ?title)
-                                (?todo :todo/status ?status)
-                                (?row = [:li [:span ?status] ?title
-                                            [:button {:onclick (?invocation :todo/complete {:todo ?todo})} "Done"]])
-                                ({:view :list/view :of ?list} entity/from ?listed)
-                                ({:relation :todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
-                      :assert #{(?listed :dialog.view/rows (list ?row by: ?position))}})"#
-            ).to_string(),
-            core_form(
-                r#"(deduce
-                     {:when   #{(?list :list/name ?name)
-                                (?view = [:section [:h1 ?name] [:ul ?rows]])
-                                ({:view :list/view :of ?list} entity/from ?listed)
-                                (?listed :dialog.view/rows (option ?found))
-                                (?none = [])
-                                ({:source ?found :fallback ?none} coalesce ?rows)}
-                      :assert #{(?list :list/view {:html ?view})}
-                      :name   :list/view})"#
-            ).to_string(),
-        ]
+        [core_form(
+            r#"(deduce
+                 {:when   #{(?list :list/name ?name)
+                            (?list :list/item {?position ?todo})
+                            (?todo :todo/title ?title)
+                            (?todo :todo/status ?status)}
+                  :assert #{(?list :list/view
+                              {:html [:section [:h1 ?name]
+                                       [:ul ... {?position [:li [:span ?status] ?title
+                                                  [:button {:on/click (todo/complete todo: ?todo)} "Done"]]}]]})}
+                  :name   :list/view})"#
+        )
+        .to_string()]
     );
-    // A view that repeats nothing is the one rule it was.
-    let plain = one("(view (?list :list/view {:html ?view})
+    // A view that repeats nothing has its markup in its head too.
+    let plain = one("(view/html (?list :list/view ?view)
            (?list :list/name ?name)
            (?view = [:h1 ?name]))");
     assert_eq!(
@@ -126,9 +112,22 @@ fn it_expands_a_view_that_repeats_to_a_fold_of_its_rows_and_a_drawing() -> Resul
             .into_iter()
             .map(|step| step.rule)
             .collect::<Vec<_>>(),
-        ["view"]
+        ["view/html", "bound", "concept"]
     );
-    assert_eq!(phase::expand_all(&plain).map_err(|(_, e)| e)?.len(), 1);
+    let cores: Vec<String> = phase::expand_all(&plain)
+        .map_err(|(_, e)| e)?
+        .iter()
+        .map(|core| core.form().to_string())
+        .collect();
+    assert_eq!(
+        cores,
+        [core_form(
+            "(deduce {:when   #{(?list :list/name ?name)}
+                      :assert #{(?list :list/view {:html [:h1 ?name]})}
+                      :name   :list/view})"
+        )
+        .to_string()]
+    );
     Ok(())
 }
 
@@ -144,7 +143,7 @@ async fn submit<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Ok(Answer::Rows(answered)) = form.answered {
+        if let Ok(answered) = form.answered {
             rows.extend(answered.iter().map(ToString::to_string));
         }
     }
@@ -166,94 +165,75 @@ async fn listed<E: Writer>(branch: &Branch, operator: &E) -> Result<Analyzer> {
     Ok(analyzer)
 }
 
-/// The query `text` asks, checked by `analyzer`, kept standing on
-/// `branch`: a subscription of the branch, which derives through the
-/// rules stored on it.
-fn subscribed(analyzer: &mut Analyzer, branch: &Branch, text: &str) -> Result<Standing> {
-    let checked = check(analyzer, text);
-    let query = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Query(query) => Some((**query).clone()),
-            _ => None,
+/// The view of list:home on a page: the subscription its select is, kept
+/// on `branch`, and the page its edits draw.
+struct Page {
+    leveled: Leveled,
+    mount: Mount,
+    html: HtmlMount<StringHost>,
+}
+
+impl Page {
+    /// The select `text`, checked by `analyzer`, kept on `branch` and
+    /// drawn on a page holding nothing.
+    async fn open<E: Writer>(
+        analyzer: &mut Analyzer,
+        branch: &Branch,
+        operator: &E,
+        text: &str,
+    ) -> Result<Self> {
+        let checked = check(analyzer, text);
+        let subscription: Subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("no subscription: {:?}", checked.steps()))?;
+        let stack = branch.stack().perform(operator).await?;
+        let leveled = Live::over(stack).watch(&subscription)?;
+        let mount = Mount::new(leveled.chains().to_vec())?;
+        let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
+        Ok(Self {
+            leveled,
+            mount,
+            html: HtmlMount::new(StringHost::default(), places)?,
         })
-        .ok_or_else(|| {
-            anyhow!(
-                "no query: {:?} {:?}",
-                checked.refusals().collect::<Vec<_>>(),
-                checked.steps()
-            )
-        })?;
-    ensure!(
-        query.rule.is_none(),
-        "the view is read by no rule of its own"
-    );
-    Ok(Standing {
-        subscription: branch.subscribe(query.select.clone()),
-        query,
-    })
-}
-
-/// A query kept standing.
-struct Standing {
-    query: Query,
-    subscription: Subscription<ConceptQuery>,
-}
-
-impl Standing {
-    /// The rows the query answers now, where they moved since the last
-    /// poll.
-    async fn poll<E: Reader>(&mut self, env: &E) -> Result<Option<Vec<Syntax>>> {
-        if self.subscription.poll(env).await?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(
-            self.subscription
-                .results()
-                .iter()
-                .map(|row| self.query.row(row))
-                .collect::<Result<_, _>>()?,
-        ))
     }
-}
 
-/// The markup a row of the view holds: the value of its `:html`.
-fn markup(row: &Syntax) -> Result<Syntax> {
-    let Syntax::Application(_, operand) = row else {
-        bail!("{row} is no row");
-    };
-    let Some(Syntax::Map(entries)) = operand.terms.get("view") else {
-        bail!("{row} has no record");
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| (key == &Syntax::Reference("html".into())).then(|| value.clone()))
-        .ok_or_else(|| anyhow!("{row} has no :html"))
-}
+    /// The edits of what changed since the last frame, drawn.
+    async fn frame<E: Writer>(&mut self, branch: &Branch, operator: &E) -> Result<Vec<Edit>> {
+        branch.refresh(operator).await?;
+        let edits = self.mount.apply(self.leveled.poll(operator).await?)?;
+        self.html.apply(&edits)?;
+        Ok(edits)
+    }
 
-/// `markup` drawn by `dialog-html` on its wire host, and what was drawn,
-/// in order: each element's tag and each text.
-fn drawn(markup: &Syntax) -> Result<(Markup<WireHost>, Vec<String>)> {
-    let mut page = Markup::new(WireHost::new());
-    page.draw(markup)?;
-    let outline = page
-        .host_mut()
-        .take()
-        .into_iter()
-        .filter_map(|op| match op {
-            WireOp::Create {
-                node: HtmlNode::Element { tag, .. },
-                ..
-            } => Some(tag),
-            WireOp::Create {
-                node: HtmlNode::Text(text),
-                ..
-            } => Some(text),
-            _ => None,
-        })
-        .collect();
-    Ok((page, outline))
+    /// What the page shows, in order: each element's tag and each text.
+    fn outline(&self) -> Vec<String> {
+        let html = self.html.host().html();
+        let mut drawn = Vec::new();
+        let mut rest = html.as_str();
+        while !rest.is_empty() {
+            match rest.strip_prefix('<') {
+                Some(tag) => {
+                    let end = tag.find('>').unwrap_or(tag.len());
+                    let name = tag[..end].split(' ').next().unwrap_or_default();
+                    if !name.starts_with('/') {
+                        drawn.push(name.to_string());
+                    }
+                    rest = tag.get(end + 1..).unwrap_or_default();
+                }
+                None => {
+                    let end = rest.find('<').unwrap_or(rest.len());
+                    drawn.push(rest[..end].to_string());
+                    rest = &rest[end..];
+                }
+            }
+        }
+        drawn
+    }
 }
 
 /// What a page shows of list:home with these tasks, each `(status
@@ -266,24 +246,15 @@ fn outline(rows: &[(&str, &str)]) -> Vec<String> {
     drawn
 }
 
-/// The one row a poll of the view of list:home gave, drawn.
-fn shown(polled: Option<Vec<Syntax>>) -> Result<(Markup<WireHost>, Vec<String>)> {
-    let rows = polled.ok_or_else(|| anyhow!("the view did not move"))?;
-    let [row] = rows.as_slice() else {
-        bail!("one view of list:home: {rows:?}");
-    };
-    drawn(&markup(row)?)
-}
-
-/// The list drawn through a standing selection, polled after each
-/// change: a task created between two is drawn between them, one moved
-/// past the others is drawn last, and one removed is drawn no more.
+/// The list drawn from the edits of its subscription, after each change:
+/// a task created between two is drawn between them, one moved past the
+/// others is moved last, and one removed is drawn no more.
 async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = listed(branch, operator).await?;
-    let mut standing = subscribed(&mut analyzer, branch, SHOWN)?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    let mut page = Page::open(&mut analyzer, branch, operator, SHOWN).await?;
+    page.frame(branch, operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Buy milk"), ("todo", "Call the plumber")])
     );
 
@@ -294,9 +265,9 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         r#"(:todo/create {:list list:home :title "Water the plants" :position "ab"})"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    page.frame(branch, operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[
             ("todo", "Buy milk"),
             ("todo", "Water the plants"),
@@ -311,9 +282,16 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         r#"(:todo/move {:list list:home :from "a" :to "c"})"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    let edits = page.frame(branch, operator).await?;
+    ensure!(
+        edits.iter().any(|edit| matches!(edit, Edit::Move { .. }))
+            && !edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::Insert { .. } | Edit::Remove { .. })),
+        "a task moved moves its row: {edits:?}"
+    );
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[
             ("todo", "Water the plants"),
             ("todo", "Call the plumber"),
@@ -328,9 +306,9 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         r#"(:todo/remove {:list list:home :position "b"})"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    page.frame(branch, operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Water the plants"), ("todo", "Buy milk")])
     );
     Ok(())
@@ -358,9 +336,9 @@ async fn it_draws_a_lists_rows_in_order_through_a_subscription_on_a_filesystem_b
     draws_through_a_subscription(&branch, &operator).await
 }
 
-/// A list going from one task to none and back: with none the fold
-/// derives no list, and the view is drawn with an empty one, its name
-/// and its `ul` and no row; with one again it is drawn with it.
+/// A list going from one task to none and back: with none it is drawn
+/// with its name and its `ul` and no row; with one again it is drawn
+/// with it.
 async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = listed(branch, operator).await?;
     submit(
@@ -370,9 +348,9 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         r#"(:todo/remove {:list list:home :position "b"})"#,
     )
     .await?;
-    let mut standing = subscribed(&mut analyzer, branch, SHOWN)?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
-    assert_eq!(now, outline(&[("todo", "Buy milk")]));
+    let mut page = Page::open(&mut analyzer, branch, operator, SHOWN).await?;
+    page.frame(branch, operator).await?;
+    assert_eq!(page.outline(), outline(&[("todo", "Buy milk")]));
 
     submit(
         &mut analyzer,
@@ -381,8 +359,12 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         r#"(:todo/remove {:list list:home :position "a"})"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
-    assert_eq!(now, outline(&[]), "no row, and the list drawn still");
+    page.frame(branch, operator).await?;
+    assert_eq!(
+        page.outline(),
+        outline(&[]),
+        "no row, and the list drawn still"
+    );
 
     submit(
         &mut analyzer,
@@ -391,8 +373,8 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         r#"(:todo/create {:list list:home :title "Buy bread" :position "m"})"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
-    assert_eq!(now, outline(&[("todo", "Buy bread")]));
+    page.frame(branch, operator).await?;
+    assert_eq!(page.outline(), outline(&[("todo", "Buy bread")]));
     Ok(())
 }
 
@@ -413,16 +395,16 @@ async fn it_draws_a_list_with_no_rows_and_with_one_again_on_a_filesystem_branch(
     draws_an_empty_list(&branch, &operator).await
 }
 
-/// What a row is drawn from changing while the view is subscribed: a
-/// task's title and then its status redraw its row, the others as they
-/// were and in their order; the list's name redraws the header and no
-/// row; and the title of a task on no list redraws nothing.
+/// What a row is drawn from changing while the view is kept: a task's
+/// title and then its status set its row, the others as they were and
+/// in their order; the list's name sets the header and no row; and the
+/// title of a task on no list makes no edit.
 async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = listed(branch, operator).await?;
-    let mut standing = subscribed(&mut analyzer, branch, SHOWN)?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    let mut page = Page::open(&mut analyzer, branch, operator, SHOWN).await?;
+    page.frame(branch, operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Buy milk"), ("todo", "Call the plumber")])
     );
 
@@ -433,9 +415,13 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         r#"(assert (?todo :todo/title "Buy oat milk") (list:home :list/item {"a" ?todo}))"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    let edits = page.frame(branch, operator).await?;
+    ensure!(
+        matches!(edits.as_slice(), [Edit::Set { .. }]),
+        "the retitled row is set, and nothing else: {edits:?}"
+    );
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Buy oat milk"), ("todo", "Call the plumber")]),
         "the retitled row is drawn with its new title, the other as it was"
     );
@@ -447,9 +433,9 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         r#"(assert (?todo :todo/status :done) (list:home :list/item {"b" ?todo}))"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    page.frame(branch, operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Buy oat milk"), ("done", "Call the plumber")]),
         "the row whose status changed is drawn done"
     );
@@ -461,10 +447,14 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         r#"(assert (list:home :list/name "Errands"))"#,
     )
     .await?;
-    let (_, now) = shown(standing.poll(operator).await?)?;
+    page.frame(branch, operator).await?;
     let mut renamed = outline(&[("todo", "Buy oat milk"), ("done", "Call the plumber")]);
     renamed[2] = "Errands".into();
-    assert_eq!(now, renamed, "the header is drawn with the new name");
+    assert_eq!(
+        page.outline(),
+        renamed,
+        "the header is drawn with the new name"
+    );
 
     submit(
         &mut analyzer,
@@ -473,7 +463,7 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         r#"(assert (todo:stray :todo/title "On no list"))"#,
     )
     .await?;
-    standing.poll(operator).await?;
+    page.frame(branch, operator).await?;
     submit(
         &mut analyzer,
         branch,
@@ -481,13 +471,10 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         r#"(assert (todo:stray :todo/title "Still on no list"))"#,
     )
     .await?;
-    // The view reads every title, so the subscription may look again;
-    // no row of it moves.
-    let moved = standing.subscription.poll(operator).await?;
+    let edits = page.frame(branch, operator).await?;
     ensure!(
-        moved.as_ref().is_none_or(|delta| delta.is_empty()),
-        "a task on no list redraws nothing: {:?}",
-        moved.map(|delta| (delta.asserted.len(), delta.retracted.len()))
+        edits.is_empty(),
+        "a task on no list makes no edit: {edits:?}"
     );
     Ok(())
 }
@@ -510,29 +497,29 @@ async fn it_redraws_what_a_row_is_drawn_from_on_a_filesystem_branch() -> Result<
 }
 
 /// A button drawn in a row sends the command of that row's task: the
-/// page fires the second row's binding, the mount gives the handler, it
-/// is sent, and the second task is done while the first is not.
+/// page fires the second row's binding, the mount builds its command
+/// from the row, it is sent, and the second task is done while the
+/// first is not.
 #[dialog_common::test]
 async fn it_sends_the_command_of_the_row_a_button_is_drawn_in() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = listed(&branch, &operator).await?;
-    let mut standing = subscribed(&mut analyzer, &branch, SHOWN)?;
-    let (page, _) = shown(standing.poll(&operator).await?)?;
+    let mut page = Page::open(&mut analyzer, &branch, &operator, SHOWN).await?;
+    page.frame(&branch, &operator).await?;
 
     // The buttons are bound in the order they are drawn, a row's after
     // the row before it.
-    let handler = page.fired(&Fired {
+    let command = page.html.fired(&Fired {
         binding: 1,
         data: Vec::new(),
     })?;
-    let send = phase::handler::send(&handler)?;
-    let (_, did) = submit(&mut analyzer, &branch, &operator, &send.form().to_string()).await?;
+    let (_, did) = submit(&mut analyzer, &branch, &operator, &command.text()?).await?;
     ensure!(!did.is_empty(), "the send is applied");
-    let (_, now) = shown(standing.poll(&operator).await?)?;
+    page.frame(&branch, &operator).await?;
     assert_eq!(
-        now,
+        page.outline(),
         outline(&[("todo", "Buy milk"), ("done", "Call the plumber")])
     );
     Ok(())
@@ -554,110 +541,38 @@ fn installed(did: &[Vec<Did>]) -> Vec<Vec<Entity>> {
         .collect()
 }
 
-/// The `dialog.rule/source` facts stored under `rule`.
-async fn source<E: Writer>(
-    analyzer: &mut Analyzer,
-    branch: &Branch,
-    operator: &E,
-    rule: &Entity,
-) -> Result<Vec<String>> {
-    Ok(submit(
-        analyzer,
-        branch,
-        operator,
-        &format!("(select (dialog.rule/source of: {rule} is: ?v))"),
-    )
-    .await?
-    .0)
-}
-
-/// The view is one form and two rules: what the form did names the two
-/// it installed, deductions both. Retracting the two takes away every
-/// fact either was stored as, and the view of the list is drawn no more;
-/// nothing of either is left to derive. A rule is named by what it is,
-/// so the view defined again is two other rules, which draw the list as
-/// the new definition says.
-async fn removes_both_rules<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+/// The view is one form kept as a shape: it installs no rule, and the
+/// select of it answers the list drawn. Defined again, with its rows and
+/// what is drawn around them both changed, it answers as the new
+/// definition says, and only so.
+async fn keeps_the_view_as_a_shape<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     submit(&mut analyzer, branch, operator, TODO).await?;
     let (_, did) = submit(&mut analyzer, branch, operator, LISTED).await?;
     let forms = phase::read(LISTED)?;
     let at = forms
         .iter()
-        .position(|form| form.applies() == Some("view"))
+        .position(|form| form.applies() == Some("view/html"))
         .ok_or_else(|| anyhow!("no view"))?;
-    let rules = installed(&did);
-    let [fold, drawing] = rules[at].as_slice() else {
-        bail!("the view installs two rules: {:?}", did[at]);
+    ensure!(
+        installed(&did)[at].is_empty() && matches!(did[at].as_slice(), [Did::Shaped]),
+        "the view installs no rule: {:?}",
+        did[at]
+    );
+    let shown = submit(&mut analyzer, branch, operator, SHOWN).await?.0;
+    let [drawn] = shown.as_slice() else {
+        bail!("one view of list:home: {shown:?}");
     };
     ensure!(
-        did[at]
-            .iter()
-            .all(|did| !matches!(did, Did::Installed(Installation::Induction, _))),
-        "{:?}",
-        did[at]
-    );
-    for rule in [fold, drawing] {
-        ensure!(
-            !source(&mut analyzer, branch, operator, rule)
-                .await?
-                .is_empty()
-        );
-    }
-    assert_eq!(
-        submit(&mut analyzer, branch, operator, SHOWN)
-            .await?
-            .0
-            .len(),
-        1
+        drawn.contains("[:h1 \"Home\"]") && drawn.contains("\"Done\""),
+        "{drawn}"
     );
 
-    submit(
-        &mut analyzer,
-        branch,
-        operator,
-        &format!("(retract {fold})\n(retract {drawing})"),
-    )
-    .await?;
-    for rule in [fold, drawing] {
-        assert_eq!(
-            source(&mut analyzer, branch, operator, rule).await?,
-            Vec::<String>::new(),
-            "{rule} is gone"
-        );
-    }
-    assert_eq!(
-        submit(&mut analyzer, branch, operator, SHOWN).await?.0,
-        Vec::<String>::new()
-    );
-    submit(
-        &mut analyzer,
-        branch,
-        operator,
-        r#"(:todo/create {:list list:home :title "Water the plants" :position "ab"})"#,
-    )
-    .await?;
-    assert_eq!(
-        submit(&mut analyzer, branch, operator, SHOWN).await?.0,
-        Vec::<String>::new(),
-        "nor from a commit after"
-    );
-
-    // Defined again, with its rows and what is drawn around them both
-    // changed, the view is two other rules, and the list is drawn as the
-    // new definition says, and only so.
     let again = LISTED
         .replace("\"Done\"", "\"Finish\"")
         .replace("[:h1 ?name]", "[:h2 ?name]");
     let (_, did) = submit(&mut analyzer, branch, operator, &again).await?;
-    let rules = installed(&did);
-    let [refold, redrawing] = rules[at].as_slice() else {
-        bail!("the view installs two rules: {:?}", did[at]);
-    };
-    ensure!(
-        ![fold, drawing].contains(&refold) && ![fold, drawing].contains(&redrawing),
-        "{refold} {redrawing}"
-    );
+    ensure!(installed(&did)[at].is_empty(), "{:?}", did[at]);
     let shown = submit(&mut analyzer, branch, operator, SHOWN).await?.0;
     let [drawn] = shown.as_slice() else {
         bail!("one view of list:home: {shown:?}");
@@ -668,32 +583,26 @@ async fn removes_both_rules<E: Writer>(branch: &Branch, operator: &E) -> Result<
             && !drawn.contains("\"Done\""),
         "{drawn}"
     );
-    for rule in [fold, drawing] {
-        assert_eq!(
-            source(&mut analyzer, branch, operator, rule).await?,
-            Vec::<String>::new(),
-            "{rule} stays gone"
-        );
-    }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_installs_two_rules_of_the_view_and_retracts_both_on_a_volatile_branch() -> Result<()> {
+async fn it_keeps_the_view_as_a_shape_and_defined_again_as_the_new_one_on_a_volatile_branch()
+-> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    removes_both_rules(&branch, &operator).await
+    keeps_the_view_as_a_shape(&branch, &operator).await
 }
 
 /// On the filesystem provider; see the volatile one for the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_installs_two_rules_of_the_view_and_retracts_both_on_a_filesystem_branch() -> Result<()>
-{
+async fn it_keeps_the_view_as_a_shape_and_defined_again_as_the_new_one_on_a_filesystem_branch()
+-> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
-    removes_both_rules(&branch, &operator).await
+    keeps_the_view_as_a_shape(&branch, &operator).await
 }
 
 /// The entities of the rules `text` compiles to after the todo list,
@@ -718,33 +627,35 @@ fn identities(text: &str) -> Result<Vec<Entity>> {
         .collect())
 }
 
-/// The haiku todo list's view of a list as it was written by hand before
-/// a view was split: a deduction folding the rows into `:list/rows`, and
-/// a view reading them.
+/// The haiku todo list's view of a list as it was written by hand: a
+/// deduction folding the rows into `:list/rows`, and a view reading them.
+/// The rows hold no handler: markup a rule computes as a value is drawn
+/// by nothing, so a handler in it is refused (`Error::Handler`).
 const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :cardinality :one})
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
-                            [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]])}
+                            [:button "Done"]])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
-(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
-(view (?list :list/view {:html ?view})
+(claim (:list/view {:html any}) {:the :app.list/view})
+(view/html (?list :list/view ?view)
   (?list :list/name ?name)
   (?list :list/rows ?rows)
   (?view = [:section [:h1 ?name] [:ul ?rows]]))"#;
 
-/// The two rules of the view are named by what they are: the view with
-/// every variable named otherwise compiles to the same two entities; so
-/// do the two primitive forms it resolves to, written out; and the two
-/// forms an author wrote by hand before the split, which list into a
-/// relation of their own, are two other rules.
+/// A view that repeats compiles to no rule, however its variables are
+/// named: it is kept as the shape of its value, and nothing of it is
+/// stored. A list an author folds by hand into a relation of its own is
+/// a rule, as any deduction is; the view reading it, which repeats
+/// nothing, is a shape too and stores no rule.
 #[dialog_common::test]
-fn it_names_the_two_rules_of_a_view_by_what_they_are() -> Result<()> {
+fn it_stores_no_rule_of_a_view_that_repeats() -> Result<()> {
     let view = view()?.to_string();
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})";
-    let split = identities(&format!("{claim}\n{view}"))?;
-    assert_eq!(split.len(), 2, "{split:?}");
-
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    assert_eq!(
+        identities(&format!("{claim}\n{view}"))?,
+        Vec::<Entity>::new()
+    );
     let respelled = [
         ("?list", "?l"),
         ("?view", "?markup"),
@@ -757,47 +668,51 @@ fn it_names_the_two_rules_of_a_view_by_what_they_are() -> Result<()> {
     .iter()
     .fold(view.clone(), |text, (from, to)| text.replace(from, to));
     ensure!(respelled != view);
-    assert_eq!(identities(&format!("{claim}\n{respelled}"))?, split);
-
-    let trees = phase::read(&format!("{TODO}\n{claim}\n{view}"))?;
-    let mut relations = phase::Relations::new();
-    let refused = phase::declare(&trees, &mut relations);
-    ensure!(refused.is_empty(), "{refused:?}");
-    let written = trees.last().ok_or_else(|| anyhow!("no view"))?;
-    let primitive = phase::expand_all(written)
-        .map_err(|(_, error)| error)?
-        .iter()
-        .map(|core| {
-            phase::resolve(core, &relations)
-                // Untagged: what the template names apart does not read
-                // back as text, and the view names nothing `?row`.
-                .map(|resolved| resolved.primitive.form().to_string().replace("[0]", ""))
-                .map_err(|(_, error)| error)
-        })
-        .collect::<Result<Vec<_>, Error>>()?
-        .join("\n");
-    assert_eq!(identities(&format!("{claim}\n{primitive}"))?, split);
-
-    let by_hand = identities(HAND_WRITTEN)?;
-    assert_eq!(by_hand.len(), 2, "{by_hand:?}");
-    ensure!(
-        by_hand.iter().all(|rule| !split.contains(rule)),
-        "{by_hand:?} {split:?}"
+    assert_eq!(
+        identities(&format!("{claim}\n{respelled}"))?,
+        Vec::<Entity>::new()
     );
+    let by_hand = identities(HAND_WRITTEN)?;
+    assert_eq!(by_hand.len(), 1, "{by_hand:?}");
     Ok(())
 }
 
-/// The fresh variables the view's two rules are written with name apart
-/// what the template made, `?row[0]`, from what was written; the
-/// identity of the rules is that of their canonical form, in which no
-/// name is kept, so a document naming a variable `?row` meets no clash.
+/// A page that places the list's markup calls the list's view: the
+/// view's variables are put in renamed apart, each tagged with the call,
+/// so a variable the page writes that a renaming by text would make,
+/// `?title-call1`, joins none of them. The page shows the list's name
+/// beside the list, and each title in it.
 #[dialog_common::test]
-fn it_keeps_a_variable_written_apart_from_one_the_split_makes() -> Result<()> {
-    let view = view()?.to_string().replace("?title", "?row");
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})";
-    let renamed = identities(&format!("{claim}\n{view}"))?;
-    let split = identities(&format!("{claim}\n{}", view.replace("?row", "?title")))?;
-    assert_eq!(renamed, split);
+async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = listed(&branch, &operator).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(claim (:list/screen {:html any}) {:the :app.list/screen})
+         (view/html (?list :list/screen ?html)
+           (?list :list/view {:html ?shown})
+           (?list :list/name ?title-call1)
+           (?html = [:main [:p ?title-call1] ?shown]))",
+    )
+    .await?;
+    let mut page = Page::open(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(select (list:home :list/screen {:html ?h}))",
+    )
+    .await?;
+    page.frame(&branch, &operator).await?;
+    let mut expected: Vec<String> = ["main", "p", "Home"].map(String::from).into();
+    expected.extend(outline(&[
+        ("todo", "Buy milk"),
+        ("todo", "Call the plumber"),
+    ]));
+    assert_eq!(page.outline(), expected);
     Ok(())
 }
 
@@ -812,43 +727,42 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .collect())
 }
 
-/// A repeat a view cannot be split by is refused where the view is
-/// expanded, as not supported, and nothing of the document is written:
-/// two repeats in one markup, each a list of its own; rows that read
-/// another variable the view reads outside the repeat; and rows of a
-/// subject only the rows read, which a view with no rows could not be
-/// drawn for. A rule written as a primitive form with a repeat in it
-/// writes the two rules itself, and is refused where it is compiled.
+/// A view whose value cannot be kept as a shape is refused where it is
+/// checked, as not supported, and nothing of the document is written:
+/// rows of a subject only the rows read, whose value with no rows could
+/// not be there. A rule written as a primitive form with a repeat in a
+/// premise is refused where it is compiled. Rows that read a variable
+/// the view reads outside the repeat are joined on it, and kept; so are
+/// two repeats side by side over the same premises, each the same rows.
 #[dialog_common::test]
-async fn it_refuses_a_repeat_a_view_cannot_be_split_by_and_writes_nothing() -> Result<()> {
-    let claim = "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})";
-    let two = "(view (?list :list/view {:html ?view})
+async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let two = "(view/html (?list :list/view ?view)
                  (?list :list/name ?name)
                  (?list :list/item {?position ?todo})
                  (?todo :todo/title ?title)
-                 (?view = [:div [:ul (... [:li ?title])] [:ol (... [:li ?title])]]))";
-    let other = "(view (?list :list/view {:html ?view})
-                   (?list :list/name ?name)
-                   (?list :list/item {?position ?todo})
-                   (?todo :todo/title ?name)
-                   (?view = [:section [:h1 ?name] [:ul (... [:li ?todo])]]))";
-    let inside = "(view (?list :list/view {:html ?view})
+                 (?view = [:div [:ul ... #{[:li ?title]}]
+                                [:ol ... #{[:li ?title]}]]))";
+    let inside = "(view/html (?list :list/view ?view)
                     (?list :list/item {?position ?todo})
                     (?todo :todo/title ?title)
-                    (?view = [:ul (... [:li ?title])]))";
+                    (?view = [:ul ... #{[:li ?title]}]))";
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
-                    (?view = [:ul (... [:li ?name])])}
+                    (?view = [:ul ... #{[:li ?name]}])}
           :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
-    for (text, says) in [
-        (two, "repeats more than one part"),
-        (other, "?name"),
-        (inside, "only inside the repeat"),
-        (primitive, "(list ?row by: ?position)"),
-    ] {
+    for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
+        // The rows of a subject only they read are refused as unrooted,
+        // naming the subject; a repeat in a primitive rule's premise is
+        // not supported.
         assert!(
-            matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains(says)),
+            match text == inside {
+                true => matches!(refused.as_slice(),
+                    [Error::Shape(ShapeError::Unrooted(subject))] if subject == "list"),
+                false => matches!(refused.as_slice(),
+                    [Error::Unsupported(message)] if message.contains("in the rule's head")),
+            },
             "{text}: {refused:?}"
         );
 
@@ -865,7 +779,7 @@ async fn it_refuses_a_repeat_a_view_cannot_be_split_by_and_writes_nothing() -> R
         .await;
         assert!(
             matches!(&applied, Err(ApplyError::Refused(diagnostic))
-                if matches!(diagnostic.refusal, Some(Error::Unsupported(_)))),
+                if matches!(diagnostic.refusal, Some(Error::Unsupported(_) | Error::Shape(_)))),
             "{text}: {applied:?}"
         );
         assert_eq!(
@@ -873,7 +787,7 @@ async fn it_refuses_a_repeat_a_view_cannot_be_split_by_and_writes_nothing() -> R
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(select (dialog.rule/source of: ?r is: ?v))"
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
             )
             .await?
             .0,
@@ -881,6 +795,250 @@ async fn it_refuses_a_repeat_a_view_cannot_be_split_by_and_writes_nothing() -> R
             "{text}: nothing written"
         );
     }
+
+    let other = "(view/html (?list :list/view ?view)
+                   (?list :list/name ?name)
+                   (?list :list/item {?position ?todo})
+                   (?todo :todo/title ?name)
+                   (?view = [:section [:h1 ?name] [:ul ... #{[:li ?todo]}]]))";
+    for (text, parts) in [(other, 2), (two, 3)] {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&mut analyzer, &format!("{TODO}\n{claim}\n{text}"));
+        ensure!(
+            checked.refusals().next().is_none(),
+            "{text}: {:?}",
+            checked.diagnostics()
+        );
+        ensure!(
+            checked
+                .steps()
+                .iter()
+                .any(|step| matches!(step, Step::Shaped(shaped) if shaped.parts.len() == parts)),
+            "{text}: {:?}",
+            checked.steps()
+        );
+    }
+    Ok(())
+}
+
+/// A spread in markup whose row is no element, text a row reads,
+/// `[:p ... #{?title}]` or `[:ul ... {?position ?title}]`, or a constant,
+/// would stand at no element of the page, so a mount of it could not
+/// place it: it is refused where it is checked, as a row that is no
+/// element, `ShapeError::Unelemented`, naming the spread, and nothing of
+/// the document is written. A constant row reads nothing, and is refused
+/// as unread, `ShapeError::Unread`. A spread of a variable, `[:ul ...
+/// ?rows]`, is no spread of rows, and refused as malformed,
+/// `ShapeError::Malformed`. The same rows each in an
+/// element, `[:p ... #{[:span ?title]}]`, are kept, and run: a select of
+/// the view answers, and a page of its subscription is mounted and drawn,
+/// a row each.
+#[dialog_common::test]
+async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
+    let claim = "(claim (:list/view {:html any}) {:the :app.list/view})";
+    let viewed = |markup: &str| {
+        format!(
+            "(view/html (?list :list/view ?view)
+               (?list :list/name ?name)
+               (?list :list/item {{?position ?todo}})
+               (?todo :todo/title ?title)
+               (?view = [:section [:h1 ?name] {markup}]))"
+        )
+    };
+    for markup in ["[:p ... #{?title}]", "[:ul ... {?position ?title}]"] {
+        let text = viewed(markup);
+        let refused = refusals(&format!("{claim}\n{text}"))?;
+        assert!(
+            matches!(refused.as_slice(),
+                [Error::Shape(ShapeError::Unelemented(spread))] if spread.starts_with("... ")),
+            "{markup}: {refused:?}"
+        );
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let applied = submit(
+            &mut analyzer,
+            &branch,
+            &operator,
+            &format!("{TODO}\n{claim}\n{text}"),
+        )
+        .await;
+        assert!(
+            matches!(&applied, Err(ApplyError::Refused(diagnostic))
+                if matches!(diagnostic.refusal, Some(Error::Shape(ShapeError::Unelemented(_))))),
+            "{markup}: {applied:?}"
+        );
+        assert_eq!(
+            submit(
+                &mut analyzer,
+                &branch,
+                &operator,
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
+            )
+            .await?
+            .0,
+            Vec::<String>::new(),
+            "{markup}: nothing written"
+        );
+    }
+    // A constant row reads nothing, and is refused before it is placed.
+    let refused = refusals(&format!("{claim}\n{}", viewed(r#"[:p ... #{"a task"}]"#)))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Shape(ShapeError::Unread(_))]),
+        "{refused:?}"
+    );
+    let refused = refusals(&format!("{claim}\n{}", viewed("[:ul ... ?rows]")))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Shape(ShapeError::Malformed(spread))]
+            if spread == "... ?rows"),
+        "[:ul ... ?rows]: {refused:?}"
+    );
+
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(&mut analyzer, &branch, &operator, TODO).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("{claim}\n{}", viewed("[:p ... #{[:span ?title]}]")),
+    )
+    .await?;
+    let (selected, _) = submit(&mut analyzer, &branch, &operator, SHOWN).await?;
+    assert_eq!(selected.len(), 1, "a select answers: {selected:?}");
+    let mut page = Page::open(&mut analyzer, &branch, &operator, SHOWN).await?;
+    page.frame(&branch, &operator).await?;
+    assert_eq!(
+        page.outline(),
+        [
+            "section",
+            "h1",
+            "Home",
+            "p",
+            "span",
+            "Buy milk",
+            "span",
+            "Call the plumber"
+        ]
+    );
+    Ok(())
+}
+
+/// A board's lists, kept as a shape, for the rules below to read.
+const BOARD_LISTS: &str = r#"
+(claim (:board/name text) :app.board/name)
+(claim (:board/open boolean) :app.board/open)
+(claim (:list/board entity) :app.list/board)
+(claim (:list/name text) :app.list/name)
+(claim (:board/lists any) :app.board/lists)
+(claim (:board/page any) :app.board/page)
+(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
+  (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
+"#;
+
+/// What a shaped rule cannot read, and two rules of one document that
+/// keep one relation as a shape, are refused where they are checked,
+/// each by its own variant, and nothing of the document that holds one
+/// is written:
+///
+/// - a premise that reads a shaped rule's value without placing it, to
+///   filter by: nothing of a shaped rule is stored to read;
+/// - a shaped rule that reads its own value;
+/// - a second shaped rule of a relation in the same document.
+///
+/// In a later document, another rule of the relation supersedes the
+/// first and is warned of, and the same rule again is no other rule.
+#[dialog_common::test]
+async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
+    let filtered = "(deduce (?b :board/page {:title ?bn :lists [... #{{:name ?ln}}]})
+                      (?b :board/name ?bn) (?l :list/board ?b) (?l :list/name ?ln)
+                      (?b :board/lists ?any))";
+    let own = "(deduce (?b :board/page {:title ?bn :seen [... #{{:title ?t}}]})
+                 (?b :board/name ?bn) (?b :board/page {:title ?t}))";
+    let page = "(deduce (?b :board/page {:lists [... #{{:name ?ln}}]})
+                  (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
+    let other = "(deduce (?b :board/page {:names [... #{?ln}]})
+                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
+    let refused_as = |text: &str, refused: &[Error]| match text {
+        _ if text == filtered => matches!(refused,
+            [Error::Shape(ShapeError::Filtered { relation, .. })] if relation == "app.board/lists"),
+        _ if text == own => matches!(refused,
+            [Error::Shape(ShapeError::Recursive { relation, .. })] if relation == "app.board/page"),
+        _ => matches!(refused,
+            [Error::Shape(ShapeError::Redefined { relation })] if relation == "app.board/page"),
+    };
+    let twice = format!("{page}\n{other}");
+    for text in [filtered, own, twice.as_str()] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{BOARD_LISTS}\n{text}"));
+        let refused: Vec<Error> = checked
+            .refusals()
+            .filter_map(|diagnostic| diagnostic.refusal.clone())
+            .collect();
+        assert!(refused_as(text, &refused), "{text}: {refused:?}");
+
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = Analyzer::new()?;
+        let applied = submit(
+            &mut analyzer,
+            &branch,
+            &operator,
+            &format!("{BOARD_LISTS}\n{text}"),
+        )
+        .await;
+        assert!(
+            matches!(&applied, Err(ApplyError::Refused(diagnostic))
+                if matches!(diagnostic.refusal, Some(Error::Shape(_)))),
+            "{text}: {applied:?}"
+        );
+        assert_eq!(
+            submit(
+                &mut analyzer,
+                &branch,
+                &operator,
+                "(claim (:rule/source any) :dialog.rule/source) (select (?r :rule/source ?v))"
+            )
+            .await?
+            .0,
+            Vec::<String>::new(),
+            "{text}: nothing written"
+        );
+    }
+
+    // In a later document, the same rule again says nothing, and another
+    // rule supersedes the first, as a document defined again does, with
+    // a warning that says so.
+    let mut analyzer = Analyzer::new()?;
+    let first = check(&mut analyzer, &format!("{BOARD_LISTS}\n{page}"));
+    ensure!(
+        first.refusals().next().is_none(),
+        "{:?}",
+        first.diagnostics()
+    );
+    let warned = |checked: &dialog_notation::Checked| {
+        checked
+            .diagnostics()
+            .iter()
+            .filter(|said| said.message.contains("supersedes"))
+            .count()
+    };
+    let again = check(&mut analyzer, page);
+    ensure!(
+        again.refusals().next().is_none() && warned(&again) == 0,
+        "{:?}",
+        again.diagnostics()
+    );
+    let superseding = check(&mut analyzer, other);
+    ensure!(
+        superseding.refusals().next().is_none() && warned(&superseding) == 1,
+        "{:?}",
+        superseding.diagnostics()
+    );
     Ok(())
 }
 

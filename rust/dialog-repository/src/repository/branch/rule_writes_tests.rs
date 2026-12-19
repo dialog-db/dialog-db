@@ -43,7 +43,7 @@ fn variable(name: &str) -> Json {
 }
 
 /// A command premise: the command's `field` names `variable`, read in
-/// `control:`, where a dispatched claim lands.
+/// `channel:`, where a dispatched claim lands.
 fn command_premise(fields: &[(&str, &str, &str)]) -> Json {
     let mut with = serde_json::Map::new();
     let mut bindings = serde_json::Map::new();
@@ -51,7 +51,7 @@ fn command_premise(fields: &[(&str, &str, &str)]) -> Json {
     for (field, the, bound) in fields {
         with.insert(
             (*field).into(),
-            json!({ "the": the, "as": "entity:", "in": "control:" }),
+            json!({ "the": the, "as": "entity:", "in": "channel:" }),
         );
         bindings.insert((*field).into(), variable(bound));
     }

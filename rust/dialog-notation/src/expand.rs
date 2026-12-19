@@ -4,7 +4,7 @@
 //! other parts are its premises, `(unless …)` among them for what must
 //! not hold; the application of a relation and of a formula; `assert`,
 //! `retract` and `report` as a rule's head. A head with no word is
-//! derived. `assert` of claims on the control layer, a command's, issues
+//! derived. `assert` of claims on the channel, a command's, issues
 //! them for one tick. A rule has one head. Every other form is given its meaning by a rule
 //! about syntax:
 //!
@@ -41,14 +41,14 @@ use crate::parse::parse;
 use crate::pattern::{Binding, Bindings, REST, fill, matches};
 use crate::primitive::QUOTE;
 use crate::primitive::{
-    AMONG, CARDINALITIES, CONTROL, ELECTORS, Head, IN, Keyed, OPTIONAL, PICKS, RETIRED, Rule,
+    AMONG, CARDINALITIES, CHANNEL, ELECTORS, Head, IN, Keyed, OPTIONAL, PICKS, RETIRED, Rule,
     TYPES, UNEQUAL,
 };
 use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
 
 pub(crate) mod closure;
-pub(crate) mod query;
+pub(crate) mod gather;
 
 /// The core forms, written in the primitive forms.
 pub const PRELUDE: &str = include_str!("prelude.clj");
@@ -103,6 +103,13 @@ const POSITION: &str = "dialog/position";
 /// What a primitive rule says of itself when it is a write at the top level
 /// with premises: it runs once and is not installed.
 pub const ONCE: &str = "once";
+
+/// What the older pipeline's own templates hold several trees in: a name
+/// under the notation's own namespace, which no document writes (a form
+/// naming it is refused, [`Error::Reserved`]). `(all …)` is no form: a
+/// written one is a name nothing defines, as `(frobnicate …)` is, in
+/// every place (the maintainer, 2026-12-13).
+pub(crate) const ALL: &str = dialog_query::notation::ALL;
 
 /// The words that make a rule's head a write or an answer.
 const HEAD_WORDS: [&str; 3] = ["assert", "retract", "report"];
@@ -323,6 +330,60 @@ fn malformed(tree: &Syntax) -> Option<(&Syntax, String)> {
     None
 }
 
+/// The first spelling in `tree` the design records and this release
+/// does not build, and what it is ([`Error::Unbuilt`]): a ranked
+/// sentinel, an application of a list of values to a variable,
+/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
+/// is not a form.
+fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        let Syntax::Application(operator, operand) = part else {
+            match part {
+                Syntax::Map(entries) => {
+                    for (key, value) in entries.iter().rev() {
+                        open.push(value);
+                        open.push(key);
+                    }
+                }
+                Syntax::Tuple(items) => open.extend(items.iter().rev()),
+                _ => {}
+            }
+            continue;
+        };
+        if part.applies() == Some(QUOTE) {
+            continue;
+        }
+        // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
+        // `(?h = [:h1 ?t])` does: it elects nothing.
+        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        if matches!(&**operator, Syntax::Tuple(_)) && !equated {
+            return Some((
+                part,
+                "a ranked sentinel, an election by the order of a list of values (A2)",
+            ));
+        }
+        let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
+        let after_in = operand
+            .items
+            .windows(2)
+            .find(|pair| pair[0].to_string() == ":in" && elected(&&pair[1]))
+            .map(|pair| &pair[1]);
+        if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
+            return Some((
+                layer,
+                "a layer elected by a variant of its own; read the layer bare for the value \
+                 elected across layers, or bind it by another premise",
+            ));
+        }
+        open.push(operator);
+        open.extend(operand.terms.values().rev());
+        open.extend(operand.items.iter().rev());
+    }
+    None
+}
+
 /// The first `(collect ?x)` in `tree` as written: the marker of what a
 /// read gathers before it was `distinct`. Only its shape, one part and
 /// no label: `collect` as a name is refused as one of the notation's own
@@ -504,7 +565,7 @@ fn elect(template: &mut Syntax, chosen: &BTreeMap<String, String>) {
         return;
     };
     match &**operator {
-        Syntax::Reference(word) if word == "all" => {
+        Syntax::Reference(word) if word == ALL => {
             for member in &mut operand.items {
                 elect(member, chosen);
             }
@@ -594,7 +655,7 @@ pub(crate) fn elected(term: &Syntax) -> Option<(&str, &Syntax)> {
 /// Either may be left out; with no cardinality the read takes every
 /// claim. An elector on the value, `is: (max ?s)`, chooses one claim of
 /// many, as one in the concept's head does. `in:`
-/// is the layer: a command's, `:control`, any other a stack declares,
+/// is the layer: a command's, `:channel`, any other a stack declares,
 /// `:session`, or a variable, `?layer`, which a read binds to the layer
 /// each row is in and a write must have bound.
 ///
@@ -740,7 +801,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     if let Some(layer) = terms.remove("in") {
         crate::primitive::layer(&layer)?;
         value = match layer.as_label() {
-            Some(CONTROL) => wrap(CONTROL, value)?,
+            Some(CHANNEL) => wrap(CHANNEL, value)?,
             _ => Syntax::Application(
                 Box::new(Syntax::Constant(syntax::entity(&format!("{IN}:"))?)),
                 Parameters {
@@ -1003,7 +1064,7 @@ fn lines(template: Syntax) -> Result<Syntax, Error> {
         _ if other => template,
         (false, _) => template,
         (true, 1) => reads.remove(0),
-        (true, _) => apply("all", reads),
+        (true, _) => apply(ALL, reads),
     })
 }
 
@@ -1278,7 +1339,7 @@ fn wrapper(tree: &Syntax) -> bool {
                 (TYPES.contains(&word)
                     || PICKS.contains(&word)
                     || CARDINALITIES.contains(&word)
-                    || word == CONTROL
+                    || word == CHANNEL
                     || word == OPTIONAL)
                     && operand.items.len() == 1
                     && operand.terms.is_empty()
@@ -1294,7 +1355,7 @@ struct Peeled<'a> {
     kind: Option<&'a str>,
     pick: Option<&'a str>,
     cardinality: Option<&'a str>,
-    /// The layer as a line writes it after `in:`: `:control`, `?l`.
+    /// The layer as a line writes it after `in:`: `:channel`, `?l`.
     layer: Option<String>,
     cases: Option<&'a Syntax>,
     optional: bool,
@@ -1399,17 +1460,17 @@ fn items(tree: &Syntax) -> &[Syntax] {
     tree.operand().map_or(&[], |operand| &operand.items)
 }
 
-/// Whether a term is read on the control layer: `(:control …)`.
-fn controlled(term: &Syntax) -> bool {
-    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(CONTROL))
+/// Whether a term is read on the channel: `(:channel …)`.
+fn channelled(term: &Syntax) -> bool {
+    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(CHANNEL))
 }
 
-/// Whether a read is of claims on the control layer: every named
-/// part of it `(:control …)`.
-fn on_control(tree: &Syntax) -> bool {
+/// Whether a read is of claims on the channel: every named
+/// part of it `(:channel …)`.
+fn on_channel(tree: &Syntax) -> bool {
     tree.is_read()
         && tree.operand().is_some_and(|operand| {
-            !operand.terms.is_empty() && operand.terms.values().all(controlled)
+            !operand.terms.is_empty() && operand.terms.values().all(channelled)
         })
 }
 
@@ -1469,7 +1530,7 @@ impl Clauses {
 
 /// The trees a tree stands for: itself, or what `(all …)` holds.
 fn members(tree: Syntax) -> Vec<Syntax> {
-    if tree.applies() == Some("all") {
+    if tree.applies() == Some(ALL) {
         items(&tree).iter().cloned().flat_map(members).collect()
     } else {
         vec![tree]
@@ -1625,16 +1686,11 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
                 .iter()
                 .chain(operand.terms.values())
                 .try_for_each(valid)?;
-            // A view called in a template names its concept and its view
-            // first, `(view todo :item list: ?l)`: after those two, a part
-            // with no parameter name is the entity it is called for, as `of:` is.
-            let called = usize::from(tree.applies() == Some("view")) * 2;
             let named = operand
                 .items
                 .iter()
                 .take_while(|item| !matches!(item, Syntax::Reference(name) if name == REST))
-                .count()
-                .saturating_sub(called);
+                .count();
             if !operand.terms.is_empty() && named > 1 {
                 return refuse(format!(
                     "{tree} has {named} parts with no parameter name beside its named parts: the \
@@ -1769,6 +1825,8 @@ pub struct Expander {
     /// The relations the claims declared, by their short names: what a
     /// fact written `(subject :relation value)` reads and writes.
     pub(crate) relations: crate::phase::Relations,
+    /// Claims from the latest document, with their pre-expansion form indices.
+    pub(crate) document_claims: Vec<(usize, crate::phase::Claim)>,
     /// The rules about syntax of the agreed spelling: its prelude's, and
     /// those the documents wrote.
     pub(crate) agreed: crate::phase::Rules,
@@ -1784,19 +1842,6 @@ pub struct Expander {
     /// How many rules about syntax have been kept, ever: what tells a
     /// pass over a document that it declared something.
     declared: usize,
-    /// The queries defined, by name: each definition closed over its
-    /// equalities, one for each signature, in the order they came. A
-    /// query has one body: definitions of one name and other signatures
-    /// are other queries, and a definition of a signature kept here
-    /// supersedes the one kept before it.
-    queries: BTreeMap<String, Vec<Syntax>>,
-    /// Where the definition kept for each signature of a query was
-    /// written: the document, by its number, and its tree in it.
-    query_at: BTreeMap<Signature, (usize, usize)>,
-    /// The trees of the document being expanded that define a query a
-    /// later tree of it defines again under the same signature, each
-    /// with that later tree: the later one is the query.
-    superseded: Vec<(usize, usize)>,
     /// The concepts whose lines are keyed, each by its signature, with
     /// the parameter name of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
@@ -1805,11 +1850,15 @@ pub struct Expander {
     /// parameter names of those fields: a read may leave them out without
     /// `...`.
     optional: BTreeMap<Signature, BTreeSet<String>>,
-    /// Whether the queries being analyzed are being asked, the ask's
-    /// constants put in: their inputs must then be bound.
-    asking: bool,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
+    /// The attributes a view's handler sends: a page posts them, and a
+    /// host may serve them, so no send of one is said unread
+    /// ([`Self::unread_sends`]).
+    handled: BTreeSet<String>,
+    /// The sends the document last checked makes, each by the tree that
+    /// makes it and the attribute it writes ([`Self::unread_sends`]).
+    pub(crate) sent: Vec<(usize, String)>,
     /// Every form the rules were asked about since the last report,
     /// and which tree of the document it was asked for.
     asked: Vec<(Syntax, Position, usize)>,
@@ -1922,192 +1971,13 @@ impl Expander {
         ))
     }
 
-    /// The concepts declared under `name` that a use written with
-    /// `labels` fits: each has every parameter name written, and, unless the use
-    /// ends with `...`, no other. Two concepts of one
-    /// name and other parameter names are told apart by what a use writes, never
-    /// by the order they were declared in.
-    fn fitting(&self, name: &str, labels: &BTreeSet<String>, dotted: bool) -> Vec<&Signature> {
-        // Its name and kind, and no parameter name it does not have: a
-        // read may leave parameter names out.
-        let mut found: Vec<&Signature> = self
-            .syntax
-            .iter()
-            .filter_map(|rule| rule.signature.as_ref())
-            .filter(|signature| {
-                signature.name == name
-                    && signature.subject == "concept"
-                    && labels.is_subset(&signature.parameters)
-            })
-            .filter(|signature| dotted || signature.parameters == *labels)
-            .collect();
-        found.sort();
-        found.dedup();
-        found
-    }
-
-    /// Each field of a concept read in `tree`, wherever it stands, that
-    /// every concept the read fits holds optional, and whose value is a
-    /// variable: its parameter name and the variable. A read as written,
-    /// before it is expanded into the lines it reads.
-    fn optional_reads(&self, tree: &Syntax, found: &mut Vec<(String, String)>) {
-        let Syntax::Application(operator, operand) = tree else {
-            return;
-        };
-        // A field read as the engine reads one, where the phases put a
-        // fact of the agreed spelling, `due: (:optional (:one (:text
-        // ?due)))`: optional by its own word, whatever concept there is.
-        for (label, term) in &operand.terms {
-            if let Syntax::Application(word, _) = term
-                && word.as_label() == Some(crate::primitive::OPTIONAL)
-            {
-                let mut inner = term;
-                while let Some([only]) = inner.operand().map(|parts| parts.items.as_slice()) {
-                    inner = only;
-                }
-                if let Syntax::Variable(variable) = inner {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-        }
-        if let Some(name) = tree.applies()
-            && self.queries.contains_key(name)
-        {
-            let optional = self.optional_parameters(tree, &mut Vec::new());
-            for (label, term) in &operand.terms {
-                if let Syntax::Variable(variable) = term
-                    && optional.contains(label)
-                {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-        } else if let Some(name) = tree.applies() {
-            let (said, dotted) = open(tree);
-            let labels: BTreeSet<String> = said
-                .operand()
-                .map(|operand| operand.terms.keys().cloned().collect())
-                .unwrap_or_default();
-            let optional = |signature: &Signature| self.optional.get(signature);
-            // A read without `...` fits a concept whose other fields are
-            // all optional.
-            let fitting: Vec<&Signature> = self
-                .fitting(name, &labels, true)
-                .into_iter()
-                .filter(|signature| {
-                    dotted
-                        || signature.parameters.difference(&labels).all(|label| {
-                            optional(signature).is_some_and(|optional| optional.contains(label))
-                        })
-                })
-                .collect();
-            if !fitting.is_empty() {
-                for (label, term) in &operand.terms {
-                    if let Syntax::Variable(variable) = term
-                        && fitting.iter().all(|signature| {
-                            optional(signature).is_some_and(|optional| optional.contains(label))
-                        })
-                    {
-                        found.push((label.clone(), variable.clone()));
-                    }
-                }
-            }
-        }
-        self.optional_reads(operator, found);
-        for part in operand.items.iter().chain(operand.terms.values()) {
-            self.optional_reads(part, found);
-        }
-    }
-
-    /// The parameter names of the query `call` applies that a row of it
-    /// can have absent: each a head term whose variable, in the
-    /// definition the call fits, only optional fields bind, or optional
-    /// parameters of the queries it calls. Worked out from the
-    /// definitions there are when it is asked, whatever order they came
-    /// in. A call that fits several definitions is refused where it is
-    /// asked; until then, a parameter is optional where any of them has
-    /// it optional. A query that calls itself is refused where it is
-    /// asked, and `calling` keeps a cycle from being followed here.
-    pub(crate) fn optional_parameters(
-        &self,
-        call: &Syntax,
-        calling: &mut Vec<String>,
-    ) -> BTreeSet<String> {
-        let mut optional = BTreeSet::new();
-        let Some(name) = call.applies() else {
-            return optional;
-        };
-        if calling.iter().any(|on| on == name) {
-            return optional;
-        }
-        calling.push(name.to_string());
-        for tree in &self.fitting_queries(call).unwrap_or_default() {
-            let [head, conditions @ ..] = items(tree) else {
-                continue;
-            };
-            let binding: Vec<Syntax> = conditions
-                .iter()
-                .filter(|condition| !matches!(condition.applies(), Some("unless" | "view" | "is")))
-                .cloned()
-                .collect();
-            let mut found = Vec::new();
-            for condition in &binding {
-                self.optional_reads_calling(condition, &mut found, calling);
-            }
-            let only = optional_only(&binding, &found);
-            if let Some(operand) = head.operand() {
-                for (label, term) in &operand.terms {
-                    if matches!(term, Syntax::Variable(variable) if only.contains(variable)) {
-                        optional.insert(label.clone());
-                    }
-                }
-            }
-        }
-        calling.pop();
-        optional
-    }
-
-    /// [`optional_reads`](Self::optional_reads), with the queries being
-    /// worked out on the way.
-    fn optional_reads_calling(
-        &self,
-        tree: &Syntax,
-        found: &mut Vec<(String, String)>,
-        calling: &mut Vec<String>,
-    ) {
-        if let (Some(name), Some(operand)) = (tree.applies(), tree.operand())
-            && self.queries.contains_key(name)
-        {
-            let optional = self.optional_parameters(tree, calling);
-            for (label, term) in &operand.terms {
-                if let Syntax::Variable(variable) = term
-                    && optional.contains(label)
-                {
-                    found.push((label.clone(), variable.clone()));
-                }
-            }
-            return;
-        }
-        let mut own = Vec::new();
-        self.optional_reads(tree, &mut own);
-        found.extend(own);
-    }
-
-    /// Whether `tree` is a read of a declared concept.
-    fn reads_a_concept(&self, tree: &Syntax) -> bool {
-        tree.applies().is_some_and(|name| {
-            let (said, _) = open(tree);
-            let labels: BTreeSet<String> = said
-                .operand()
-                .map(|operand| operand.terms.keys().cloned().collect())
-                .unwrap_or_default();
-            !self.fitting(name, &labels, true).is_empty()
-        })
-    }
-
     /// A walker that knows the core forms.
     pub fn new() -> Result<Self, Error> {
         let mut expander = Expander::default();
-        expander.submit(PRELUDE)?;
+        // The prelude's patterns over several trees are written `(all
+        // …)`, and match the name the templates hold several in ([`ALL`]),
+        // which no text says.
+        expander.submit(&PRELUDE.replace("(syntax (all ", &format!("(syntax ({ALL} ")))?;
         expander.prelude_read = true;
         Ok(expander)
     }
@@ -2154,6 +2024,7 @@ impl Expander {
             .collect();
         let relations =
             crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        self.document_claims = relations.declared;
         let as_written = trees;
         let trees = relations.trees.clone();
         self.documents += 1;
@@ -2162,25 +2033,13 @@ impl Expander {
         self.repeats.clear();
         self.defining.clear();
         self.twice.clear();
-        self.superseded.clear();
         self.misread.clear();
         self.document = trees.clone();
         // The order of a document's forms does not matter. What declares
         // a name is expanded before anything that may use it: a concept
-        // or a rule about syntax first, then a query, which reads
-        // concepts, then the rest. A query expanded before a concept it
-        // reads would read the concept's name as an attribute's, and
-        // nothing would expand it again. The use of a macro may declare
-        // a concept, and is expanded among the rest in the order
-        // written: a query below one is expanded after it, with the rest,
-        // so that it reads what the use declares above it.
-        let core = |tree: &Syntax| {
-            matches!(
-                tree.applies(),
-                Some("concept" | "rule" | "query" | "select" | "assert" | "retract")
-            )
-        };
-        let first_use = trees.iter().position(|tree| !core(tree));
+        // or a rule about syntax first, then the rest. The use of a macro
+        // may declare a concept, and is expanded among the rest in the
+        // order written.
         let rank = |at: usize| {
             let tree = &trees[at];
             match tree.applies() {
@@ -2193,8 +2052,7 @@ impl Expander {
                 {
                     0
                 }
-                Some("query") if first_use.is_none_or(|first| at < first) => 1,
-                _ => 2,
+                _ => 1,
             }
         };
         let skipping = std::mem::take(&mut self.skipping);
@@ -2224,6 +2082,17 @@ impl Expander {
             let mut failed = Vec::new();
             for at in pending {
                 let tree = &trees[at];
+                // A spelling the design records and this release does
+                // not build is refused as that, before anything reads it
+                // as something else.
+                if let Some((part, what)) = as_written.get(at).and_then(unbuilt) {
+                    let error = Error::Unbuilt(part.to_string(), what.into());
+                    refused.insert(
+                        at,
+                        Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
+                    );
+                    continue;
+                }
                 // A claim declares, and gives no rule; a tree refused
                 // as its relations were read is refused as it was.
                 if let Some(refusal) = relations.refused.get(&at) {
@@ -2248,7 +2117,11 @@ impl Expander {
                         continue;
                     }
                     refused.remove(&at);
-                    done.insert(at, primitive.clone());
+                    let mut primitive = primitive.clone();
+                    if let Some(folds) = relations.folds.get(&at) {
+                        primitive.splice(0..0, folds.iter().cloned());
+                    }
+                    done.insert(at, primitive);
                     continue;
                 }
                 self.tree = at;
@@ -2262,7 +2135,10 @@ impl Expander {
                 // the notation's, a parameter name of another domain or
                 // one too long, and not the engine's reads.
                 let written = match relations.rewritten.contains(&at) {
-                    true => self.held(&as_written[at]),
+                    true => match as_written.get(at) {
+                        Some(written) => self.held(written),
+                        None => Ok(()),
+                    },
                     false => self.written(tree),
                 };
                 let expanded = written
@@ -2278,6 +2154,10 @@ impl Expander {
                 match expanded {
                     Ok(()) => {
                         refused.remove(&at);
+                        // The rules of its folding reads come first.
+                        if let Some(folds) = relations.folds.get(&at) {
+                            rules.splice(0..0, folds.iter().cloned());
+                        }
                         done.insert(at, rules);
                     }
                     Err(error) => {
@@ -2335,11 +2215,21 @@ impl Expander {
         }
         // A rule, a concept or a query written again installs nothing
         // new, and is kept once. A write written again writes again: a
-        // document is a sequence, so each is kept in its place.
+        // document is a sequence, so each is kept in its place. The rule
+        // of a fold a form reads is that form's own, though another form
+        // reads it too (`crate::phase::fold`): a select lays it over its
+        // read alone and a definition stores it, so each form is given
+        // it, and `check` installs it once.
         let mut primitives = Vec::new();
         for (at, rules) in done {
+            let folds = relations.folds.get(&at);
             for rule in rules {
+                let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
                 match primitives.iter().position(|kept| *kept == rule) {
+                    Some(first) if own_fold && self.origin[first] != at => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
                     Some(first) if !writes(&rule) => {
                         let earlier = self.origin[first];
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {
@@ -2357,42 +2247,114 @@ impl Expander {
         let forgotten: BTreeSet<usize> = refused.keys().copied().collect();
         self.forget_uses(&forgotten);
         let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
-        diagnostics.extend(self.superseded_queries(&trees, &forgotten));
         diagnostics.extend(self.diagnose());
+        diagnostics.extend(self.unread_sends(&primitives));
         diagnostics.extend(self.unconcluded(reads, &trees));
         (primitives, diagnostics)
     }
 
-    /// A warning on each tree of the document that defines a query a
-    /// later tree of it defines again under the same signature: the later
-    /// one is the query, and the earlier is not answered (last write
-    /// wins, the maintainer, 2026-12-02). Never a refusal. A later tree
-    /// that was itself refused supersedes nothing.
-    fn superseded_queries(&self, trees: &[Syntax], refused: &BTreeSet<usize>) -> Vec<Diagnostic> {
-        let mut said: Vec<Diagnostic> = Vec::new();
-        for (earlier, later) in &self.superseded {
-            if refused.contains(later) || refused.contains(earlier) {
-                continue;
-            }
-            let (Some(form), Some(by)) = (trees.get(*earlier), trees.get(*later)) else {
-                continue;
-            };
-            let diagnostic = Diagnostic {
-                form: Some(form.clone()),
-                message: format!(
-                    "this query is superseded by {by}, a later definition of the same signature: \
-                     a query has one body, and the later one is the query"
-                ),
-                path: vec![Segment::Item(*earlier)],
-                span: None,
-                refusal: None,
-                left_out: None,
-            };
-            if !said.contains(&diagnostic) {
-                said.push(diagnostic);
+    /// The sends of the agreed spelling this document makes, each by the
+    /// tree that makes it and the attribute it writes: a command written
+    /// at the top level or in a rule's head, the fact of an invocation
+    /// whose entity its relation and payload derive
+    /// (`({:relation … :payload …} entity/from ?invocation)`), asserted
+    /// into the channel. A channel fact written of another subject, a
+    /// receipt a page or a host reads, is no send. A command a view's
+    /// handler sends is posted by a page, and may be served by its host,
+    /// which nothing here can see: a send of one is left out, here and in
+    /// every document after. Which of them no rule reads is said where
+    /// the rules kept are known (`crate::check`).
+    fn unread_sends(&mut self, primitives: &[Syntax]) -> Vec<Diagnostic> {
+        use crate::phase::primitive::{Definition, Premise, The};
+        let definitions: Vec<(usize, Definition)> = primitives
+            .iter()
+            .zip(&self.origin)
+            .filter_map(|(form, at)| Some((*at, Definition::read(form).ok()?)))
+            .collect();
+        // A handler stands in markup as the send it is written as,
+        // `(:app/go! {:page ?p})`, a command of a claim in the channel,
+        // where a view's value or a premise holds it.
+        fn handled(
+            markup: &Syntax,
+            relations: &crate::phase::Relations,
+            into: &mut BTreeSet<String>,
+        ) {
+            match markup {
+                Syntax::Application(operator, operand) => {
+                    let name = match operator.as_ref() {
+                        Syntax::Reference(name) => Some(name.as_str()),
+                        other => other.as_label(),
+                    };
+                    if let Some(name) = name {
+                        for claim in relations.claims(name) {
+                            into.insert(claim.the.clone());
+                        }
+                    }
+                    handled(operator, relations, into);
+                    operand
+                        .items
+                        .iter()
+                        .for_each(|item| handled(item, relations, into));
+                    operand
+                        .terms
+                        .values()
+                        .for_each(|term| handled(term, relations, into));
+                }
+                Syntax::Tuple(items) => {
+                    items.iter().for_each(|item| handled(item, relations, into))
+                }
+                Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                    handled(key, relations, into);
+                    handled(value, relations, into);
+                }),
+                _ => {}
             }
         }
-        said
+        for (_, definition) in &definitions {
+            for premise in definition.when.iter().chain(&definition.unless) {
+                if let Premise::Constraint { right, .. } = premise {
+                    handled(right, &self.relations, &mut self.handled);
+                }
+            }
+            for fact in definition.assert.iter().chain(&definition.retract) {
+                if let Syntax::Map(_) | Syntax::Tuple(_) = &fact.is {
+                    handled(&fact.is, &self.relations, &mut self.handled);
+                }
+            }
+        }
+        self.sent.clear();
+        for (at, definition) in &definitions {
+            if definition.kind != crate::phase::core::Kind::Induce {
+                continue;
+            }
+            for fact in &definition.assert {
+                let (Some(crate::primitive::CHANNEL), The::Attribute(attribute)) =
+                    (fact.layer.as_label(), &fact.the)
+                else {
+                    continue;
+                };
+                let invoked = definition.when.iter().any(|premise| {
+                    matches!(
+                        premise,
+                        Premise::Formula { input: Syntax::Map(entries), name, output }
+                            if name == "entity/from"
+                                && *output == fact.of
+                                && matches!(output, Syntax::Variable(_))
+                                && entries.iter().any(|(key, _)| {
+                                    crate::phase::member(key) == Some("relation")
+                                })
+                    )
+                });
+                if !invoked || self.handled.contains(attribute) {
+                    continue;
+                }
+                let sent = (*at, attribute.clone());
+                if !self.sent.contains(&sent) {
+                    self.sent.push(sent);
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Forget the derived uses the forms `refused` of the document being
@@ -2491,6 +2453,7 @@ impl Expander {
                 span: None,
                 refusal: None,
                 left_out: None,
+                unread: None,
             };
             if !said.contains(&diagnostic) {
                 said.push(diagnostic);
@@ -2525,7 +2488,11 @@ impl Expander {
     /// Refuse a tree of a document that names what the notation names
     /// itself, about the part that does.
     fn written(&mut self, tree: &Syntax) -> Result<(), Error> {
-        self.unreserved(tree)?;
+        // The prelude is the notation's own, and names the name its
+        // templates hold several trees in ([`ALL`]).
+        if self.prelude_read {
+            self.unreserved(tree)?;
+        }
         if let Some(part) = collected_as_before(tree) {
             let part = part.clone();
             return self.about(&part, |_| {
@@ -2726,7 +2693,7 @@ impl Expander {
             let (part, error) = *refused;
             return self.about(&part, |_| Err(error));
         }
-        if let Some(rules) = self.query_forms(tree)? {
+        if let Some(rules) = self.gather_refusals(tree)? {
             primitive.extend(rules);
             return Ok(());
         }
@@ -3022,7 +2989,7 @@ impl Expander {
             });
             self.concepts.insert(declared.name.clone());
             match &answer {
-                Answer::Syntax(template) if items(&pattern).is_empty() && on_control(template) => {
+                Answer::Syntax(template) if items(&pattern).is_empty() && on_channel(template) => {
                     self.commands.insert(
                         declared.clone(),
                         template.applies().unwrap_or_default().to_string(),
@@ -3083,7 +3050,7 @@ impl Expander {
     /// know every value. The reads may be of several entities.
     ///
     /// A command is a concept whose head names no entity and whose lines
-    /// are all on the control layer. Its entity is the one variable that
+    /// are all on the channel. Its entity is the one variable that
     /// is no parameter, and stands only as what its lines are of. What a
     /// concept that is one of these and not the other is, the design
     /// does not say, and it is refused as unsupported.
@@ -3148,12 +3115,12 @@ impl Expander {
                 "the key of a collection is a field of the concept's head: ?{key}"
             )));
         }
-        let controls = said.iter().filter(|tree| on_control(tree)).count();
+        let controls = said.iter().filter(|tree| on_channel(tree)).count();
         let touched = said
             .iter()
             .filter(|tree| {
                 tree.operand()
-                    .is_some_and(|operand| operand.terms.values().any(controlled))
+                    .is_some_and(|operand| operand.terms.values().any(channelled))
             })
             .count();
         let command = match (items(pattern).is_empty(), touched) {
@@ -3161,19 +3128,19 @@ impl Expander {
             (true, _) if controls == said.len() => true,
             (false, _) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names its entity and holds lines on the control layer: what such \
+                    "{pattern} names its entity and holds lines on the channel: what such \
                      a concept is is not decided, a command's head names no entity"
                 )));
             }
             (true, 0) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names no entity and its lines are not on the control layer: \
-                     what such a concept is is not decided, a command's lines are `in: :control`"
+                    "{pattern} names no entity and its lines are not on the channel: \
+                     what such a concept is is not decided, a command's lines are `in: :channel`"
                 )));
             }
             (true, _) => {
                 return Err(Error::Unsupported(format!(
-                    "{pattern} names no entity and mixes lines on the control layer with \
+                    "{pattern} names no entity and mixes lines on the channel with \
                      stored ones: what such a concept is is not decided"
                 )));
             }
@@ -3496,7 +3463,7 @@ impl Expander {
                     // Written `(distinct ?x)`; by the time a query's read is
                     // expanded, the variable the lowering collects into.
                     operand.terms.values().any(|term| {
-                        term.applies() == Some(query::DISTINCT_WORD)
+                        term.applies() == Some(gather::DISTINCT_WORD)
                             || matches!(term, Syntax::Variable(name) if name.starts_with("[collect-"))
                     })
                 });
@@ -3642,6 +3609,7 @@ impl Expander {
                         span: None,
                         refusal: None,
                         left_out: None,
+                        unread: None,
                     };
                     if !diagnostics.contains(&diagnostic) {
                         diagnostics.push(diagnostic);
@@ -3675,21 +3643,13 @@ impl Expander {
             {
                 return Ok(tree);
             }
-            // A query's answer is read by whoever asks and by a query,
-            // never where rows are.
-            if let Some(word) = word.as_deref()
-                && self.queries.contains_key(word)
-            {
-                let call = tree.clone();
-                return self.about(&call, |this| Err(this.read_where_rows_are(&call)));
-            }
-            if word.as_deref() == Some("all") {
+            if word.as_deref() == Some(ALL) {
                 let each = items(&tree)
                     .iter()
                     .cloned()
                     .map(|member| self.application(member, position))
                     .collect::<Result<Vec<_>, _>>()?;
-                return Ok(apply("all", each));
+                return Ok(apply(ALL, each));
             }
             // `(dialog/position ?b after: ?lo before: ?hi is: ?at)`, the
             // formula a position key is made by, as the design writes it:
@@ -3813,11 +3773,9 @@ impl Expander {
             // and whose first part is no concept is a concept or a
             // derived attribute not declared above what reads it.
             if !declared
-                && let Some(word) = word.as_deref().filter(|word| {
-                    syntax::declarable(word)
-                        && !self.names.contains(*word)
-                        && !self.queries.contains_key(*word)
-                })
+                && let Some(word) = word
+                    .as_deref()
+                    .filter(|word| syntax::declarable(word) && !self.names.contains(*word))
                 && let Some((concept, _)) = word.rsplit_once('/')
                 && !self.concepts.contains(concept)
             {
@@ -3847,7 +3805,7 @@ impl Expander {
                 return Ok(if each.len() == 1 {
                     each.remove(0)
                 } else {
-                    apply("all", each)
+                    apply(ALL, each)
                 });
             }
             let asked = tree;
@@ -3945,7 +3903,6 @@ impl Expander {
             // top level it says nothing to do.
             if tree.is_read()
                 || tree.is_formula()
-                || tree.applies() == Some("all")
                 || tree
                     .applies()
                     .is_some_and(|word| Kind::of(word) == Kind::Attribute)
@@ -3953,8 +3910,7 @@ impl Expander {
                 return self.about(&written, |_| {
                     Err(Error::Refused(format!(
                         "{written} is a call, and a call is not a top-level form: the top level \
-                         takes (select …), (assert …), (retract …), (rule …), (concept …) and \
-                         (query …)"
+                         takes (select …), (assert …), (retract …), (rule …) and (concept …)"
                     )))
                 });
             }
@@ -4017,7 +3973,7 @@ impl Expander {
         // `(all …)` is what a template answers when a tree stands for
         // several. Nobody writes it: several premises are written one
         // after another, and several heads are a rule each.
-        let several = |part: &Syntax| part.applies() == Some("all");
+        let several = |part: &Syntax| part.applies() == Some(ALL);
         if let Some(head) = &written.head
             && (several(head)
                 || (head
@@ -4110,8 +4066,16 @@ impl Expander {
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands: a write at the
-/// top level, with no premise, or with premises and run once.
+/// top level, with no premise, or with premises and run once. In the
+/// agreed spelling that is an `induce` with no premise, the form
+/// `(assert (x:1 :n/v 1))` and `(retract …)` expand to; an `induce` with
+/// premises is a rule, installed once however often it is written.
 fn writes(rule: &Syntax) -> bool {
+    if let Ok(Some(core)) = crate::phase::core::Core::read(rule) {
+        return core.kind == crate::phase::core::Kind::Induce
+            && core.when.is_empty()
+            && core.unless.is_empty();
+    }
     let Some(operand) = rule.operand() else {
         return false;
     };
@@ -4135,9 +4099,9 @@ mod tests {
           (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
           (xyz.todo/state of: ?t is: ?s cardinality: :one))
         (concept (todo/add todo: ?t list: ?l text: ?x)
-          (xyz.todo.add/todo of: ?c is: ?t in: :control cardinality: :many)
-          (xyz.todo.add/list of: ?c is: ?l in: :control cardinality: :many)
-          (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))
+          (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
+          (xyz.todo.add/list of: ?c is: ?l in: :channel cardinality: :many)
+          (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
         (rule (assert (todo ?t list: ?l text: ?x state: :open))
           (todo/add todo: ?t list: ?l text: ?x))
     "#;
@@ -4190,13 +4154,17 @@ mod tests {
                 "(rule (xyz.out ?a) (ping ?a))",
                 2,
             ),
-            (
-                "(rule (syntax (all (echo ?x) (xyz.a ?x))) (expand (echo ?x)))",
-                "(rule (xyz.out ?a) (echo ?a))",
-                1,
-            ),
             ("(rule (syntax (again)) (expand (again)))", "(again)", 1),
         ];
+        // A template of several written `(all …)` is no form: `all` is a
+        // name nothing defines, refused where the use reaches it.
+        assert!(matches!(
+            expanded_soon(
+                "(rule (syntax (all (echo ?x) (xyz.a ?x))) (expand (echo ?x)))",
+                "(rule (xyz.out ?a) (echo ?a))"
+            ),
+            Err(Error::Unknown(said)) if said.starts_with("(all ")
+        ));
         for (setup, text, through) in cycles {
             match expanded_soon(setup, text) {
                 Err(Error::Cycle(form, definitions)) => {
@@ -4485,7 +4453,7 @@ mod tests {
         assert_eq!(
             rule,
             vec![
-                "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:control (:many _)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+                "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:channel (:many _)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
             ]
         );
         let compiled = crate::compile(&parse(&rule[0]).unwrap().remove(0));
@@ -4517,9 +4485,9 @@ mod tests {
           (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
           (xyz.todo/state of: ?t is: ?s cardinality: :one))
             (concept (todo/add todo: ?t list: ?l text: ?x)
-              (xyz.todo.add/todo of: ?c is: ?t in: :control cardinality: :many)
-              (xyz.todo.add/list of: ?c is: ?l in: :control cardinality: :many)
-              (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))"#;
+              (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
+              (xyz.todo.add/list of: ?c is: ?l in: :channel cardinality: :many)
+              (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))"#;
         let uses = r#"
             (assert (todo/add todo: todo:1 list: list:home text: "Buy milk"))
             (rule (assert (todo ?t list: ?l text: ?x state: :open))
@@ -4572,10 +4540,7 @@ mod tests {
                 "(rule (xyz.seen ?t text: ?x) (todo ?t text: ?x))",
                 "list: state:",
             ),
-            (
-                "(query (todo/text ?t is: ?x) (todo ?t text: ?x state: :open))",
-                "list:",
-            ),
+            ("(select (todo ?t text: ?x state: :open))", "list:"),
             (
                 "(rule (xyz.lonely ?t text: ?x) (todo ?t list: ?l text: ?x state: ?s) \
                    (unless (todo ?t state: :done)))",
@@ -4692,9 +4657,9 @@ mod tests {
     }
 
     /// Nothing but its place tells a head from a premise, so a write
-    /// after the first part is refused. A rule has one head: `(all …)`
-    /// in its place is refused too, and both refusals say to write a
-    /// rule for each.
+    /// after the first part is refused, saying to write a rule for each.
+    /// `(all …)` in a head's or a premise's place is no form, a name
+    /// nothing defines (the maintainer, 2026-12-13).
     #[test]
     fn it_refuses_a_second_head_however_it_is_written() {
         let among = expanded(
@@ -4714,23 +4679,33 @@ mod tests {
                (xyz.move ?t to: ?to from: ?from))",
             "(rule (assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to)))
                (xyz.move ?t to: ?to from: ?from))",
-            "(assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))
-               (xyz.move ?t to: ?to from: ?from))",
         ] {
+            // `(all …)` is no form: a name nothing defines.
             let several = expanded("", written);
             assert!(
-                matches!(&several, Err(Error::Refused(why))
-                    if why.contains("is several heads") && why.contains("a rule for each")),
+                matches!(&several, Err(Error::Unknown(said)) if said.starts_with("(all ")),
                 "{several:?}"
             );
         }
+        // A write's head written `(all …)` is a name nothing defines
+        // (the maintainer, 2026-12-13: `(all …)` is no form).
+        let written = expanded(
+            "",
+            "(assert (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))
+               (xyz.move ?t to: ?to from: ?from))",
+        );
+        assert!(
+            matches!(&written, Err(Error::Unknown(said))
+                if said == "(all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to))"),
+            "{written:?}"
+        );
         let premise = expanded(
             "",
             "(rule (xyz.done ?t at: ?to)
                (all (xyz.todo ?t list: ?to) (xyz.seen ?t at: ?to)))",
         );
         assert!(
-            matches!(&premise, Err(Error::Refused(why)) if why.contains("is not a premise")),
+            matches!(&premise, Err(Error::Unknown(said)) if said.starts_with("(all ")),
             "{premise:?}"
         );
         // The two rules that say it.
@@ -4815,7 +4790,7 @@ mod tests {
         assert_eq!(
             rule,
             "(rule (assert (xyz.todo ?t list: (:one (:entity ?l)) state: (:one :open) text: (:one (:text ?x)))) \
-             (xyz.todo.add _ list: (:control (:many ?l)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+             (xyz.todo.add _ list: (:channel (:many ?l)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
         );
         assert!(diagnostics.is_empty());
     }
@@ -4869,7 +4844,7 @@ mod tests {
         let (_, diagnostics) = expander
             .submit(
                 r#"(concept (todo/snooze todo: ?t)
-                     (xyz.todo.snooze/todo of: ?c is: ?t in: :control cardinality: :many))
+                     (xyz.todo.snooze/todo of: ?c is: ?t in: :channel cardinality: :many))
                    (assert (todo/snooze todo: todo:1))"#,
             )
             .unwrap();
@@ -4898,7 +4873,7 @@ mod tests {
         let (_, diagnostics) = expander
             .submit(
                 "(concept (counter/increment counter: ?n)
-                   (xyz.counter.increment/counter of: ?c is: ?n in: :control cardinality: :many))
+                   (xyz.counter.increment/counter of: ?c is: ?n in: :channel cardinality: :many))
                  (assert (counter/increment counter: counter:a))
                  (rule (assert (xyz.counter ?c count: (+ ?n : 1)))
                    (counter/increment counter: ?c) (xyz.counter ?c count: ?n))",
@@ -4920,7 +4895,7 @@ mod tests {
         assert_eq!(premise.len(), 1);
         assert_eq!(
             premise[0],
-            "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:control (:many _)) text: (:control (:many ?x)) todo: (:control (:many ?t))))"
+            "(rule (xyz.added ?t text: ?x) (xyz.todo.add _ list: (:channel (:many _)) text: (:channel (:many ?x)) todo: (:channel (:many ?t))))"
         );
         let deduced = expanded(
             TODO,
@@ -4961,7 +4936,7 @@ mod tests {
     }
 
     /// A command's head names no entity, and its lines are on the
-    /// control layer. A concept that is one and not the other, and one
+    /// channel. A concept that is one and not the other, and one
     /// whose lines are about several entities it does not name, are
     /// what the design does not decide, and are unsupported. A head that
     /// names no entity over lines on another layer is no command.
@@ -4970,33 +4945,33 @@ mod tests {
         for (text, why) in [
             (
                 "(concept (todo/x text: ?x) (xyz.todo/text of: ?c is: ?x cardinality: :many))",
-                "its lines are not on the control layer",
+                "its lines are not on the channel",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
                    (xyz.todo.x/n of: ?c is: ?n cardinality: :many))",
-                "mixes lines on the control layer with stored ones",
+                "mixes lines on the channel with stored ones",
             ),
             (
-                "(concept (todo/x ?t text: ?x) (xyz.todo.x/text of: ?t is: ?x in: :control cardinality: :many))",
-                "names its entity and holds lines on the control layer",
+                "(concept (todo/x ?t text: ?x) (xyz.todo.x/text of: ?t is: ?x in: :channel cardinality: :many))",
+                "names its entity and holds lines on the channel",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
-                   (xyz.todo.x/n of: ?d is: ?n in: :control cardinality: :many))",
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
+                   (xyz.todo.x/n of: ?d is: ?n in: :channel cardinality: :many))",
                 "about more than one entity",
             ),
             (
                 "(concept (todo/x text: ?x n: ?n)
-                   (xyz.todo.x/text of: ?c is: ?x in: :control cardinality: :many)
-                   (xyz.todo.y/n of: ?c is: ?n in: :control cardinality: :many))",
+                   (xyz.todo.x/text of: ?c is: ?x in: :channel cardinality: :many)
+                   (xyz.todo.y/n of: ?c is: ?n in: :channel cardinality: :many))",
                 "more than one domain",
             ),
             (
                 "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?x in: :draft cardinality: :many))",
-                "its lines are not on the control layer",
+                "its lines are not on the channel",
             ),
         ] {
             assert!(
@@ -5010,19 +4985,19 @@ mod tests {
         assert!(matches!(
             expanded(
                 "",
-                "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?y in: :control cardinality: :many))"
+                "(concept (todo/x text: ?x) (xyz.todo.x/text of: ?c is: ?y in: :channel cardinality: :many))"
             ),
             Err(Error::Refused(why)) if why.contains("every variable in it is a parameter")
         ));
     }
 
-    /// A line's `in:` is the layer its value is on: `:control` a
+    /// A line's `in:` is the layer its value is on: `:channel` a
     /// command's, any other label a layer a stack declares, a variable
     /// the layer a read binds.
     #[test]
     fn it_reads_a_line_on_any_layer() {
         for (layer, wrapped) in [
-            (":control", "(:control ?t)"),
+            (":channel", "(:channel ?t)"),
             (":session", "(:in ?t at: :session)"),
             ("?l", "(:in ?t at: ?l)"),
         ] {
@@ -5477,7 +5452,7 @@ mod tests {
             &format!(
                 "{lists}
                  (concept (list/archive list: ?l)
-                   (xyz.list.archive/list of: ?c is: ?l in: :control cardinality: :many))"
+                   (xyz.list.archive/list of: ?c is: ?l in: :channel cardinality: :many))"
             ),
             "(select (list/archive list: ?l))",
         )
@@ -5590,13 +5565,8 @@ mod tests {
             ),
             (
                 "(concept (a:b name: ?n) \
-                   (xyz.t/name of: ?c is: ?n in: :control cardinality: :many))",
+                   (xyz.t/name of: ?c is: ?n in: :channel cardinality: :many))",
                 "command",
-                "a:b",
-            ),
-            (
-                "(query (a:b ?x is: ?n) (xyz.t/name of: ?x is: ?n cardinality: :one))",
-                "query",
                 "a:b",
             ),
         ] {
@@ -5626,23 +5596,15 @@ mod tests {
                 (
                     format!(
                         "(concept ({word} name: ?n) \
-                           (xyz.t/name of: ?c is: ?n in: :control cardinality: :many))"
+                           (xyz.t/name of: ?c is: ?n in: :channel cardinality: :many))"
                     ),
                     "command",
-                ),
-                (
-                    format!(
-                        "(query ({word} ?x is: ?n) \
-                           (xyz.t/name of: ?x is: ?n cardinality: :one))"
-                    ),
-                    "query",
                 ),
             ] {
                 let refused = expanded("", &text).unwrap_err().to_string();
                 // `collect` in a concept is refused before its name is
                 // asked about, saying where it stands.
-                let collected = word == "distinct"
-                    && refused.contains("distinct stands only in a query")
+                let collected = word == "distinct" && refused.contains("where nothing gathers it")
                     || word == "collect" && refused.contains("`collect` is written `distinct`");
                 assert!(
                     collected
@@ -5695,9 +5657,8 @@ mod tests {
             for text in [
                 format!("(concept ({name} ?x name: ?n) {line})"),
                 format!(
-                    "(concept ({name} name: ?n) (xyz.t.go/name of: ?c is: ?n in: :control cardinality: :many))"
+                    "(concept ({name} name: ?n) (xyz.t.go/name of: ?c is: ?n in: :channel cardinality: :many))"
                 ),
-                format!("(query ({name} ?x is: ?n) (xyz.t ?x name: ?n))"),
                 format!("(rule (syntax (+ ?x 1)) (expand ({name} ?x)))"),
             ] {
                 let refused = expanded("", &text).unwrap_err().to_string();
@@ -5840,7 +5801,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 46] = [
+        let files: [(&str, &str); 51] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5851,7 +5812,7 @@ mod tests {
             ("diagnostic.rs", include_str!("diagnostic.rs")),
             ("expand.rs", include_str!("expand.rs")),
             ("expand/closure.rs", include_str!("expand/closure.rs")),
-            ("expand/query.rs", include_str!("expand/query.rs")),
+            ("expand/gather.rs", include_str!("expand/gather.rs")),
             ("form.rs", include_str!("form.rs")),
             ("primitive.rs", include_str!("primitive.rs")),
             ("lib.rs", include_str!("lib.rs")),
@@ -5861,12 +5822,18 @@ mod tests {
             ("print.rs", include_str!("print.rs")),
             ("phase.rs", include_str!("phase.rs")),
             ("phase/ask.rs", include_str!("phase/ask.rs")),
+            ("phase/view.rs", include_str!("phase/view.rs")),
             ("phase/claim.rs", include_str!("phase/claim.rs")),
             ("phase/compile.rs", include_str!("phase/compile.rs")),
             ("phase/core.rs", include_str!("phase/core.rs")),
             ("phase/document.rs", include_str!("phase/document.rs")),
             ("phase/engine.rs", include_str!("phase/engine.rs")),
             ("phase/expand.rs", include_str!("phase/expand.rs")),
+            ("phase/fold.rs", include_str!("phase/fold.rs")),
+            (
+                "phase/expand/builtin.rs",
+                include_str!("phase/expand/builtin.rs"),
+            ),
             (
                 "phase/expand/formula.rs",
                 include_str!("phase/expand/formula.rs"),
@@ -5888,7 +5855,9 @@ mod tests {
             ("view/places.rs", include_str!("view/places.rs")),
             ("view/policy.rs", include_str!("view/policy.rs")),
             ("view/plan.rs", include_str!("view/plan.rs")),
-            ("view/tree.rs", include_str!("view/tree.rs")),
+            ("view/shape.rs", include_str!("view/shape.rs")),
+            ("view/shape/said.rs", include_str!("view/shape/said.rs")),
+            ("view/shape/spread.rs", include_str!("view/shape/spread.rs")),
             ("written.rs", include_str!("written.rs")),
         ];
         // Every module the crate declares, from `lib.rs` down, is one of
@@ -6133,8 +6102,7 @@ mod tests {
             let refused = expanded("", &text).unwrap_err().to_string();
             // `collect` in a rule is refused before its name is asked
             // about, saying where it stands.
-            let collected = word == "distinct"
-                && refused.contains("distinct stands only in a query")
+            let collected = word == "distinct" && refused.contains("where nothing gathers it")
                 || word == "collect" && refused.contains("`collect` is written `distinct`");
             assert!(
                 collected
@@ -6175,7 +6143,7 @@ mod tests {
         assert_eq!(concepts.len(), 4);
         let older = [
             "(concept (todo ?this title: ?t) (xyz.todo ?this title: ?t))",
-            "(concept (todo/add title: ?t) (xyz.todo/add ?c title: ?t in: :control))",
+            "(concept (todo/add title: ?t) (xyz.todo/add ?c title: ?t in: :channel))",
             "(assert (xyz.todo task:1 title: \"x\"))",
             "(retract (xyz.todo task:1 title: \"x\"))",
             "(rule (assert (xyz.todo ?t done: true)) (xyz.todo ?t title: \"x\"))",
@@ -6268,12 +6236,15 @@ mod tests {
             (rule (syntax (peel ?h {?k ?v ... ?said} ... ?rest))
               (expand (peel ?h {... ?said} ?k ?v ... ?rest))
               (:keyword ?k))
-            (rule (syntax (all (xyz.meta ?h about: {... ?said}) ?p ... ?rest))
+            (rule (syntax (xyz.meta ?h about: {... ?said}))
               (expand (peel ?h {... ?said} ?p ... ?rest))
               (:application ?p))";
+        // `(all …)` is no form (the maintainer, 2026-12-13): the peel
+        // concludes the one read, and the use writes the next premise
+        // beside it.
         let rules = expanded(
             setup,
-            r#"(rule (xyz.out ?a) (peel ?a {} :name :x :doc "d" (xyz.seen ?a at: 1)))"#,
+            r#"(rule (xyz.out ?a) (peel ?a {} :name :x :doc "d" (xyz.end ?a)) (xyz.seen ?a at: 1))"#,
         )
         .unwrap();
         assert_eq!(rules.len(), 1, "{rules:?}");

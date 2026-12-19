@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::expand::Expander;
+use crate::phase::claim::Clause;
 use crate::written::Segment;
 use crate::{Error, Syntax};
 
@@ -55,9 +56,35 @@ impl Analysis {
 #[derive(Clone, Debug)]
 pub struct Analyzer {
     expander: Expander,
+    /// The rules whose value is structured, by their relation: what a
+    /// select of one is kept by.
+    shapes: std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    /// The analyzed trees of the rules this analyzer kept on a branch,
+    /// beside the entities of the rules each was installed as, which read
+    /// what is stored of each relation they name: a relation one of them
+    /// reads or writes is never kept as a shape after, which stores
+    /// nothing, until those rules are retracted.
+    stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
+    /// The clauses of concepts a document defined that are kept for the
+    /// documents after it ([`crate::phase::Relations::bindings`]), beside
+    /// the entities of the rules the concept was installed as and the
+    /// relation it concludes: a clause every rule of which is retracted
+    /// is forgotten.
+    clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
+    /// The commands the host serves, by attribute: a send of one is read,
+    /// by the host, though no rule reads it ([`serving`](Self::serving)).
+    served: std::collections::BTreeSet<String>,
 }
 
 impl Analyzer {
+    pub(crate) fn relations(&self) -> &crate::phase::Relations {
+        &self.expander.relations
+    }
+
+    pub(crate) fn document_claims(&self) -> &[(usize, crate::phase::Claim)] {
+        &self.expander.document_claims
+    }
+
     /// `text` with each derived attribute's relation this analyzer made
     /// written as the name it is written by, `list/count-open`, in place
     /// of the hash that names it: for what is shown of the trees compiled
@@ -74,7 +101,37 @@ impl Analyzer {
     pub fn new() -> Result<Self, Error> {
         Ok(Analyzer {
             expander: Expander::new()?,
+            shapes: std::collections::BTreeMap::new(),
+            stored: Vec::new(),
+            clauses: Vec::new(),
+            served: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// This analyzer, for a host that serves the commands `attributes`
+    /// name, each by the attribute its claim stores it under,
+    /// `xyz.counter/reset`: the host reads a send of one, so the check
+    /// says "no rule reads this command" ([`crate::Diagnostic::unread`])
+    /// only of a send neither a rule nor the host reads. A command it
+    /// does not name, one declared under another attribute or misspelled
+    /// in its claim, is said so still.
+    pub fn serving<I, S>(mut self, attributes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.served.extend(
+            attributes
+                .into_iter()
+                .map(|attribute| attribute.into().trim_start_matches(':').to_string()),
+        );
+        self
+    }
+
+    /// Whether the host serves the command stored under `attribute`
+    /// ([`serving`](Self::serving)).
+    pub(crate) fn serves(&self, attribute: &str) -> bool {
+        self.served.contains(attribute)
     }
 
     /// This analyzer, reading a view's template under `policies`: each
@@ -84,9 +141,131 @@ impl Analyzer {
         self
     }
 
+    /// This analyzer, expanding the forms of `expander`'s word by it: a
+    /// display macro a host supplies, `view/tui`, beside the `view/html`
+    /// every analyzer knows ([`crate::phase::Macro`]). A form of that
+    /// word is checked by it and expanded to what it gives, a `concept`
+    /// for a display macro; nothing after expansion asks which macro it
+    /// was.
+    ///
+    /// A macro for a word the prelude's rules about syntax expand, or a
+    /// built-in macro already registered expands, `view/html`, is
+    /// refused, [`Error::Builtin`], and nothing is registered: it would
+    /// take every form of the word from the rule, or silently replace
+    /// the macro ([`crate::phase::Rules::with_macro`]).
+    pub fn with_macro(
+        mut self,
+        expander: impl crate::phase::Macro + 'static,
+    ) -> Result<Self, Error> {
+        self.expander.agreed = self.expander.agreed.clone().with_macro(expander)?;
+        Ok(self)
+    }
+
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies
+    }
+
+    /// The rules whose value is structured, by their relation.
+    pub(crate) fn shapes(&self) -> &std::collections::BTreeMap<String, crate::view::shape::Shaped> {
+        &self.shapes
+    }
+
+    /// Keep `shaped`, so that a select of its relation is kept by it.
+    pub(crate) fn keep_shape(&mut self, shaped: &crate::view::shape::Shaped) {
+        self.shapes.insert(shaped.name.clone(), shaped.clone());
+    }
+
+    /// The relations a read of which holds one value a subject though the
+    /// analyzed form reads it `(:many …)`: every concept and claim of a
+    /// record whose claim is cardinality one, by attribute. A concept's
+    /// claim is unless its name is starred; a claim declared `:many` is
+    /// not, star or not.
+    pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
+        self.expander.relations.functional()
+    }
+
+    /// What each fold a premise reads in an aggregator's place is answered
+    /// as by a select reporting it ([`crate::phase::Relations::folded`]).
+    pub(crate) fn folded(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        self.expander.relations.folded()
+    }
+
+    /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
+    /// rules `rules`, of the tree `origin` of the document last
+    /// analyzed: the clauses of a concept that tree defined are tied to
+    /// those rules ([`unrule`](Self::unrule)).
+    pub(crate) fn keep_stored(
+        &mut self,
+        origin: usize,
+        tree: &crate::syntax::Syntax,
+        rules: Vec<dialog_corpus::Entity>,
+    ) {
+        for (at, relation, clause) in self.expander.relations.fresh() {
+            if *at == origin {
+                self.clauses
+                    .push((rules.clone(), relation.clone(), clause.clone()));
+            }
+        }
+        self.stored.push((rules, tree.clone()));
+    }
+
+    /// Forget the rule kept on a branch that was installed as `rule`, now
+    /// retracted: it reads nothing stored any more, and a clause of a
+    /// concept no rule kept installs any more no longer refuses a read
+    /// of the concept.
+    pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
+        self.stored.retain(|(rules, _)| !rules.contains(rule));
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
+            .into_iter()
+            .partition(|(rules, _, _)| rules.contains(rule));
+        self.clauses = kept;
+        for (_, relation, clause) in gone {
+            let still = self
+                .clauses
+                .iter()
+                .any(|(_, other, kept)| *other == relation && *kept == clause);
+            if !still {
+                self.expander.relations.forget_bindings(&relation, &clause);
+            }
+        }
+    }
+
+    /// The sends the document this analyzer last checked makes, each by
+    /// the tree that makes it and the attribute it writes.
+    pub(crate) fn sent(&self) -> &[(usize, String)] {
+        &self.expander.sent
+    }
+
+    /// Whether a rule kept on a branch through this analyzer, and not
+    /// retracted since, reads `attribute` as a premise.
+    pub(crate) fn kept_reading(&self, attribute: &str) -> bool {
+        use crate::phase::primitive::{Definition, Premise, The};
+        self.stored.iter().any(|(_, tree)| {
+            Definition::read(tree).is_ok_and(|definition| {
+                definition
+                    .when
+                    .iter()
+                    .chain(&definition.unless)
+                    .any(|premise| {
+                        matches!(premise, Premise::Fact(fact)
+                            if matches!(&fact.the, The::Attribute(read) if read == attribute))
+                    })
+            })
+        })
+    }
+
+    /// The first rule kept on a branch that reads or writes `relation`.
+    pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
+        let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);
+        self.stored
+            .iter()
+            .any(|(_, tree)| crate::view::shape::reads(tree, &only).is_some())
+    }
+
+    /// Keep no shape of `relation`.
+    pub(crate) fn forget_shape(&mut self, relation: &str) {
+        self.shapes.remove(relation);
     }
 
     /// Analyze `trees`: keep the definitions among them, and give every
@@ -233,7 +412,7 @@ mod tests {
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
         let text = "(concept (todo/add text: ?x)
-  (xyz.todo.add/text of: ?c is: ?x in: :control cardinality: :many))
+  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
 
 (rule (assert (todo/add text: ?x))
   (xyz.draft ?t text: ?x))
@@ -324,10 +503,16 @@ mod tests {
         let [several, unknown] = refusals.as_slice() else {
             panic!("two refusals: {:?}", analysis.diagnostics);
         };
+        // `(all …)` is no form: a name nothing defines, as `frobnicate`.
         assert!(
-            matches!(&several.refusal, Some(Error::Refused(why)) if why.contains("a rule for each"))
+            matches!(&several.refusal, Some(Error::Unknown(said)) if said.starts_with("(all ")),
+            "{several:?}"
         );
-        assert_eq!(several.path, vec![Segment::Item(1), Segment::Item(0)]);
+        assert_eq!(
+            several.path,
+            vec![Segment::Item(1), Segment::Item(0)],
+            "{several:?}"
+        );
         assert_eq!(
             written.span(&several.path).map(|span| span.start),
             Some(Point { line: 3, column: 6 })

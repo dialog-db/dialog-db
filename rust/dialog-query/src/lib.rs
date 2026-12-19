@@ -6,6 +6,7 @@
 //! This crate implements the core query planning and execution functionality.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 // The tests exercise the one-shot `.commit().publish().perform(..)` a
 // commit used to be, which must keep failing on a lost race as it did;
 // code outside them commits through `Branch::transact`.
@@ -60,6 +61,9 @@ pub mod identity;
 pub mod migration;
 /// Negation support for excluding matching results.
 pub mod negation;
+/// The relations the notation names for itself, by whether a stored
+/// rule may conclude them.
+pub mod notation;
 /// Left-join projection realizing optional (`maybe`) concept fields.
 pub mod optional;
 /// Named parameter bindings for rule and formula applications.
@@ -150,6 +154,11 @@ mod mixed_arithmetic_tests;
 /// as tests.
 #[cfg(test)]
 mod value_pattern_tests;
+
+/// A rule's read of a keyed collection by key, over entries another rule
+/// concludes, pinned as tests.
+#[cfg(test)]
+mod keyed_read_tests;
 
 /// Equality and joins over numbers of several types, pinned as tests.
 #[cfg(test)]

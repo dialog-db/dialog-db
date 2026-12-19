@@ -38,6 +38,70 @@ entity sits at two paths.
 3. **Appliers.** A DOM applier that reuses nodes on a move (dominion's
    stash), a text-log applier for tests, and a TUI applier later.
 
+### Known gap: a row's identity is its key
+
+The mount layer knows a row by its `RowKey` alone, and orders siblings
+by the same key. A row whose key changes is another row: a `Remove` of
+the old one and a `Create` and `Place` of the new. A `Move` happens only
+when the same key leaves one parent and arrives under another in one
+frame. So a reorder is a `Place` of the same node only where what moves
+is the key's parent, never where the order itself changes.
+
+The layered todo notebook showed it (`tests/layered_todo.rs`). Its
+sidebar listed layers under the key of `:sidebar/at`, a rank written as
+text. Raising a layer traded two layers' keys, so the mount saw the
+same two keys with other contents: 15 `Set`s on the two rows, no
+`Place`. Nothing was drawn again and nothing outside the two rows was
+touched, but the DOM nodes stayed where they were and took the other
+layer's text, so focus or a selection inside a moved row stayed with
+the position, not with the layer. Since 2026-12-13 the gap is closed:
+a row is known by its identity and ordered apart from it, and the
+sidebar lists layers as a reorderable set, each layer holding its
+position as `:layer/position`, so lowering a layer is one `move` of its
+row
+(`conformance.rs`, `it_moves_one_row_when_a_layer_is_lowered`).
+
+For a reorder to be a `Place` of the same node, the mount would need:
+
+1. **Identity apart from order.** A repeat names what a row is (the
+   layer entity) and what it is ordered by (the rank) separately, so a
+   `RowKey` is the identity and a second value, carried with each row in
+   the frame, is the sort.
+2. **The fold to carry the sort value.** The engine's fold keys rows by
+   identity and reports each row's sort value beside it, so a change of
+   the sort value is a change to the row, not a new row.
+3. **Mount ordering by that value.** The mount keeps, per parent, the
+   rows ordered by sort value then identity, and turns a changed sort
+   value into `Edit::Move` within the same parent, which `HtmlMount`
+   already applies as a `Place` of the same node.
+4. **A spelling for it.** Since written as a spread of rows,
+   `... {?k X}` ordered by the key of the entry that introduces the row
+   or `... #{X}` by identity (`differential-subscriptions.md`, §3.11);
+   the retired `(... X)` listed rows by the first keyed read's key or the
+   first read's entity.
+
+Closed since by `differential-subscriptions.md` §3.1 (stages 3 and 5):
+a row's identity is natural, its order is the key of the entry that
+introduces it, and a change of that key alone is a `Move`. A repeat
+says neither (`key:` and `by:` are refused).
+
+### Debt closed: one rendering path
+
+There were two paths: an analyzer `with_view_plans` kept a selected
+agreed view as a plan, and every other read of a view's relation
+computed its markup as a value, which `dialog_html::markup::Markup`
+drew whole. A handler that read its event had a meaning only on the
+first, and bound nothing on the second, undiagnosed.
+
+Both are gone (`differential-subscriptions.md`, stages 4 and 5). Every
+view is a rule kept as the shape of its value; a select of it is the
+fold of its subscription, `Live::watch` keeps it, the mount layer turns
+each frame into edits, and `HtmlMount` applies them. The plan, its
+`Watched::poll`, `Maintainer` and `Patch`, `Markup`, `:html/render` and
+the legacy query-view spelling are deleted. A handler in markup that no
+view holds, the old value path, is refused where it is written
+(`Error::Handler`), so nothing is accepted that would not fire.
+
 ## What of `feat/tree-edits-by-path` survives
 
 - **Survives:**

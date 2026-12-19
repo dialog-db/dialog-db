@@ -1,9 +1,10 @@
 //! The forms over facts in the agreed spelling
 //! (`design/relations/haiku/guide.md`): `assert*` and `retract*`,
-//! attributes after a head, formulas and constraints, `concept` and
-//! `query` named in the spelling of a fact, keyed collections, and a
-//! relation named by a variable refused. And the whole of
-//! `tests/fixtures/haiku-todo.clj` run, as far as it is accepted.
+//! attributes after a head, formulas and constraints, `concept` named
+//! in the spelling of a fact, a concept reading another, keyed
+//! collections, and a relation named by a variable refused. And the
+//! whole of `tests/fixtures/haiku-todo.clj` run, as far as it is
+//! accepted.
 
 #![allow(deprecated)]
 
@@ -31,7 +32,7 @@ const CLAIMS: &str = r#"
 (claim (:list/title* text)
   {:the :demo.list/title :cardinality :many})
 (claim (:list/slot {text entity})
-  {:the :demo.list/slot :cardinality :one})
+  {:the :demo.list.slot :cardinality :one})
 (command (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add})
 (command (:grocery/toggle {:item entity})
@@ -81,8 +82,8 @@ async fn it_keeps_the_record_of_each_command_whole() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/title* ?t))").await?,
         [
-            r#"(demo.list list:a title: "milk")"#,
-            r#"(demo.list list:b title: "eggs")"#,
+            r#"(list:a :list/title* "milk")"#,
+            r#"(list:b :list/title* "eggs")"#,
         ]
     );
     Ok(())
@@ -103,7 +104,7 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/card {:title ?t}))").await?,
-        [r#"(demo.grocery item:1 card: {:done false :title "milk"})"#]
+        [r#"(item:1 :grocery/card {:done false :title "milk"})"#]
     );
     Ok(())
 }
@@ -135,17 +136,18 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     let items = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
     assert_eq!(items.len(), 1, "{items:?}");
     let item = items[0]
+        .trim_start_matches('(')
         .split_whitespace()
-        .nth(1)
+        .next()
         .expect("the item's entity")
         .to_string();
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
-        [format!("(demo.grocery {item} done: false)")]
+        [format!("({item} :grocery/done false)")]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/title* ?t))").await?,
-        [r#"(demo.list list:a title: "milk")"#]
+        [r#"(list:a :list/title* "milk")"#]
     );
     notebook
         .submit(&format!(
@@ -255,7 +257,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                ({:of ?c :with 1} math/sum ?more) (?more < 10))"
         )
         .await?,
-        ["(demo.grocery item:1 count: 2)"]
+        ["(item:1 :grocery/count 2)"]
     );
     assert_eq!(
         rows(
@@ -263,7 +265,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
             r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n != "milk"))"#
         )
         .await?,
-        [r#"(demo.grocery item:2 name: "eggs")"#]
+        [r#"(item:2 :grocery/name "eggs")"#]
     );
     assert_eq!(
         rows(
@@ -271,23 +273,55 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
             r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n = "milk"))"#
         )
         .await?,
-        [r#"(demo.grocery item:1 name: "milk")"#]
+        [r#"(item:1 :grocery/name "milk")"#]
+    );
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
+            "(item:1 :grocery/done false)",
+            "(item:2 :grocery/done true)"
         ]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    Ok(())
+}
+
+/// A select's first fact is read as well as reported, beside the facts
+/// after it: two reads of one subject answer the rows both hold, and
+/// writing the report again as a premise answers the same. Before, the
+/// report was no premise, so `(select (?i :grocery/name ?n) (?i
+/// :grocery/count ?c))` was refused at check, "the report holds ?n,
+/// which no premise binds".
+#[dialog_common::test]
+async fn it_reads_the_fact_a_select_reports_beside_its_other_facts() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit(
+            r#"(assert (item:1 :grocery/name "milk" :grocery/count 2))
+               (assert (item:2 :grocery/name "eggs"))"#,
+        )
+        .await?;
+    let expected = [r#"(item:1 :grocery/name "milk")"#];
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
-        [
-            "(demo.grocery item:1 done: false)",
-            "(demo.grocery item:2 done: true)"
-        ]
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/name ?n) (?i :grocery/count ?c))"
+        )
+        .await?,
+        expected
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?i :grocery/count ?c))"
+        )
+        .await?,
+        expected
     );
     Ok(())
 }
@@ -326,19 +360,20 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
 /// A concept named in the spelling of a fact derives into the claim
 /// declared for it, whose value is the record of its members, one value
 /// (the maintainer, 2026-12-06); a use of it names some of the members,
-/// and is answered the record.
+/// and is answered the record. Another concept reads it, a member
+/// given as a constant.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
             r#"(claim (:grocery/item {:name text :done boolean})
-                 {:the :demo.grocery/item :cardinality :many})
+                 {:the :demo.grocery/item})
                (concept (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
-               (query (?item :grocery/open ?name)
+               (concept (?item :grocery/open ?name)
                  (?item :grocery/item {:name ?name :done false}))"#,
         )
         .await?;
@@ -348,27 +383,18 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
             "(select (?item :grocery/item {:done false}))"
         )
         .await?,
-        [r#"(demo.grocery item:1 item: {:done false :name "milk"})"#]
+        [r#"(item:1 :grocery/item {:done false :name "milk"})"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :grocery/open ?name))").await?,
-        [r#"(grocery/open item:1 is: "milk")"#]
-    );
-    // A query computes its answer, and is not written.
-    let refused = refusals(
-        "(query (?item :grocery/open ?name) (?item :grocery/name ?name))
-         (assert (item:3 :grocery/open \"x\"))",
-    )?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("a query's answer is not written")),
-        "{refused:?}"
+        [r#"(item:1 :grocery/open "milk")"#]
     );
     // A claim is its name and its signature: a concept of a name a claim
     // has, with another value type, declares a second claim of that
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
         "(claim (:grocery/name {:done boolean})
-           {:the :demo.grocery/name-done :cardinality :many})
+           {:the :demo.grocery/name-done})
          (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;
@@ -396,15 +422,15 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/slot {?key ?item}))").await?,
         [
-            "(demo.list.slot list:a first: item:1)",
-            "(demo.list.slot list:a second: item:3)",
+            r#"(list:a :list/slot {"first" item:1})"#,
+            r#"(list:a :list/slot {"second" item:3})"#,
         ]
     );
     let refused = refusals(
         "(claim (:list/by-item {entity text}) {:the :demo.list/by-item :cardinality :one})",
     )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text` or `keyword`")),
+        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text`, `keyword` or `position`")),
         "{refused:?}"
     );
     Ok(())
@@ -456,7 +482,7 @@ fn accepted_forms() -> Result<String> {
 
 /// The todo list run on its own data: `:todo/add` makes a todo of each
 /// `:todo/create` invocation, under it, and puts it on the list, its
-/// queries answer, and its commands to mark a todo done and to rename
+/// concepts answer, and its commands to mark a todo done and to rename
 /// one take effect (`tests/commands.rs` follows each invocation).
 #[dialog_common::test]
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
@@ -469,41 +495,39 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
-        [r#"(app.list list:home name: "Home")"#]
+        [r#"(list:home :list/name "Home")"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
-            format!(r#"(app.todo {PLUMBER} title: "Call the plumber")"#),
+            format!(r#"({MILK} :todo/title "Buy milk")"#),
+            format!(r#"({PLUMBER} :todo/title "Call the plumber")"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/item {?p ?t}))").await?,
         [
-            format!("(app.list.item list:home a: {MILK})"),
-            format!("(app.list.item list:home b: {PLUMBER})"),
+            format!(r#"(list:home :list/item {{"a" {MILK}}})"#),
+            format!(r#"(list:home :list/item {{"b" {PLUMBER}}})"#),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [
-            format!(r#"(todo/open {MILK} is: {{:title "Buy milk"}})"#),
-            format!(r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"({MILK} :todo/open {{:title "Buy milk"}})"#),
+            format!(r#"({PLUMBER} :todo/open {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?l :list/entry {:position ?p :todo ?t :title ?x}))"
+            "(select (?l :list/entry* {:position ?p :todo ?t :title ?x}))"
         )
         .await?,
         [
+            format!(r#"(list:home :list/entry* {{:position "a" :title "Buy milk" :todo {MILK}}})"#),
             format!(
-                r#"(list/entry list:home is: {{:position "a" :todo {MILK} :title "Buy milk"}})"#
-            ),
-            format!(
-                r#"(list/entry list:home is: {{:position "b" :todo {PLUMBER} :title "Call the plumber"}})"#
+                r#"(list:home :list/entry* {{:position "b" :title "Call the plumber" :todo {PLUMBER}}})"#
             ),
         ]
     );
@@ -516,8 +540,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
         )
         .await?,
         [
-            format!(r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo}})"#),
-            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo}})"#),
+            format!(r#"({MILK} :todo/card {{:title "Buy milk" :status :todo}})"#),
+            format!(r#"({PLUMBER} :todo/card {{:title "Call the plumber" :status :todo}})"#),
         ]
     );
     // Marking the milk done takes it off what is open.
@@ -527,14 +551,14 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
         [
-            format!("(app.todo {MILK} status: :done)"),
-            format!("(app.todo {PLUMBER} status: :todo)"),
+            format!("({MILK} :todo/status :done)"),
+            format!("({PLUMBER} :todo/status :todo)"),
         ]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [format!(
-            r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#
+            r#"({PLUMBER} :todo/open {{:title "Call the plumber"}})"#
         )]
     );
     // Renaming is made under its invocation, as adding is.
@@ -546,8 +570,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
-            format!(r#"(app.todo {PLUMBER} title: "Call Mario")"#),
+            format!(r#"({MILK} :todo/title "Buy milk")"#),
+            format!(r#"({PLUMBER} :todo/title "Call Mario")"#),
         ]
     );
     Ok(())

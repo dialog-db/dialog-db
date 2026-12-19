@@ -64,7 +64,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (item:1 :grocery/name "milk" :grocery/done false
                 :grocery/tag* "dairy" :grocery/tag* "cold"))
 (assert (item:2 :grocery/name "eggs" :grocery/done true))
-(item:1 :grocery/card {:title "Milk"})
+(assert (item:1 :grocery/card {:title "Milk"}))
 
 ; Picking an item marks it done.
 (assert (?item :grocery/done true)
@@ -79,13 +79,13 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .submit("(select (?i :grocery/name ?n :grocery/done false))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 name: "milk")"#]
+        [r#"(item:1 :grocery/name "milk" :grocery/done false)"#]
     );
     assert_eq!(
         notebook.submit("(select (?i :grocery/tag* ?t))").await?.0,
         [
-            r#"(demo.grocery item:1 tag: "cold")"#,
-            r#"(demo.grocery item:1 tag: "dairy")"#
+            r#"(item:1 :grocery/tag* "cold")"#,
+            r#"(item:1 :grocery/tag* "dairy")"#
         ]
     );
     assert_eq!(
@@ -93,15 +93,12 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .submit("(select (?i :grocery/card {:title ?t}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 card: {:title "Milk"})"#]
+        [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
     notebook.submit("(:grocery/pick {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        [
-            "(demo.grocery item:1 done: true)",
-            "(demo.grocery item:2 done: true)"
-        ]
+        ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     Ok(())
 }
@@ -128,18 +125,17 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// A rule written in the agreed spelling, its head and its premises,
 /// compiles to the engine rule its primitive form does: the same entity.
-/// Written with `(rule (assert …) …)`, with `assert` and premises
-/// (which, with a head in the agreed spelling, is a rule), and as a
-/// derived `(rule fact …)`. (The older spelling's compiler ties a
+/// Written with `(assert fact premise…)`, with and without a `:name`,
+/// and as a derived `(deduce fact premise…)`. (The older spelling's compiler ties a
 /// constant in a head with an equality among the premises, a body of
 /// its own; a write here holds the constant.)
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
-         {:when   #{(:control claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+         {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is true})}})";
-    let agreed_rule = "(rule (assert (?item :grocery/done true))
+          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+    let agreed_rule = "(assert (?item :grocery/done true)
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
     let agreed_assert = "(assert (?item :grocery/done true)
@@ -155,7 +151,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(rule (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -170,7 +166,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(rule (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(deduce (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
@@ -182,7 +178,7 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     );
     let tag = rules(
         CLAIMS,
-        "(rule (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -221,13 +217,23 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
 /// not built yet is refused as not supported.
 #[dialog_common::test]
 fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
-    // A fact with no entity reads nothing but a command: in a premise
-    // it is refused, saying how a rule receives one. A command's reads
-    // as `(_ :grocery/pick {:item item:1})` (`tests/star.rs`).
-    let refused = refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?;
+    // A fact with no entity in a premise reads the relation of any
+    // subject, of any claim, a command's or not (C34): `(:grocery/card
+    // {:title "x"})` reads as `(_ :grocery/card {:title "x"})`, as a
+    // command's reads as `(_ :grocery/pick {:item item:1})`
+    // (`tests/star.rs`).
     assert!(
-        matches!(refused.as_slice(), [Error::Subjectless(fact)] if fact == "(:grocery/card title: \"x\")"),
-        "{refused:?}"
+        refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?.is_empty()
+    );
+    assert_eq!(
+        rules(
+            CLAIMS,
+            "(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))"
+        )?,
+        rules(
+            CLAIMS,
+            "(assert (item:1 :grocery/done true) (_ :grocery/card {:title \"x\"}))"
+        )?
     );
     assert!(
         refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?.is_empty()
@@ -286,68 +292,85 @@ fn declared(text: &str, name: &str) -> Result<Vec<dialog_notation::phase::Claim>
 }
 
 /// A claim's head is its short name applied to its value's type,
-/// `(:grocery/done boolean)`, the shape of a command's; the older head,
-/// `(entity :grocery/done boolean)`, is still read (the maintainer,
-/// 2026-12-07). The two are one claim: equal, of one reference, shown in
-/// the new head, and the rules over either compile to the same entities.
-/// A claim written in the new head is shown as it was written.
+/// `(:grocery/done boolean)`, the shape of a command's. A claim is shown
+/// back in its head, and what it shows reads as the same claim and shows
+/// back unchanged. A claim written with its members in order is shown as
+/// it was written.
 #[dialog_common::test]
-fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
-    for (name, new, old) in [
-        (
-            "grocery/done",
-            "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-            "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-        ),
-        (
-            "grocery/card",
-            "(claim (:grocery/card {:note (option text) :title text})
-               {:the :demo.grocery/card :cardinality :one})",
-            "(claim (entity :grocery/card {:title text :note (option text)})
-               {:the :demo.grocery/card :cardinality :one})",
-        ),
-        (
-            "doc/meta",
-            "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
-            "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
-        ),
-        (
-            "list/item",
-            "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})",
-            "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})",
-        ),
-        (
-            "todo/status",
-            "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
-            "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
-        ),
-        (
-            "html/render*",
-            "(claim (:html/render* any) {:the :app.html/render :cardinality :many})",
-            "(claim (entity :html/render* any) {:the :app.html/render :cardinality :many})",
-        ),
-    ] {
+fn it_shows_a_claim_back_in_its_head() -> Result<()> {
+    for (name, new) in CLAIM_HEADS {
         let [written] = declared(new, name)?.try_into().expect("one claim");
-        let [older] = declared(old, name)?.try_into().expect("one claim");
-        assert_eq!(older, written, "{old}");
-        assert_eq!(older.refers(), written.refers(), "{old}");
-        // Shown back in the new head, which reads as the same claim and
-        // shows back unchanged.
         let shown = written.form.to_string();
         assert!(shown.starts_with(&format!("(claim (:{name} ")), "{shown}");
-        assert_eq!(older.form.to_string(), shown);
         let [again] = declared(&shown, name)?.try_into().expect("one claim");
         assert_eq!(again, written, "{shown}");
         assert_eq!(again.form.to_string(), shown);
     }
-    // Written in the new head with its members in order, it shows back
-    // as written, to the character.
+    // Written in the head with its members in order, it shows back as
+    // written, to the character.
     let card = "(claim (:grocery/card {:note (option text) :title text}) \
                 {:the :demo.grocery/card :cardinality :one})";
     assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
+    Ok(())
+}
 
-    // What the claims declare compiles the same: the old head, kept
-    // covered here, gives the rules of the new one.
+/// The claims [`it_shows_a_claim_back_in_its_head`] and
+/// [`it_reads_a_claim_in_the_older_head_as_the_same_claim`] read: a
+/// relation's short name and the claim in its head.
+const CLAIM_HEADS: [(&str, &str); 6] = [
+    (
+        "grocery/done",
+        "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+    ),
+    (
+        "grocery/card",
+        "(claim (:grocery/card {:note (option text) :title text})
+           {:the :demo.grocery/card :cardinality :one})",
+    ),
+    (
+        "doc/meta",
+        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
+    ),
+    (
+        "list/item",
+        "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})",
+    ),
+    (
+        "todo/status",
+        "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
+    ),
+    (
+        "html/render*",
+        "(claim (:html/render* any) {:the :app.html/render :cardinality :many})",
+    ),
+];
+
+// legacy-only: goes with the older pipeline
+/// The older head, `(entity :grocery/done boolean)`, is still read (the
+/// maintainer, 2026-12-07). The two are one claim: equal, of one
+/// reference, shown in the new head, and the rules over either compile to
+/// the same entities.
+#[dialog_common::test]
+fn it_reads_a_claim_in_the_older_head_as_the_same_claim() -> Result<()> {
+    let older_heads = [
+        "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+        "(claim (entity :grocery/card {:title text :note (option text)})
+           {:the :demo.grocery/card :cardinality :one})",
+        "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
+        "(claim (entity :list/item {text entity}) {:the :app.list.item :cardinality :one})",
+        "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
+        "(claim (entity :html/render* any) {:the :app.html/render :cardinality :many})",
+    ];
+    for ((name, new), old) in CLAIM_HEADS.into_iter().zip(older_heads) {
+        let [written] = declared(new, name)?.try_into().expect("one claim");
+        let [older] = declared(old, name)?.try_into().expect("one claim");
+        assert_eq!(older, written, "{old}");
+        assert_eq!(older.refers(), written.refers(), "{old}");
+        assert_eq!(older.form.to_string(), written.form.to_string());
+    }
+
+    // What the claims declare compiles the same: the old head gives the
+    // rules of the new one.
     let older = CLAIMS.replace("(claim (:", "(claim (entity :");
     assert_ne!(older, CLAIMS);
     let text = "(assert (?item :grocery/done true)
@@ -372,6 +395,7 @@ fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     for claim in [
         "(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+        // legacy-only: goes with the older pipeline
         "(claim (entity :demo.grocery/done boolean) {:the :demo.other/done :cardinality :one})",
     ] {
         let refused = refusals(claim)?;
@@ -411,7 +435,9 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
         // beside the claim with it.
         let mut notebook = Notebook::open().await?;
         let submitted = notebook
-            .submitted(&format!("{claim}\n(item:1 :demo.grocery/done true)"))
+            .submitted(&format!(
+                "{claim}\n(assert (item:1 :demo.grocery/done true))"
+            ))
             .await;
         assert!(
             submitted.as_ref().is_err_and(|error| matches!(
@@ -454,15 +480,15 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
 }
 
 /// What became of each top-level form of `design/relations/haiku/todo.clj`
-/// as this step reads it: accepted, or refused and by which error. 25 of
-/// 25 (24 of 25 before the pages): the page that repeats markup once per
-/// row, `(... X)`, is accepted and asked (`tests/pages.rs`), as are
-/// `:todo/card` and `:todo/page`, which reads it.
+/// as this step reads it, its views under the HTML renderer's policy:
+/// accepted, or refused and by which error. 26 of 26: the list's page,
+/// a view that repeats markup once per row, `... #{X}`, and the todo's
+/// page are accepted and asked (`tests/pages.rs`), as is `:todo/card`.
 #[dialog_common::test]
 fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     let text = include_str!("fixtures/haiku-todo.clj");
     let parsed = parse_document(text);
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check_forms(&mut analyzer, text);
     let mut table: Vec<(usize, String)> = Vec::new();
     // What the reader refused, by the line it starts on.
@@ -504,28 +530,29 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (9, "accepted"),   // claim :command/status
             (13, "accepted"),  // claim :route/path
             (17, "accepted"),  // claim :site/param {keyword any}
-            (22, "accepted"),  // claim :html/render*
-            (29, "accepted"),  // claim :todo/title
-            (33, "accepted"),  // claim :todo/status
-            (37, "accepted"),  // claim :todo/due
-            (41, "accepted"),  // claim :todo/tag
-            (46, "accepted"),  // claim :list/item {text entity}
-            (50, "accepted"),  // claim :list/name
-            (58, "accepted"),  // query :todo/card, asked in tests/pages.rs
-            (65, "accepted"),  // query :todo/open
-            (69, "accepted"),  // query :list/entry
-            (74, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (90, "accepted"),  // claim :todo/create, its subject derived
-            (97, "accepted"),  // assert* :todo/add, under the invocation
-            (106, "accepted"), // claim :todo/complete
-            (110, "accepted"), // assert :todo/mark-done, the invocation left out
-            (116, "accepted"), // claim :todo/rename
-            (120, "accepted"), // assert* :todo/retitle
-            (130, "accepted"), // query :list/page: (... X) repeats markup
-            (143, "accepted"), // query :todo/page, reads :todo/card
-            (156, "accepted"), // list:home's name
+            (24, "accepted"),  // claim :todo/title
+            (28, "accepted"),  // claim :todo/status
+            (32, "accepted"),  // claim :todo/due
+            (36, "accepted"),  // claim :todo/tag
+            (41, "accepted"),  // claim :list/item {text entity}
+            (45, "accepted"),  // claim :list/name
+            (53, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (60, "accepted"),  // query :todo/open
+            (64, "accepted"),  // query :list/entry
+            (69, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (85, "accepted"),  // claim :todo/create, its subject derived
+            (92, "accepted"),  // assert* :todo/add, under the invocation
+            (101, "accepted"), // claim :todo/complete
+            (105, "accepted"), // assert :todo/mark-done, the invocation left out
+            (111, "accepted"), // claim :todo/rename
+            (115, "accepted"), // assert* :todo/retitle
+            (130, "accepted"), // claim :list/page
+            (133, "accepted"), // view :list/page: ... #{X} repeats markup
+            (142, "accepted"), // claim :todo/page
+            (145, "accepted"), // view :todo/page, a handler in its markup
+            (155, "accepted"), // list:home's name
+            (157, "accepted"), // send :todo/create
             (158, "accepted"), // send :todo/create
-            (159, "accepted"), // send :todo/create
         ]
     );
     assert!(

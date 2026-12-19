@@ -7,7 +7,7 @@
 
 ; How a command ended. Transient.
 (claim (:command/status [:done :failed])
-  {:the :dialog.command/status :cardinality :one :in :control})
+  {:the :dialog.command/status :cardinality :one :in :channel})
 
 ; The path a page answers.
 (claim (:route/path text)
@@ -15,12 +15,7 @@
 
 ; What the part of a page's path named in braces captured, by its name.
 (claim (:site/param {keyword any})
-  {:the :dialog.site/param :cardinality :one})
-
-; Markup: what a page or a view shows. A query binds it, and nothing
-; stores it.
-(claim (:html/render any)
-  {:the :dialog.html/render :cardinality :one})
+  {:the :dialog.site.param :cardinality :one})
 
 
 ; ---- Data ----
@@ -44,43 +39,43 @@
 ; A list's todos, each at a position. One todo per position: putting
 ; another at the same position replaces it.
 (claim (:list/item {text entity})
-  {:the :app.list/item :cardinality :one})
+  {:the :app.list.item :cardinality :one})
 
 ; A list's name.
 (claim (:list/name text)
   {:the :app.list/name :cardinality :one})
 
 
-; ---- Queries ----
+; ---- Concepts ----
 
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
-(query (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
+(concept (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
   (?todo :todo/title ?title
          :todo/status ?status
-         :todo/due (option ?due)
-         :todo/tag* (distinct ?tags)))
+         :todo/due (option ?due))
+  (?todo :todo/tag* ?tags))
 
 ; The todos still to do.
-(query (?todo :todo/open {:title ?title})
+(concept (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
 ; The todos of a list, with where each sits.
-(query (?list :list/entry {:position ?position :todo ?todo :title ?title})
+(concept (?list :list/entry* {:position ?position :todo ?todo :title ?title})
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title))
 
 ; How many todos of a list are still to do.
-(query (?list :list/remaining ?count)
+(concept (?list :list/remaining {:count (count ?todo)})
+  (?list :list/item {_ _})
   (?list :list/item {_ ?todo})
-  (?todo :todo/status :todo)
-  (?count count ?todo))
+  (?todo :todo/status :todo))
 
 
 ; ---- Commands ----
 ;
 ; A command is declared with `command`, a claim of facts kept in the
-; control layer. Sending one, `(:todo/create {…})`, its name and its
+; channel. Sending one, `(:todo/create {…})`, its name and its
 ; payload, writes its fact of the invocation, an entity derived from the
 ; relation and the payload. A rule's premise reads what was delivered as
 ; any fact, binding the invocation to work under it or writing `_` where
@@ -125,30 +120,34 @@
 
 
 ; ---- Pages ----
+;
+; A page is a view: the markup of a subject, kept as the shape of its
+; value. A view reads facts and the rules that derive them, and each
+; page reads what it shows itself.
 
-; A list and its todos.
-(query (?site :list/page ?view)
-  :route/path "/lists/{list}"
-  (?site :site/param {:list ?list})
+; A list and its todos, in the order of their positions, each a link to
+; its page.
+(claim (:list/page {:html any})
+  {:the :app.list/page})
+
+(view/html (?list :list/page ?view)
   (?list :list/name ?name)
-  (?list :list/remaining ?count)
-  (?list :list/entry {:todo ?todo :title ?title})
-  (?view :html/render
-    [:section
-      [:h1 ?name]
-      [:p ?count " to do"]
-      [:ul (... [:li [:a {:href (str "/todos/" ?todo)} ?title]])]]))
+  (?list :list/item {?position ?todo})
+  (?todo :todo/title ?title)
+  (?view = [:section
+             [:h1 ?name]
+             [:ul ... {?position [:li [:a {:href ["/todos/" ?todo]} ?title]]}]]))
 
-; One todo.
-(query (?site :todo/page ?view)
-  :route/path "/todos/{todo}"
-  (?site :site/param {:todo ?todo})
-  (?todo :todo/card {:title ?title :status ?status})
-  (?view :html/render
-    [:article
-      [:h1 ?title]
-      [:p ?status]
-      [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
+; One todo, and a button that marks it done.
+(claim (:todo/page {:html any})
+  {:the :app.todo/page})
+
+(view/html (?todo :todo/page ?view)
+  (?todo :todo/title ?title :todo/status ?status)
+  (?view = [:article
+             [:h1 ?title]
+             [:p ?status]
+             [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
 
 
 ; ---- Data to start with ----

@@ -198,42 +198,17 @@ fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
     Ok(())
 }
 
-/// The identity of the rule a select of `query` installs, the query
-/// defined as `definition` beside `SIZES`.
-fn query_identity(definition: &str) -> Result<String> {
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{SIZES}\n{definition}\n(select (thing/small ?x is: ?n display: :tui))"),
-    );
-    anyhow::ensure!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let rules: Vec<String> = checked
-        .steps()
-        .iter()
-        .flat_map(|step| match step {
-            Step::Select(selection) => selection
-                .queries
-                .iter()
-                .filter_map(|query| query.rule.as_ref().map(|rule| rule.this().to_string()))
-                .collect(),
-            Step::Query(query) => query
-                .rule
-                .iter()
-                .map(|rule| rule.this().to_string())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    anyhow::ensure!(rules.len() == 1, "one rule: {rules:?}");
-    Ok(rules[0].clone())
+/// The identity of the rule the concept `definition` compiles to, beside
+/// `SIZES` and the claim of a thing's size.
+fn concept_identity(definition: &str) -> Result<String> {
+    identity(&format!(
+        "(claim (:thing/size integer) :xyz.thing/size)\n{definition}"
+    ))
 }
 
 /// Two definitions that differ only by a redundant chain lower to the
 /// same engine rule: its entity, `this`, is one, for a rule and for a
-/// query a select installs.
+/// concept.
 #[dialog_common::test]
 fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Result<()> {
     assert_eq!(
@@ -243,30 +218,97 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
             "(== ?d is: ?e) (== ?e is: ?f) (== :tui is: ?f)"
         ))?
     );
-    let query = |head: &str, body: &str| {
+    let concept = |display: &str, body: &str| {
         format!(
-            "(query (thing/small ?x is: ?n {head})
-               (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-               (< ?n : 10)
+            "(concept (?x :thing/small {{:display {display} :size ?n}})
+               (?x :thing/size ?n)
+               (?n < 10)
                {body})"
         )
     };
-    let plain = query_identity(&query("display: :tui", ""))?;
-    for (head, body) in [
-        ("display: ?d", "(== ?d is: :tui)"),
-        ("display: ?d", "(== ?d is: ?e) (== :tui is: ?e)"),
-        ("display: :tui", "(== ?m is: ?n) (< ?m : 20)"),
+    let plain = concept_identity(&concept(":tui", ""))?;
+    for (display, body) in [
+        ("?d", "(?d = :tui)"),
+        ("?d", "(?d = ?e) (:tui = ?e)"),
+        (":tui", "(?m = ?n) (?m < 20)"),
     ] {
-        let chained = query_identity(&query(head, body))?;
+        let chained = concept_identity(&concept(display, body))?;
         if body.contains("?m") {
             assert_eq!(
                 chained,
-                query_identity(&query("display: :tui", "(< ?n : 20)"))?,
+                concept_identity(&concept(":tui", "(?n < 20)"))?,
                 "{body}"
             );
         } else {
-            assert_eq!(chained, plain, "{head} {body}");
+            assert_eq!(chained, plain, "{display} {body}");
         }
+    }
+    Ok(())
+}
+
+/// The rule of `definition`, beside claims of a todo's title and count
+/// and a configured layer, or the first refusal.
+fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
+    let claims = "(claim (:todo/title text) :app.todo/title)
+(claim (:todo/count natural) :app.todo/count)
+(claim (:app/layer entity) :app.cfg/layer)";
+    let checked = check(
+        &mut Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
+        &format!("{claims}\n{definition}"),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        return Err(refused
+            .refusal
+            .clone()
+            .unwrap_or_else(|| Error::Refused(refused.message.clone())));
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A read's layer an equality ties to another variable (C31 item 10,
+/// the fix of 240c1c231): where no head parameter is of the class, the
+/// variable standing as the read's layer names it, so a refusal of that
+/// read names the layer as its author wrote it, `?l` and not `?v`,
+/// whichever side of the equality it is on. And the name the class is
+/// kept under is no part of the rule: a layer tied through an equality
+/// to the variable a premise binds, either way round, or named by
+/// another name, is one rule of one identity.
+#[dialog_common::test]
+fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() -> Result<()> {
+    for body in ["(?l = ?v)", "(?v = ?l)"] {
+        let refused = layered(&format!(
+            "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
+        ));
+        assert!(
+            matches!(&refused, Err(Error::EveryLayer(relation, layer))
+                if relation == "app.todo/title" && layer == "l"),
+            "{body}: {refused:?}"
+        );
+    }
+    let identity = |definition: &str| -> Result<Vec<String>> {
+        Ok(layered(definition)
+            .map_err(|error| anyhow::anyhow!("{definition}: {error}"))?
+            .iter()
+            .map(|rule| rule.this().to_string())
+            .collect())
+    };
+    let plain = identity(
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
+    )?;
+    assert_eq!(plain.len(), 1);
+    for definition in [
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
+    ] {
+        assert_eq!(identity(definition)?, plain, "{definition}");
     }
     Ok(())
 }

@@ -178,6 +178,22 @@ impl Reach {
         }
     }
 
+    /// The domain half this reach is in: a relation's, the half of its
+    /// domain its name's shape is in; a domain half, itself. `None` for
+    /// a relation that does not split.
+    pub fn half(&self) -> Option<Reach> {
+        match self {
+            Reach::Relation(the) => {
+                let (domain, name) = the.split().ok()?;
+                Some(Reach::Domain {
+                    domain,
+                    shape: name.shape(),
+                })
+            }
+            Reach::Domain { .. } => Some(self.clone()),
+        }
+    }
+
     /// The trigger-index entity a rule is filed under for this reach.
     pub fn on_entity(&self) -> Option<Entity> {
         match self {

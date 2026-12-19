@@ -18,8 +18,7 @@
 ; name no document can write, so it never meets an author's variable.
 
 ; Asking is a rule whose head lands in the report. With no premise it
-; reads what it reports. A query, which collects, is defined with
-; `(query …)` and asked the same way; the walker reads both.
+; reads what it reports.
 (rule (syntax (rule (report ?head) ?head))
   (expand (select ?head)))
 (rule (syntax (rule (report ?head) ?premise ... ?more))
@@ -42,7 +41,7 @@
   (unless (:keyword ?name)))
 
 ; A concept whose head names no entity is a command: its lines are on
-; the control layer, and the entity they are of is derived from what is
+; the channel, and the entity they are of is derived from what is
 ; asserted. Asserted, it holds for the next tick and that tick only.
 ; Read, it is read as any concept is.
 (rule (syntax (rule (syntax ?body)

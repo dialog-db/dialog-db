@@ -143,7 +143,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     assert_eq!(
         claim,
         one("(claim (:demo.grocery/entry {:name ?name})
-               {:the :demo.grocery/entry :cardinality :many})")
+               {:the :demo.grocery/entry :cardinality :one})")
     );
     assert_eq!(
         deduce,
@@ -172,23 +172,23 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     Ok(())
 }
 
-/// `form` as a step shows it: a core form printed the one way, and each
-/// of `(all form…)` so.
+/// `form` as a step shows it: a core form printed the one way, and,
+/// where a step gave several forms ([`phase::expand::SEVERAL`]), each of
+/// them so, in order, as a tuple: `[(claim …) (deduce …)]`.
 fn shown(form: &Syntax) -> String {
     let one_way = |form: &Syntax| match Core::read(form) {
         Ok(Some(core)) => core.form().to_string(),
         _ => form.to_string(),
     };
-    match (form.applies(), form.operand()) {
-        (Some("all"), Some(operand)) => format!(
-            "(all {})",
-            operand
-                .items
-                .iter()
-                .map(one_way)
-                .collect::<Vec<_>>()
-                .join(" ")
-        ),
+    let each = |forms: &[Syntax]| {
+        format!(
+            "[{}]",
+            forms.iter().map(one_way).collect::<Vec<_>>().join(" ")
+        )
+    };
+    match (form, form.applies(), form.operand()) {
+        (Syntax::Tuple(forms), _, _) => each(forms),
+        (_, Some(phase::expand::SEVERAL), Some(operand)) => each(&operand.items),
         _ => one_way(form),
     }
 }
@@ -217,7 +217,7 @@ fn step(rule: &str, path: Vec<Segment>, text: &str) -> (String, Vec<Segment>, St
 /// (listing E2).
 #[dialog_common::test]
 fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
-    let prelude = phase::Rules::prelude();
+    let prelude = &phase::Rules::prelude();
     assert_eq!(
         chain(prelude, &one("(:grocery/toggle {:item item:1})"))?,
         [
@@ -281,33 +281,33 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             step(
                 "concept",
                 vec![],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                r#"[(claim (:demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (?name != "milk")}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
             step(
                 "unless",
                 vec![Segment::Item(1)],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                r#"[(claim (:demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name) (?name != "milk")}
                                  :unless #{(?item :grocery/done true)}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
             step(
                 "unequal",
                 vec![Segment::Item(1)],
-                r#"(all (claim (:demo.grocery/open {:name ?name})
-                          {:the :demo.grocery/open :cardinality :many})
+                r#"[(claim (:demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)}
                                  :unless #{(?item :grocery/done true) (?name = "milk")}
                                  :assert #{(?item :demo.grocery/open {:name ?name})}
-                                 :name   :demo.grocery/open}))"#
+                                 :name   :demo.grocery/open})]"#
             ),
         ]
     );
@@ -317,10 +317,13 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 /// The prelude has a rule about syntax for each written form of the
 /// agreed spelling, in this order, and no other: a written form given a
 /// rule here, or a rule taken away, is a change to the table in
-/// `src/phase/expand.rs` and to what is done in Rust beside it.
+/// `src/phase/expand.rs` and to what is done in Rust beside it. A view
+/// is no rule about syntax: `view/html` is a built-in macro.
 #[dialog_common::test]
 fn it_has_a_rule_for_each_written_form_and_no_other() {
-    let names: Vec<&str> = phase::Rules::prelude()
+    let prelude = phase::Rules::prelude();
+    assert!(prelude.builtin("view/html").is_some());
+    let names: Vec<&str> = prelude
         .rules()
         .iter()
         .map(|rule| rule.name.as_str())
@@ -328,10 +331,36 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     assert_eq!(
         names,
         [
-            "command", "command", "command", "command", "fact", "assert", "retract", "assert*",
-            "assert*", "retract*", "retract*", "deduce", "deduce*", "deduce*", "concept",
-            "concept", "concept", "repeat", "view", "view", "view", "the", "rule", "rule", "rule",
-            "send", "send", "unless", "unequal", "unequal",
+            "command",
+            "command",
+            "command",
+            "command",
+            "fact",
+            "assert",
+            "retract",
+            "assert*",
+            "assert*",
+            "retract*",
+            "retract*",
+            "deduce",
+            "deduce*",
+            "deduce*",
+            "bound",
+            "max-field",
+            "min-field",
+            "concept",
+            "concept",
+            "concept",
+            "the",
+            "rule",
+            "rule",
+            "rule",
+            "send",
+            "send",
+            "send",
+            "unless",
+            "unequal",
+            "unequal",
         ]
     );
 }
@@ -350,7 +379,7 @@ fn it_reads_a_fact_of_several_relations_before_any_rule_applies() -> Result<()> 
         one(r#"#{(item:1 :grocery/name "milk") (item:1 :grocery/done false)}"#)
     );
     assert_eq!(
-        chain(phase::Rules::prelude(), &written)?,
+        chain(&phase::Rules::prelude(), &written)?,
         [
             step(
                 "fact",
@@ -407,13 +436,196 @@ fn it_expands_nothing_the_prelude_has_no_rule_for() -> Result<()> {
     Ok(())
 }
 
+/// `(all form…)` is no form: a rule about syntax that stands for several
+/// forms concludes several `(syntax …)` (the maintainer, 2026-12-13), so
+/// `all` is refused as any name nothing defines is, here `frobnicate`,
+/// with the same variant and the same words. What a step that gave
+/// several holds them in, [`phase::expand::SEVERAL`], is the notation's
+/// own: a document naming it is refused `Reserved`.
+#[dialog_common::test]
+fn it_refuses_all_as_any_name_nothing_defines() -> Result<()> {
+    let write = "(assert (item:1 :grocery/done true))";
+    let fact = "(item:1 :grocery/done true)";
+    let other = "(item:2 :grocery/done true)";
+    // At the top level, as a write's head, and as a premise.
+    for written in [
+        format!("(NAME {write})"),
+        format!("(assert (NAME {fact} {other}))"),
+        format!("(assert {fact} (NAME {other}))"),
+    ] {
+        let all = refusals(&written.replace("NAME", "all"))?;
+        let unknown = refusals(&written.replace("NAME", "frobnicate"))?;
+        assert!(
+            matches!(
+                (all.as_slice(), unknown.as_slice()),
+                ([Error::Unknown(_)], [Error::Unknown(_)])
+                    | ([Error::Refused(_)], [Error::Refused(_)])
+            ),
+            "{written}: {all:?} beside {unknown:?}"
+        );
+        assert_eq!(
+            all.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            unknown
+                .iter()
+                .map(|error| error.to_string().replace("frobnicate", "all"))
+                .collect::<Vec<_>>(),
+            "{written}"
+        );
+    }
+    let several = refusals(&format!("({} {write})", phase::expand::SEVERAL))?;
+    assert!(
+        matches!(several.as_slice(), [Error::Reserved(said)] if said.contains(phase::expand::SEVERAL)),
+        "{several:?}"
+    );
+    Ok(())
+}
+
+/// `(all …)` is refused as a name nothing defines is in every place it
+/// can be written: alone, as a write's head or premise, in a `select`'s
+/// report or premise, and as a `rule`'s head. The same variant, the same
+/// words (the name aside), at the same path and span; nothing is written.
+/// The other name is `zap`, of `all`'s length, so the spans compare;
+/// `frobnicate` refuses alike (`it_refuses_all_as_any_name_nothing_defines`).
+#[dialog_common::test]
+async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Result<()> {
+    let fact = "(item:1 :grocery/done true)";
+    let other = "(item:2 :grocery/done true)";
+    let read = "(?i :grocery/done ?d)";
+    // Each refusal's variant, words, path and span.
+    type Said = (String, String, Vec<Segment>, String);
+    let diagnosed = |text: &str| -> Result<Vec<Said>> {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let claims: String = forms(GROCERY)?
+            .iter()
+            .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let checked = check(&mut analyzer, &claims);
+        anyhow::ensure!(checked.refusals().next().is_none());
+        let checked = check(&mut analyzer, text);
+        Ok(checked
+            .refusals()
+            .map(|diagnostic| {
+                let variant = format!("{:?}", diagnostic.refusal)
+                    .split('(')
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join("(");
+                (
+                    variant,
+                    diagnostic.message.clone(),
+                    diagnostic.path.clone(),
+                    format!("{:?}", diagnostic.span),
+                )
+            })
+            .collect())
+    };
+    for written in [
+        format!("(NAME (assert {fact}))"),
+        format!("(assert (NAME {fact} {other}))"),
+        format!("(assert {fact} (NAME {other}))"),
+        format!("(select (NAME {read} {read}))"),
+        format!("(select {read} (NAME {read}))"),
+        format!("(rule (NAME {fact} {other}) {read})"),
+    ] {
+        let all = diagnosed(&written.replace("NAME", "all"))?;
+        let unknown = diagnosed(&written.replace("NAME", "zap"))?;
+        assert_eq!(all.len(), 1, "{written}: {all:?}");
+        assert_eq!(
+            all,
+            unknown
+                .iter()
+                .map(|(variant, message, path, span)| (
+                    variant.replace("zap", "all"),
+                    message.replace("zap", "all"),
+                    path.clone(),
+                    span.clone()
+                ))
+                .collect::<Vec<_>>(),
+            "{written}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(GROCERY).await?;
+        let given = notebook
+            .submit(&written.replace("NAME", "all"))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&given, Err(Ok(Error::Unknown(_) | Error::Refused(_)))),
+            "{written}: {given:?}"
+        );
+        assert_eq!(
+            notebook.submit(&format!("(select {read})")).await?.0,
+            Vec::<String>::new(),
+            "{written}: nothing is written"
+        );
+    }
+    Ok(())
+}
+
+/// A rule about syntax concluding several `(syntax …)` drops none: a
+/// member that is no core form, a word nothing defines, a constant or a
+/// `select`, is refused as the single conclusion is, `Error::Refused`
+/// with the same words, said as that member and never as the name that
+/// holds several. Nothing of the use is written, its assert included.
+#[dialog_common::test]
+async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
+    let rule = |conclusions: &str| {
+        format!(
+            "(deduce {{:when #{{(expand (twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
+        )
+    };
+    let use_ = "(twice (item:1 :grocery/done true))";
+    for (several, single) in [
+        (
+            "(syntax (assert ?a)) (syntax (frobnicate ?a))",
+            "(syntax (frobnicate ?a))",
+        ),
+        ("(syntax (assert ?a)) (syntax 42)", "(syntax 42)"),
+        (
+            "(syntax (assert ?a)) (syntax (select ?a))",
+            "(syntax (select ?a))",
+        ),
+    ] {
+        let both = refusals(&format!("{}\n{use_}", rule(several)))?;
+        let one = refusals(&format!("{}\n{use_}", rule(single)))?;
+        let ([Error::Refused(both_said)], [Error::Refused(one_said)]) =
+            (both.as_slice(), one.as_slice())
+        else {
+            panic!("{several}: {both:?} beside {one:?}");
+        };
+        assert_eq!(both_said, one_said, "{several}");
+        assert!(
+            !both_said.contains(phase::expand::SEVERAL),
+            "{several}: {both_said}"
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(GROCERY).await?;
+        let given = notebook
+            .submit(&format!("{}\n{use_}", rule(several)))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&given, Err(Ok(Error::Refused(_)))),
+            "{several}: {given:?}"
+        );
+        assert_eq!(
+            notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+            Vec::<String>::new(),
+            "{several}: nothing is written"
+        );
+    }
+    Ok(())
+}
+
 /// A rule about syntax the prelude writes refuses a form at the part the
 /// author wrote: the head of `assert*` not in a list, and the relation a
 /// concept says after `:the`.
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
     let refused = |text: &str| -> Result<Vec<(Vec<Segment>, Error)>> {
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = check(&mut analyzer, &format!("{GROCERY}\n{text}"));
         Ok(checked
             .refusals()
@@ -456,7 +668,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                              (?was boolean/not ?flipped)))}
          :name   :grocery/toggle})"#;
     const USE: &str = "(toggle :grocery/done :grocery/toggle)";
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules.define(&one(TOGGLE)).map_err(|(_, error)| error)?;
     let steps = chain(&rules, &one(USE))?;
     assert_eq!(
@@ -502,12 +714,12 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
         .submit(&format!("{claims}\n{TOGGLE}\n{USE}"))
         .await?;
     notebook
-        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: true)"]
+        ["(item:1 :grocery/done true)"]
     );
     Ok(())
 }
@@ -526,14 +738,14 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(induce
-                 {:when   #{(:control claim/many
+                 {:when   #{(:channel claim/one
                               {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
-                            (_ claim/many
+                            (_ claim/one
                               {:the :demo.grocery/item :of ?item
                                :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
-                  :assert #{(:active claim/one
+                  :assert #{(:memory claim/one
                               {:the :demo.grocery/done :of ?item :is ?flipped})}
                   :name        :grocery/flip
                   :description "Toggling an item flips whether it is done."})"#
@@ -577,16 +789,17 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
             r#"(deduce
                  {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
                             (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-                  :assert #{(_ claim/many {:the :demo.grocery/item :of ?item
+                  :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
                                            :is {:name ?name :done ?done}})}})"#
         )
     );
     Ok(())
 }
 
-/// The rules `text` compiles to, by their entities, after `claims`.
+/// The rules `text` compiles to, by their entities, after `claims`, and
+/// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
@@ -599,6 +812,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
+            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
             _ => None,
         })
         .collect())
@@ -621,31 +835,28 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
         r#"(deduce
              {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
                         (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-              :assert #{(_ claim/many {:the :demo.grocery/item :of ?item
+              :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
                                        :is {:name ?name :done ?done}})}})
            (induce
-             {:when   #{(:control claim/many
+             {:when   #{(:channel claim/one
                           {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
-                        (_ claim/many
+                        (_ claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:done (boolean ?done) ... _}})
                         (?done boolean/not ?flipped)}
-              :assert #{(:active claim/one
+              :assert #{(:memory claim/one
                           {:the :demo.grocery/done :of ?item :is ?flipped})}})
            (deduce
-             {:when   #{(_ claim/many
+             {:when   #{(_ claim/one
                           {:the :demo.grocery/item :of ?item
-                           :is {:name (text ?name) :done (boolean ?done) ... _}})
-                        (?view = [:li
-                                  [:input {:type "checkbox" :checked ?done
-                                           :onchange (:control claim/many
-                                                       {:the :demo.grocery/toggle
-                                                        :of ?invocation
-                                                        :is {:item ?item}})}]
-                                  ?name])
-                        ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-              :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
+                           :is {:name (text ?name) :done (boolean ?done) ... _}})}
+              :assert #{(_ claim/one 
+                          {:the :demo.grocery/row :of ?item
+                           :is {:html [:li
+                                       [:input {:type "checkbox" :checked ?done
+                                                :on/change (grocery/toggle item: ?item)}]
+                                       ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
     Ok(())
@@ -691,24 +902,24 @@ async fn it_runs_the_toggle() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
-        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: true)"]
+        ["(item:1 :grocery/done true)"]
     );
     assert_eq!(
         notebook
             .submit("(select (?i :grocery/item {:name ?n}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 item: {:done true :name "milk"})"#]
+        [r#"(item:1 :grocery/item {:done true :name "milk"})"#]
     );
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
-        ["(demo.grocery item:1 done: false)"]
+        ["(item:1 :grocery/done false)"]
     );
     Ok(())
 }
@@ -728,13 +939,13 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     assert_eq!(
         resolve("(item:1 :grocery/size \"large\")").map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:assert #{(:active claim/one {:the :demo.grocery/label :of item:1 :is "large"})}})"#
+            r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/label :of item:1 :is "large"})}})"#
         )
     );
     assert_eq!(
         resolve("(item:1 :grocery/size 3)").map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:assert #{(:active claim/one {:the :demo.grocery/count :of item:1 :is 3})}})"#
+            r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/count :of item:1 :is 3})}})"#
         )
     );
     assert_eq!(
@@ -742,7 +953,7 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
             .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce {:when #{(_ claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
-                        :assert #{(:active claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
+                        :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
         )
     );
     let ambiguous = resolve("(assert (?i :grocery/size 3) (?i :grocery/size ?s))");
@@ -769,7 +980,7 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
     let text = format!(
         "{GROCERY}\n(assert (?i :grocery/done true)\n  (?i :grocery/name ?n :grocery/price ?p))"
     );
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
     let [refused] = refused.as_slice() else {
@@ -821,7 +1032,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "attribute",
         ),
         (
-            "(:control claim/many {:the :demo.grocery/toggle :of _ :is ?payload})",
+            "(:channel claim/one {:the :demo.grocery/toggle :of _ :is ?payload})",
             "attribute",
         ),
         (
@@ -948,14 +1159,14 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
     assert_eq!(titles.len(), 2, "{titles:?}");
     let dues = notebook.submit("(select (?t :todo/due ?d))").await?.0;
     assert_eq!(dues.len(), 1, "{dues:?}");
-    assert!(dues[0].ends_with(r#"due: "today")"#), "{dues:?}");
+    assert!(dues[0].ends_with(r#":todo/due "today")"#), "{dues:?}");
     let mut cards: Vec<String> = notebook
         .submit("(select (?t :todo/card {:title ?x :due (option ?d)}))")
         .await?
         .0
         .into_iter()
         .map(|row| {
-            row.split_once(" card: ")
+            row.split_once(" :todo/card ")
                 .map(|(_, card)| card.to_string())
                 .unwrap_or(row)
         })
@@ -978,7 +1189,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()> {
     let record = one("(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})");
     let dictionary =
-        one("(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})");
+        one("(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})");
     // The reader reads the record the name is applied to as the call of
     // its fields, `(:doc/meta text: text)`; the claim shows it back as
     // the record, and the dictionary as the dictionary.
@@ -994,8 +1205,9 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     );
     assert_eq!(
         shown(&dictionary)?,
-        "(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})"
+        "(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})"
     );
+    // legacy-only: goes with the older pipeline
     // In the older head the two are printed apart as written.
     assert_eq!(
         one("(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})")
@@ -1011,18 +1223,18 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     let mut notebook = Notebook::open().await?;
     notebook.submit(&format!("{record}\n{dictionary}")).await?;
     notebook
-        .submit(r#"(doc:1 :doc/meta {:text "hello"}) (doc:1 :doc/index {"intro" doc:2})"#)
+        .submit(r#"(assert (doc:1 :doc/meta {:text "hello"})) (assert (doc:1 :doc/index {"intro" doc:2}))"#)
         .await?;
     assert_eq!(
         notebook
             .submit("(select (?d :doc/meta {:text ?t}))")
             .await?
             .0,
-        [r#"(demo.doc doc:1 meta: {:text "hello"})"#]
+        [r#"(doc:1 :doc/meta {:text "hello"})"#]
     );
     assert_eq!(
         notebook.submit("(select (?d :doc/index {?k ?v}))").await?.0,
-        ["(demo.doc.index doc:1 intro: doc:2)"]
+        ["(doc:1 :doc/index {\"intro\" doc:2})"]
     );
     Ok(())
 }
@@ -1035,7 +1247,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
     Ok(checked
         .refusals()
@@ -1070,13 +1282,13 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     assert!(refusals(concept)?.is_empty());
     assert!(
         refusals(&format!(
-            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry :cardinality :many}})
+            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry}})
              {concept}"
         ))?
         .is_empty()
     );
     let refused = refusals(&format!(
-        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry :cardinality :many}})
+        "(claim (:grocery/entry {{:label text}}) {{:the :demo.grocery/entry}})
          {concept}"
     ))?;
     assert!(
@@ -1101,7 +1313,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     notebook
         .submit(
             r#"(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))
-               (item:1 :grocery/name "milk")"#,
+               (assert (item:1 :grocery/name "milk"))"#,
         )
         .await?;
     assert_eq!(
@@ -1109,7 +1321,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
             .submit("(select (?i :demo.grocery/entry {:name ?n}))")
             .await?
             .0,
-        [r#"(demo.grocery item:1 entry: {:name "milk"})"#]
+        [r#"(item:1 :demo.grocery/entry {:name "milk"})"#]
     );
     Ok(())
 }
@@ -1121,7 +1333,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// at each step is refused past the depth the expander takes.
 #[dialog_common::test]
 fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (grow ?x))} :assert #{(syntax (grow [?x ?x]))} :name :grow})",
@@ -1134,7 +1346,7 @@ fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()
                 && endless.through.iter().all(|rule| rule == "grow")),
         "{grown:?}"
     );
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (nest ?x))} :assert #{(syntax (nest [[[[[[[[?x]]]]]]]]))} \
@@ -1168,7 +1380,7 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&mut analyzer, &claims);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
@@ -1233,14 +1445,16 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
-        .submit(&format!("{chain}\n(item:1 :grocery/name \"milk\")"))
+        .submit(&format!(
+            "{chain}\n(assert (item:1 :grocery/name \"milk\"))"
+        ))
         .await?;
     assert_eq!(
         notebook
             .submit("(select (?x :demo.c/top {:title ?t}))")
             .await?
             .0,
-        [r#"(demo.c item:1 top: {:title "milk"})"#]
+        [r#"(item:1 :demo.c/top {:title "milk"})"#]
     );
     Ok(())
 }
@@ -1261,9 +1475,8 @@ fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<
 }
 
 /// A document in the agreed spelling may not claim, or write, a name
-/// the notation writes itself: a relation it derives, `dialog.n.c.…`,
-/// or the rows a repeating view folds, `:dialog.view/rows`. Each is
-/// refused as `Reserved`, and nothing of the document is declared: a
+/// the notation writes itself, a relation it derives, `dialog.n.c.…`,
+/// by a claim or by a command. Each is refused as `Reserved`, and nothing of the document is declared: a
 /// later document that reads the claim finds none.
 #[dialog_common::test]
 fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> Result<()> {
@@ -1278,16 +1491,9 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
             "x/y",
         ),
         (
-            r#"(claim (:view/rows any) {:the :dialog.view/rows :cardinality :one})
-               (assert (item:1 :view/rows "forged"))"#
-                .to_string(),
-            "dialog.view/rows",
-            "view/rows",
-        ),
-        (
-            r#"(command (:view/forge {:rows any}) {:the :dialog.view/rows})"#.to_string(),
-            "dialog.view/rows",
-            "view/forge",
+            format!("(command (:x/forge {{:rows any}}) {{:the :{DERIVED}}})"),
+            DERIVED,
+            "x/forge",
         ),
     ] {
         // The form that names it is refused as `Reserved`; a form that
@@ -1310,7 +1516,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
             "{declared:?}"
         );
         assert!(relations.claims(short).is_empty(), "{text}");
-        let mut analyzer = Analyzer::new()?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let each = dialog_notation::check_forms(&mut analyzer, &text);
         assert!(
             each.refusals()
@@ -1328,15 +1534,15 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
     }
     // A view that repeats a part still claims and writes the rows itself.
     let view = refusals(
-        "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
+        "(claim (:list/view {:html any}) {:the :app.list/view})
          (claim (:list/name text) {:the :app.list/name :cardinality :one})
-         (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+         (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
          (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-         (view (?list :list/view {:html ?view})
+         (view/html (?list :list/view ?view)
            (?list :list/name ?name)
            (?list :list/item {?position ?todo})
            (?todo :todo/title ?title)
-           (?view = [:section [:h1 ?name] [:ul (... [:li ?title])]]))",
+           (?view = [:section [:h1 ?name] [:ul ... #{[:li ?title]}]]))",
     )?;
     assert!(view.is_empty(), "{view:?}");
     Ok(())
@@ -1376,19 +1582,17 @@ fn it_holds_a_select_the_phases_lowered_to_what_a_document_may_write() -> Result
 
 /// The claims of the haiku todo list a count is read over.
 const LISTS: &str = r#"
-  (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+  (claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
   (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
 
-/// A count is a query's, of the rows its premises match, grouped by its
-/// head. Where it cannot be counted so, in a select, a query whose head
-/// is written in the older spelling, or inside `(unless …)`, it is
-/// refused, never dropped.
+/// A count is a concept's, of the rows its premises match, grouped by
+/// its head. Where it cannot be counted so, in a select or inside
+/// `(unless …)`, it is refused, never dropped.
 #[dialog_common::test]
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
         "(select (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (list/size ?l is: ?n) (?l :list/item {_ ?t}) (?n count ?t))",
-        "(query (?l :list/none ?n)
+        "(concept (?l :list/none ?n)
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
     ] {
@@ -1398,64 +1602,68 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    // The count of a query of a fact head is counted.
+    // The count a concept gathers in its head is counted, for each list
+    // a read of its entries naming only the list roots.
     let counted = refusals(&format!(
         "{LISTS}
-         (query (?l :list/open ?n)
-           (?l :list/item {{_ ?t}}) (?t :todo/status :todo) (?n count ?t))"
+         (concept (?l :list/open {{:n (count ?t)}})
+           (?l :list/item {{_ _}}) (?l :list/item {{_ ?t}}) (?t :todo/status :todo))"
     ))?;
     assert!(counted.is_empty(), "{counted:?}");
     Ok(())
 }
 
-/// The claim of markup a query binds by `:html/render`.
-const RENDER: &str = "(claim (:html/render any) {:the :dialog.html/render :cardinality :one})";
-
-/// Each handler of a query's markup derives its invocation into a
-/// variable of its own, none the query already names: two premises of
-/// markup each with a handler, and a query that names `?invocation`
-/// itself, each answer their row.
+/// A handler in markup a rule or a concept computes as a value is refused
+/// where it is written, `Error::Handler`, and nothing is installed:
+/// nothing draws such markup, so the handler would never fire. Each
+/// handler there once derived an invocation of its own; a handler is
+/// now held only in a view's markup (`tests/view_shapes.rs`,
+/// `a_handler_in_markup_no_view_holds_is_refused`).
 #[dialog_common::test]
-async fn it_names_each_handlers_invocation_apart_in_a_query() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(&format!("{GROCERY}\n{RENDER}")).await?;
-    notebook
-        .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/done false)
-               (query (?item :grocery/pair {:a ?a :b ?b})
-                 (?item :grocery/name ?name)
-                 (?a :html/render [:button {:onclick (:grocery/toggle {:item ?item})} ?name])
-                 (?b :html/render [:button {:onclick (:grocery/toggle {:item item:9})} "nine"]))
-               (query (?item :grocery/mine {:a ?a :name ?invocation})
-                 (?item :grocery/name ?invocation)
-                 (?a :html/render [:button {:onclick (:grocery/toggle {:item ?item})}]))"#,
-        )
-        .await?;
-    for query in [
-        "(select (?i :grocery/pair {:a ?a :b ?b}))",
-        "(select (?i :grocery/mine {:a ?a :name ?n}))",
-    ] {
-        let (rows, _) = notebook.submit(query).await?;
-        assert_eq!(rows.len(), 1, "{query}: {rows:?}");
-    }
+fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
+    let text = format!(
+        r#"{GROCERY}
+(concept (?item :grocery/pair {{:a ?a :b ?b}})
+  (?item :grocery/name ?name)
+  (?a = [:button {{:onclick (:grocery/toggle {{:item ?item}})}} ?name])
+  (?b = [:button {{:onclick (:grocery/toggle {{:item item:9}})}} "nine"]))"#
+    );
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, &text);
+    let refused: Vec<Error> = checked
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
+    assert!(
+        refused.iter().any(|error| matches!(error,
+            Error::Handler(handler, why) if handler.contains(":onclick") && why.contains("view"))),
+        "{refused:?}"
+    );
+    // A refused document is refused whole: nothing of it is installed.
+    assert!(checked.steps().is_empty(), "{:?}", checked.steps());
     Ok(())
 }
 
+// legacy-only: goes with the older pipeline
 /// A user's rule about syntax that expands a premise of `unless` to
-/// nothing, `(all)`, is refused, not a panic.
+/// `(all)` is refused, not a panic: `all` is no form, a name nothing
+/// defines (the maintainer, 2026-12-13).
 #[dialog_common::test]
 fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
     let text = "(concept (item ?t title: ?x)
                   (xyz.item/title of: ?t is: ?x as: :text cardinality: :one))
                 (rule (syntax (all ... ?ps)) (expand (none-of ... ?ps)))
                 (select (item ?t title: ?x) (unless (none-of)))";
-    let checked = check(&mut Analyzer::new()?, text);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        text,
+    );
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect();
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("nothing")),
+        matches!(refused.as_slice(), [Error::Unknown(said)] if said == "(all)"),
         "{refused:?}"
     );
     Ok(())
@@ -1463,15 +1671,16 @@ fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
 
 /// Two reads of a keyed collection's entries at any key, `{_ ?x}`, each
 /// take their own key: one list's entry at "a" and another's at "b" are
-/// a pair.
+/// a pair. A collection holds several entries, so the concept of the
+/// pairs holds several a subject, starred.
 #[dialog_common::test]
 async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(LISTS).await?;
     notebook
         .submit(
-            r#"(list:1 :list/item {"a" item:1})
-               (list:2 :list/item {"b" item:2})"#,
+            r#"(assert (list:1 :list/item {"a" item:1}))
+               (assert (list:2 :list/item {"b" item:2}))"#,
         )
         .await?;
     // One read alone answers its entry.
@@ -1479,30 +1688,30 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
-            "(query (?a :list/pair {:x ?x :y ?y})
+            "(concept (?a :list/pair* {:x ?x :y ?y})
                (?a :list/item {_ ?x})
                (?b :list/item {_ ?y})
                (?b = list:2))",
         )
         .await?;
     let (rows, _) = notebook
-        .submit("(select (?a :list/pair {:x ?x :y ?y}))")
+        .submit("(select (?a :list/pair* {:x ?x :y ?y}))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
-/// The record a query of a record answers is held in a variable no
-/// variable of the query can be: one named `?record-1` by the author is
-/// the author's.
+/// The record a concept of a record answers is held in a variable no
+/// variable of the concept can be: one named `?record-1` by the author
+/// is the author's.
 #[dialog_common::test]
-async fn it_keeps_a_queries_record_apart_from_the_authors_variables() -> Result<()> {
+async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk")
-               (query (?i :grocery/card {:name ?n :other ?record-1})
+            r#"(assert (item:1 :grocery/name "milk"))
+               (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
         )
@@ -1522,8 +1731,8 @@ async fn it_reads_an_inequality_inside_unless() -> Result<()> {
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk")
-               (item:2 :grocery/name "eggs")
+            r#"(assert (item:1 :grocery/name "milk"))
+               (assert (item:2 :grocery/name "eggs"))
                (concept (?i :demo.q/milk {:name ?n})
                  (?i :grocery/name ?n)
                  (unless (?n != "milk")))"#,
@@ -1532,7 +1741,7 @@ async fn it_reads_an_inequality_inside_unless() -> Result<()> {
     let (rows, _) = notebook
         .submit("(select (?i :demo.q/milk {:name ?n}))")
         .await?;
-    assert_eq!(rows, [r#"(demo.q item:1 milk: {:name "milk"})"#]);
+    assert_eq!(rows, [r#"(item:1 :demo.q/milk {:name "milk"})"#]);
     Ok(())
 }
 
@@ -1555,12 +1764,12 @@ fn it_spells_a_type_check_of_every_type_word_for_the_engine() -> Result<()> {
     Ok(())
 }
 
-/// A form `check_forms` refuses declares nothing: a query refused after
-/// its head was declared leaves no query of that name for the next
-/// document.
+/// A form `check_forms` refuses declares nothing: a concept refused
+/// after its head was declared leaves no concept of that name for the
+/// next document.
 #[dialog_common::test]
 fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let claims: String = forms(GROCERY)?
         .iter()
         .filter(|form| matches!(form.applies(), Some("claim" | "command")))
@@ -1569,7 +1778,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .join("\n");
     let checked = dialog_notation::check_forms(
         &mut analyzer,
-        &format!("{claims}\n(query (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
+        &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
     assert!(
         checked.refusals().next().is_some(),
@@ -1593,7 +1802,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
 /// new rule alone.
 #[dialog_common::test]
 fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
-    let mut rules = phase::Rules::prelude().clone();
+    let mut rules = phase::Rules::prelude();
     rules
         .define(&one(
             "(deduce {:when #{(expand (mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})",
@@ -1618,6 +1827,42 @@ fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
             .filter(|rule| rule.name == "mark")
             .count(),
         1
+    );
+    Ok(())
+}
+
+/// A rule about syntax concluding many forms is refused past the limit
+/// it crosses, and the refusal says that limit as it is (R11): the
+/// rewrites one written form may take, each conclusion counting as one,
+/// and the syntax nodes an expansion of the form may hold. Within the
+/// limits the same rule is taken.
+#[test]
+fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
+    let concluding = |count: usize| {
+        let conclusions: Vec<String> = (0..count)
+            .map(|at| format!("(syntax (assert (x:{at} :g/done true)))"))
+            .collect();
+        format!(
+            "(claim (:g/done boolean) :xyz.g/done)
+             (deduce {{:when #{{(expand (many))}} :assert #{{{}}} :name :many}})
+             (many)",
+            conclusions.join(" ")
+        )
+    };
+    assert_eq!(refusals(&concluding(31))?, Vec::<Error>::new());
+    let refused = refusals(&concluding(33))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.past == "the limit of 32 rewrites per input form (each conclusion \
+                                rewritten separately counts as a step)"),
+        "{refused:?}"
+    );
+    let refused = refusals(&concluding(200))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.past.starts_with("the limit of 1056 syntax nodes for this input, \
+                                         with an expansion of ")),
+        "{refused:?}"
     );
     Ok(())
 }

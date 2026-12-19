@@ -26,11 +26,11 @@
 //!          :name :grocery/flip})
 //!
 //! ; resolved: the primitive form
-//! (induce {:when #{(:control claim/many
+//! (induce {:when #{(:channel claim/one
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:active claim/one
+//!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :name :grocery/flip})
 //! ```
@@ -39,10 +39,10 @@
 //! `(induce {…})` or `(deduce {…})` with every fact primitive, and it
 //! compiles to the rules the written form it stands for compiles to.
 //!
-//! A `select` and a `query` are no definitions of the design, so they
-//! are not expanded: what they read is resolved by the resolve phase,
-//! fact by fact ([`resolve::body`]), and given to the query machinery
-//! of the analyzer as the reads Dialog-DB is asked ([`ask`]).
+//! A `select` is no definition of the design, so it is not expanded:
+//! what it reads is resolved by the resolve phase, fact by fact
+//! ([`resolve::body`]), and given to the analyzer as the reads
+//! Dialog-DB is asked ([`ask`]).
 
 pub mod claim;
 pub mod compile;
@@ -56,12 +56,16 @@ pub mod resolve;
 
 pub(crate) mod ask;
 pub(crate) mod document;
+pub(crate) mod fold;
+pub(crate) mod view;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
-pub use self::compile::{Compiled, compile};
+pub use self::compile::{Compiled, compile, compile_declared};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
-pub use self::expand::{Expanded, Expansion, Rule, Rules, expand, expand_all, expand_once, steps};
+pub use self::expand::{
+    Expanded, Expansion, Macro, Rule, Rules, expand, expand_all, expand_once, steps,
+};
 pub use self::primitive::{Definition, Fact, Premise, Selector, The};
 pub use self::read::read;
 pub use self::resolve::{Resolved, Use, resolve};
@@ -75,9 +79,15 @@ use crate::written::{Path, Segment};
 /// A refusal of a phase, at the way into the form as written.
 pub type Refusal = (Path, Error);
 
-/// Whether `word` types a value: a type, `keyword` or `any`.
+/// Whether `word` types a value or a collection's key: a type,
+/// `keyword` or `any`, or `position`, the key of a positional relation,
+/// `{position entity}`. Written bare as a map's key it is a key type,
+/// never a member.
 pub fn is_type_word(word: &str) -> bool {
-    word == "keyword" || word == "any" || crate::primitive::TYPES.contains(&word)
+    word == "keyword"
+        || word == "any"
+        || word == claim::POSITION
+        || crate::primitive::TYPES.contains(&word)
 }
 
 /// Whether `tree` is written as a fact, `(subject :relation value …)`:
@@ -266,6 +276,24 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
                 (Syntax::Reference(word), [inner])
                     if crate::primitive::TYPES.contains(&word.as_str())
                         && matches!(inner, Syntax::Variable(_) | Syntax::Blank) =>
+                {
+                    Some((word, inner))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `(float32 0.1)`: a number read where a sized float stands, typed by
+/// it ([`resolve`](self::resolve)), as its type word and the number.
+pub(crate) fn typed_number(written: &Syntax) -> Option<(&str, &Syntax)> {
+    match written {
+        Syntax::Application(operator, operand) if operand.terms.is_empty() => {
+            match (&**operator, operand.items.as_slice()) {
+                (Syntax::Reference(word), [inner @ Syntax::Constant(constant)])
+                    if resolve::sized_float(word) && constant.data_type().is_number() =>
                 {
                     Some((word, inner))
                 }

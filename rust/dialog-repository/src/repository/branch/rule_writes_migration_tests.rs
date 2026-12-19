@@ -88,14 +88,15 @@ fn deductive() -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// The toggle the fixture holds, as this release compiles it.
+/// The toggle the fixture holds, as this release compiles it: the
+/// upgrade renames the loopback it reads, `control:`, `channel:`.
 fn toggle() -> Result<InductiveRule> {
     let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
         "assert!": { "with": { "flipped": { "the": "demo.grocery/done", "as": "boolean:" } } },
         "when": [
             {
                 "assert": { "with": { "item": {
-                    "the": "demo.grocery.toggle/item", "as": "entity:", "in": "control:"
+                    "the": "demo.grocery.toggle/item", "as": "entity:", "in": "channel:"
                 } } },
                 "where": { "this": { "?": {} }, "item": { "?": { "name": "this" } } }
             },
@@ -623,16 +624,18 @@ fn layered_employee(
     Ok(descriptor.compile()?)
 }
 
-/// The seven rules, in the order of the constants above.
-fn constant_layer_rules() -> Result<Vec<Rule>> {
+/// The seven rules, in the order of the constants above, naming the
+/// loopback `loopback`: `control:`, as the earlier release named it, or
+/// `channel:`, which `upgrade_rules` renames it to.
+fn constant_layer_rules(loopback: &str) -> Result<Vec<Rule>> {
     Ok(vec![
         Rule::from(layered_toggle(None)?),
-        Rule::from(layered_toggle(Some("control:"))?),
+        Rule::from(layered_toggle(Some(loopback))?),
         Rule::from(layered_toggle(Some("memory:"))?),
         Rule::from(layered_employee(Some("memory:"), None, None)?),
-        Rule::from(layered_employee(None, Some("control:"), None)?),
-        Rule::from(layered_employee(Some("memory:"), Some("control:"), None)?),
-        Rule::from(layered_employee(None, None, Some("control:"))?),
+        Rule::from(layered_employee(None, Some(loopback), None)?),
+        Rule::from(layered_employee(Some("memory:"), Some(loopback), None)?),
+        Rule::from(layered_employee(None, None, Some(loopback))?),
     ])
 }
 
@@ -710,18 +713,76 @@ async fn layered_behaviour<S: PeerSpace>(
     Ok((names, done))
 }
 
+/// Whether `rule` is a deduction whose head names a layer, which a
+/// commit refuses ([`crate::RuleError::Placed`]).
+fn is_placed(rule: &Rule) -> bool {
+    matches!(rule, Rule::Deductive(rule) if rule
+        .concluded()
+        .into_iter()
+        .any(|field| field.descriptor().layer().is_some()))
+}
+
+/// `rule` on `branch`: installed by a commit, or, a deduction into a
+/// layer, which a commit refuses, arrived as a peer's would.
+async fn put<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>, rule: &Rule) -> Result<()> {
+    if is_placed(rule) {
+        let mut changes = Changes::new();
+        match rule {
+            Rule::Deductive(rule) => rule.assert(&mut changes),
+            Rule::Inductive(rule) => rule.assert(&mut changes),
+        }
+        arrive(branch, session, changes).await?;
+        return branch.refresh(session).await.map_err(anyhow::Error::from);
+    }
+    let transaction = match rule {
+        Rule::Deductive(rule) => branch.transaction().assert(rule),
+        Rule::Inductive(rule) => branch.transaction().assert(rule),
+    };
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+/// The rule entities `branch` reports under `dialog.rule/invalid`.
+async fn invalid_rules<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reason".into(), Term::var("reason"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "reason": { "the": "dialog.rule/invalid", "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows.iter().map(|row| row.entity().clone()).collect())
+}
+
 async fn constant_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let rules = constant_layer_rules()?;
     let identity = |rule: &Rule| match rule {
         Rule::Deductive(rule) => (rule.this(), rule.encode()),
         Rule::Inductive(rule) => (rule.this(), rule.encode()),
     };
-    for (rule, now) in rules.iter().zip(CONSTANT_LAYERS_NOW) {
+    for (rule, now) in constant_layer_rules("control:")?
+        .iter()
+        .zip(CONSTANT_LAYERS_NOW)
+    {
         assert_eq!(identity(rule).0.to_string(), now, "the format 6 pin");
     }
+    // A rule naming `control:` is renamed `channel:` by the upgrade, and
+    // the layers a rule names are part of its identity: these are the
+    // rules the upgrade installs, and their identities.
+    let rules = constant_layer_rules("channel:")?;
+    let now: Vec<Entity> = rules.iter().map(|rule| identity(rule).0).collect();
 
     // What a current install writes, re-keyed to each earlier entity,
     // with the earlier body in place of this release's.
@@ -736,13 +797,7 @@ async fn constant_layers_scenario<S: PeerSpace>(
             Some(4),
             "the earlier body is format 4"
         );
-        scratch
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        put(&scratch, session, rule).await?;
         for fact in rule_facts(&scratch, session, &this).await? {
             let is = if fact.the == source_attr() {
                 Value::Bytes(unhex(bytes))
@@ -769,20 +824,30 @@ async fn constant_layers_scenario<S: PeerSpace>(
     reinstalled.sort();
     let mut expected: Vec<(Entity, Entity)> = CONSTANT_LAYERS_BEFORE
         .iter()
-        .zip(CONSTANT_LAYERS_NOW)
-        .map(|((before, _), now)| Ok((before.parse()?, now.parse()?)))
+        .zip(&now)
+        .map(|((before, _), now)| Ok((before.parse()?, now.clone())))
         .collect::<Result<_>>()?;
     expected.sort();
     assert_eq!(reinstalled, expected, "{upgraded:?}");
     assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+    // The two deductions into `memory:` are no rule here, a deduced fact
+    // being in no layer (the maintainer's decision of 2026-12-14): moved
+    // all the same, and set aside.
+    let mut placed: Vec<Entity> = rules
+        .iter()
+        .filter(|rule| is_placed(rule))
+        .map(|rule| identity(rule).0)
+        .collect();
+    placed.sort();
+    assert_eq!(placed.len(), 2, "the pins hold two deductions into memory:");
+    let mut set_aside = upgraded.set_aside.clone();
+    set_aside.sort();
+    assert_eq!(set_aside, placed, "{upgraded:?}");
 
     let branch = repo.branch("main").load().perform(session).await?;
-    let mut now: Vec<Entity> = CONSTANT_LAYERS_NOW
-        .iter()
-        .map(|now| now.parse())
-        .collect::<Result<_, _>>()?;
+    let mut now = now;
     now.sort();
     assert_eq!(
         rule_entities(&branch, session).await?,
@@ -806,18 +871,19 @@ async fn constant_layers_scenario<S: PeerSpace>(
         );
     }
 
+    // The branch reports the two it sets aside, and no other.
+    let mut reported: Vec<Entity> = invalid_rules(&branch, session).await?;
+    reported.sort();
+    assert_eq!(reported, placed, "the set-aside rules are reported");
+
     // Nothing is derived twice: the upgraded branch derives and toggles
-    // exactly what a branch the seven rules were installed on does.
+    // exactly what a branch the seven rules arrived on does, the five
+    // that are rules installed by its own commit and the two deductions
+    // into `memory:` as a peer's arrive, set aside.
     let fresh = test_repo(session, peer).await;
     let fresh = fresh.branch("main").open().perform(session).await?;
     for rule in &rules {
-        fresh
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        put(&fresh, session, rule).await?;
     }
     let person = Entity::new()?;
     let item = Entity::new()?;

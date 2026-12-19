@@ -5,8 +5,8 @@ use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
 use crate::proposition::Proposition;
-use crate::query::Output;
 use crate::query::{Application, Restriction};
+use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
@@ -20,12 +20,15 @@ use std::pin::Pin;
 
 use super::all::AttributeQueryAll;
 use super::only::AttributeQueryOnly;
-use crate::attribute::{AttributeDescriptor, The};
+use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::nesting::Descent;
 use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
 use dialog_capability::Provider;
+use dialog_corpus::Symbol;
 
 /// The parameter the attribute concept a read reads through binds a
 /// variable layer under.
@@ -101,6 +104,13 @@ impl DynamicAttributeQuery {
             DynamicAttributeQuery::All(query) => AttributeQueryOnly::electing(query, None),
         };
         DynamicAttributeQuery::Only(query.ranked(ranking))
+    }
+
+    pub(crate) fn ranking(&self) -> Option<&Ranking> {
+        match self {
+            Self::Only(query) => query.ranking(),
+            Self::All(_) => None,
+        }
     }
 
     /// Get the 'the' (attribute) term.
@@ -235,7 +245,7 @@ impl DynamicAttributeQuery {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
         let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => Term::Constant(value),
+            Ok(value) => super::all::pinned_value(self.is(), value),
             Err(_) => self.is().clone(),
         };
         let cause = self.cause().resolve(source);
@@ -316,7 +326,22 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false)
+        self.read(env, selection, false, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the read of a relation some rule
+    /// derives polled on `descent`: that of the read this is a premise
+    /// of (see [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.read(env, selection, false, descent)
     }
 
     /// [`evaluate`](Self::evaluate), naming the entity and the value
@@ -329,6 +354,7 @@ impl DynamicAttributeQuery {
         env: &'a Env,
         selection: M,
         name_blanks: bool,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -338,14 +364,21 @@ impl DynamicAttributeQuery {
         if self.written_only() {
             return self.scan(env, selection);
         }
-        let Term::Constant(Value::Symbol(relation)) = self.the() else {
-            return self.scan(env, selection);
+        // A named relation, or a variable one over the entries of a keyed
+        // collection; any other variable relation is the scan.
+        let reach = match self.the() {
+            Term::Constant(Value::Symbol(relation)) => Reach::Relation(relation.clone()),
+            _ => match self.collection() {
+                Some((collection, _)) => Reach::of(&collection),
+                None => return self.scan(env, selection),
+            },
         };
-        let relation = relation.clone();
         Box::pin(try_stream! {
-            let rows = if Provider::<DerivesRelation>::execute(env, relation).await? {
+            let rows = if Provider::<DerivesRelation>::execute(env, reach).await? {
                 let read = if name_blanks { self.with_blanks_named() } else { self };
-                read.derived(env, selection).await?
+                // Boxed so the derived path's two-step lookup state does
+                // not bloat the stream allocated for every non-derived scan.
+                Box::pin(read.derived(env, selection, descent)).await?
             } else {
                 self.scan(env, selection)
             };
@@ -381,7 +414,7 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
-        DynamicAttributeQuery::new(
+        let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
             is,
@@ -389,7 +422,11 @@ impl DynamicAttributeQuery {
             Some(self.cardinality()),
         )
         .with_layer(self.layer().clone())
-        .with_deduced(self.deduced().clone())
+        .with_deduced(self.deduced().clone());
+        match self.ranking() {
+            Some(pick) => query.ranked(pick.clone()),
+            None => query,
+        }
     }
 
     /// The read of a relation some rule may derive: the relation's
@@ -399,19 +436,32 @@ impl DynamicAttributeQuery {
         self,
         env: &'a Env,
         selection: M,
+        descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
-        let Some((read, ranking)) = self.relation_read() else {
-            return Ok(self.scan(env, selection));
-        };
-        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
-        Ok(if rules.installed().is_empty() {
-            self.scan(env, selection)
-        } else {
-            read.read_relation(rules, ranking, selection, env)
-        })
+        if let Some((read, ranking)) = self.relation_read() {
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            if !rules.installed().is_empty() {
+                return Ok(read.read_relation(rules, ranking, selection, env, descent));
+            }
+        }
+        // An entry of a keyed collection some rule concludes entries of:
+        // read as the collection's attribute concept gathers them, at the
+        // key the attribute names, or at every key, each row then binding
+        // the attribute variable to the entry it read.
+        if let Some((read, ranking, attribute)) = self.collection_read() {
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            if !rules.installed().is_empty() {
+                let rows = read.read_relation(rules, ranking, selection, env, descent);
+                return Ok(match attribute {
+                    Some((attribute, collection)) => entries(rows, attribute, collection),
+                    None => rows,
+                });
+            }
+        }
+        Ok(self.scan(env, selection))
     }
 
     /// The scan of the facts written under the relation, dispatching to
@@ -448,10 +498,70 @@ impl DynamicAttributeQuery {
             return None;
         };
         let relation = The::from(Relation::try_from(the.clone()).ok()?);
+        Some(self.read_of(relation, None))
+    }
+
+    /// This read as a read of the attribute concept of the keyed
+    /// collection it reads an entry of ([`collection`](Self::collection)),
+    /// which gathers the entries rules conclude beside the written ones,
+    /// at the key its attribute names or at every key. `None` for a read
+    /// of written facts alone and for one of no collection.
+    ///
+    /// A read whose attribute is a named variable binds the entry's key
+    /// under a name of its own, given with the variable and the
+    /// collection, so each row can bind the variable to the entry it read
+    /// ([`entries`]).
+    pub(crate) fn collection_read(&self) -> Option<CollectionRead> {
+        if self.written_only() {
+            return None;
+        }
+        let (collection, key) = self.collection()?;
+        let (key, attribute) = match (key, self.the()) {
+            (Some(key), _) => (Term::Constant(Value::String(key)), None),
+            (
+                None,
+                Term::Variable {
+                    name: Some(name), ..
+                },
+            ) => (
+                Term::var(The::key_operand(name)),
+                Some((name.to_string(), collection.clone())),
+            ),
+            (None, _) => (Term::blank(), None),
+        };
+        let (read, ranking) = self.read_of(collection, Some(key));
+        Some((read, ranking, attribute))
+    }
+
+    /// [`collection_read`](Self::collection_read) where this read stays
+    /// an attribute read once a rule holding it is rewritten to read the
+    /// collections rules conclude entries of
+    /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
+    /// a read whose attribute is a variable, or one asking for a fact's
+    /// cause, layer or whether it was deduced, which no rewrite turns into
+    /// a concept read. Any other read of an entry is rewritten wherever
+    /// some rule concludes entries of its collection, so it reads the
+    /// collection's attribute concept as a concept premise, and none is
+    /// built for it here.
+    pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
+        let asks =
+            !self.cause().is_blank() || !self.layer().is_blank() || !self.deduced().is_blank();
+        if matches!(self.the(), Term::Constant(_)) && !asks {
+            return None;
+        }
+        self.collection_read()
+    }
+
+    /// The read of the attribute concept over `relation` this read makes,
+    /// at `key` where `relation` is a keyed collection.
+    fn read_of(&self, relation: The, key: Option<Term<Any>>) -> (ConceptQuery, Option<Ranking>) {
         let mut descriptor = AttributeDescriptor::over(relation, "", self.cardinality(), None);
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), self.of().clone().into());
         terms.insert(ConceptDescriptor::VALUE.to_string(), self.is().clone());
+        if let Some(key) = key {
+            terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
+        }
         match self.layer() {
             layer @ Term::Constant(_) => descriptor = descriptor.in_layer(layer.clone()),
             layer @ Term::Variable { name: Some(_), .. } => {
@@ -466,11 +576,8 @@ impl DynamicAttributeQuery {
         if !self.cause().is_blank() {
             terms.insert(CAUSE.to_string(), Term::<Any>::from(self.cause()));
         }
-        let ranking = match self {
-            DynamicAttributeQuery::Only(query) => query.ranking().cloned(),
-            DynamicAttributeQuery::All(_) => None,
-        };
-        Some((
+        let ranking = self.ranking().cloned();
+        (
             ConceptQuery {
                 predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
                     descriptor,
@@ -478,7 +585,39 @@ impl DynamicAttributeQuery {
                 terms,
             },
             ranking,
-        ))
+        )
+    }
+
+    /// The keyed collection this read reads an entry of, with the key it
+    /// reads it at where its attribute names one: a constant attribute
+    /// `domain/key` is the entry under `key` of the collection over
+    /// `domain`, and a variable attribute refined to one half of a domain
+    /// (as a read by key lowers to, see
+    /// [`shaped`](crate::proposition::shaped)) any entry of it. `None`
+    /// for an attribute that is neither.
+    ///
+    /// Whether the collection is one at all is the caller's to know: a
+    /// constant attribute is an entry of a collection only where some
+    /// rule concludes entries of it.
+    pub(crate) fn collection(&self) -> Option<(The, Option<String>)> {
+        match self.the() {
+            Term::Constant(Value::Symbol(relation)) => {
+                let (domain, name) = relation.split().ok()?;
+                Some((
+                    The::collection(domain, Keyed::from(name.shape())),
+                    Some(relation.name().to_string()),
+                ))
+            }
+            Term::Variable { .. } => {
+                let kind = self.the().kind()?;
+                let refinement = kind.refinement()?;
+                let domain = refinement.prefix.as_deref()?.strip_suffix('/')?;
+                let shape = refinement.name_shape?;
+                let domain = Symbol::try_from(domain.to_owned()).ok()?;
+                Some((The::collection(domain, Keyed::from(shape)), None))
+            }
+            _ => None,
+        }
     }
 
     /// The claim a row of this read holds: the one its scan cited, or,
@@ -489,10 +628,22 @@ impl DynamicAttributeQuery {
         if let Ok(claim) = input.prove(self.source()) {
             return Ok(claim);
         }
-        let Term::Constant(the) = self.the() else {
-            return input.prove(self.source());
+        // A variable attribute holds the entry of a keyed collection the
+        // collection's candidates bound it to (see `entries`).
+        let the = match self.the() {
+            Term::Constant(the) => the.clone(),
+            the @ Term::Variable { name: Some(_), .. } => {
+                match input
+                    .lookup(&Term::<Any>::from(the))
+                    .and_then(|bound| bound.content())
+                {
+                    Ok(the) => the,
+                    Err(_) => return input.prove(self.source()),
+                }
+            }
+            _ => return input.prove(self.source()),
         };
-        let the = Relation::try_from(the.clone()).map_err(|_| {
+        let the = Relation::try_from(the).map_err(|_| {
             EvaluationError::Store("an attribute read names no relation".to_string())
         })?;
         // A blank entity or value was read under the name a query of
@@ -520,6 +671,40 @@ impl DynamicAttributeQuery {
     }
 }
 
+/// A read of a keyed collection's attribute concept
+/// ([`DynamicAttributeQuery::collection_read`]): the concept read, the
+/// ranking it elects by, and the attribute variable each row binds with
+/// the collection its entries are of, where the read names one.
+pub(crate) type CollectionRead = (ConceptQuery, Option<Ranking>, Option<(String, The)>);
+
+/// `rows` of a collection's attribute concept, read at the key under the
+/// key operand of `attribute`, each binding `attribute` to the entry of
+/// `collection` it read: what the scan of the collection's domain binds
+/// the variable to. A row already binding `attribute` to another entry
+/// is no match.
+fn entries<'a>(
+    rows: Pin<Box<dyn Selection + 'a>>,
+    attribute: String,
+    collection: The,
+) -> Pin<Box<dyn Selection + 'a>> {
+    let variable = Term::<Any>::var(&attribute);
+    let key = Term::<Any>::var(The::key_operand(&attribute));
+    Box::pin(try_stream! {
+        for await row in rows {
+            let mut row: Match = row?;
+            let Value::String(name) = row.lookup(&key)?.content()? else {
+                continue;
+            };
+            let Ok(entry) = collection.entry(&name) else {
+                continue;
+            };
+            if row.bind(&variable, Value::Symbol(entry)).is_ok() {
+                yield row;
+            }
+        }
+    })
+}
+
 impl Application for DynamicAttributeQuery {
     type Conclusion = Claim;
 
@@ -543,13 +728,9 @@ impl Application for DynamicAttributeQuery {
         Env: crate::Scope<'a>,
         Self: Sized,
     {
-        let query = self.clone();
-        let results = self.read(env, Match::new().seed(), true);
-        try_stream! {
-            for await each in results {
-                yield query.realize(each?)?;
-            }
-        }
+        realized(self, env, |query, env| {
+            query.read(env, Match::new().seed(), true, Descent::default())
+        })
     }
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
@@ -602,8 +783,8 @@ impl Application for DynamicAttributeQuery {
                 // name; pinning it would sever the join.
                 Restriction::Unsupported
             }
-            _ => Restriction::Scoped(
-                DynamicAttributeQuery::new(
+            _ => {
+                let scoped = DynamicAttributeQuery::new(
                     self.the().clone(),
                     Term::Constant(Value::Entity(entity.clone())),
                     self.is().clone(),
@@ -611,8 +792,15 @@ impl Application for DynamicAttributeQuery {
                     Some(self.cardinality()),
                 )
                 .with_layer(self.layer().clone())
-                .with_deduced(self.deduced().clone()),
-            ),
+                .with_deduced(self.deduced().clone());
+                // A ranked read elects one claim per cell; the scoped
+                // re-read must elect the same way or it would deliver
+                // every candidate of the entity.
+                Restriction::Scoped(match self.ranking() {
+                    Some(pick) => scoped.ranked(pick.clone()),
+                    None => scoped,
+                })
+            }
         }
     }
 }
@@ -1440,6 +1628,41 @@ mod tests {
         assert!(!one.is().is_optional(), "One variant strips Nothing");
         assert!(matches!(many, DynamicAttributeQuery::All(_)));
         assert!(matches!(one, DynamicAttributeQuery::Only(_)));
+    }
+
+    /// A ranked read restricted to one entity elects by the same
+    /// ranking: the subscription re-reads a touched entity through
+    /// `restrict`, and a read that dropped the ranking would elect the
+    /// newer claim in place of the greatest.
+    #[dialog_common::test]
+    fn it_keeps_the_ranking_when_restricted_to_an_entity() -> anyhow::Result<()> {
+        use crate::selective::{Ranking, Selective};
+        let ranked = DynamicAttributeQuery::new(
+            Term::var("the"),
+            Term::var("of"),
+            Term::var("is"),
+            Term::var("cause"),
+            Some(Cardinality::Many),
+        )
+        .ranked(Ranking::new(Selective::Max, Vec::new()));
+        let entity = Entity::new()?;
+        let Restriction::Scoped(scoped) = ranked.restrict(&entity) else {
+            anyhow::bail!("a read with a variable entity is scoped");
+        };
+        assert_eq!(scoped.of(), &Term::Constant(Value::Entity(entity)));
+        assert_eq!(scoped.ranking(), ranked.ranking());
+        assert!(
+            matches!(
+                scoped.ranking(),
+                Some(Ranking {
+                    aggregate: Selective::Max,
+                    ..
+                })
+            ),
+            "{:?}",
+            scoped.ranking()
+        );
+        Ok(())
     }
 
     /// The schema's `is` slot never carries the `Nothing` bit,

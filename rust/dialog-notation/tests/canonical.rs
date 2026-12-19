@@ -1,14 +1,14 @@
-//! What a concept and a query are kept as: one entity for every spelling
-//! of one definition, and another for anything that says another thing.
+//! What a concept is kept as: one entity for every spelling of one
+//! definition, and another for anything that says another thing.
 //!
 //! The entity is made of the definition's canonical form, normalized as
 //! a stored rule's is (the maintainer, 2026-12-02: "Compiled definition
 //! should do same normalization trick as rules to have canonical
 //! entities"): its own name made `@`, its head's labels made positional,
-//! its lines or its conditions taken as a set, and its variables named
-//! by the engine's labelling. A name and a label are where a definition
-//! is bound, not what it is. The comment above it, its description, is
-//! no part of it either.
+//! its lines taken as a set, and its variables named by the engine's
+//! labelling. A name and a label are where a definition is bound, not
+//! what it is. The comment above it, its description, is no part of it
+//! either.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -149,44 +149,52 @@ fn it_makes_one_entity_of_two_spellings_of_a_keyed_concept() -> Result<()> {
     Ok(())
 }
 
-const CARD: &str = "(query (todo/card ?t is: ?card)
-    (todo ?t title: ?title)
-    (xyz.todo ?t tag: ?tag)
-    (is ?card {:title ?title :tag ?tag}))";
-
-/// A query with its conditions in another order, a struct's entries in
-/// another order and its variables named otherwise is one entity, and
-/// a query is of its own kind.
+/// A form that defines nothing has no definition.
 #[dialog_common::test]
-fn it_makes_one_entity_of_two_spellings_of_a_query() -> Result<()> {
-    let other = "(query (todo/card ?x is: ?made)
-        (is ?made {:tag ?g :title ?y})
+fn it_refuses_a_form_that_defines_nothing() -> Result<()> {
+    let written = form("(assert (xyz.todo/title of: todo:a is: \"Milk\"))")?;
+    let made = Definition::of(&written);
+    assert!(matches!(made, Err(Error::Refused(_))), "{made:?}");
+    Ok(())
+}
+
+/// A concept read by its premises, its value a record built of what
+/// they read.
+const CARD: &str = "(concept (todo/card ?t is: {:title ?title :tag ?tag})
+    (todo ?t title: ?title)
+    (xyz.todo ?t tag: ?tag))";
+
+/// A concept whose head is built of what its premises read, with its
+/// premises in another order, its record's fields in another order and
+/// its variables named otherwise, is one entity.
+#[dialog_common::test]
+fn it_makes_one_entity_of_two_spellings_of_a_premised_concept() -> Result<()> {
+    let other = "(concept (todo/card ?x is: {:tag ?g :title ?y})
         (xyz.todo ?x tag: ?g)
         (todo ?x title: ?y))";
     assert_eq!(entity(CARD)?, entity(other)?);
-    assert_eq!(Definition::of(&form(CARD)?)?.kind, Kind::Query);
+    assert_eq!(Definition::of(&form(CARD)?)?.kind, Kind::Concept);
     Ok(())
 }
 
-/// A query whose head has another field is another definition.
+/// A premised concept whose head has another field is another
+/// definition.
 #[dialog_common::test]
-fn it_makes_another_entity_of_a_query_of_another_field() -> Result<()> {
-    let labelled = CARD.replace(
-        "(todo/card ?t is: ?card)",
-        "(todo/card ?t title: ?title is: ?card)",
-    );
-    assert_ne!(entity(CARD)?, entity(&labelled)?);
+fn it_makes_another_entity_of_a_premised_concept_of_another_field() -> Result<()> {
+    let more = CARD.replace(":tag ?tag}", ":tag ?tag :again ?title}");
+    assert_ne!(entity(CARD)?, entity(&more)?);
     Ok(())
 }
 
-const OPEN: &str = "(query (open ?t is: ?x display: :tui)
+/// A premised concept with a constant in its head.
+const OPEN: &str = "(concept (open ?t is: ?x display: :tui)
     (todo ?t title: ?x done: false))";
 
-/// A constant in a head is part of what a query is: another constant is
-/// another query, and so is a variable where the constant stood.
+/// A constant in a head is part of what a concept is: another constant
+/// is another concept, and so is a variable where the constant stood.
 /// `display:` says which renderer a view is for, so it is no name.
 #[dialog_common::test]
-fn it_makes_another_entity_of_a_query_of_another_head_constant() -> Result<()> {
+fn it_makes_another_entity_of_a_concept_of_another_head_constant() -> Result<()> {
     let one = entity(OPEN)?;
     assert_ne!(one, entity(&OPEN.replace(":tui", ":web"))?, "a constant");
     assert_ne!(
@@ -203,96 +211,71 @@ fn it_makes_another_entity_of_a_query_of_another_head_constant() -> Result<()> {
 }
 
 /// A head constant under a label the notation does not read is held by
-/// a name: under another such label it is one entity, and `is:`, what
-/// a query answers, is no name either.
+/// a name: under another such label it is one entity, and `is:`, what a
+/// concept answers, is no name either.
 #[dialog_common::test]
 fn it_leaves_the_label_of_a_head_constant_out() -> Result<()> {
-    let mode = "(query (open ?t is: ?x mode: :tui) (todo ?t title: ?x))";
-    let kind = "(query (open ?t is: ?x kind: :tui) (todo ?t title: ?x))";
+    let mode = "(concept (open ?t is: ?x mode: :tui) (todo ?t title: ?x))";
+    let kind = "(concept (open ?t is: ?x kind: :tui) (todo ?t title: ?x))";
     assert_eq!(entity(mode)?, entity(kind)?);
-    let answer = "(query (open ?t value: ?x mode: :tui) (todo ?t title: ?x))";
+    let answer = "(concept (open ?t value: ?x mode: :tui) (todo ?t title: ?x))";
     assert_ne!(entity(mode)?, entity(answer)?, "what it answers");
     Ok(())
 }
 
-/// A query that asks for itself asks for whatever it is bound as: under
-/// two names it is one entity.
+/// A concept that reads itself reads whatever it is bound as: under two
+/// names it is one entity.
 #[dialog_common::test]
-fn it_makes_one_entity_of_a_recursive_query_under_two_names() -> Result<()> {
-    let reach = "(query (reach ?a to: ?c)
+fn it_makes_one_entity_of_a_recursive_concept_under_two_names() -> Result<()> {
+    let reach = "(concept (reach ?a to: ?c)
         (edge ?a to: ?b)
         (reach ?b to: ?c))";
-    let path = "(query (path ?x to: ?z)
+    let path = "(concept (path ?x to: ?z)
         (path ?y to: ?z)
         (edge ?x to: ?y))";
     assert_eq!(entity(reach)?, entity(path)?);
-    let relabelled = "(query (path ?x end: ?z)
+    let relabelled = "(concept (path ?x end: ?z)
         (path ?y end: ?z)
         (edge ?x to: ?y))";
     assert_eq!(entity(reach)?, entity(relabelled)?, "a label");
     Ok(())
 }
 
-/// A name a query asks for under other labels than its own head's is
+/// A name a concept reads under other labels than its own head's is
 /// another binding, not itself: it is kept as the name it is, with the
-/// labels it is asked with, so a query asking for it is one entity
-/// under any name of its own.
+/// labels it is read with, so a concept reading it is one entity under
+/// any name of its own.
 #[dialog_common::test]
 fn it_keeps_its_own_name_under_other_labels_as_a_name() -> Result<()> {
-    let reach = "(query (reach ?a to: ?b) (reach ?a via: ?b))";
-    let path = "(query (path ?a to: ?b) (reach ?a via: ?b))";
-    let renamed = "(query (path ?a to: ?b) (path ?a via: ?b))";
+    let reach = "(concept (reach ?a to: ?b) (reach ?a via: ?b))";
+    let path = "(concept (path ?a to: ?b) (reach ?a via: ?b))";
+    let renamed = "(concept (path ?a to: ?b) (path ?a via: ?b))";
     assert_eq!(entity(reach)?, entity(path)?);
     assert_ne!(entity(path)?, entity(renamed)?);
     Ok(())
 }
 
-/// A query asking for another name is another entity than one asking
-/// for itself.
+/// A concept reading another name is another entity than one reading
+/// itself.
 #[dialog_common::test]
-fn it_keeps_a_query_of_another_name_apart_from_one_of_itself() -> Result<()> {
-    let other = "(query (reach ?a to: ?b) (edge ?a to: ?b))";
-    let itself = "(query (edge ?a to: ?b) (edge ?a to: ?b))";
+fn it_keeps_a_concept_of_another_name_apart_from_one_of_itself() -> Result<()> {
+    let other = "(concept (reach ?a to: ?b) (edge ?a to: ?b))";
+    let itself = "(concept (edge ?a to: ?b) (edge ?a to: ?b))";
     assert_ne!(entity(other)?, entity(itself)?);
     Ok(())
 }
 
-/// A symmetric query, whose two variables only their labels tell apart,
-/// is one entity whichever way it is spelled.
+/// A symmetric concept, whose two variables only their labels tell
+/// apart, is one entity whichever way it is spelled.
 #[dialog_common::test]
-fn it_makes_one_entity_of_two_spellings_of_a_symmetric_query() -> Result<()> {
-    let one = "(query (mutual ?a with: ?b)
+fn it_makes_one_entity_of_two_spellings_of_a_symmetric_concept() -> Result<()> {
+    let one = "(concept (mutual ?a with: ?b)
         (follows ?a of: ?b)
         (follows ?b of: ?a))";
-    let other = "(query (mutual ?q with: ?p)
+    let other = "(concept (mutual ?q with: ?p)
         (follows ?p of: ?q)
         (follows ?q of: ?p))";
     assert_eq!(entity(one)?, entity(other)?);
-    Ok(())
-}
-
-const ROW: &str = "(query (todo/row ?t is: ?v)
-    (todo ?t title: ?x)
-    (view ?v [:li {:class \"todo\"} ?x]))";
-
-/// Two spellings of a view are one entity, and another template is
-/// another view.
-#[dialog_common::test]
-fn it_makes_one_entity_of_two_spellings_of_a_view() -> Result<()> {
-    let other = "(query (todo/row ?item is: ?shown)
-        (view ?shown [:li {:class \"todo\"} ?title])
-        (todo ?item title: ?title))";
-    assert_eq!(entity(ROW)?, entity(other)?);
-    assert_ne!(entity(ROW)?, entity(&ROW.replace(":li", ":p"))?);
-    Ok(())
-}
-
-/// A form that defines nothing has no definition.
-#[dialog_common::test]
-fn it_refuses_a_form_that_defines_nothing() -> Result<()> {
-    let written = form("(assert (xyz.todo/title of: todo:a is: \"Milk\"))")?;
-    let made = Definition::of(&written);
-    assert!(matches!(made, Err(Error::Refused(_))), "{made:?}");
     Ok(())
 }
 
@@ -300,23 +283,18 @@ fn it_refuses_a_form_that_defines_nothing() -> Result<()> {
 /// spellings that write its entries the other way are one entity.
 #[dialog_common::test]
 fn it_makes_one_entity_of_a_map_of_variable_keys_in_either_order() -> Result<()> {
-    let one = "(query (pairs ?t is: ?m)
-        (todo ?t first: ?a second: ?b)
-        (is ?m {?a 1 ?b 2}))";
-    let other = "(query (pairs ?t is: ?m)
-        (todo ?t first: ?a second: ?b)
-        (is ?m {?b 2 ?a 1}))";
+    let one = "(concept (pairs ?t is: {?a 1 ?b 2})
+        (todo ?t first: ?a second: ?b))";
+    let other = "(concept (pairs ?t is: {?b 2 ?a 1})
+        (todo ?t first: ?a second: ?b))";
     assert_eq!(entity(one)?, entity(other)?);
-    let valued = "(query (pairs ?t is: ?m)
-        (todo ?t first: ?a second: ?b left: ?x right: ?y)
-        (is ?m {?a ?x ?b ?y}))";
-    let swapped = "(query (pairs ?t is: ?m)
-        (todo ?t first: ?a second: ?b left: ?x right: ?y)
-        (is ?m {?b ?y ?a ?x}))";
+    let valued = "(concept (pairs ?t is: {?a ?x ?b ?y})
+        (todo ?t first: ?a second: ?b left: ?x right: ?y))";
+    let swapped = "(concept (pairs ?t is: {?b ?y ?a ?x})
+        (todo ?t first: ?a second: ?b left: ?x right: ?y))";
     assert_eq!(entity(valued)?, entity(swapped)?, "variable values");
-    let crossed = "(query (pairs ?t is: ?m)
-        (todo ?t first: ?a second: ?b left: ?x right: ?y)
-        (is ?m {?a ?y ?b ?x}))";
+    let crossed = "(concept (pairs ?t is: {?a ?y ?b ?x})
+        (todo ?t first: ?a second: ?b left: ?x right: ?y))";
     assert_ne!(entity(valued)?, entity(crossed)?, "another pairing");
     Ok(())
 }
@@ -324,33 +302,28 @@ fn it_makes_one_entity_of_a_map_of_variable_keys_in_either_order() -> Result<()>
 /// A set says the same in any order: two spellings that write its
 /// members the other way are one entity, and a set of other members is
 /// another. The members are kept in the order of their encoding, as a
-/// stored set's are, so a set's entity is what it was before a rule
-/// about syntax could take a set apart.
+/// stored set's are.
 #[dialog_common::test]
 fn it_makes_one_entity_of_a_set_in_either_order() -> Result<()> {
-    let one = r#"(query (tagged ?t is: ?s)
-        (todo ?t tags: ?s)
-        (is ?s #{"home" "errand"}))"#;
-    let other = r#"(query (tagged ?t is: ?s)
-        (todo ?t tags: ?s)
-        (is ?s #{"errand" "home"}))"#;
+    let one = r#"(concept (tagged ?t is: #{"home" "errand"}) (todo ?t title: _))"#;
+    let other = r#"(concept (tagged ?t is: #{"errand" "home"}) (todo ?t title: _))"#;
     assert_eq!(entity(one)?, entity(other)?);
     assert_ne!(entity(one)?, entity(&one.replace("home", "work"))?);
     Ok(())
 }
 
-/// A query whose body ties a head parameter to a constant through an
-/// equality, directly or through a chain of the body's own variables, is
-/// the query that writes the constant in its head: one entity (the
+/// A concept whose premises tie a head field to a constant through an
+/// equality, directly or through a chain of its own variables, is the
+/// concept that writes the constant in its head: one entity (the
 /// maintainer, 2026-12-02).
 #[dialog_common::test]
 fn it_makes_one_entity_of_a_head_constant_and_a_chain_of_body_equalities() -> Result<()> {
     let constant = entity(OPEN)?;
-    let direct = "(query (open ?t is: ?x display: ?d)
+    let direct = "(concept (open ?t is: ?x display: ?d)
         (todo ?t title: ?x done: false)
         (== ?d is: :tui))";
     assert_eq!(entity(direct)?, constant, "direct");
-    let chain = "(query (open ?t is: ?x display: ?d)
+    let chain = "(concept (open ?t is: ?x display: ?d)
         (todo ?t title: ?x done: false)
         (== ?d is: ?e)
         (== ?e is: ?f)
@@ -359,11 +332,11 @@ fn it_makes_one_entity_of_a_head_constant_and_a_chain_of_body_equalities() -> Re
     Ok(())
 }
 
-/// A head parameter a chain ties to two constants is no definition: it is
+/// A head field a chain ties to two constants is no definition: it is
 /// refused, as a rule's is, naming both.
 #[dialog_common::test]
 fn it_refuses_a_definition_whose_chain_ties_two_constants() -> Result<()> {
-    let two = "(query (open ?t is: ?x display: ?d)
+    let two = "(concept (open ?t is: ?x display: ?d)
         (todo ?t title: ?x done: false)
         (== ?d is: ?e)
         (== ?e is: :tui)
@@ -377,7 +350,7 @@ fn it_refuses_a_definition_whose_chain_ties_two_constants() -> Result<()> {
 }
 
 /// Only a positive equality ties: through a formula, a comparison, `!=`
-/// or `unless` the head parameter stays a parameter, and the query is
+/// or `unless` the head field stays a variable, and the concept is
 /// another entity than the one with the constant in its head.
 #[dialog_common::test]
 fn it_lifts_nothing_into_a_definitions_head_through_a_formula_a_comparison_or_a_negation()
@@ -389,12 +362,12 @@ fn it_lifts_nothing_into_a_definitions_head_through_a_formula_a_comparison_or_a_
         "(== ?d is: ?x) (!= ?d is: :gui)",
         "(== ?d is: ?x) (<= ?d : :tui)",
     ] {
-        let query = format!(
-            "(query (open ?t is: ?x display: ?d)
+        let concept = format!(
+            "(concept (open ?t is: ?x display: ?d)
                 (todo ?t title: ?x done: false)
                 {body})"
         );
-        assert_ne!(entity(&query)?, constant, "{body}");
+        assert_ne!(entity(&concept)?, constant, "{body}");
     }
     Ok(())
 }

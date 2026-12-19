@@ -9,7 +9,7 @@
 
 use anyhow::Result;
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, Answer, ApplyError, Diagnostic, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -95,8 +95,8 @@ pub fn leaks(message: &str) -> Vec<String> {
 }
 
 /// A branch and the syntax submitted to it so far.
-pub struct Notebook {
-    pub operator: Peer<VolatileSpace, Session>,
+pub struct Notebook<E = Peer<VolatileSpace, Session>> {
+    pub operator: E,
     pub branch: Branch,
     analyzer: Analyzer,
 }
@@ -136,6 +136,20 @@ impl Notebook {
         Ok(opened)
     }
 
+    /// A notebook whose analyzer is `analyzer`: one given a display
+    /// macro of its own.
+    #[allow(dead_code)]
+    pub async fn open_analyzed(analyzer: Analyzer) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        Ok(Notebook {
+            operator,
+            branch,
+            analyzer,
+        })
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {
@@ -146,6 +160,17 @@ impl Notebook {
             operator,
             branch,
             analyzer: Analyzer::new()?.with_policies(policies),
+        })
+    }
+}
+
+impl<E: dialog_notation::apply::Writer> Notebook<E> {
+    #[allow(dead_code)]
+    pub fn on(operator: E, branch: Branch) -> Result<Self> {
+        Ok(Self {
+            operator,
+            branch,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         })
     }
 
@@ -191,27 +216,85 @@ impl Notebook {
         };
         let mut report: Vec<String> = Vec::new();
         for form in applied.answers.forms {
-            match form.answered.map_err(live)? {
-                Answer::Rows(rows) => report.extend(rows.iter().map(ToString::to_string)),
-                Answer::Rendered(trees) => {
-                    for tree in &trees {
-                        for root in &tree.roots {
-                            report.push(
-                                dialog_notation::Rendered {
-                                    roots: vec![root.clone()],
-                                }
-                                .hiccup(),
-                            );
-                        }
-                    }
-                }
-            }
+            let rows = form.answered.map_err(live)?;
+            report.extend(rows.iter().map(ToString::to_string));
         }
         // Sorted, so a report reads the same whatever order the rows came
         // in, and never deduplicated: an answer given twice is seen twice.
         report.sort();
         Ok((report, applied.diagnostics))
     }
+}
+impl Notebook {
+    /// The select `text` of facts or of a concept, checked by what was
+    /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
+    /// keeps standing or asks once.
+    #[allow(dead_code)]
+    pub fn select(&mut self, text: &str) -> Result<dialog_notation::Query> {
+        let checked = check(&mut self.analyzer.clone(), text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("{}", refused.message);
+        }
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
+    }
+
+    /// The select `text` of a view, checked by what was submitted so far,
+    /// kept on the branch as its subscription and drawn on `host`, a page
+    /// holding nothing until its first [`frame`](Self::frame).
+    #[allow(dead_code)]
+    pub async fn page<H: dialog_html::HtmlHost>(&mut self, text: &str, host: H) -> Result<Page<H>> {
+        let checked = check(&mut self.analyzer, text);
+        let subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("no subscription: {:?}", checked.steps()))?;
+        // Kept on the branch, as a submit writes, so it reads the branch's
+        // session overlay where `session:` facts land.
+        let leveled = dialog_notation::live::Live::new(self.branch.clone()).watch(&subscription)?;
+        let mount = dialog_notation::view::mount::Mount::new(leveled.chains().to_vec())?;
+        let places = dialog_notation::view::places::Places::shaped(
+            &subscription.shaped,
+            &dialog_html::policies(),
+        )?;
+        Ok(Page {
+            leveled,
+            mount,
+            html: dialog_html::HtmlMount::new(host, places)?,
+        })
+    }
+
+    /// The edits of what changed on the branch since `page`'s last frame,
+    /// drawn on it.
+    #[allow(dead_code)]
+    pub async fn frame<H: dialog_html::HtmlHost>(
+        &self,
+        page: &mut Page<H>,
+    ) -> Result<Vec<dialog_notation::view::mount::Edit>> {
+        self.branch.refresh(&self.operator).await?;
+        let edits = page.mount.apply(page.leveled.poll(&self.operator).await?)?;
+        page.html.apply(&edits)?;
+        Ok(edits)
+    }
+}
+
+/// A select of a view kept on a notebook's branch, and the page its
+/// edits draw ([`Notebook::page`]).
+#[allow(dead_code)]
+pub struct Page<H: dialog_html::HtmlHost> {
+    pub leveled: dialog_notation::view::leveled::Leveled,
+    pub mount: dialog_notation::view::mount::Mount,
+    pub html: dialog_html::HtmlMount<H>,
 }
 
 /// The notation's own error where the driver failed with one, so a

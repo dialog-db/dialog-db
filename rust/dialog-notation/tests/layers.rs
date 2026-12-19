@@ -1,5 +1,6 @@
-//! `in:` on a line names any layer a stack declares, or a variable: a
-//! write lands in the layer it names, and a read with a variable binds
+//! `in:` on a line names a layer by its name (`:memory`, `:session`,
+//! `:channel`, or a name under one), or a variable: a write lands in the
+//! layer it names, one naming none in the primary, and a read with a variable binds
 //! the layer each row is in. A write's layer variable must be bound by
 //! what the write reads, and one nothing binds is refused when the
 //! document is checked.
@@ -8,7 +9,7 @@
 
 use anyhow::Result;
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Answer, Error, apply, check, stage};
+use dialog_notation::{Analyzer, Error, apply, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 
@@ -32,9 +33,8 @@ async fn answers<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Answer::Rows(answered) = form.answered? {
-            rows.extend(answered.iter().map(ToString::to_string));
-        }
+        let answered = form.answered?;
+        rows.extend(answered.iter().map(ToString::to_string));
     }
     rows.sort();
     Ok(rows)
@@ -160,10 +160,15 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
 }
 
 /// A view of a draft, for what the live driver shows of one.
+///
+/// A view reads the agreed spelling, so the draft's text is claimed
+/// there too, of the same attribute, in the same layer.
 const DRAFT_VIEW: &str = r#"
-    (query (draft/line ?d is: ?line)
-      (draft ?d text: ?x)
-      (view ?line [:p ?x]))"#;
+    (claim (:draft/text text :in :session) :xyz.draft/text)
+    (claim (:draft/line {:html any}) :xyz.draft/line)
+    (view/html (?d :draft/line ?line)
+      (?d :draft/text ?x)
+      (?line = [:p ?x]))"#;
 
 /// A write `in: :session` through a bare branch, with no stack, lands in
 /// the branch's own overlay. The maintainer decided on 2026-12-01 that
@@ -203,26 +208,33 @@ where
         "the primary holds no draft"
     );
 
-    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (draft/line ?d is: ?line))");
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&dialog_notation::parse(&text)?);
-    let mut plan = None;
-    for tree in &analysis.analyzed {
-        if let [dialog_notation::Step::View(found)] =
-            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
-        {
-            plan = Some((**found).clone());
-        }
-    }
-    let plan = plan.ok_or_else(|| anyhow::anyhow!("the draft's view compiles"))?;
-    let mut watched = dialog_notation::live::Live::new(branch.clone()).watch(plan, None)?;
-    watched.poll(operator).await?;
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:p "hi"]"#,
-        "the driver shows it"
+    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (?d :draft/line {{:html ?line}}))");
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &text,
     );
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("the draft's view is refused: {refused:?}");
+    }
+    let subscription = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            dialog_notation::Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("the draft's view is subscribed"))?;
+    let mut leveled = dialog_notation::live::Live::new(branch.clone()).watch(&subscription)?;
+    let mut mount = dialog_notation::view::mount::Mount::new(leveled.chains().to_vec())?;
+    let mut page = dialog_html::HtmlMount::new(
+        dialog_html::StringHost::default(),
+        dialog_notation::view::places::Places::shaped(
+            &subscription.shaped,
+            &dialog_html::policies(),
+        )?,
+    )?;
+    page.apply(&mount.apply(leveled.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "<p>hi</p>", "the driver shows it");
     Ok(())
 }
 
@@ -249,12 +261,15 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 }
 
 /// The claims and the toggle of [`writes_back_into_the_layer_it_read`],
-/// in the generic form: the toggle reads the layer `?layer` the item's
-/// state is in and writes the flipped state into that same layer.
+/// in the generic form: the command names the layer `?layer`, and the
+/// toggle reads the item's state there and writes the flipped state into
+/// that same layer. The command binds the layer: a single-valued read
+/// whose layer only the head names is refused at check
+/// (`Error::EveryLayer`), since it would read every layer's value.
 const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
-(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
-(induce {:when   #{(_ :grocery/toggle {:item ?item})
+(command (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
+(induce {:when   #{(_ :grocery/toggle {:item ?item :layer ?layer})
                    (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
                    (?done boolean/not ?flipped)}
          :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
@@ -306,7 +321,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         branch,
         &stack,
         operator,
-        "(:grocery/toggle {:item item:1})",
+        "(:grocery/toggle {:item item:1 :layer session:})",
     )
     .await?;
     assert_eq!(
@@ -374,33 +389,11 @@ const NOTES: &str = r#"
 (induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
          :assert #{(:memory claim/one {:the :xyz.note/kept :of ?n :is ?t})}})"#;
 
-/// A title of `of` written into the primary, durable, whatever is
-/// selected.
+/// A title of `of` written into the primary, durable.
 fn title(of: &str, text: &str) -> String {
     format!(
         r#"(induce {{:assert #{{(:memory claim/one {{:the :xyz.note/title :of {of} :is "{text}"}})}}}})"#
     )
-}
-
-/// The layer a session layer of the stack is selected into: declared on
-/// the branch, so the stack opened after builds it.
-async fn declare_selectable<E: Writer>(
-    branch: &Branch,
-    operator: &E,
-) -> Result<dialog_corpus::Entity> {
-    let layer: dialog_corpus::Entity = "session:notes".parse()?;
-    branch
-        .transaction()
-        .assert(dialog_repository::LayerDeclaration::new(
-            layer.clone(),
-            dialog_repository::LayerType::Session,
-        ))
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
-    branch.refresh(operator).await?;
-    Ok(layer)
 }
 
 /// The values of `the` on `of` the ephemeral layer `layer` of `stack`
@@ -445,28 +438,32 @@ async fn in_primary<E: Writer>(
     .await
 }
 
-/// A short-form write names no layer, and lands in the layer the stack
-/// has selected when its commit lands (`:active`): a plain asserted fact,
-/// `(n:2 :note/draft "selected")`, and the head of a short-form rule each
-/// land in the selected layer while one is selected, and in the primary
-/// while none is. A write naming `:memory`, a fact's or a rule head's,
-/// lands in the primary even while a layer is selected.
-async fn lands_a_short_form_write_in_the_selected_layer<E: Writer>(
+/// A short-form write names no layer, and lands in the primary,
+/// `:memory`, where the engine puts a write that names no layer: a plain
+/// asserted fact, `(n:1 :note/draft "primary")`, and the head of a
+/// short-form rule each land there. There is no selected layer to land
+/// in. A write naming a session layer, `session:notes`, lands there and
+/// creates it, and not in the primary.
+async fn lands_a_short_form_write_in_the_primary<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, branch, operator, NOTES).await?;
-    let selectable = declare_selectable(branch, operator).await?;
     let stack = branch.stack().perform(operator).await?;
+    let notes: dialog_corpus::Entity = "session:notes".parse()?;
+    assert!(stack.layer(&notes).is_none(), "no write created it yet");
 
-    // Nothing selected: the primary.
     staged(
         &mut analyzer,
         branch,
         &stack,
         operator,
-        &format!(r#"(n:1 :note/draft "primary") {}"#, title("n:1", "one")),
+        &format!(
+            r#"(n:1 :note/draft "primary") {}
+               (induce {{:assert #{{(session:notes claim/one {{:the :xyz.note/draft :of n:2 :is "noted"}})}}}})"#,
+            title("n:1", "one")
+        ),
     )
     .await?;
     for name in ["draft", "echo", "kept"] {
@@ -475,168 +472,43 @@ async fn lands_a_short_form_write_in_the_selected_layer<E: Writer>(
                 .await?
                 .len(),
             1,
-            "with nothing selected, {name} lands in the primary"
-        );
-        assert!(held_in(&stack, &selectable, &format!("xyz.note/{name}"), "n:1")?.is_empty());
-    }
-
-    // A layer selected: the selected layer.
-    stack
-        .select(Some(selectable.clone()))
-        .perform(operator)
-        .await?;
-    staged(
-        &mut analyzer,
-        branch,
-        &stack,
-        operator,
-        &format!(
-            r#"(n:2 :note/draft "selected") {}
-               (induce {{:assert #{{(:memory claim/one {{:the :xyz.note/draft :of n:3 :is "pinned"}})}}}})"#,
-            title("n:2", "two")
-        ),
-    )
-    .await?;
-    assert_eq!(
-        held_in(&stack, &selectable, "xyz.note/draft", "n:2")?,
-        [r#"String("selected")"#],
-        "a plain asserted fact lands in the selected layer"
-    );
-    assert_eq!(
-        held_in(&stack, &selectable, "xyz.note/echo", "n:2")?,
-        [r#"String("two")"#],
-        "a short-form rule's head lands in the selected layer"
-    );
-    for name in ["draft", "echo"] {
-        assert!(
-            in_primary(&mut analyzer, branch, operator, name, "n:2")
-                .await?
-                .is_empty(),
-            "and {name} not in the primary"
+            "{name} lands in the primary"
         );
     }
     assert_eq!(
-        in_primary(&mut analyzer, branch, operator, "draft", "n:3").await?,
-        [r#"(xyz.note n:3 draft: "pinned")"#],
-        "a fact naming :memory lands in the primary while a layer is selected"
+        held_in(&stack, &notes, "xyz.note/draft", "n:2")?,
+        [r#"String("noted")"#],
+        "a write naming session:notes lands there, and created it"
     );
-    assert!(held_in(&stack, &selectable, "xyz.note/draft", "n:3")?.is_empty());
-    assert_eq!(
-        in_primary(&mut analyzer, branch, operator, "kept", "n:2").await?,
-        [r#"(xyz.note n:2 kept: "two")"#],
-        "a rule head naming :memory lands in the primary while a layer is selected"
+    assert!(
+        in_primary(&mut analyzer, branch, operator, "draft", "n:2")
+            .await?
+            .is_empty(),
+        "and not in the primary"
     );
-    assert!(held_in(&stack, &selectable, "xyz.note/kept", "n:2")?.is_empty());
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_lands_a_short_form_write_in_the_selected_layer_on_a_volatile_stack() -> Result<()> {
+async fn it_lands_a_short_form_write_in_the_primary_on_a_volatile_stack() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    lands_a_short_form_write_in_the_selected_layer(&branch, &operator).await
+    lands_a_short_form_write_in_the_primary(&branch, &operator).await
 }
 
 /// On the filesystem provider.
 ///
 /// Native only: the filesystem provider is the native one. In the
 /// browser the web run of
-/// `it_lands_a_short_form_write_in_the_selected_layer_on_a_volatile_stack`
+/// `it_lands_a_short_form_write_in_the_primary_on_a_volatile_stack`
 /// pins the same placement there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_lands_a_short_form_write_in_the_selected_layer_on_a_filesystem_stack() -> Result<()> {
+async fn it_lands_a_short_form_write_in_the_primary_on_a_filesystem_stack() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
-    lands_a_short_form_write_in_the_selected_layer(&branch, &operator).await
-}
-
-/// The hazard a premise on the selection would carry, in the notation:
-/// a plain asserted fact, an `induce` with no premise, and a short-form
-/// rule whose premises read durable facts alone are each written once;
-/// selecting a layer and dispatching, then selecting back and
-/// dispatching, writes nothing new anywhere, neither into the primary
-/// nor into the selected layer. Where a write lands is bound as its
-/// commit lands, and is no premise.
-async fn writes_nothing_again_when_only_the_selection_moves<E: Writer>(
-    branch: &Branch,
-    operator: &E,
-) -> Result<()> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    answers(&mut analyzer, branch, operator, NOTES).await?;
-    let selectable = declare_selectable(branch, operator).await?;
-    let stack = branch.stack().perform(operator).await?;
-    staged(
-        &mut analyzer,
-        branch,
-        &stack,
-        operator,
-        &format!(r#"(d:1 :note/draft "hi") {}"#, title("d:1", "one")),
-    )
-    .await?;
-    assert_eq!(
-        in_primary(&mut analyzer, branch, operator, "draft", "d:1").await?,
-        [r#"(xyz.note d:1 draft: "hi")"#],
-        "the fact was written once, into the primary"
-    );
-    assert_eq!(
-        in_primary(&mut analyzer, branch, operator, "echo", "d:1").await?,
-        [r#"(xyz.note d:1 echo: "one")"#],
-        "the rule fired once, into the primary"
-    );
-    let layer = stack
-        .layer(&selectable)
-        .and_then(|layer| layer.ephemeral())
-        .ok_or_else(|| anyhow::anyhow!("the selectable layer"))?
-        .clone();
-    let (head, sequence) = (branch.revision(), layer.revision().sequence);
-
-    for selection in [Some(selectable.clone()), None] {
-        stack.select(selection.clone()).perform(operator).await?;
-        stack
-            .assert(dialog_corpus::Changes::new())
-            .perform(operator)
-            .await?;
-        branch.refresh(operator).await?;
-        assert_eq!(
-            branch.revision(),
-            head,
-            "selecting {selection:?} and dispatching wrote nothing into the primary"
-        );
-        assert_eq!(
-            layer.revision().sequence,
-            sequence,
-            "selecting {selection:?} and dispatching wrote nothing into the selectable layer"
-        );
-        for name in ["draft", "echo"] {
-            assert!(held_in(&stack, &selectable, &format!("xyz.note/{name}"), "d:1")?.is_empty());
-        }
-    }
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn it_writes_nothing_again_when_only_the_selection_moves_on_a_volatile_stack() -> Result<()> {
-    let (operator, peer) = test_session_with_peer().await;
-    let repo = test_repo(&operator, &peer).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    writes_nothing_again_when_only_the_selection_moves(&branch, &operator).await
-}
-
-/// On the filesystem provider.
-///
-/// Native only: the filesystem provider is the native one. In the
-/// browser the web run of
-/// `it_writes_nothing_again_when_only_the_selection_moves_on_a_volatile_stack`
-/// pins the same there.
-#[cfg(not(target_arch = "wasm32"))]
-#[dialog_common::test]
-async fn it_writes_nothing_again_when_only_the_selection_moves_on_a_filesystem_stack() -> Result<()>
-{
-    let root = tempfile::tempdir()?;
-    let (operator, branch) = filesystem::branch(root.path()).await?;
-    writes_nothing_again_when_only_the_selection_moves(&branch, &operator).await
+    lands_a_short_form_write_in_the_primary(&branch, &operator).await
 }
 
 /// `text` is refused when it is checked, with one refusal `refused`
@@ -674,8 +546,8 @@ async fn refuses_and_writes_nothing(
 }
 
 /// A fact an `induce` asserts or retracts in the layer `_`, any layer,
-/// is refused as [`Error::Unplaced`], naming `:active`, a layer and a
-/// bound variable; a read keeps `_`.
+/// is refused as [`Error::Unplaced`], naming a layer and a bound
+/// variable; a read keeps `_`.
 #[dialog_common::test]
 async fn it_refuses_a_write_into_any_layer() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
@@ -691,7 +563,7 @@ async fn it_refuses_a_write_into_any_layer() -> Result<()> {
     ] {
         refuses_and_writes_nothing(&mut analyzer, &branch, &operator, text, |error| {
             matches!(error, Error::Unplaced(_))
-                && [":active", ":memory", "?layer"]
+                && [":memory", ":session", "?layer"]
                     .iter()
                     .all(|named| error.to_string().contains(named))
         })
@@ -700,59 +572,67 @@ async fn it_refuses_a_write_into_any_layer() -> Result<()> {
     Ok(())
 }
 
-/// A read of the layer `:active`, which names where a write lands and
-/// holds no facts, is refused as [`Error::AliasRead`] when the document
-/// is checked, in a rule's `:when` and `:unless` alike, rather than when
-/// the rule runs.
+/// A layer named by a constant whose name says it is no layer, `:active`
+/// (`active:`, the alias an earlier release had) or `:mail`, is refused
+/// as [`Error::UnknownLayer`] when the document is checked, read in a
+/// rule's `:when` or `:unless`, or written, rather than when Dialog-DB
+/// refuses the rule at install.
 #[dialog_common::test]
-async fn it_refuses_a_read_of_active() -> Result<()> {
+async fn it_refuses_a_layer_of_no_scheme() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, &branch, &operator, NOTES).await?;
-    for text in [
-        r#"(induce {:when   #{(:active claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
-                    :assert #{(?n :note/draft ?t)}})"#,
-        r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
-                    :unless #{(:active claim/one {:the :xyz.note/echo :of ?n :is (text _)})}
-                    :assert #{(?n :note/draft ?t)}})"#,
-    ] {
-        refuses_and_writes_nothing(&mut analyzer, &branch, &operator, text, |error| {
-            matches!(error, Error::AliasRead(_)) && error.to_string().contains(":active")
-        })
-        .await?;
-    }
-    Ok(())
-}
-
-/// A retraction of whatever a cell holds, `_`, in `:active`, what a
-/// short form writes into, is refused as [`Error::Unsupported`]: it reads
-/// the cell in the layer it retracts from, and the engine reads no
-/// `:active`. Naming the layer, `:memory`, retracts it
-/// (`tests/engine_rules.rs`, `it_retracts_whatever_a_cell_holds`).
-#[dialog_common::test]
-async fn it_refuses_a_retraction_of_a_whole_cell_in_active() -> Result<()> {
-    let (operator, peer) = test_session_with_peer().await;
-    let repo = test_repo(&operator, &peer).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    answers(&mut analyzer, &branch, &operator, NOTES).await?;
-    for text in [
-        "(induce {:when    #{(?n :note/title ?t)}
-                  :retract #{(?n :note/draft _)}})",
-        "(induce {:when    #{(?n :note/title ?t)}
-                  :retract #{(:active claim/one {:the :xyz.note/draft :of ?n :is _})}})",
+    for (text, layer) in [
+        (
+            r#"(induce {:when   #{(:active claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
+                        :assert #{(?n :note/draft ?t)}})"#,
+            "active:",
+        ),
+        (
+            r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
+                        :unless #{(:active claim/one {:the :xyz.note/echo :of ?n :is (text _)})}
+                        :assert #{(?n :note/draft ?t)}})"#,
+            "active:",
+        ),
+        (
+            r#"(induce {:assert #{(:mail claim/one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
+            "mail:",
+        ),
+        (
+            "(induce {:when    #{(?n :note/title ?t)}
+                      :retract #{(:active claim/one {:the :xyz.note/draft :of ?n :is _})}})",
+            "active:",
+        ),
     ] {
         refuses_and_writes_nothing(
             &mut analyzer,
             &branch,
             &operator,
             text,
-            |error| matches!(error, Error::Unsupported(message) if message.contains("`:active`")),
+            |error| matches!(error, Error::UnknownLayer(_, named) if named == layer),
         )
         .await?;
     }
+    Ok(())
+}
+
+/// A retraction of whatever a cell holds, `_`, naming no layer, retracts
+/// it in the primary, `:memory`, where a short form writes: it is
+/// accepted when the document is checked (`tests/engine_rules.rs`,
+/// `it_retracts_whatever_a_cell_holds`, runs it).
+#[dialog_common::test]
+async fn it_accepts_a_retraction_of_a_whole_cell_naming_no_layer() -> Result<()> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let text = format!(
+        "{NOTES}
+         (induce {{:when    #{{(?n :note/title ?t)}}
+                   :retract #{{(?n :note/draft _)}}}})"
+    );
+    let checked = check(&mut analyzer, &text);
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())
 }
 

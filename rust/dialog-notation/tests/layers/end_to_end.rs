@@ -8,26 +8,31 @@
 //! natively, on the filesystem one.
 //!
 //! The layers are named: `session:a` and `session:b`, two session
-//! layers, and `memory:kept`, a durable one. No case uses `:active`.
+//! layers a write creates, and `memory:kept`, a durable one the document
+//! declares.
 
 use anyhow::{Context, Result};
+use dialog_html::wire::{WireHost, WireOp};
+use dialog_html::{Binding, Fired, HtmlMount, HtmlNode, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Answer, Checked, Selection, Step, Syntax, answer, check, stage};
+use dialog_notation::live::Standing;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, check, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
-/// The claims every case reads, and the document's layers: two session
-/// layers and a durable one, declared in the primary, where the stack
-/// opened after builds them.
+/// The claims every case reads, and the document's durable layer,
+/// declared in the primary, where the stack opened after builds it. The
+/// two session layers need no declaration: a write into one creates it.
 const LAYERS: &str = r#"
 (claim (:note/text text) {:the :xyz.note/text :cardinality :one})
 (claim (:note/shown* text) {:the :xyz.note/shown :cardinality :many})
 (claim (:note/copy text) {:the :xyz.note/copy :cardinality :one})
 (claim (:note/picked* text) {:the :xyz.note/picked :cardinality :many})
 (claim (:note/layer entity) {:the :xyz.note/layer :cardinality :one})
-(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of session:a :is session:})
-                   (:memory claim/one {:the :dialog.layer/type :of session:b :is session:})
-                   (:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
+(induce {:assert #{(:memory claim/one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
 
 /// The branch, the stack over it, and the analyzer the documents are
 /// checked with.
@@ -89,30 +94,31 @@ impl<'a, E: Writer> Layered<'a, E> {
         rows(answer(self.branch, &checked, self.operator).await)
     }
 
-    /// The one selection `text` holds.
-    fn selection(&mut self, text: &str) -> Result<Selection> {
+    /// The one select `text` holds, kept standing on the stack.
+    fn kept(&mut self, text: &str) -> Result<Standing> {
         let checked = checked(&mut self.analyzer, text)?;
-        checked
+        let query = checked
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::Select(selection) => Some((**selection).clone()),
+                Step::Query(query) => Some((**query).clone()),
                 _ => None,
             })
-            .ok_or_else(|| anyhow::anyhow!("{text} holds no select"))
+            .ok_or_else(|| anyhow::anyhow!("{text} holds no select"))?;
+        Ok(self.live().standing(query)?)
     }
 
-    /// The one view `text` holds.
-    fn plan(&mut self, text: &str) -> Result<dialog_notation::Plan> {
+    /// The one view `text` selects, as the subscription of its shape.
+    fn subscription(&mut self, text: &str) -> Result<Subscription> {
         let checked = checked(&mut self.analyzer, text)?;
         checked
             .steps()
             .iter()
             .find_map(|step| match step {
-                Step::View(plan) => Some((**plan).clone()),
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
                 _ => None,
             })
-            .ok_or_else(|| anyhow::anyhow!("{text} holds no view"))
+            .ok_or_else(|| anyhow::anyhow!("{text} holds no select of a view"))
     }
 
     /// Selections and views kept on the stack.
@@ -135,15 +141,14 @@ fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
 fn rows(answers: dialog_notation::Answers) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     for form in answers.forms {
-        if let Answer::Rows(answered) = form.answered? {
-            rows.extend(answered.iter().map(ToString::to_string));
-        }
+        let answered = form.answered?;
+        rows.extend(answered.iter().map(ToString::to_string));
     }
     rows.sort();
     Ok(rows)
 }
 
-/// The answers a standing selection gives, as text, sorted; `None` when
+/// The answers a standing select gives, as text, sorted; `None` when
 /// nothing moved.
 fn said(answers: Option<Vec<Syntax>>) -> Option<Vec<String>> {
     answers.map(|answers| {
@@ -334,12 +339,11 @@ const PICKED: &str = r#"
 /// A select of what [`PICKED`] derives.
 const PICKS: &str = "(select (_ claim/many {:the :xyz.note/picked :of ?n :is ?t}))";
 
-/// A query of what [`PICKED`] derives, and a select of it: what is kept
-/// standing.
-const PICKED_QUERY: &str = "
-(query (note/picks ?n is: ?t)
-  (_ claim/many {:the :xyz.note/picked :of ?n :is (text ?t)}))
-(select (note/picks ?n is: ?t))";
+/// A concept of what [`PICKED`] derives.
+const PICKED_CONCEPT: &str = "(concept (?n :note/picks* ?t) (?n :note/picked* ?t))";
+
+/// A select of [`PICKED_CONCEPT`]: what is kept standing.
+const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
 
 /// `cfg:1` pointed at `layer`.
 fn pick(layer: &str) -> String {
@@ -379,7 +383,10 @@ on_both!(
 );
 
 /// The application selects the edit destination with a fact. Changing a
-/// todo in Draft keeps its original title readable from Base.
+/// todo in draft keeps its original title readable from Base, and a
+/// standing selection of the composed title follows the layers shown
+/// (`tests/layered_todo.rs` drives the whole of milestone 1's table
+/// through the notebook's rendered page).
 async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -394,49 +401,47 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         operator,
         analyzer,
     };
-    let mut views = notebook.steps().iter().filter_map(|step| {
-        let Step::Query(query) = step else {
-            return None;
-        };
-        let mut view = app.stack.subscription(query.select.clone());
-        if let Some(rule) = &query.rule {
-            view = view.with(rule);
-        }
-        Some((query, view))
-    });
-    let (sidebar, mut layers) = views.next().context("missing sidebar")?;
-    let (line, mut watched) = views.next().context("missing todo view")?;
-    app.write("(:todo/show-layer! {:layer :memory :visible true})")
-        .await?;
-    layers.poll(operator).await?;
-    watched.poll(operator).await?;
-    assert_eq!(layers.results().len(), 1);
-    assert_eq!(watched.results().len(), 1);
-    app.write(r#"(:todo/create-layer! {:layer memory:draft :label "Draft" :rank 1})"#)
-        .await?;
-    layers.poll(operator).await?;
-    let sidebar_rows = layers
-        .results()
+    let titles = "(select (?todo :todo/visible-title {:title ?title}))";
+    let query = checked(&mut app.analyzer, titles)?
+        .steps()
         .iter()
-        .map(|r| sidebar.row(r).map(|r| r.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(sidebar_rows.len(), 2, "{sidebar_rows:?}");
-    assert!(
-        sidebar_rows.iter().any(|row| row.contains("Draft")),
-        "{sidebar_rows:?}"
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
+        })
+        .context("the titles are a query")?;
+    let mut watched = app.stack.subscription(query.select.clone());
+    if let Some(rule) = &query.rule {
+        watched = watched.with(rule);
+    }
+    let shown = |watched: &dialog_repository::Subscription<_>| -> Result<Vec<String>> {
+        watched
+            .results()
+            .iter()
+            .map(|row| Ok(query.row(row)?.to_string()))
+            .collect()
+    };
+    app.write(r#"(:todo/rename! {:item todo:milk :title "Milk"})"#)
+        .await?;
+    watched.poll(operator).await?;
+    let first = shown(&watched)?;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains(r#""Milk""#), "{first:?}");
+    app.write(r#"(:todo/create-layer! {:name "draft"})"#)
+        .await?;
+    assert_eq!(
+        app.rows("(select (?layer :layer/label ?label))")
+            .await?
+            .len(),
+        2
     );
     app.write("(:todo/select-layer! {:layer memory:draft})")
         .await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#)
         .await?;
     watched.poll(operator).await?;
-    let visible = watched
-        .results()
-        .iter()
-        .map(|r| line.row(r).map(|r| r.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(visible.len(), 1, "{visible:?}");
-    assert!(visible[0].contains("Oat milk"), "{visible:?}");
+    let renamed = shown(&watched)?;
+    assert!(renamed[0].contains("Oat milk"), "{renamed:?}");
     for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
         let query =
             format!("(select ({layer} claim/one {{:the :app.todo/title :of ?todo :is ?title}}))");
@@ -446,19 +451,19 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     app.write("(:todo/select-layer! {:layer :memory})").await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Coffee"})"#)
         .await?;
-    for (show, title) in [(true, "Oat milk"), (false, "Coffee"), (true, "Oat milk")] {
+    for (hidden, title) in [(false, "Oat milk"), (true, "Coffee"), (false, "Oat milk")] {
         app.write(&format!(
-            "(:todo/show-layer! {{:layer memory:draft :visible {show}}})"
+            "(:todo/hide-layer! {{:layer memory:draft :hidden {hidden}}})"
         ))
         .await?;
+        let read = app.rows(titles).await?;
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert!(read[0].contains(title), "{read:?}");
+        // The standing selection follows the layers shown: what it holds
+        // after the poll is what a fresh select reads.
         watched.poll(operator).await?;
-        let titles = watched
-            .results()
-            .iter()
-            .map(|r| line.row(r).map(|r| r.to_string()))
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(titles.len(), 1, "{titles:?}");
-        assert!(titles[0].contains(title), "{titles:?}");
+        let standing = shown(&watched)?;
+        assert_eq!(standing, read, "hidden {hidden}");
     }
     Ok(())
 }
@@ -469,24 +474,23 @@ on_both!(
     it_edits_a_todo_in_the_selected_durable_layer_on_a_filesystem_stack
 );
 
-/// A query of the notes in `session:a`, and a select of it.
-const IN_A: &str = "
-(query (note/in-a ?n is: ?t)
-  (session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)}))
-(select (note/in-a ?n is: ?t))";
+/// A concept of the notes in `session:a`.
+const IN_A: &str = "(concept (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
+
+/// A select of [`IN_A`].
+const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";
 
 /// The answer [`IN_A`] gives of a note.
 fn in_a_row(of: &str, text: &str) -> String {
-    format!(r#"(note/in-a {of} is: "{text}")"#)
+    format!(r#"({of} :note/in-a "{text}")"#)
 }
 
-/// A selection of a session layer kept standing on the stack: a write
-/// into that layer after it stood is delivered, its retraction is
-/// delivered, and a write into the other session layer moves nothing.
+/// A select of a concept of a session layer kept standing on the stack:
+/// a write into that layer after it stood is delivered, its retraction
+/// is delivered, and a write into the other session layer moves nothing.
 async fn keeps_a_selection_of_a_layer_live<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
-    let mut layered = Layered::open(branch, operator, "").await?;
-    let selection = layered.selection(IN_A)?;
-    let mut standing = layered.live().standing(selection)?;
+    let mut layered = Layered::open(branch, operator, IN_A).await?;
+    let mut standing = layered.kept(IN_A_SELECT)?;
     assert_eq!(
         said(standing.poll(operator).await?),
         Some(Vec::new()),
@@ -523,15 +527,18 @@ on_both!(
     it_keeps_a_selection_of_a_layer_live_on_a_filesystem_stack
 );
 
-/// A view of the notes in `session:a`, as a concept whose line names the
-/// layer.
+/// A view of the notes in `session:a`, a read that names the layer.
+///
+/// CHANGED: the view read a legacy concept whose line named the layer;
+/// a view reads the agreed spelling, so the read names it,
+/// `:in session:a`.
 const NOTE_VIEW: &str = r#"
-(concept (memo ?n text: ?t)
-  (xyz.memo/text of: ?n is: ?t as: :text cardinality: :one in: session:a))
-(query (memo/line ?n is: ?line)
-  (memo ?n text: ?t)
-  (view ?line [:p ?t]))
-(select (memo/line ?n is: ?line))"#;
+(claim (:memo/text text) :xyz.memo/text)
+(claim (:memo/line {:html any}) :xyz.memo/line)
+(view/html (?n :memo/line ?line)
+  (?n :memo/text ?t :in session:a)
+  (?line = [:p ?t]))
+(select (?n :memo/line {:html ?line}))"#;
 
 /// A write of `xyz.memo/text` of `of` into `layer`.
 fn memo_into(layer: &str, of: &str, text: &str) -> String {
@@ -552,29 +559,35 @@ fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
 /// other session layer draws nothing.
 async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut layered = Layered::open(branch, operator, "").await?;
-    let plan = layered.plan(NOTE_VIEW)?;
-    let mut watched = layered.live().watch(plan, None)?;
-    watched.poll(operator).await?;
-    assert_eq!(watched.tree().hiccup(), "", "nothing yet");
+    let subscription = layered.subscription(NOTE_VIEW)?;
+    let mut watched = layered.live().watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = HtmlMount::new(
+        StringHost::default(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
+    )?;
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "", "nothing yet");
     layered.write(&memo_into("session:a", "n:1", "hi")).await?;
-    watched.poll(operator).await?;
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
     assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:p "hi"]"#,
+        page.host().html(),
+        "<p>hi</p>",
         "the write into session:a is drawn"
     );
     layered
         .write(&memo_into("session:b", "n:2", "elsewhere"))
         .await?;
+    let edits = mount.apply(watched.poll(operator).await?)?;
     assert!(
-        watched.poll(operator).await?.is_empty(),
-        "a write into session:b draws nothing"
+        edits.is_empty(),
+        "a write into session:b draws nothing: {edits:?}"
     );
     layered
         .write(&memo_out_of("session:a", "n:1", "hi"))
         .await?;
-    watched.poll(operator).await?;
-    assert_eq!(watched.tree().hiccup(), "", "the retraction is drawn away");
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    assert_eq!(page.host().html(), "", "the retraction is drawn away");
     Ok(())
 }
 
@@ -590,7 +603,8 @@ async fn follows_the_layer_a_row_names_live<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
-    let mut layered = Layered::open(branch, operator, PICKED).await?;
+    let mut layered =
+        Layered::open(branch, operator, &format!("{PICKED}\n{PICKED_CONCEPT}")).await?;
     layered
         .write(&text_into("session:a", "n:1", "in a"))
         .await?;
@@ -598,16 +612,15 @@ async fn follows_the_layer_a_row_names_live<E: Writer>(
         .write(&text_into("session:b", "n:2", "in b"))
         .await?;
     layered.write(&pick("session:a")).await?;
-    let selection = layered.selection(PICKED_QUERY)?;
-    let mut standing = layered.live().standing(selection)?;
+    let mut standing = layered.kept(PICKED_SELECT)?;
     assert_eq!(
         said(standing.poll(operator).await?),
-        Some(vec![r#"(note/picks n:1 is: "in a")"#.to_string()])
+        Some(vec![r#"(n:1 :note/picks* "in a")"#.to_string()])
     );
     layered.write(&pick("session:b")).await?;
     assert_eq!(
         said(standing.poll(operator).await?),
-        Some(vec![r#"(note/picks n:2 is: "in b")"#.to_string()]),
+        Some(vec![r#"(n:2 :note/picks* "in b")"#.to_string()]),
         "the row pointed at session:b, the selection reads session:b"
     );
     Ok(())
@@ -619,37 +632,44 @@ on_both!(
     it_follows_the_layer_a_row_names_live_on_a_filesystem_stack
 );
 
-/// A view, written as the rule a `view` is, of the notes in `session:a`,
-/// each with a button that sends `:note/stamp`; and the rule that writes
-/// what the command says into `session:a`.
+/// A view of the notes in `session:a`, each with a button that sends
+/// `:note/stamp`; and the rule that writes what the command says into
+/// `session:a`.
+///
+/// CHANGED: the view was written as the rule a `view` is, a `deduce`
+/// computing the markup as a value, and its rows read back through a
+/// standing selection of that rule. A handler binds an event only in a
+/// view's markup now (markup a rule computes as a value is drawn by
+/// nothing), so it is a `view`, kept on the stack as its shape and drawn
+/// on a page that posts the button's command.
 const STAMPED: &str = r#"
 (command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
-(claim (:note/row {:html any}) {:the :xyz.note/row :cardinality :many})
-(deduce {:when   #{(session:a claim/one {:the :xyz.note/text :of ?n :is (text ?t)})
-                   (?view = [:li [:button {:onclick (:control claim/many
-                                                      {:the :xyz.note/stamp :of ?invocation
-                                                       :is {:note ?n}})}]
-                             ?t])
-                   ({:relation :xyz.note/stamp :payload {:note ?n}} entity/from ?invocation)}
-         :assert #{(_ claim/many {:the :xyz.note/row :of ?n :is {:html ?view}})}})
+(claim (:note/row {:html any}) {:the :xyz.note/row})
+(view/html (?n :note/row ?view)
+  (?n :note/text ?t :in session:a)
+  (?view = [:li [:button {:onclick (:note/stamp {:note ?n})}] ?t]))
 (induce {:when   #{(_ :note/stamp {:note ?n})}
          :assert #{(session:a claim/one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
 
-/// The markup a row of the stamped view holds: what it answers.
-fn markup(row: &str) -> Result<Syntax> {
-    let parsed = dialog_notation::parse(row)?;
-    let Some(Syntax::Application(_, operand)) = parsed.first() else {
-        anyhow::bail!("{row} is no row");
-    };
-    operand
-        .terms
-        .get("is")
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("{row} answers nothing"))
+/// Each text node `ops` create or set.
+fn texts(ops: &[WireOp]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Text(text),
+                ..
+            }
+            | WireOp::Set {
+                node: HtmlNode::Text(text),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A command sent through a view's button writes into a session layer,
-/// and the view, kept standing on the stack, is redrawn with it.
+/// and the view, kept on the stack, is redrawn with it.
 async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -658,32 +678,43 @@ async fn redraws_a_view_after_its_button_writes_a_layer<E: Writer>(
     layered
         .write(&text_into("session:a", "n:1", "draft"))
         .await?;
-    let selection = layered.selection(
-        "(query (note/rows ?n is: ?h)
-           (_ claim/many {:the :xyz.note/row :of ?n :is {:html ?h}}))
-         (select (note/rows ?n is: ?h))",
+    let subscription = layered.subscription("(select (?n :note/row {:html ?h}))")?;
+    let mut watched = layered.live().watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = HtmlMount::new(
+        WireHost::new(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
     )?;
-    let mut standing = layered.live().standing(selection)?;
-    let rows = said(standing.poll(operator).await?).unwrap_or_default();
-    let [row] = rows.as_slice() else {
-        anyhow::bail!("one row of n:1: {rows:?}");
-    };
-    assert!(row.contains(r#""draft""#), "{row}");
-    let [handler] = dialog_notation::phase::handler::handlers(&markup(row)?)
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    let ops = page.host_mut().take();
+    assert_eq!(texts(&ops), ["draft"], "one row of n:1: {ops:?}");
+    let bindings: Vec<Binding> = ops
+        .iter()
+        .filter_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { events, .. },
+                ..
+            } => Some(events.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let [handler] = bindings
         .try_into()
-        .map_err(|handlers| anyhow::anyhow!("one handler: {handlers:?}"))?;
-    let send = dialog_notation::phase::handler::send(&handler)?;
-    layered.write(&send.form().to_string()).await?;
+        .map_err(|bindings| anyhow::anyhow!("one handler: {bindings:?}"))?;
+    let command = page.fired(&Fired {
+        binding: handler.binding,
+        data: Vec::new(),
+    })?;
+    layered.write(&command.text()?).await?;
     assert_eq!(
         layered.rows(&texts_in("session:a")).await?,
         [text_row("n:1", "stamped")],
         "the command wrote into session:a"
     );
-    let rows = said(standing.poll(operator).await?).unwrap_or_default();
-    let [row] = rows.as_slice() else {
-        anyhow::bail!("one row of n:1 after the send: {rows:?}");
-    };
-    assert!(row.contains(r#""stamped""#), "the view is redrawn: {row}");
+    page.apply(&mount.apply(watched.poll(operator).await?)?)?;
+    let ops = page.host_mut().take();
+    assert_eq!(texts(&ops), ["stamped"], "the view is redrawn: {ops:?}");
     Ok(())
 }
 
@@ -766,7 +797,8 @@ on_both!(
     it_keeps_a_session_write_out_of_the_primary_on_a_filesystem_stack
 );
 
-/// A write into a layer the stack does not hold is refused at commit as
+/// A write into a durable layer the stack does not hold, one the primary
+/// does not declare (`memory:nowhere`), is refused at commit as
 /// [`CommitError::UnboundLayer`], naming the layer, and nothing of the
 /// document is written: the primary does not move and the layer the same
 /// document also wrote holds nothing.
@@ -780,11 +812,11 @@ async fn refuses_a_write_into_a_layer_it_does_not_hold<E: Writer>(
         .try_write(&format!(
             "{}\n{}",
             text_into("session:a", "n:1", "here"),
-            text_into("session:nowhere", "n:1", "there")
+            text_into("memory:nowhere", "n:1", "there")
         ))
         .await?;
     assert!(
-        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "session:nowhere"),
+        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "memory:nowhere"),
         "{refused:?}"
     );
     assert_eq!(branch.revision(), before, "the primary does not move");
@@ -802,8 +834,8 @@ on_both!(
 );
 
 /// A read of a layer the stack does not hold answers no row and no
-/// error: what the engine does today, pinned. Whether such a read should
-/// be refused, as the write is, is the maintainer's to say.
+/// error: a session layer no write created yet reads as empty, and so
+/// does a durable layer the primary does not declare.
 async fn reads_nothing_of_a_layer_it_does_not_hold<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -813,6 +845,7 @@ async fn reads_nothing_of_a_layer_it_does_not_hold<E: Writer>(
         .write(&text_into("session:a", "n:1", "here"))
         .await?;
     assert!(layered.rows(&texts_in("session:nowhere")).await?.is_empty());
+    assert!(layered.rows(&texts_in("memory:nowhere")).await?.is_empty());
     Ok(())
 }
 

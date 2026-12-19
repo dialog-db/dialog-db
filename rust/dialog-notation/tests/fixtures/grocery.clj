@@ -23,11 +23,11 @@
 
 ; An item of the list, as one record.
 (claim (:grocery/item {:name text :done boolean})
-  {:the :demo.grocery/item :cardinality :many})
+  {:the :demo.grocery/item})
 
 ; An item as a line of the list: its markup.
 (claim (:grocery/row {:html any})
-  {:the :demo.grocery/row :cardinality :many})
+  {:the :demo.grocery/row})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
@@ -42,7 +42,7 @@
   (?done boolean/not ?flipped))
 
 ; An item as a line of the list.
-(view (?item :grocery/row {:html ?view})
+(view/html (?item :grocery/row ?view)
   (?item :grocery/item {:name ?name :done ?done})
   (?view = [:li
              [:input {:type "checkbox" :checked ?done

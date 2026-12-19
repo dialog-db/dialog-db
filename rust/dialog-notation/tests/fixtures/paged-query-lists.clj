@@ -1,25 +1,32 @@
-; Two lists that join paged-query.clj: each brings one rule and the
-; view of its rows.
+; Two lists that join paged-query.clj: each brings the rule that joins
+; its members, the view its list names for its rows, and that view.
 
-(concept (todo ?t title: ?title)
-  (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+(claim (:todo/title text) :xyz.todo/title)
 
-; A to-do joins the list list:todos, ordered by title, drawn by todo/row.
-(rule (list/item ?t list: list:todos key: ?title view: "todo/row")
-  (todo ?t title: ?title))
+; A to-do joins the list list:todos under its title, drawn by todo/row.
+(deduce (list:todos :list/item* {?title ?t})
+  (?t :todo/title ?title))
+(assert (list:todos :list/view "todo/row"))
 
-(query (todo/row ?t is: ?row)
-  (todo ?t title: ?title)
-  (view ?row [:li ?title]))
+(claim (:todo/row {:html any}) :xyz.todo/row)
+(view/html (?t :todo/row ?row)
+  (?t :todo/title ?title)
+  (?row = [:li ?title]))
 
-(concept (message ?m at: ?at body: ?body)
-  (xyz.message/at of: ?m is: ?at as: :integer cardinality: :one)
-  (xyz.message/body of: ?m is: ?body as: :text cardinality: :one))
+; CHANGED: a message's time was an integer, and the list ordered by it.
+; A keyed collection's key is an attribute's name, so it is text: the
+; time is written as text that sorts as the time does, zero-padded,
+; `"0020"`, as a chat's log keys its messages by a position that sorts
+; as they were posted.
+(claim (:message/at text) :xyz.message/at)
+(claim (:message/body text) :xyz.message/body)
 
-; A message joins list:messages, ordered by time, drawn by message/row.
-(rule (list/item ?m list: list:messages key: ?at view: "message/row")
-  (message ?m at: ?at body: ?body))
+; A message joins list:messages under its time, drawn by message/row.
+(deduce (list:messages :list/item* {?at ?m})
+  (?m :message/at ?at))
+(assert (list:messages :list/view "message/row"))
 
-(query (message/row ?m is: ?row)
-  (message ?m at: ?at body: ?body)
-  (view ?row [:p [:time ?at] " " ?body]))
+(claim (:message/row {:html any}) :xyz.message/row)
+(view/html (?m :message/row ?row)
+  (?m :message/at ?at :message/body ?body)
+  (?row = [:p [:time ?at] " " ?body]))

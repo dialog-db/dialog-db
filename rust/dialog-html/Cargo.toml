@@ -23,7 +23,7 @@ web-sys = { workspace = true, features = ["Document", "Element", "Event", "Event
 [features]
 # A host that says its operations as serializable ops, for a page that
 # draws a view kept in a worker (`wire`).
-wire = ["dep:serde", "dialog-notation/serde"]
+wire = ["dep:serde"]
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -41,7 +41,8 @@ wasm-bindgen-test = { workspace = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Node", "Selection", "Window"] }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "DomRect", "DragEvent", "DragEventInit", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "HtmlStyleElement", "HtmlHeadElement", "HtmlTextAreaElement", "Node", "NodeList", "Selection", "Window"] }
 
 [lints.rust]
 unsafe_code = "forbid"

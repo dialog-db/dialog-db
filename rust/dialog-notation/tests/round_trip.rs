@@ -64,22 +64,20 @@ const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinali
 (assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
   (?a :pair/with* ?b))"#;
 
-/// A retraction of whatever a cell holds, in the layer it names: one of
-/// `_` in `:active` is refused (`tests/layers.rs`,
-/// `it_refuses_a_retraction_of_a_whole_cell_in_active`).
+/// A retraction of whatever a cell holds, in the layer it names.
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
 (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
 (induce {:when    #{(_ :grocery/clear {:item ?item})}
          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
-const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
 (assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
-const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
 (claim (:list/titles any) {:the :app.list/titles :cardinality :one})
 (claim (:list/size natural) {:the :app.list/size :cardinality :one})
@@ -101,12 +99,12 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
 /// handler.
 const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
-(claim (:demo/go* text) {:the :demo.test/go :cardinality :many})
-(claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go})
+(claim (:demo/button {:html any}) {:the :demo.test/button})
 (assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
-(assert (:demo/ping {:n ?n}) (?x :demo/go* ?n))
-(view (?x :demo/button {:html ?view})
-  (?x :demo/go* ?n)
+(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
+(view/html (?x :demo/button ?view)
+  (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
 
 /// A command whose payload holds a member that may be missing, sent from
@@ -142,8 +140,8 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
                 continue;
             };
             let definition = resolved.primitive;
-            let compiled =
-                phase::compile(&definition).map_err(|error| anyhow!("{tree}: {error}"))?;
+            let compiled = phase::compile_declared(&definition, &relations)
+                .map_err(|error| anyhow!("{tree}: {error}"))?;
             let rules: Vec<&Step> = compiled
                 .steps
                 .iter()
@@ -467,15 +465,17 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
 fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Result<()> {
     let mut differ = Vec::new();
     for (name, text, rules) in [
-        ("grocery", GROCERY, 3),
-        ("haiku-todo", TODO, 3),
+        // Its view is kept as a shape: no rule of it is stored.
+        ("grocery", GROCERY, 2),
+        ("haiku-todo", TODO, 5),
         ("toggle", TOGGLE, 1),
         ("pair", PAIR, 1),
-        ("ping", PING, 3),
+        ("ping", PING, 2),
         ("schedule", SCHEDULE, 2),
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
         ("folded", FOLDED, 1),
+        // Its view repeats, and is kept as a shape: no rule of it is stored.
         ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
         ("records", RECORDS, 2),
     ] {
@@ -548,7 +548,7 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
         assert_eq!(shown, written, "{form}");
     }
     let send = r#"(induce {:when   #{({:relation :demo.test/ping :payload {:n "1"}} entity/from ?invocation)}
-                          :assert #{(:control claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
+                          :assert #{(:channel claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
     let (written, shown, steps) = written_and_stated(send)?;
     let [Step::Issue(statement)] = steps.as_slice() else {
         bail!("{send}: {steps:?}");
@@ -573,7 +573,7 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
 /// (the `clear` fixture).
 #[dialog_common::test]
 fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
-    let form = r#"(induce {:when    #{(:control claim/many {:the :demo.grocery/clear :of _
+    let form = r#"(induce {:when    #{(:channel claim/many {:the :demo.grocery/clear :of _
                                                        :is {:item (entity ?item) ... _}})}
                           :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item
                                                           :is ?gone})}})"#;
@@ -621,6 +621,7 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 /// the name is applied to, `(:todo/create {:title text})`, the call of
 /// its fields). A claim written in the new head is as written.
 fn in_new_head(claim: &Syntax) -> Result<Syntax> {
+    // legacy-only: goes with the older pipeline
     let text = claim
         .to_string()
         .replacen("(claim (entity :", "(claim (:", 1);
@@ -637,12 +638,14 @@ fn in_new_head(claim: &Syntax) -> Result<Syntax> {
 /// read in both heads, so the older stays covered.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
+    // legacy-only: goes with the older pipeline
     let older = TOGGLE.replace("(claim (:", "(claim (entity :");
     ensure!(older != TOGGLE);
     for (name, text, claims) in [
         ("grocery", GROCERY, 5),
-        ("haiku-todo", TODO, 10),
+        ("haiku-todo", TODO, 11),
         ("toggle", TOGGLE, 2),
+        // legacy-only: goes with the older pipeline
         ("toggle in the older head", older.as_str(), 2),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),

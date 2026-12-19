@@ -1,4 +1,4 @@
-//! Definitions: what a concept and a query are kept as.
+//! Definitions: what a concept is kept as.
 //!
 //! A definition is kept under an entity made of its canonical form, so
 //! every spelling of one definition is one entity:
@@ -9,13 +9,13 @@
 //! - its head's labels are naming too, as a rule's head fields are: each
 //!   is made `#0`, `#1` and on in the order of what it holds, and so is
 //!   each label wherever the definition asks for itself. A label the
-//!   notation reads is kept: `is:`, what a query answers, and
-//!   `display:`, which renderer a view is for;
-//! - its lines, for a concept, and its conditions, for a query, are a
-//!   set, whose order says nothing;
+//!   notation reads is kept: `is:`, and `display:`, which named the
+//!   renderer of the retired query view and is kept so that a definition
+//!   stored with it keeps its entity;
+//! - its lines are a set, whose order says nothing;
 //! - a head parameter its body's equalities tie to a constant, directly
 //!   or through a chain, is that head constant, and the equalities are
-//!   left out, as they are of the rule or query it compiles to (the
+//!   left out, as they are of the rule it compiles to (the
 //!   expander's closure, `expand/closure.rs`);
 //! - a struct's entries are in the order of their keys, and a map's
 //!   entries whose keys are variables in the order of what they hold;
@@ -64,8 +64,6 @@ pub enum Kind {
     /// A concept or a command: a name applied with labels, standing for
     /// the lines it reads.
     Concept,
-    /// A query: a head, and the conditions it answers by.
-    Query,
 }
 
 impl Kind {
@@ -73,7 +71,6 @@ impl Kind {
     pub fn word(self) -> &'static str {
         match self {
             Kind::Concept => "concept",
-            Kind::Query => "query",
         }
     }
 }
@@ -84,7 +81,6 @@ impl FromStr for Kind {
     fn from_str(word: &str) -> Result<Self, Error> {
         match word {
             "concept" => Ok(Kind::Concept),
-            "query" => Ok(Kind::Query),
             other => Err(Error::Refused(format!("{other} defines nothing"))),
         }
     }
@@ -108,8 +104,7 @@ pub struct Definition {
     pub entity: Entity,
     /// Its kind.
     pub kind: Kind,
-    /// The form as written: `(concept HEAD LINE…)` or `(query HEAD
-    /// CONDITION…)`.
+    /// The form as written: `(concept HEAD LINE…)`.
     pub form: Syntax,
     /// What it is bound under: its name, its kind, its parameter names
     /// and its head's constants, taken of the same closure of its
@@ -118,7 +113,7 @@ pub struct Definition {
 }
 
 impl Definition {
-    /// The definition `form` is: a `concept` or a `query` form.
+    /// The definition `form` is: a `concept` form.
     ///
     /// Refused as [`Error::Refused`] for a form of any other kind, or
     /// one with no head.
@@ -159,21 +154,20 @@ impl Definition {
 /// its lines or conditions in the order of their encoding, and its
 /// variables named by the labelling.
 ///
-/// Refused as [`Error::Refused`] for a form that is not a `concept` or a
-/// `query` form, or one with no head, and for one whose equalities tie a
+/// Refused as [`Error::Refused`] for a form that is not a `concept`
+/// form, or one with no head, and for one whose equalities tie a
 /// variable to two constants.
 pub fn canonical(form: &Syntax) -> Result<Syntax, Error> {
     canonical_closed(&signed(form)?.0)
 }
 
-/// The definition `form`, a `(concept …)`, `(query …)` or `(rule …)`
+/// The definition `form`, a `(concept …)` or `(rule …)`
 /// form, closed over its body's equalities, and its signature: what it
 /// is bound under, taken of the closed head. A head parameter the
 /// equalities tie to a constant, directly or through a chain, is that
 /// head constant, in the closed form and so in the signature, as it is
-/// for the rule or query compiled from the definition: the expander's
-/// own closure decides it, and the expander keeps a query under the
-/// signature this gives. Its entity is hashed from the same closed form,
+/// for the rule compiled from the definition: the expander's own
+/// closure decides it. Its entity is hashed from the same closed form,
 /// so a definition's entity and its signature never disagree.
 ///
 /// The signature is `None` for a form with no head, or a head that
@@ -221,8 +215,9 @@ fn canonical_closed(form: &Syntax) -> Result<Syntax, Error> {
 }
 
 /// Whether a head's `label` says what a definition is rather than names
-/// one of its fields: `is:`, what a query answers, and `display:`, which
-/// renderer a view is for (`view::policy::display_of`).
+/// one of its fields: `is:`, and `display:`, which
+/// named the renderer of the retired query view. It is still read so, so
+/// that a definition stored with it keeps the entity it was stored under.
 fn read(label: &str) -> bool {
     matches!(label, "is" | "display")
 }

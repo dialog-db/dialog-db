@@ -682,7 +682,87 @@ where
     /// fully persistent: each streams through the same [`TreeWalker`] path
     /// [`PersistentTree::stream_range`] uses. Only the edited
     /// [`Node::Transient`] spine is traversed in memory.
+    ///
+    /// The ops the spine's index nodes buffer are merged over what the
+    /// leaves and subtrees below them hold, as [`get`](Self::get) resolves
+    /// them for one key: a write lands in a node's buffer and reaches a leaf
+    /// only when the buffer overflows, so a scan blind to the buffers would
+    /// read an entry a buffered op has replaced or retracted, and miss one
+    /// it has added. For any key the op nearest the root is the newest.
     pub fn stream_range<R, Env>(
+        &self,
+        range: R,
+        storage: &Env,
+    ) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend
+    where
+        R: RangeBounds<Key> + ConditionalSend,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let bounds = (range.start_bound().cloned(), range.end_bound().cloned());
+        // The winning buffered op per key across the spine, in key order,
+        // collected up front so the stream borrows nothing from `self`. A
+        // malformed sealed buffer surfaces as the stream's first item.
+        let mut pending: Vec<NoveltyEntry<Value>> = Vec::new();
+        let collected: Result<(), DialogSearchTreeError> = match &self.root {
+            TransientRoot::Loaded(node) => {
+                crate::hitchhiker::collect_novelty_in_range::<Key, Value, _>(
+                    node,
+                    &bounds,
+                    &mut pending,
+                )
+                .map(|_| {
+                    // Pushed root-most first and sorted stably, so the first
+                    // op for a key is the newest.
+                    pending.sort_by(|left, right| left.key.cmp(&right.key));
+                    pending.dedup_by(|later, earlier| later.key == earlier.key);
+                })
+            }
+            TransientRoot::Empty | TransientRoot::Unloaded(_) => Ok(()),
+        };
+        let base = self.stored_range(bounds, storage);
+        try_stream! {
+            futures_util::pin_mut!(base);
+            collected?;
+            let mut buffered = pending.into_iter().peekable();
+            let mut stored = base.next().await.transpose()?;
+            loop {
+                // Whichever side is next in key order; on a shared key the
+                // buffered op wins and the stored entry is dropped.
+                let take_buffered = match (buffered.peek(), &stored) {
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                    (Some(op), Some(entry)) => op.key.as_slice() <= entry.key.as_ref(),
+                };
+                if take_buffered {
+                    let op = buffered.next().expect("peeked");
+                    if stored
+                        .as_ref()
+                        .is_some_and(|entry| entry.key.as_ref() == op.key.as_slice())
+                    {
+                        stored = base.next().await.transpose()?;
+                    }
+                    if let NoveltyOp::Assert(value) = op.op {
+                        yield Entry::new(Key::try_from_bytes(&op.key)?, value);
+                    }
+                } else {
+                    match stored.take() {
+                        Some(entry) => {
+                            yield entry;
+                            stored = base.next().await.transpose()?;
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The entries the spine's leaves and untouched subtrees hold in
+    /// `range`, blind to the ops its index nodes buffer: what
+    /// [`stream_range`](Self::stream_range) merges those ops over.
+    fn stored_range<R, Env>(
         &self,
         range: R,
         storage: &Env,

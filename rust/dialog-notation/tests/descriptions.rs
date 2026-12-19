@@ -164,3 +164,56 @@ fn it_keeps_a_concepts_identity_whatever_its_description_says() {
     };
     assert_eq!(identities(narrow), identities(wide));
 }
+
+/// Macro definitions declare no relation. Each claim produced by a call keeps
+/// the call's index and, for documents read from text, its original spelling.
+#[dialog_common::test]
+fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
+    use dialog_notation::{check_forms, check_trees, parse};
+    let forms = [
+        "(deduce {:when #{(expand (declare-text ?r ?a))} :assert #{(syntax (claim (?r text) ?a))} :name :declare-text})",
+        "(deduce {:when #{(expand (declare-pair ?r ?s))} :assert #{(syntax (claim (?r entity) :app.test/id)) (syntax (claim (?s text) :app.test/title))} :name :declare-pair})",
+        "(command (:test/send {:text text}) :app.test/send)",
+        "(declare-text  :test/text :app.test/text)",
+        "(declare-pair :test/id\n              :test/title)",
+        "(claim (:test/count natural) :app.test/count)",
+    ];
+    let text = forms.join("\n");
+    let trees = parse(&text)?;
+    let expected = [
+        ("test/send", 2),
+        ("test/text", 3),
+        ("test/id", 4),
+        ("test/title", 4),
+        ("test/count", 5),
+    ];
+    for (checked, from_trees) in [
+        (check(&mut Analyzer::new()?, &text), false),
+        (check_forms(&mut Analyzer::new()?, &text), false),
+        (check_trees(&mut Analyzer::new()?, trees.clone()), true),
+    ] {
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+        let mut actual = Vec::new();
+        for declaration in checked.declarations() {
+            let Declaration::Claim(claim) = declaration else {
+                panic!("{declaration:?}")
+            };
+            let index = claim.source.index;
+            actual.push((claim.claim.name.as_str(), index));
+            if from_trees {
+                assert_eq!(claim.source.span, None);
+                assert_eq!(
+                    trees[index].to_string(),
+                    parse(forms[index])?[0].to_string()
+                );
+            } else {
+                assert_eq!(
+                    claim.source.span.and_then(|span| span.text(&text)),
+                    Some(forms[index])
+                );
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}

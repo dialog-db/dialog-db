@@ -6,7 +6,7 @@ use std::error;
 use std::fmt;
 
 use crate::attribute::Keyed;
-use crate::corpus::{CorpusTypeError, DialogCorpusError, Type, Value};
+use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
 pub use crate::environment::Environment;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
@@ -966,15 +966,19 @@ pub enum EvaluationError {
     #[error("Fact store: {0}")]
     Store(String),
 
-    /// A read named an alias layer (`in:`), such as a stack's `active:`,
-    /// which holds no rows: refused rather than answered empty. Names
-    /// the alias.
-    #[error(
-        "A read cannot name the alias layer {layer}: read its dialog.layer/alias for the layer it stands for"
-    )]
-    AliasRead {
-        /// The alias the read named.
-        layer: String,
+    /// The read takes a durable layer that stands at a tree the replica
+    /// cannot read: its newest claim names blocks that are not held and
+    /// cannot be fetched now, or that do not read
+    /// ([`DialogCorpusError::UnreadLayer`]). Says the layer, the tree
+    /// and the block.
+    #[error("Layer {layer} stands at the tree {tree}, which this replica cannot read: {reason}")]
+    UnreadLayer {
+        /// The durable layer read.
+        layer: Entity,
+        /// The tree the layer stands at.
+        tree: String,
+        /// What did not read, naming the block.
+        reason: String,
     },
 
     /// A serialization or deserialization error.
@@ -1047,6 +1051,24 @@ pub enum EvaluationError {
         target: String,
     },
 
+    /// A concept read inside its own read, again and again, by rules
+    /// reading one another round a cycle the program analysis did not
+    /// send to its fixpoint or set a rule of aside. The read fails
+    /// rather than descending without end. An acyclic program never
+    /// fails so, however deep its chains of rules are.
+    #[error(
+        "`{concept}` is read inside its own read, round a cycle of rules the analysis did not \
+         set aside"
+    )]
+    ReadsItself {
+        /// The concept read inside itself.
+        concept: String,
+        /// The concepts of the cycle, in the order the descent read
+        /// them, `concept`'s first: what an environment sets a rule of
+        /// aside over ([`SetAside`](crate::source::SetAside)).
+        cycle: Vec<crate::Entity>,
+    },
+
     /// A recursive concept's semi-naive fixpoint did not converge
     /// within the round cap. A round derives at least one new row,
     /// so purely fact-driven recursion terminates well under the
@@ -1058,6 +1080,19 @@ pub enum EvaluationError {
         concept: String,
         /// Rounds evaluated before giving up.
         rounds: usize,
+    },
+
+    /// A rule the query was given to read with, laid over it by the
+    /// caller (`query().with(rule)`), is no rule the store reads: one
+    /// concluding into a channel, say, since a deduced fact is in no
+    /// layer. A rule a peer synced is set aside and reported; one the
+    /// caller lays is refused here, where the caller can act.
+    #[error("the rule {rule} laid over this query is refused: {reason}")]
+    RefusedRule {
+        /// The rule's entity.
+        rule: String,
+        /// Why it is no rule, as the store says it.
+        reason: String,
     },
 }
 
@@ -1075,7 +1110,15 @@ impl From<serde_json::Error> for EvaluationError {
 impl From<DialogCorpusError> for EvaluationError {
     fn from(value: DialogCorpusError) -> Self {
         match value {
-            DialogCorpusError::AliasRead(layer) => EvaluationError::AliasRead { layer },
+            DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            },
             value => EvaluationError::Store(format!("{value}")),
         }
     }

@@ -25,26 +25,24 @@
 //!   key above the fold's rows.
 
 use dialog_corpus::Value;
-use dialog_query::Fold;
+use dialog_query::query::Deep;
 use dialog_query::query::PremiseQuery;
 use dialog_repository::{
     LevelBroadcast, LevelChange as Changed, LevelNode, LevelReplica, LevelRow as Folded,
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{self, Level, LowerError, Nested, column, keyed_level_query, lines, nest};
+use super::lower::{Level, LowerError, Lowered, Nested, column, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::plan::Plan;
 use crate::live::{Live, LiveError, Reader};
 
-/// A level subscription of a chain's nested fold, by its depth.
+/// A level subscription of a chain's nested fold: one level, or a level
+/// over the levels below it, to any depth.
 enum Standing {
     One(Box<LevelSubscription<PremiseQuery, PremiseQuery>>),
-    Two(Box<LevelSubscription<PremiseQuery, Fold<PremiseQuery, PremiseQuery>>>),
-    Three(Box<LevelSubscription<PremiseQuery, lower::Two<PremiseQuery>>>),
-    Four(Box<LevelSubscription<PremiseQuery, lower::Three<PremiseQuery>>>),
+    Deep(Box<LevelSubscription<PremiseQuery, Deep<PremiseQuery>>>),
 }
 
 /// A level subscription of a chain's nested fold, over `live`'s stack
@@ -63,17 +61,13 @@ macro_rules! each {
     ($standing:expr, $subscription:ident => $then:expr) => {
         match $standing {
             Standing::One($subscription) => $then,
-            Standing::Two($subscription) => $then,
-            Standing::Three($subscription) => $then,
-            Standing::Four($subscription) => $then,
+            Standing::Deep($subscription) => $then,
         }
     };
 }
 
 /// One chain kept.
 struct Kept {
-    /// The view, by its query's name.
-    view: String,
     /// The chain's levels from the root down, the root that stands once
     /// among them.
     levels: Vec<Level>,
@@ -81,57 +75,76 @@ struct Kept {
     shared: usize,
     /// Whether its root stands once, above the fold.
     once: bool,
-    standing: Standing,
+    /// Its level subscription; `None` for a chain that is its root
+    /// alone, standing once, which reads nothing and never changes.
+    standing: Option<Standing>,
+    /// Whether the root alone has been said, for a chain of no level.
+    said: bool,
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
+    /// For each level, the holes its rows are ordered by: a member under
+    /// two keys of one collection holds both, and stands at the least.
+    order: Vec<Vec<String>>,
 }
 
 /// A view's chains, each kept by a level subscription.
 pub struct Leveled {
     chains: Vec<Chain>,
     kept: Vec<Kept>,
+    /// The fold rules its levels read, held on the overlay while it is
+    /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
+    _lease: Option<crate::live::Lease>,
 }
 
 impl Leveled {
-    /// Each chain of `plan`, for `entity` where it is given, kept over
-    /// `live`: its branch, or the stack over it, whose layers each level
-    /// reads. A plan that shows a count is refused: a count is kept by a
-    /// fold of its own, which is no level yet.
-    pub fn new(live: &Live, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
-        if !plan.counts.is_empty() {
-            return Err(LiveError::Lower(LowerError::Counted {
-                view: plan.name.clone(),
-            }));
-        }
+    /// The chains `lowered` names, each kept over `live`, its branch or
+    /// the stack over it, whose layers each level reads: what a shape's
+    /// levels ([`Shaped`](super::shape::Shaped)) are kept by. The check
+    /// determined every hole of a shape's rows but those its rows are
+    /// ordered by ([`Kept::one`]).
+    pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
-        for line in lines(plan)? {
-            let once = line
-                .levels
-                .first()
-                .is_some_and(|root| plan.layers[root.layer].conditions.is_empty());
+        for Lowered {
+            line,
+            once,
+            queries,
+        } in lowered
+        {
             let folded = &line.levels[usize::from(once)..];
-            let queries = (0..folded.len())
-                .map(|depth| keyed_level_query(plan, folded, depth, entity))
-                .collect::<Result<Vec<_>, _>>()?;
-            let standing = match nest(&plan.name, folded, &queries)? {
-                Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
-                Nested::Two(fold) => Standing::Two(Box::new(levels!(live, fold))),
-                Nested::Three(fold) => Standing::Three(Box::new(levels!(live, fold))),
-                Nested::Four(fold) => Standing::Four(Box::new(levels!(live, fold))),
+            // A root that stands once with no level under it reads
+            // nothing: it is its constant value, said once.
+            let standing = match folded.is_empty() && once {
+                true => None,
+                false => Some(match nest(view, folded, &queries)? {
+                    Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
+                    Nested::Deep(fold) => Standing::Deep(Box::new(levels!(live, fold))),
+                }),
             };
             kept.push(Kept {
-                view: plan.name.clone(),
                 shared: line.chain.shared,
                 levels: line.levels,
                 once,
                 standing,
+                said: false,
                 held: None,
+                order: line.chain.order.clone(),
             });
             chains.push(line.chain);
         }
-        Ok(Self { chains, kept })
+        Ok(Self {
+            chains,
+            kept,
+            _lease: None,
+        })
+    }
+
+    /// It, holding `lease`'s rules on the overlay for as long as it is
+    /// kept.
+    pub(crate) fn holding(mut self, lease: crate::live::Lease) -> Self {
+        self._lease = Some(lease);
+        self
     }
 
     /// The chains, as [`Mount::new`](super::mount::Mount::new) takes them.
@@ -164,9 +177,18 @@ impl Leveled {
         loop {
             let before = self.stamps();
             for (index, kept) in self.kept.iter_mut().enumerate() {
-                let polled = each!(&mut kept.standing, s => s.poll(env).await)?;
-                if let Some(broadcast) = polled {
-                    frame.push(kept.said(&self.chains[index].id, broadcast)?);
+                match &mut kept.standing {
+                    Some(standing) => {
+                        let polled = each!(standing, s => s.poll(env).await)?;
+                        if let Some(broadcast) = polled {
+                            frame.push(kept.said(&self.chains[index].id, broadcast)?);
+                        }
+                    }
+                    None if !kept.said => {
+                        kept.said = true;
+                        frame.push(Broadcast::Snapshot(kept.alone(&self.chains[index].id)));
+                    }
+                    None => {}
                 }
                 between(index).await;
             }
@@ -176,11 +198,30 @@ impl Leveled {
         }
     }
 
+    /// What the rows its chains hold left out, each once: what the
+    /// evaluations that gave them, the first frame's and each update's,
+    /// reported. Nothing is evaluated again to say it, and a rule left
+    /// out that is gone since a chain evaluated afresh is not said.
+    pub fn left_out(&self) -> Vec<crate::store::LeftOut> {
+        let mut entries = Vec::new();
+        for kept in &self.kept {
+            if let Some(standing) = &kept.standing {
+                for entry in each!(standing, s => s.left_out()) {
+                    if !entries.contains(&entry) {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        crate::store::left_out_of(entries)
+    }
+
     /// Where what each chain reads stands now.
     fn stamps(&self) -> Vec<dialog_repository::ReadStamp> {
         self.kept
             .iter()
-            .map(|kept| each!(&kept.standing, s => s.stamp()))
+            .filter_map(|kept| kept.standing.as_ref())
+            .map(|standing| each!(standing, s => s.stamp()))
             .collect()
     }
 
@@ -193,7 +234,10 @@ impl Leveled {
     pub fn counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
         self.kept
             .iter()
-            .map(|kept| each!(&kept.standing, s => s.counts()))
+            .map(|kept| match &kept.standing {
+                Some(standing) => each!(standing, s => s.counts()),
+                None => Vec::new(),
+            })
             .collect()
     }
 
@@ -204,7 +248,10 @@ impl Leveled {
             .iter()
             .zip(&self.chains)
             .map(|(kept, chain)| {
-                let state = each!(&kept.standing, s => s.state())?;
+                let Some(standing) = &kept.standing else {
+                    return Ok(Broadcast::Snapshot(kept.alone(&chain.id)));
+                };
+                let state = each!(standing, s => s.state())?;
                 Ok(Broadcast::Snapshot(kept.snapshot(&chain.id, &state)?))
             })
             .collect()
@@ -277,6 +324,21 @@ impl Kept {
                 rows
             },
         })
+    }
+
+    /// The snapshot of a chain that is its root alone: the root's row,
+    /// with nothing under it.
+    fn alone(&self, chain: &str) -> LevelSnapshot {
+        LevelSnapshot {
+            chain: chain.to_string(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: self.root(),
+                holes: Holes::new(),
+                children: Vec::new(),
+            }],
+        }
     }
 
     /// The key of the root that stands once.
@@ -352,7 +414,14 @@ impl Kept {
         for hole in &self.levels[depth].holes {
             match folded.get(&column(&hole.field)) {
                 Some(value) => {
-                    holes.insert(hole.field.clone(), self.one(&hole.field, value.as_ref())?);
+                    let order = self
+                        .order
+                        .get(depth)
+                        .is_some_and(|order| order.contains(&hole.field));
+                    holes.insert(
+                        hole.field.clone(),
+                        self.one(&hole.field, value.as_ref(), order)?,
+                    );
                 }
                 None if !only_changed => {
                     holes.insert(hole.field.clone(), Self::keyed(&hole.field, own, parents));
@@ -363,9 +432,26 @@ impl Kept {
         Ok(holes)
     }
 
-    /// The one value a hole's distinct values are: none for none, and a
-    /// row that holds several refused.
-    fn one(&self, hole: &str, values: Option<&Value>) -> Result<Option<Value>, LowerError> {
+    /// The one value a hole's distinct values are: none for none, and of
+    /// several the one [`chosen`] gives. A hole the rows are `ordered` by
+    /// may hold several: a member under two keys of one collection stands
+    /// at its least key, on every replica alike.
+    ///
+    /// Under a shape the check determines every other hole from the row's
+    /// identity by what the engine elects (a cardinality-one read, a
+    /// formula of determined inputs, an equality), so the fold holds one
+    /// value, the one a select reads: what two replicas wrote to a
+    /// cardinality-one claim is elected before it is folded. Where data
+    /// still gives several (a claim of the same attribute another session
+    /// or a peer declared otherwise), the hole shows the one the engine's
+    /// election at equal standing elects, the same on every replica: data
+    /// never fails a subscription, nor panics one.
+    fn one(
+        &self,
+        hole: &str,
+        values: Option<&Value>,
+        ordered: bool,
+    ) -> Result<Option<Value>, LowerError> {
         let Some(values) = values else {
             return Ok(None);
         };
@@ -373,15 +459,7 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        match items.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one.clone())),
-            several => Err(LowerError::Undetermined {
-                view: self.view.clone(),
-                hole: hole.to_string(),
-                count: several.len(),
-            }),
-        }
+        Ok(chosen(hole, items, !ordered))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below
@@ -495,5 +573,48 @@ impl Kept {
                 self.retracted(depth + 1, &path, child, said);
             }
         }
+    }
+}
+
+/// The one value of `items`, the distinct values a hole holds. For a hole
+/// the check `determined`, the engine's election at equal standing: the
+/// greatest [`Value::tiebreak`], as a cardinality-one read elects between
+/// two claims no version separates. The fold carries no standing, so this
+/// is that election's tie-break, the same on every replica. For any
+/// other hole, the least, as the mount orders values: a member under two
+/// keys of one collection stands at its least key.
+fn chosen(hole: &str, items: Vec<Value>, determined: bool) -> Option<Value> {
+    if determined {
+        return items.into_iter().max_by_key(Value::tiebreak);
+    }
+    items
+        .into_iter()
+        .min_by_key(|value| RowKey::new([(hole, Some(value.clone()))]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chosen;
+    use dialog_corpus::Value;
+
+    /// A determined hole that holds several values shows the one the
+    /// engine's election at equal standing elects, the greatest tie-break,
+    /// whatever order they come in; any other shows the least.
+    #[test]
+    fn it_shows_what_the_election_elects_in_a_determined_hole() {
+        let values = vec![
+            Value::String("Milk".into()),
+            Value::String("Tea".into()),
+            Value::String("Coffee".into()),
+        ];
+        let elected = values.iter().max_by_key(|value| value.tiebreak()).cloned();
+        let mut reversed = values.clone();
+        reversed.reverse();
+        assert_eq!(chosen("t", values.clone(), true), elected);
+        assert_eq!(chosen("t", reversed, true), elected);
+        assert_eq!(
+            chosen("t", values, false),
+            Some(Value::String("Coffee".into()))
+        );
     }
 }

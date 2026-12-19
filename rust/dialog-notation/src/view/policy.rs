@@ -2,23 +2,20 @@
 //! shape, and the renderer of the view's display says which names it
 //! gives meaning to.
 //!
-//! A view is an ordinary query, written per display, `ui` for a page and
-//! `tui` for a terminal, by a `display:` term in its head. Within a
-//! display the notation predefines no element or attribute: a tag or an
-//! attribute's name is data that it and the mount layer carry. A renderer
-//! that refuses some supplies a [`Policy`] for its display, and the
-//! template reader consults it wherever a template of that display is
-//! read: where the view is defined, for a display its head writes, and
-//! where it is laid out, for a display its ask gives. So an author is
-//! refused while writing, and an ask is refused before it mounts.
+//! Policies are kept per display. A view is read under the `ui` display
+//! alone, a page's: within it the notation predefines no element or
+//! attribute, and a tag or an attribute's name is data that it and the
+//! mount layer carry. A renderer that refuses some supplies a [`Policy`]
+//! for its display, and the template reader consults it wherever a
+//! view's markup is read: where the view is defined, and where its
+//! subscription is placed (`Places::shaped`). So an author is refused
+//! while writing, and a select is refused before it mounts.
 //!
 //! The notation holds no policy of its own, and a template is read only
 //! under one: a display no renderer gave a policy for is refused as
-//! [`Error::Unchecked`](crate::Error), never accepted, so no
-//! template is ever read unchecked, whatever its display. A plan says
-//! which displays it was read under (`Plan::displays`), so a renderer
-//! refuses one read under another's policy. The HTML renderer's policy
-//! is `dialog_html::policies()`.
+//! [`Error::Unchecked`](crate::Error), never accepted, so no template is
+//! ever read unchecked. The HTML renderer's policy is
+//! `dialog_html::policies()`.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -30,10 +27,9 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::view::Attribute;
 
-/// The display a page renders, HTML's, and the display of a view whose
-/// head writes no `display:`. That a view with none is `ui`'s is a
-/// proposal, the maintainer's to confirm (`design/views/facets.md`); it
-/// is decided here alone.
+/// The display a page renders, HTML's, and the one a view is read
+/// under. That a view is `ui`'s is a proposal, the maintainer's to
+/// confirm (`design/views/facets.md`); it is decided here alone.
 pub const UI: &str = "ui";
 
 /// What a renderer accepts of a template of its display.
@@ -74,20 +70,6 @@ impl Policies {
             .get(display)
             .map(|policy| policy.as_ref())
             .ok_or_else(|| Error::Unchecked(display.to_string()))
-    }
-}
-
-/// The display a view's head writes: `Some` of a constant, `display:
-/// :tui`, or [`UI`] where it writes none; `None` where it is a variable,
-/// given by the ask.
-pub(crate) fn display_of(head: &Syntax) -> Option<String> {
-    match head
-        .operand()
-        .and_then(|operand| operand.terms.get("display"))
-    {
-        None => Some(UI.to_string()),
-        Some(Syntax::Constant(dialog_corpus::Value::String(display))) => Some(display.clone()),
-        Some(term) => term.as_label().map(str::to_string),
     }
 }
 

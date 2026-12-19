@@ -78,6 +78,9 @@ pub enum The {
         domain: String,
         /// `"a"`, `:todo/create` or a variable.
         key: Syntax,
+        /// Whether the key is a name, a dictionary's entry, or a
+        /// position, a positional relation's member (`{position entity}`).
+        by: crate::primitive::Keyed,
     },
     /// A variable: every relation of the subject.
     Variable(String),
@@ -89,10 +92,16 @@ impl The {
     pub fn form(&self) -> Syntax {
         match self {
             The::Attribute(attribute) => super::keyword(attribute),
-            The::Entry { domain, key } => Syntax::Map(vec![
-                (Syntax::Reference("domain".into()), super::keyword(domain)),
-                (Syntax::Reference("name".into()), key.clone()),
-            ]),
+            The::Entry { domain, key, by } => {
+                let mut entries = vec![
+                    (Syntax::Reference("domain".into()), super::keyword(domain)),
+                    (Syntax::Reference("name".into()), key.clone()),
+                ];
+                if *by == crate::primitive::Keyed::Position {
+                    entries.push((Syntax::Reference("by".into()), super::keyword("position")));
+                }
+                Syntax::Map(entries)
+            }
             The::Variable(name) => Syntax::Variable(name.clone()),
         }
     }
@@ -106,10 +115,16 @@ impl The {
                         .iter()
                         .find_map(|(key, value)| (member(key) == Some(name)).then_some(value))
                 };
+                let by = match get("by") {
+                    None => crate::primitive::Keyed::Name,
+                    Some(by) => crate::primitive::Keyed::of(by.as_label()?)?,
+                };
+                let said = 2 + usize::from(get("by").is_some());
                 match (entries.len(), get("domain"), get("name")) {
-                    (2, Some(domain), Some(key)) => Some(The::Entry {
+                    (count, Some(domain), Some(key)) if count == said => Some(The::Entry {
                         domain: domain.as_label()?.to_string(),
                         key: key.clone(),
+                        by,
                     }),
                     _ => None,
                 }
@@ -125,10 +140,9 @@ impl The {
 /// A fact pattern: `(layer selector {:the … :of … :is …})`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
-    /// The layer: an entity (`:memory`, `:control`, `:active` for the
-    /// layer the stack has selected, which a write names and a read does
-    /// not), `_` for any, which a read names and a write of an `induce`
-    /// does not, or a variable.
+    /// The layer: an entity (`:memory`, `:session`, `:channel`, or a
+    /// name under one), `_` for any, which a read names and a write of an
+    /// `induce` does not, or a variable.
     pub layer: Syntax,
     /// How its claims are read or written.
     pub selector: Selector,

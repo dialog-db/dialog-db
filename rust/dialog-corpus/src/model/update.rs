@@ -701,6 +701,82 @@ impl Changes {
         }
     }
 
+    /// [`merge`](Self::merge) `other`, noting in `undo` what it replaced,
+    /// so [`undo`](Self::undo) puts this batch back as it was before. A
+    /// caller that may have to start again from a batch it keeps merging
+    /// into notes each merge instead of copying the batch up front: a
+    /// merge notes the cells and assets it touches, a copy takes every
+    /// cell.
+    pub fn merge_noting(&mut self, other: Changes, undo: &mut Undo) {
+        for change in other.assets.into_values() {
+            let hash = *change.asset().hash();
+            undo.assets.push((hash, self.assets.get(&hash).cloned()));
+            self.change_asset(change);
+        }
+        // Each merge notes its cells in a list of its own, sized up front
+        // to the cells it touches, so the notes are never copied as they
+        // grow, however many merges a caller notes.
+        let count = |facts: &Facts| facts.values().map(HashMap::len).sum::<usize>();
+        let cells = count(&other.facts) + other.layers.values().map(count).sum::<usize>();
+        if cells == 0 {
+            return;
+        }
+        let mut noted = Vec::with_capacity(cells);
+        merge_cells(&mut self.facts, other.facts, None, &mut noted);
+        for (layer, facts) in other.layers {
+            if facts.is_empty() {
+                continue;
+            }
+            let into = self.layers.entry(layer.clone()).or_default();
+            merge_cells(into, facts, Some(&layer), &mut noted);
+        }
+        undo.cells.push(noted);
+    }
+
+    /// Put back what the merges `undo` noted replaced, the last merge
+    /// first: this batch is again what it was before the first of them.
+    pub fn undo(&mut self, undo: Undo) {
+        let cells = undo
+            .cells
+            .into_iter()
+            .rev()
+            .flat_map(|noted| noted.into_iter().rev());
+        for (layer, entity, attribute, before) in cells {
+            let facts = match &layer {
+                None => &mut self.facts,
+                Some(layer) => self.layers.entry(layer.clone()).or_default(),
+            };
+            match before {
+                Some(cell) => {
+                    facts.entry(entity).or_default().insert(attribute, cell);
+                }
+                None => {
+                    if let Some(attributes) = facts.get_mut(&entity) {
+                        attributes.remove(&attribute);
+                        if attributes.is_empty() {
+                            facts.remove(&entity);
+                        }
+                    }
+                }
+            }
+            if let Some(layer) = &layer
+                && self.layers.get(layer).is_some_and(HashMap::is_empty)
+            {
+                self.layers.remove(layer);
+            }
+        }
+        for (hash, before) in undo.assets.into_iter().rev() {
+            match before {
+                Some(change) => {
+                    self.assets.insert(hash, change);
+                }
+                None => {
+                    self.assets.remove(&hash);
+                }
+            }
+        }
+    }
+
     /// Borrowing iterator over every recorded `(entity, attribute,
     /// change)` triple bound for the primary; [`iter_in`](Self::iter_in)
     /// walks the writes into layers. Use this when you need to inspect the batch
@@ -898,6 +974,56 @@ impl Changes {
         };
         instructions.sort_by_cached_key(cell);
         instructions
+    }
+}
+
+/// What merges into a [`Changes`] replaced, noted by
+/// [`Changes::merge_noting`] for [`Changes::undo`]: each cell a merge
+/// touched, with what it held before (nothing, for a cell the merge
+/// made), and each asset change likewise, in the order they were touched.
+#[derive(Debug, Default)]
+pub struct Undo {
+    /// The cells each merge touched, a list per merge, in merge order.
+    cells: Vec<Vec<NotedCell>>,
+    assets: Vec<(Blake3Hash, Option<AssetChange>)>,
+}
+
+/// A cell a noted merge touched: the layer it is written into (none for
+/// the primary), its entity and attribute, and what it held before.
+type NotedCell = (Option<Entity>, Entity, Relation, Option<Vec<Change>>);
+
+/// Merge `other`'s cells into `into`, the cells of the primary or of
+/// `layer`, noting what each held before in `undo`.
+fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, noted: &mut Vec<NotedCell>) {
+    use std::collections::hash_map::Entry;
+    for (entity, attributes) in other {
+        if attributes.is_empty() {
+            continue;
+        }
+        let cells = into.entry(entity.clone()).or_default();
+        for (attribute, changes) in attributes {
+            let cell = match cells.entry(attribute.clone()) {
+                Entry::Occupied(cell) => {
+                    noted.push((
+                        layer.cloned(),
+                        entity.clone(),
+                        attribute,
+                        Some(cell.get().clone()),
+                    ));
+                    cell.into_mut()
+                }
+                Entry::Vacant(cell) => {
+                    noted.push((layer.cloned(), entity.clone(), attribute, None));
+                    cell.insert(Vec::new())
+                }
+            };
+            for change in changes {
+                match change {
+                    Change::Assert(value, cardinality) => associate_cell(cell, value, cardinality),
+                    Change::Retract(value) => cell.push(Change::Retract(value)),
+                }
+            }
+        }
     }
 }
 
@@ -1673,6 +1799,74 @@ mod tests {
         left.merge(right);
         assert_eq!(left.discards().count(), 1, "the later discard wins");
         assert_eq!(left.imports().count(), 1);
+    }
+
+    /// A merge noted with [`Changes::merge_noting`] is undone whole: the
+    /// cells it made are gone, the cells it changed hold what they held
+    /// (a cardinality-one write that replaced a batch's own claim among
+    /// them), in the primary and in a layer, and the assets too, over
+    /// two merges undone together.
+    #[dialog_common::test]
+    fn it_undoes_noted_merges() {
+        let layer: Entity = "memory:notes".parse().unwrap();
+        let mut batch = Changes::new();
+        batch.associate(
+            name_attr(),
+            alice(),
+            Value::String("Alice".into()),
+            crate::Cardinality::One,
+        );
+        batch.associate_in(
+            layer.clone(),
+            name_attr(),
+            alice(),
+            Value::String("Noted".into()),
+            crate::Cardinality::Many,
+        );
+        batch.import(Asset::new(b"one".to_vec()));
+        let before = batch.clone();
+
+        let mut first = Changes::new();
+        first.associate(
+            name_attr(),
+            alice(),
+            Value::String("Alicia".into()),
+            crate::Cardinality::One,
+        );
+        first.associate(
+            name_attr(),
+            bob(),
+            Value::String("Bob".into()),
+            crate::Cardinality::Many,
+        );
+        first.discard(Asset::new(b"one".to_vec()));
+        let mut second = Changes::new();
+        second.associate_in(
+            layer.clone(),
+            name_attr(),
+            alice(),
+            Value::String("Again".into()),
+            crate::Cardinality::Many,
+        );
+        second.associate_in(
+            "memory:other".parse().unwrap(),
+            name_attr(),
+            bob(),
+            Value::String("Elsewhere".into()),
+            crate::Cardinality::Many,
+        );
+        second.import(Asset::new(b"two".to_vec()));
+
+        let mut merged = batch.clone();
+        merged.merge(first.clone());
+        merged.merge(second.clone());
+        let mut undo = Undo::default();
+        batch.merge_noting(first, &mut undo);
+        batch.merge_noting(second, &mut undo);
+        assert_eq!(batch, merged, "a noted merge merges as merge does");
+
+        batch.undo(undo);
+        assert_eq!(batch, before);
     }
 
     /// Asserting a batch into another carries its asset changes; retracting

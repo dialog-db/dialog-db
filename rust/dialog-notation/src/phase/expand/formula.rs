@@ -9,31 +9,44 @@
 //!
 //! | formula | gives |
 //! |---|---|
-//! | `syntax/repeat` | the parts of a body whose markup repeats a part, `(... X)`: what `X` repeats over, and the rest ([`repeat`]) |
+//! | `syntax/bound` | a concept whose head's field is a variable an `=` among its premises binds to a list written out, as the concept whose head holds the list, put wherever the variable is written ([`bound`]) |
+//! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
+//! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
-//! is. What a repeat repeats over is said by which variables the body's
-//! premises name, which no shape says, so it is worked out here.
+//! is. Which field of a head record elects, and which premise binds a
+//! head's field to a list, no shape says, so it is worked out here.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::Syntax;
 
-use super::super::ask::{repeated_in, without_repeats};
-use super::super::{formula_parts, member, members};
+use super::super::{apply_parts, fact_parts, formula_parts, member};
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 1] = [REPEAT];
+pub(crate) const FORMULAS: [&str; 3] = [BOUND, MAX_FIELD, MIN_FIELD];
 
-/// The formula that splits a body whose markup repeats a part.
-const REPEAT: &str = "syntax/repeat";
+/// The formula that puts the list a concept's premise binds a field of
+/// its head to in the head, and wherever else the field's variable is
+/// written (`prelude.clj`, `:bound`).
+const BOUND: &str = "syntax/bound";
+
+/// The formula that splits a head record electing by a field
+/// (`prelude.clj`, `:max-field`).
+const MAX_FIELD: &str = "syntax/max-field";
+
+/// The formula that splits a head record electing by its least field
+/// (`prelude.clj`, `:min-field`).
+const MIN_FIELD: &str = "syntax/min-field";
 
 /// The formula `name` worked out over `input`: what it gives, `None`
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
-        REPEAT => repeat(input),
+        BOUND => bound(input),
+        MAX_FIELD => max_field(input),
+        MIN_FIELD => min_field(input),
         other => Err(Error::Refused(format!(
             "{other} is no formula over syntax: the formulas are {}",
             FORMULAS
@@ -61,231 +74,320 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
     }
 }
 
-/// The variables `tree` names.
-fn names(tree: &Syntax) -> BTreeSet<String> {
-    let mut names = Vec::new();
-    tree.variables(&mut names);
-    names.into_iter().collect()
-}
-
-/// `markup` with its repeat, `(... X)`, put in by `hole`.
-fn plugged(markup: &Syntax, hole: &Syntax) -> Syntax {
-    match markup {
-        Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
-            hole.clone()
-        }
-        Syntax::Application(operator, operand) => Syntax::Application(
-            operator.clone(),
-            Parameters {
-                items: operand
-                    .items
-                    .iter()
-                    .map(|item| plugged(item, hole))
-                    .collect(),
-                terms: operand.terms.clone(),
-            },
-        ),
-        Syntax::Tuple(items) => {
-            Syntax::Tuple(items.iter().map(|item| plugged(item, hole)).collect())
-        }
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), plugged(value, hole)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-/// The key a keyed read takes, `(?list :list/item {?position ?todo})`:
-/// the variable its value's one entry is keyed by.
-fn keyed(premise: &Syntax) -> Option<Syntax> {
-    let (_, _, value) = super::super::fact_parts(premise)?;
-    match value {
-        Syntax::Map(entries) => match entries.as_slice() {
-            [(key @ Syntax::Variable(_), _)] => Some(key.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The subject of a fact, `?list` of `(?list :list/view {:html ?view})`.
-fn subject(fact: &Syntax) -> Option<&Syntax> {
-    match fact {
-        Syntax::Application(subject, _) => Some(subject),
-        _ => None,
-    }
-}
-
-/// `syntax/repeat`: a body whose markup repeats a part, `(?view = [:ul
-/// (... X)])`, split into what `X` is built once for each row of, and
-/// the rest. `X` repeats once per row the premises that only it names
-/// match, as a page's repeat does (`super::super::ask`, `repeats`): a
-/// premise naming a variable of `X` that neither the head, nor the
-/// variable the markup binds, nor the markup outside the repeat names,
-/// is read once per row, and so is one naming a variable such a premise
-/// reads, which no part outside names either. The rest is read once for
-/// the view.
+/// `syntax/bound`: a concept whose head's record holds a field that is
+/// a variable one `=` among its premises binds to a list written out,
+/// `(?view = [:ul ... #{[:li ?title]}])`, as the concept whose head holds
+/// the list, its spreads of rows read as the repeats a shape reads
+/// (`crate::view::shape::spread`), and the premises but that one, each
+/// with the list put where the variable is written ([`put`]). Whatever
+/// the field is named: nothing here knows a display.
 ///
 /// ```clj
 /// ({:head (?list :list/view {:html ?view})
-///   :body [(?list :list/name ?name)
-///          (?list :list/item {?position ?todo})
+///   :body [(?list :list/item* ?todo)
 ///          (?todo :todo/title ?title)
-///          (?view = [:section [:h1 ?name] [:ul (... [:li ?title])]])]
-///   :row  ?row
-///   :rows ?rows}
-///  syntax/repeat
-///  {:each   [(?list :list/item {?position ?todo}) (?todo :todo/title ?title)]
-///   :rest   [(?list :list/name ?name) (?view = [:section [:h1 ?name] [:ul ?rows]])]
-///   :markup [:li ?title]
-///   :by     ?position})
+///          (?view = [:ul ... #{[:li ?title]}])]}
+///  syntax/bound
+///  {:head (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+///   :body [(?list :list/item* ?todo) (?todo :todo/title ?title)]})
 /// ```
 ///
-/// `:rows` is what the repeat is put in by in the rest, the list of the
-/// rows built; `:by` is the position the rows are listed by: the key of
-/// the first keyed read among them, or, where none is keyed, `:row`, the
-/// row itself, so the rows stand in the order of their identities.
-///
-/// A body with no markup that repeats gives nothing. One that repeats
-/// more than one part, or a part inside another, is refused: each would
-/// be a list of its own, which is a later step. So is a repeat that no
-/// premise but the markup names what it holds, one whose rows read
-/// another variable the rest reads than the head's subject, and one
-/// whose subject only the rows read: each row is of the subject, and the
-/// view is drawn for each subject the rest reads, with no rows too.
-fn repeat(input: &Syntax) -> Result<Option<Syntax>, Error> {
-    let (Some(head), Some(Syntax::Tuple(body)), Some(row), Some(rows)) = (
-        part(input, "head"),
-        part(input, "body"),
-        part(input, "row"),
-        part(input, "rows"),
-    ) else {
+/// The concept answers what it answers with the premise kept: a premise
+/// that reads the variable reads the list, `(?p :app/cached ?view)` the
+/// fact whose value is the list. The field bound twice, one of them to a
+/// list, is refused, [`Error::BoundTwice`] ([`bound_at`]); a premise
+/// reading the variable where the list cannot be put,
+/// [`Error::Unsubstituted`]. A head with no such field gives nothing.
+fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    let (Some(Syntax::Application(subject, parts)), Some(Syntax::Tuple(body))) =
+        (part(input, "head"), part(input, "body"))
+    else {
         return Ok(None);
     };
-    // A fact of several relations is read as the set of its facts.
-    let body: Vec<Syntax> = body
-        .iter()
-        .flat_map(|premise| match members(premise) {
-            Some(each) => each.into_iter().cloned().collect(),
-            None => vec![premise.clone()],
-        })
-        .collect();
-    let mut markup = None;
-    for (at, premise) in body.iter().enumerate() {
-        let Some((left, "=", right)) = formula_parts(premise) else {
+    let [relation, value @ Syntax::Map(entries)] = parts.items.as_slice() else {
+        return Ok(None);
+    };
+    if !parts.terms.is_empty() || relation.as_label().is_none() {
+        return Ok(None);
+    }
+    let mut variables: Vec<&str> = Vec::new();
+    for (_, entry) in entries {
+        if let Syntax::Variable(name) = entry
+            && !variables.contains(&name.as_str())
+        {
+            variables.push(name);
+        }
+    }
+    let mut value = value.clone();
+    let mut body = body.clone();
+    let mut changed = false;
+    for variable in variables {
+        let Some(at) = bound_at(variable, &body).map_err(|(_, error)| error)? else {
             continue;
         };
-        let mut found = Vec::new();
-        repeated_in(right, &mut found)?;
-        match (found.as_slice(), &markup) {
-            ([], _) => {}
-            ([repeated], None) => {
-                markup = Some((at, left.clone(), right.clone(), repeated.clone()))
-            }
-            _ => {
-                return Err(Error::Unsupported(format!(
-                    "{premise} repeats more than one part of the markup: a view repeats one, \
-                     each a list of its own is a later step"
-                )));
-            }
+        let binding = body.remove(at);
+        let Some((_, _, list)) = formula_parts(&binding) else {
+            continue;
+        };
+        let list = crate::view::shape::spread::collapsed(list).map_err(Error::from)?;
+        if mentions(subject, variable) {
+            return Err(Error::Unsubstituted(
+                variable.to_string(),
+                binding.to_string(),
+                part(input, "head")
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            ));
         }
+        let given = BTreeMap::from([(variable.to_string(), list.clone())]);
+        value = crate::view::shape::filled(&value, &given);
+        body = body
+            .iter()
+            .map(|premise| put(premise, variable, &list, &binding))
+            .collect::<Result<_, _>>()?;
+        changed = true;
     }
-    let Some((at, left, markup, repeated)) = markup else {
+    if !changed {
         return Ok(None);
-    };
-    let shell = plugged(&markup, rows);
-    let mut outside = names(head);
-    outside.extend(names(&left));
-    outside.extend(names(&without_repeats(&markup)));
-    let mut own: BTreeSet<String> = names(&repeated)
-        .into_iter()
-        .filter(|name| !outside.contains(name))
-        .collect();
-    let mut each = vec![false; body.len()];
-    loop {
-        let mut grew = false;
-        for (index, premise) in body.iter().enumerate() {
-            if index == at || each[index] {
-                continue;
-            }
-            let read = names(premise);
-            if read.iter().any(|name| own.contains(name)) {
-                each[index] = true;
-                grew = true;
-                own.extend(read.into_iter().filter(|name| !outside.contains(name)));
-            }
-        }
-        if !grew {
-            break;
-        }
     }
-    let reads: Vec<Syntax> = body
-        .iter()
-        .zip(&each)
-        .filter(|(_, each)| **each)
-        .map(|(premise, _)| premise.clone())
-        .collect();
-    let rest: Vec<Syntax> = body
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !each[*index])
-        .map(|(index, premise)| match index == at {
-            true => super::super::apply_parts(left.clone(), "=", shell.clone()),
-            false => premise.clone(),
-        })
-        .collect();
-    let written = || format!("(... {repeated})");
-    if reads.is_empty() {
-        return Err(Error::Refused(format!(
-            "{} repeats once per row, and no premise but the markup's names what it holds",
-            written()
-        )));
-    }
-    let subject = subject(head);
-    let shared: BTreeSet<String> = reads
-        .iter()
-        .flat_map(names)
-        .filter(|name| outside.contains(name))
-        .collect();
-    let subjects = subject.map(names).unwrap_or_default();
-    if let Some(other) = shared.iter().find(|name| !subjects.contains(*name)) {
-        return Err(Error::Unsupported(format!(
-            "{} repeats over rows that read ?{other}, which the view reads outside the repeat \
-             too: a view's rows are of its subject, {}, alone",
-            written(),
-            subject.map(ToString::to_string).unwrap_or_default()
-        )));
-    }
-    if let Some(Syntax::Variable(name)) = subject {
-        // The markup is the one member of the rest that names the hole.
-        let hole = names(rows);
-        let outer = rest.iter().any(|premise| {
-            let read = names(premise);
-            read.contains(name) && read.is_disjoint(&hole)
-        });
-        if !shared.contains(name) || !outer {
-            return Err(Error::Unsupported(format!(
-                "{} repeats over rows of ?{name}, and the view reads ?{name} only inside the \
-                 repeat: a view is drawn for each ?{name} its premises outside the repeat read, \
-                 with its rows or with none, so read it outside the repeat too, `(?{name} \
-                 :domain/name _)`",
-                written()
-            )));
-        }
-    }
-    let by = reads
-        .iter()
-        .filter_map(keyed)
-        .find(|key| matches!(key, Syntax::Variable(name) if own.contains(name)))
-        .unwrap_or_else(|| row.clone());
+    let head = Syntax::Application(
+        subject.clone(),
+        crate::syntax::Parameters {
+            items: vec![relation.clone(), value],
+            terms: Default::default(),
+        },
+    );
     let named = |name: &str| Syntax::Reference(name.to_string());
     Ok(Some(Syntax::Map(vec![
-        (named("each"), Syntax::Tuple(reads)),
-        (named("rest"), Syntax::Tuple(rest)),
-        (named("markup"), repeated),
-        (named("by"), by),
+        (named("head"), head),
+        (named("body"), Syntax::Tuple(body)),
+    ])))
+}
+
+/// Where among `premises` the one `=` that binds `variable` to a list
+/// written out is, `(?html = [:ul …])`; `None` where none does. A second
+/// `=` binding it to anything but a variable, where either is a list,
+/// is refused, [`Error::BoundTwice`], said at the second by its index:
+/// a field holds one value. `(?h = ?g)` binds `?g` to the list, and is
+/// no second binding. The same for a concept and for the view a display
+/// macro expands to one.
+pub(crate) fn bound_at(
+    variable: &str,
+    premises: &[Syntax],
+) -> Result<Option<usize>, (usize, Error)> {
+    let found: Vec<(usize, &Syntax, &Syntax)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| match formula_parts(premise) {
+            Some((Syntax::Variable(left), "=", right))
+                if left == variable && !matches!(right, Syntax::Variable(_)) =>
+            {
+                Some((at, premise, right))
+            }
+            _ => None,
+        })
+        .collect();
+    match found.as_slice() {
+        [(at, _, Syntax::Tuple(_))] => Ok(Some(*at)),
+        [(_, first, _), (at, second, _), ..]
+            if found
+                .iter()
+                .any(|(_, _, right)| matches!(right, Syntax::Tuple(_))) =>
+        {
+            Err((
+                *at,
+                Error::BoundTwice(variable.to_string(), first.to_string(), second.to_string()),
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether `variable` is written anywhere in `tree`.
+fn mentions(tree: &Syntax, variable: &str) -> bool {
+    match tree {
+        Syntax::Variable(name) => name == variable,
+        Syntax::Application(operator, operand) => {
+            mentions(operator, variable)
+                || operand
+                    .items
+                    .iter()
+                    .chain(operand.terms.values())
+                    .any(|part| mentions(part, variable))
+        }
+        Syntax::Tuple(items) => items.iter().any(|item| mentions(item, variable)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| mentions(key, variable) || mentions(value, variable)),
+        _ => false,
+    }
+}
+
+/// `premise` with `list`, what `binding` binds `variable` to, put where
+/// `variable` is written: in a fact's value, `(?p :app/cached [:h1
+/// ?t])`; in an `=`, the other side bound to the list, `(?g = [:h1 ?t])`
+/// of `(?h = ?g)` or `(?g = ?h)`, or the list put inside it; and in each
+/// premise of an `unless` or an `option`. Anywhere else, a fact's subject
+/// or relation, a formula's input or output, the premise would read a
+/// variable nothing binds: refused, [`Error::Unsubstituted`].
+fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Result<Syntax, Error> {
+    if !mentions(premise, variable) {
+        return Ok(premise.clone());
+    }
+    let given = BTreeMap::from([(variable.to_string(), list.clone())]);
+    let filled = |tree: &Syntax| crate::view::shape::filled(tree, &given);
+    let is = |tree: &Syntax| matches!(tree, Syntax::Variable(name) if name == variable);
+    if let Some((left, "=", right)) = formula_parts(premise) {
+        // `(?h = ?t)` where the list holds `?t`, `[:h1 ?t]`, would bind
+        // `?t` to a list holding itself, which no value is: the field is
+        // bound a second time, to what its list can never be.
+        let other = match (left, right) {
+            (other, side) | (side, other) if is(side) && !is(other) => Some(other),
+            _ => None,
+        };
+        if let Some(Syntax::Variable(name)) = other
+            && mentions(list, name)
+        {
+            return Err(Error::BoundTwice(
+                variable.to_string(),
+                binding.to_string(),
+                premise.to_string(),
+            ));
+        }
+        match (left, right) {
+            (left, other @ Syntax::Variable(_)) if is(left) && !is(other) => {
+                return Ok(apply_parts(other.clone(), "=", list.clone()));
+            }
+            (other @ Syntax::Variable(_), right) if is(right) && !is(other) => {
+                return Ok(apply_parts(other.clone(), "=", list.clone()));
+            }
+            (left, right) if !mentions(left, variable) => {
+                return Ok(apply_parts(left.clone(), "=", filled(right)));
+            }
+            _ => {}
+        }
+    }
+    let refused = || {
+        Error::Unsubstituted(
+            variable.to_string(),
+            binding.to_string(),
+            premise.to_string(),
+        )
+    };
+    if formula_parts(premise).is_some() {
+        return Err(refused());
+    }
+    if let Some((subject, relation, _)) = fact_parts(premise) {
+        if subject.is_some_and(|subject| mentions(subject, variable))
+            || mentions(relation, variable)
+        {
+            return Err(refused());
+        }
+        return Ok(filled(premise));
+    }
+    if let (Some("unless" | "option"), Syntax::Application(operator, operand)) =
+        (premise.applies(), premise)
+    {
+        return Ok(Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|inner| put(inner, variable, list, binding))
+                    .collect::<Result<_, _>>()?,
+                terms: operand.terms.clone(),
+            },
+        ));
+    }
+    Err(refused())
+}
+
+/// `syntax/max-field`: a concept's head record with a field written
+/// `(max ?rank)` (`design/notation-integration.md`, A3), split into
+/// what the election takes: the rank variable, the record with the field
+/// written as that variable, and the two attributes its candidates are
+/// kept under, derived from the relation's name so that every definition
+/// of the relation shares them.
+///
+/// ```clj
+/// ({:relation :todo/visible-title
+///   :record   {:rank (max ?rank) :layer ?layer :title ?title}}
+///  syntax/max-field
+///  [?rank {:rank ?rank :layer ?layer :title ?title} :‹ranks› :‹records›])
+/// ```
+///
+/// A record with no such field gives nothing, and the concept expands as
+/// any other. One with two is refused: which of two maxima orders the
+/// records is not said. So is a `max` of anything but one variable.
+fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    elected_field(input, "max")
+}
+
+/// `syntax/min-field`: as [`max_field`], a field written `(min ?rank)`,
+/// the record of the least rank elected.
+fn min_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    elected_field(input, "min")
+}
+
+/// The field of `input`'s head record that elects its record by
+/// `elector`, `max` or `min`, split as [`max_field`] says; nothing where
+/// the record elects by no field or by the other elector. Two electing
+/// fields, of either elector, are refused: which orders the records is
+/// not said.
+fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error> {
+    let Some(Syntax::Map(fields)) = part(input, "record") else {
+        return Ok(None);
+    };
+    let electing = |value: &Syntax| matches!(value.applies(), Some("max" | "min"));
+    let mut rank: Option<(Syntax, Syntax, String)> = None;
+    let mut record = fields.clone();
+    for (key, value) in &mut record {
+        if !electing(value) {
+            continue;
+        }
+        let by = value.applies().unwrap_or_default().to_string();
+        let Some(variable @ Syntax::Variable(_)) = super::super::wrapped(value, &by) else {
+            return Err(Error::Refused(format!(
+                ":{name} {value} elects by something other than one variable: a field elects \
+                 its record as `:{name} ({by} ?rank)`",
+                name = member(key).unwrap_or_default()
+            )));
+        };
+        let variable = variable.clone();
+        if let Some((first, _, _)) = &rank {
+            return Err(Error::Refused(format!(
+                ":{} and :{} both elect: a record is elected by one field, `(max ?rank)` or \
+                 `(min ?rank)`, and which of the two orders the records is not said",
+                member(first).unwrap_or_default(),
+                member(key).unwrap_or_default()
+            )));
+        }
+        rank = Some((key.clone(), variable.clone(), by));
+        *value = variable;
+    }
+    let Some((_, rank, by)) = rank else {
+        return Ok(None);
+    };
+    if by != elector {
+        return Ok(None);
+    }
+    let name = part(input, "relation")
+        .and_then(Syntax::as_label)
+        .ok_or_else(|| {
+            Error::Refused("a record elected by a field is of a named relation".into())
+        })?;
+    // The least and the greatest are kept apart, so two definitions of
+    // one relation electing by each add to no one set.
+    let election = match elector {
+        "max" => "record election",
+        _ => "record election by least",
+    };
+    let domain = crate::syntax::derived(election, name)?;
+    Ok(Some(Syntax::Tuple(vec![
+        rank,
+        Syntax::Map(record),
+        super::super::keyword(&format!("{domain}/rank")),
+        super::super::keyword(&format!("{domain}/record")),
     ])))
 }

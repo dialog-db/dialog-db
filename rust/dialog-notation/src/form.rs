@@ -13,7 +13,7 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::Error;
-use crate::written::{Comment, Point, Span};
+use crate::written::{Comment, Point, RecordArgument, Span};
 
 /// A piece of notation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -260,7 +260,7 @@ pub(crate) struct Mark {
     /// The call was written as one struct, `(todo {:of ?t :state :done})`,
     /// and reads as the call it says: where its parts are is where they
     /// were written, and a printer lays it out as the call.
-    pub restated: bool,
+    pub record: Option<Box<RecordArgument>>,
 }
 
 /// The comments after the last form of a text, and where the text ends.
@@ -494,9 +494,10 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
 }
 
 /// Whether `name` is a word a claim types a value by: a type, `keyword`
-/// or `any`.
+/// or `any`, or `position`, the key type of a positional relation,
+/// `{position entity}`.
 fn is_type_word(name: &str) -> bool {
-    name == "keyword" || name == "any" || crate::primitive::TYPES.contains(&name)
+    crate::phase::is_type_word(name)
 }
 
 /// What a struct's key spelled as a parameter name, `list:`, or as a bare name,
@@ -747,12 +748,20 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 let entries = entries.clone();
                 let written = mark.parts.pop().unwrap_or_default();
                 mark.labels.pop();
-                mark.restated = true;
+                mark.record = Some(Box::new(RecordArgument {
+                    span: written.span,
+                    comments: written.comments,
+                    closing: written.closing,
+                    after: written.after,
+                }));
                 let mut inside = written.parts.into_iter();
                 parts = Vec::new();
                 for (key, value) in entries {
                     let key_mark = inside.next().unwrap_or_default();
-                    let value_mark = inside.next().unwrap_or_default();
+                    let mut value_mark = inside.next().unwrap_or_default();
+                    if let Some(comment) = key_mark.after {
+                        value_mark.comments.insert(0, comment);
+                    }
                     let name = match &key {
                         Form::Label(name) => name.clone(),
                         key => key.field_name().unwrap_or_default().to_string(),
@@ -761,7 +770,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                     // `:of` is the entity, which the call writes with no
                     // parameter name.
                     mark.labels
-                        .push((name != "of").then_some((key_mark.span.start, key_mark.comments)));
+                        .push(Some((key_mark.span.start, key_mark.comments)));
                     parts.push(Part::Named(name, value));
                 }
             }
@@ -1037,7 +1046,7 @@ mod tests {
     #[test]
     fn it_reads_three_dots_as_a_symbol() {
         let forms =
-            read("(query ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
+            read("(form ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
         assert_eq!(
             forms[0].bare(),
             vec![
@@ -1055,7 +1064,7 @@ mod tests {
         assert_eq!(
             forms.iter().map(Form::to_string).collect::<Vec<_>>(),
             vec![
-                "(query ?head ... ?more)",
+                "(form ?head ... ?more)",
                 "{:author ?who ... ?others}",
                 "(todo ?t ...)"
             ]

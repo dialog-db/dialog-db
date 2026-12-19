@@ -13,9 +13,12 @@
 
 use anyhow::Result;
 use dialog_corpus::{Entity, Value};
+use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Answer, ApplyError, Did, Step, apply, check, compile_with, parse};
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::{Analyzer, ApplyError, Did, Step, apply, check, compile, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -49,7 +52,7 @@ async fn submit<E: Writer>(
     let applied = apply(branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
-        if let Ok(Answer::Rows(answered)) = form.answered {
+        if let Ok(answered) = form.answered {
             rows.extend(answered.iter().map(ToString::to_string));
         }
     }
@@ -289,7 +292,61 @@ async fn it_retracts_an_inductive_rule_on_a_filesystem_branch() -> Result<()> {
     retracts_an_inductive_rule(&branch, &operator).await
 }
 
-/// A standing selection over what a deductive rule derives moves when
+/// A view watched over what a deductive rule derives moves when the rule
+/// is retracted: its rows go.
+#[dialog_common::test]
+async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = installed(&branch, &operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    let asked = "(claim (:todo/loud-title text) :xyz.todo.loud/title)\n\
+         (claim (:todo/shout {:html any}) :xyz.todo/shout)\n\
+         (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
+         (select (?t :todo/shout {:html ?h}))";
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        asked,
+    );
+    let subscription = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no view: {:?}", checked.diagnostics()))?;
+    let live = Live::new(branch.clone());
+    let mut watched = live.watch(&subscription)?;
+    let mut mount = Mount::new(watched.chains().to_vec())?;
+    let mut page = HtmlMount::new(
+        StringHost::default(),
+        Places::shaped(&subscription.shaped, &dialog_html::policies())?,
+    )?;
+    page.apply(&mount.apply(watched.poll(&operator).await?)?)?;
+    assert_eq!(page.host().html(), "<b>milk</b>");
+
+    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    page.apply(&mount.apply(watched.poll(&operator).await?)?)?;
+    assert_eq!(page.host().html(), "", "the view moves to no rows");
+    Ok(())
+}
+
+/// A select kept standing over what a deductive rule derives moves when
 /// the rule is retracted: its rows go.
 #[dialog_common::test]
 async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
@@ -304,41 +361,22 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo todo:1 title: "milk"))"#,
     )
     .await?;
-    let asked = format!(
-        "{CONCEPTS}\n(query (todo/shout ?t is: ?x) (todo/loud ?t title: ?x))\n\
-         (select (todo/shout ?t is: ?x))"
-    );
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(&asked)?);
-    let selection = analysis
-        .analyzed
+    let checked = check(&mut analyzer.clone(), "(select (todo/loud ?t title: ?x))");
+    let query = checked
+        .steps()
         .iter()
-        .find_map(|tree| {
-            match compile_with(tree, &dialog_html::policies())
-                .ok()?
-                .as_slice()
-            {
-                [Step::Select(selection)] => Some((**selection).clone()),
-                _ => None,
-            }
+        .find_map(|step| match step {
+            Step::Query(query) => Some((**query).clone()),
+            _ => None,
         })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "no selection: {:?} {:?}",
-                analysis.diagnostics,
-                analysis
-                    .analyzed
-                    .iter()
-                    .map(|tree| compile_with(tree, &dialog_html::policies())
-                        .map(|steps| steps.len()))
-                    .collect::<Vec<_>>()
-            )
-        })?;
+        .ok_or_else(|| anyhow::anyhow!("no select: {:?}", checked.diagnostics()))?;
     let live = Live::new(branch.clone());
-    let mut standing = live.standing(selection)?;
+    let mut standing = live.standing(query)?;
     let first = standing.poll(&operator).await?.unwrap_or_default();
-    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(
+        first.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [r#"(xyz.todo.loud todo:1 title: "milk")"#]
+    );
 
     let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
     submit(
@@ -444,14 +482,9 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         .analyze(&parse(&format!("{CONCEPTS}\n{DEDUCE}"))?)
         .analyzed
         .iter()
-        .find_map(|tree| {
-            match compile_with(tree, &dialog_html::policies())
-                .ok()?
-                .as_slice()
-            {
-                [Step::Deduce(rule)] => Some((**rule).clone()),
-                _ => None,
-            }
+        .find_map(|tree| match compile(tree).ok()?.as_slice() {
+            [Step::Deduce(rule)] => Some((**rule).clone()),
+            _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;
     assert_eq!(compiled.this().to_string(), rule);

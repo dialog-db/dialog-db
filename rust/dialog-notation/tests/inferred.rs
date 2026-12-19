@@ -72,7 +72,9 @@ fn record(members: &[(&str, Type)]) -> Type {
 
 /// A concept no claim declares infers its claim: its record's members
 /// typed by the claims its premises fit, an enum the enum, kept under
-/// its short name in the domain `concept`, many.
+/// its short name in the domain `concept`, one a subject: an unstarred
+/// relation elects one whole candidate (`design/notation-integration.md`,
+/// A1).
 #[dialog_common::test]
 fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     let claim = the_claim(MODEL, "todo/model")?;
@@ -84,7 +86,7 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
         ])
     );
     assert_eq!(claim.the, "concept.todo/model");
-    assert_eq!(claim.cardinality, Cardinality::Many);
+    assert_eq!(claim.cardinality, Cardinality::One);
     assert_eq!(claim.layer, None);
     assert!(claim.concept);
     assert!(refusals(MODEL)?.is_empty());
@@ -93,7 +95,7 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     let declared = the_claim(
         &format!(
             "{MODEL}\n(claim (:todo/model {{:title text :status [:done :todo]}}) \
-             {{:the :app.todo/model :cardinality :many}})"
+             {{:the :app.todo/model}})"
         ),
         "todo/model",
     )?;

@@ -84,6 +84,8 @@ fn notebooks() -> Result<Mount> {
         id: "notebooks".into(),
         parent: None,
         shared: 0,
+        order: Vec::new(),
+        gathered: None,
     }])?)
 }
 
@@ -530,16 +532,22 @@ fn sibling_chains() -> Result<Mount> {
             id: "cards".into(),
             parent: None,
             shared: 0,
+            order: Vec::new(),
+            gathered: None,
         },
         Chain {
             id: "bold".into(),
             parent: Some("cards".into()),
             shared: 1,
+            order: Vec::new(),
+            gathered: None,
         },
         Chain {
             id: "italic".into(),
             parent: Some("cards".into()),
             shared: 1,
+            order: Vec::new(),
+            gathered: None,
         },
     ])?)
 }
@@ -721,6 +729,8 @@ fn it_refuses_a_chain_hanging_from_one_not_declared_before_it() -> Result<()> {
         id: "bold".into(),
         parent: Some("cards".into()),
         shared: 1,
+        order: Vec::new(),
+        gathered: None,
     }]);
     assert!(
         matches!(&refused, Err(MountError::Hanging(chain)) if chain == "bold"),
@@ -800,6 +810,8 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
         id: "texts".into(),
         parent: None,
         shared: 0,
+        order: Vec::new(),
+        gathered: None,
     }])?;
     let mut log = TextLog::default();
     log.apply(&held.apply(vec![Broadcast::Snapshot(LevelSnapshot {
@@ -841,6 +853,8 @@ fn it_measures_a_first_frame_and_a_one_row_edit() -> Result<()> {
             id: "c".into(),
             parent: None,
             shared: 0,
+            order: Vec::new(),
+            gathered: None,
         }])?;
         let root = LevelRow {
             key: RowKey::new([("n", Some(Value::String("nb".into())))]),

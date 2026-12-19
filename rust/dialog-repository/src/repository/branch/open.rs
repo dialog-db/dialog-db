@@ -79,7 +79,7 @@ impl OpenBranch {
             identity_cache: Arc::new(Mutex::new(None)),
             metadata_cache: Arc::new(Mutex::new(None)),
             layer_metadata_cache: caches.metadata,
-            overlay: Ephemeral::default(),
+            overlay: Ephemeral::session_store(),
             answers: Arc::default(),
             routes: held.routes(),
         };

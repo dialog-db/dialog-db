@@ -30,37 +30,42 @@
 ; a pattern is. One that gives nothing leaves the rule unapplied; one
 ; that refuses refuses the form (`expand/formula.rs`).
 ;
-; Each rule applies to a whole form, and, where a form stands for
-; several, `(all form…)`, to each of them. The first rule written here
-; that applies is the step; a document's rules come after these.
+; Each rule applies to a whole form, and, where a rule concluded
+; several forms, several `(syntax …)` in its `:assert`, to each of them.
+; The first rule written here that applies is the step; a document's
+; rules come after these.
 
-; A command: a claim of a relation whose facts are kept in the control
-; layer, many of them, each of the invocation a send derives. What
-; follows the head is the claim's attributes, then the map that says its
-; attribute. Its payload is a record: the reader reads a record of
-; field names applied, `(:name {:title text})`, as the call of its
-; fields, which `{... ?fields}` takes and gives back as the record.
+; A command: a claim of a relation whose facts are kept in the channel,
+; its layer written in its head, `(claim (:todo/create {:title text}
+; :in :channel) :app.todo/create)`. It holds one value a subject as any
+; claim with no star does: each send is the fact of the invocation its
+; relation and payload derive, so two sends of other payloads are two
+; invocations. What follows the head is the claim's attributes, then
+; the map that says its attribute. Its payload is a record: the reader
+; reads a record of field names applied, `(:name {:title text})`, as the
+; call of its fields, which `{... ?fields}` takes and gives back as the
+; record.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} {:the ?the}))
                    (:keyword ?relation)}
-         :assert #{(syntax (claim (?relation {... ?fields})
+         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :control}))}
+                             {:the ?the}))}
          :name   :command})
 ; Its attribute may follow the head bare, `(command (:todo/create
 ; {:title text}) :app.todo/create)`, and its layer end the head, `(command
 ; (:todo/create {:title text} :in :memory) :app.todo/create)`, in place
-; of the control layer.
+; of the channel.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation {... ?fields})
+         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in :control}))}
+                             {:the ?the}))}
          :name   :command})
 (deduce {:when   #{(expand (command (?relation ?payload :in ?layer) ... {?key ?attribute} ?the))
                    (:keyword ?relation) (:map ?payload) (:keyword ?layer) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation ?payload)
+         :assert #{(syntax (claim (?relation ?payload :in ?layer)
                              ... {?key ?attribute}
-                             {:the ?the :cardinality :many :in ?layer}))}
+                             {:the ?the}))}
          :name   :command})
 (deduce {:when   #{(expand (command ?head ... _))}
          :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) :app.todo/create)`, its name, its payload's type and its attribute")}
@@ -126,20 +131,86 @@
          :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
          :name   :deduce*})
 
+; A concept whose head's field is a variable an `=` among its premises
+; binds to a list written out, `(concept (?p :app/page {:html ?h}) …
+; (?h = [:h1 ?t]))`, holds the list in its head, `{:html [:h1 ?t]}`, and
+; the list is put wherever else the variable is written; the premise
+; goes (`syntax/bound`). Whatever the field is named, written by hand or
+; by a display macro, `(view/html …)`, it is one concept, and one whose
+; value holds markup is kept as a shape. The field bound twice is
+; refused, and so is a premise reading it where the list cannot stand.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   ({:head (?subject ?relation ?value) :body [... ?premise]}
+                    syntax/bound
+                    {:head ?head :body [... ?rest]})}
+         :assert #{(syntax (concept ?head ... {?key ?attribute} ... ?rest))}
+         :name   :bound})
+
 ; A concept derives its relation, named by it. Written in full, a dotted
 ; domain and a name, the relation is the attribute, and the concept
 ; declares the claim of it beside the rule, its value the head's, which
-; declaring it types by the body's facts; every match is a fact, so its
-; cardinality is many.
+; declaring it types by the body's facts. Every match is a fact, and
+; an unstarred relation holds one value a subject: its claim is of
+; cardinality one, so a read elects one whole candidate across every
+; match of every definition by the ordinary election
+; (`design/notation-integration.md`, A1). A starred relation is many.
+;
+; A head record with a field written `(max ?rank)` elects one whole
+; record a subject (`design/notation-integration.md`, A3). Each match of
+; a body is a candidate: its rank is kept, many a subject, under an
+; attribute the relation's name derives, so every definition of the
+; relation adds to one set; its record is kept under the slot of its
+; subject and rank. The concept reads the greatest rank, `claim/max`,
+; and the record at its slot through `claim/one`: equal ranks fall to
+; the ordinary election of one value. With no candidate there is no
+; record. Where the record has no such field, `syntax/max-field` gives
+; nothing and the rules below apply.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)
+                   ({:relation ?relation :record ?value} syntax/max-field
+                    [?rank ?record ?ranks ?records])}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/max {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
+         :name :max-field})
+
+; As above, a field written `(min ?rank)`: the concept reads the least
+; rank, `claim/min`.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)
+                   ({:relation ?relation :record ?value} syntax/min-field
+                    [?rank ?record ?ranks ?records])}
+         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+                             ... ?premise
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                   (syntax (concept (?subject ?relation ?record)
+                             ... {?key ?attribute}
+                             (_ claim/min {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity/from ?slot)
+                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (?winner = ?record)))}
+         :name :min-field})
+
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
-         :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :many})
-                                (deduce {:when   #{... ?premise}
-                                         :assert #{(?subject ?relation ?value)}
-                                         :name   ?relation
-                                         ... {?key ?attribute}})))}
+         :assert #{(syntax (claim (?relation ?value)
+                             {:the ?relation :cardinality :one}))
+                   (syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
          :name   :concept})
 
 ; A short name, `:grocery/item`, derives into the claim of that name
@@ -161,65 +232,12 @@
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 
-; A view whose markup repeats a part, `(... X)`, is two rules: one folds
-; a row of `X` for each match of the premises it repeats over into a
-; list, in the order of the key they read it at (or of the rows, where
-; none is keyed), and one draws the markup with that list where the
-; repeat stood, reading it as a list that may be missing, so that with
-; no rows the view is drawn with an empty one. The list is a fact of an
-; entity derived from the view's relation and its subject, so two views
-; of one subject keep theirs apart. `syntax/repeat` says which premises
-; are read once per row; the view it leaves is expanded by the rules
-; below.
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   (:keyword ?relation)
-                   ({:head (?subject ?relation ?value) :body [... ?premise] :row ?row :rows ?rows}
-                    syntax/repeat
-                    {:each [... ?each] :rest [... ?rest] :markup ?markup :by ?by})}
-         :assert #{(syntax (all (claim (:dialog.view/rows any)
-                                  {:the :dialog.view/rows :cardinality :one})
-                                (deduce {:when   #{... ?each
-                                                   (?row = ?markup)
-                                                   ({:view ?relation :of ?subject} entity/from ?listed)}
-                                         :assert #{(?listed :dialog.view/rows (list ?row by: ?by))}})
-                                (view (?subject ?relation ?value)
-                                  ... {?key ?attribute}
-                                  ... ?rest
-                                  ({:view ?relation :of ?subject} entity/from ?listed)
-                                  (?listed :dialog.view/rows (option ?found))
-                                  (?none = [])
-                                  ({:source ?found :fallback ?none} coalesce ?rows))))}
-         :name   :repeat})
+; A view is written with a display macro, `(view/html head premise…)`,
+; built into the analyzer: it checks the markup and the handlers of its
+; display and expands to a `concept` (`phase/view.rs`).
 
-; A view expands as a concept does: its markup is an `=` constraint
-; among its premises. What would set it apart, how a later view
-; succeeds an earlier one, is not built.
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   (:relation ?relation)}
-         :assert #{(syntax (all (claim (?relation ?value)
-                                  {:the ?relation :cardinality :many})
-                                (deduce {:when   #{... ?premise}
-                                         :assert #{(?subject ?relation ?value)}
-                                         :name   ?relation
-                                         ... {?key ?attribute}})))}
-         :name   :view})
-(deduce {:when   #{(expand (view (?subject ?relation ?value)
-                             ... {?key ?attribute} ... ?premise))
-                   (:keyword ?relation)}
-         :unless #{(:relation ?relation)}
-         :assert #{(syntax (deduce {:when   #{... ?premise}
-                                    :assert #{(?subject ?relation ?value)}
-                                    :name   ?relation
-                                    ... {?key ?attribute}}))}
-         :name   :view})
-(deduce {:when   #{(expand (view ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is no head of a view: it is one relation of one subject, `(?item :grocery/row {:html ?view})`")}
-         :name   :view})
-
-; A concept's or a view's relation is a claim declared for it, or
-; written in full in its head: a `deduce` says no `:the`. (A key a form
+; A concept's relation is a claim declared for it, or written in full
+; in its head: a `deduce` says no `:the`. (A key a form
 ; leaves out matches a variable, so the test says it is there.)
 (deduce {:when   #{(expand (deduce {:the ?the ... _})) (:keyword ?the)}
          :assert #{(refusal ?the "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`")}
@@ -255,9 +273,10 @@
 ; A send held in markup, a handler, is written so where the form is
 ; expanded (`expand.rs`, "Not a rule about syntax"). A rule that wants
 ; the invocation writes the derivation and the fact itself. The payload
-; is a record, read as the call of its fields, `{... ?fields}`, or a
-; variable bound to one; a fact of any other value written with no
-; entity is no send, and is refused where it is resolved.
+; is a record, read as the call of its fields, `{... ?fields}`, a
+; variable bound to one, or any other value: a fact of any claim
+; written with no entity is the fact of the entity its relation and
+; value derive.
 (deduce {:when   #{(expand (?core {:assert #{(?relation {... ?fields}) ... ?head}
                                    :when   #{... ?premise}
                                    ... ?keys}))
@@ -276,6 +295,16 @@
                                              ({:relation ?relation :payload ?payload}
                                               entity/from ?invocation)}
                                    :assert #{... ?head (?invocation ?relation ?payload)}
+                                   ... ?keys}))}
+         :name   :send})
+(deduce {:when   #{(expand (?core {:assert #{(?relation ?value) ... ?head}
+                                   :when   #{... ?premise}
+                                   ... ?keys}))
+                   (:keyword ?relation)}
+         :assert #{(syntax (?core {:when   #{... ?premise
+                                             ({:relation ?relation :payload ?value}
+                                              entity/from ?invocation)}
+                                   :assert #{... ?head (?invocation ?relation ?value)}
                                    ... ?keys}))}
          :name   :send})
 
