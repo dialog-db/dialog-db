@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### `(:name! …)` is the claim `:name` in the channel, whatever declares it
+
+Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
+declared in no layer, `(claim (:todo/add {:title text}) :app.todo/add)`,
+is sent and read as `(:todo/add! {…})`: `!` is shorthand for `:in
+:channel`. A `!` fact names no other layer. A send into a named channel
+is written without `!`, `(?i :todo/add {…} :in channel:outbox)`.
+
+What this changes for you:
+
+- A claim needs no `command` to be sent from a handler, a rule or data:
+  `(:name! …)` resolves to the claim `:name`, kept in the channel.
+- `Error::Sent` is new: a `!` fact that also says `:in` is refused at
+  the check, the document writes nothing.
+- `command` still declares a claim under its `!` name, and that claim
+  comes first: the shorthand reads only a `!` name nothing declares. A
+  concept's relation has no `!` form.
+
+Why: the agreed notation drops `command` (C1); the channel is a layer a
+fact names, not a kind of claim.
+
+#### Compatibility and migration
+
+- Nothing stored changes: a `!` name resolves to the attribute of the
+  claim it names, the attribute a `command` gave it when declared under
+  the same attribute, so a rule reading or writing the channel keeps its
+  identity.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the

@@ -1072,6 +1072,12 @@ pub(crate) type Clause = (Syntax, Vec<Syntax>);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// The claim each `!` name is shorthand for: of every claim `:x/y`
+    /// declared in no layer, the same claim kept in the channel, under
+    /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
+    /// from [`claims`](Self::claims) whenever it changes; a claim
+    /// declared under the `!` name itself, a `command`'s, comes first.
+    channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
@@ -1108,6 +1114,35 @@ impl Relations {
             Some(known) => *known = claim,
             None => claims.push(claim),
         }
+        self.rechannel();
+    }
+
+    /// Derive [`channels`](Self::channels) from the claims declared.
+    fn rechannel(&mut self) {
+        self.channels = self
+            .claims
+            .iter()
+            .filter(|(name, _)| !name.ends_with('!'))
+            .filter_map(|(name, claims)| {
+                let sent: Vec<Claim> = claims
+                    .iter()
+                    .filter(|claim| claim.layer.is_none() && !claim.concept)
+                    .map(|claim| Claim {
+                        name: format!("{name}!"),
+                        layer: Some(crate::primitive::CHANNEL.to_string()),
+                        ..claim.clone()
+                    })
+                    .collect();
+                (!sent.is_empty()).then(|| (format!("{name}!"), sent))
+            })
+            .collect();
+    }
+
+    /// Whether `name` is a `!` name read as the shorthand of a claim kept
+    /// in no layer, `:x/y!` of `:x/y` ([`channels`](Self::channels)), and
+    /// not declared under itself.
+    pub(crate) fn sent(&self, name: &str) -> bool {
+        !self.claims.contains_key(name) && self.channels.contains_key(name)
     }
 
     /// Declare the claims a document's concepts inferred, `inferred`,
@@ -1137,6 +1172,7 @@ impl Relations {
             claims.push(claim);
         }
         self.claims.retain(|_, claims| !claims.is_empty());
+        self.rechannel();
     }
 
     /// The attribute of every claim of cardinality one: a relation a read
@@ -1231,7 +1267,11 @@ impl Relations {
 
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
-        self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+        self.claims
+            .get(name)
+            .or_else(|| self.channels.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// The refusal of a use of `name`, which no claim declares: one

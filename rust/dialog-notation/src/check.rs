@@ -1261,6 +1261,7 @@ mod tests {
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
             Error::Unplaced(_) => "unplaced",
+            Error::Sent(_) => "sent",
             Error::UnknownLayer(..) => "unknown-layer",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
