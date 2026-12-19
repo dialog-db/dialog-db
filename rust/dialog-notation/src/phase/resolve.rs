@@ -1271,8 +1271,18 @@ fn resolved(
             && matches!(at, Syntax::Constant(Value::Entity(layer))
                 if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
     };
+    // `:in _` reads across every layer, the value elected among them
+    // (R45, by R28); `:in ?layer` binds each layer's. A write names one
+    // layer: `_` there is refused, `Error::Unplaced`.
     let layer = if let Some(at) = super::applied_layer(form) {
+        if *at == Syntax::Blank && matches!(role, Role::Write | Role::Retract) {
+            return Err((
+                member.written(&[Segment::Item(3)]),
+                Error::Unplaced(form.to_string()),
+            ));
+        }
         if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
+            && !(*at == Syntax::Blank && role == Role::Read)
             || claim
                 .layer
                 .as_ref()

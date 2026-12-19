@@ -263,9 +263,9 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 /// The claims and the toggle of [`writes_back_into_the_layer_it_read`],
 /// in the generic form: the command names the layer `?layer`, and the
 /// toggle reads the item's state there and writes the flipped state into
-/// that same layer. The command binds the layer: a single-valued read
-/// whose layer only the head names is refused at check
-/// (`Error::EveryLayer`), since it would read every layer's value.
+/// that same layer. The command binds the layer, so the read is the one
+/// layer's value; one whose layer only the head names would read every
+/// layer's, one value a layer (R45).
 const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
 (command (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
