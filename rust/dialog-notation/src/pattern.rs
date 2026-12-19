@@ -310,53 +310,81 @@ fn among(
 }
 
 thread_local! {
-    /// How many more members a set pattern may try in the match under way,
-    /// where it is bounded ([`bounded`]); `None` where it is not.
-    static TRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Whether the bounded match under way ran out of tries.
+    /// How much more work the bounded match under way may do, where it is
+    /// bounded ([`bounded`]); `None` where it is not.
+    static WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded match under way ran out of work.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Spend one try of the bounded match under way: `false` where none is
-/// left, and the match is then given up, `None` all the way out.
-fn spend() -> bool {
-    TRIES.with(|tries| match tries.get() {
+/// Charge `cost` to the bounded match under way: `false` where it is past
+/// what is left, and the match is then given up, `None` all the way out.
+fn charge(cost: usize) -> bool {
+    WORK.with(|work| match work.get() {
         None => true,
-        Some(0) => {
+        Some(left) if left >= cost => {
+            work.set(Some(left - cost));
+            true
+        }
+        Some(_) => {
+            work.set(Some(0));
             SPENT.with(|spent| spent.set(true));
             false
-        }
-        Some(left) => {
-            tries.set(Some(left - 1));
-            true
         }
     })
 }
 
-/// What `run` gives, with at most `limit` members tried by its set
-/// patterns, and whether it ran out of them. A set pattern of `k` members
-/// against a set of `n` may try every way to take `k` of them, `n!/(n-k)!`,
-/// and a set within a member multiplies that: a form a peer wrote could
-/// take a match past any time it is given. Out of tries, the match gives
-/// up as one that does not apply, and the second value says so, so the
-/// caller refuses the form rather than taking it as unmatched.
+/// The parts of what `bindings` hold: what a try copies of them.
+fn weight(bindings: &Bindings) -> usize {
+    bindings
+        .values()
+        .map(|binding| match binding {
+            Binding::One(tree) => tree.extent().1,
+            Binding::Many(trees) => trees.iter().map(|tree| tree.extent().1).sum(),
+            Binding::Row(row) => row.values().map(|tree| tree.extent().1).sum(),
+        })
+        .sum()
+}
+
+/// Whether the bounded match under way ran out of work: the match that
+/// just gave `None` gave up, and did not find that its pattern does not
+/// apply.
+pub(crate) fn exhausted() -> bool {
+    SPENT.with(std::cell::Cell::get)
+}
+
+/// What `run` gives, with at most `limit` work spent by the set patterns
+/// it matches, and whether it ran out. A set pattern of `k` members
+/// against a set of `n` may try every way to take `k` of them,
+/// `n!/(n-k)!`, a set within a member multiplies that, and each try
+/// copies what is bound so far and matches a member: so a try costs one,
+/// and the parts of the member and of the bindings it copies. Out of
+/// work, a match gives up as one that does not apply, and [`exhausted`]
+/// says so, so the caller refuses the form rather than take it as
+/// unmatched.
 ///
-/// Matching is synchronous, so the tries are counted per thread, and the
-/// bound before is put back when `run` ends, a panic included.
+/// Inside a bounded run, a bounded `run` spends from the same work: one
+/// form's expansion is bounded as a whole, every rule and step of it.
+/// Matching is synchronous, so the work is counted per thread, and the
+/// bound before is put back when the outermost `run` ends, a panic
+/// included.
 pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
-    struct Restore(Option<usize>, bool);
+    if WORK.with(|work| work.get().is_some()) {
+        let made = run();
+        return (made, exhausted());
+    }
+    struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            TRIES.with(|tries| tries.set(self.0));
-            SPENT.with(|spent| spent.set(self.1));
+            WORK.with(|work| work.set(None));
+            SPENT.with(|spent| spent.set(false));
         }
     }
-    let _restore = Restore(
-        TRIES.with(|tries| tries.replace(Some(limit))),
-        SPENT.with(|spent| spent.replace(false)),
-    );
+    let _restore = Restore;
+    WORK.with(|work| work.set(Some(limit)));
+    SPENT.with(|spent| spent.set(false));
     let made = run();
-    (made, SPENT.with(std::cell::Cell::get))
+    (made, exhausted())
 }
 
 fn take(
@@ -383,7 +411,7 @@ fn take(
         if taken[at] {
             continue;
         }
-        if !spend() {
+        if !charge(1 + given[at].extent().1 + weight(&bindings)) {
             return None;
         }
         let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
