@@ -1936,6 +1936,17 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
         titles.sort();
         Ok(titles)
     };
+    let placed = |layer: &str| format!("(select (?todo :todo/position ?at :in {layer}))");
+    let base = at.rows(&placed(":memory")).await?;
+    ensure!(
+        base.len() == 1 && base[0].contains(&milk),
+        "Base places Milk alone: {base:?}"
+    );
+    let draft = at.rows(&placed("memory:draft")).await?;
+    ensure!(
+        draft.len() == 1 && draft[0].contains(&bread),
+        "draft places Bread, added while it was selected: {draft:?}"
+    );
     assert_eq!(shown(&at)?, ["Bread", "Milk"]);
 
     // draft does not list Milk: removing it there changes nothing.
@@ -1946,15 +1957,21 @@ async fn it_adds_and_removes_a_todo_in_the_layer_edits_go_to() -> Result<()> {
         "draft holds no Milk to remove"
     );
 
-    // A peer lists Bread in Base too: removed from draft, the layer edits
-    // go to, Base still lists it, until Base is hidden.
+    // A peer lists and places Bread in Base too, as the app writes both:
+    // removed from draft, the layer edits go to, Base still lists it, until
+    // Base is hidden.
     let sidebar = "cfg:sidebar".parse::<dialog_query::Entity>()?;
+    let item = bread.parse::<dialog_query::Entity>()?;
     let mut changes = dialog_corpus::Changes::new();
     {
         use dialog_corpus::Statement as _;
         dialog_query::the!("app.todo/item")
             .of(sidebar)
-            .is(bread.parse::<dialog_query::Entity>()?)
+            .is(item.clone())
+            .assert(&mut changes);
+        dialog_query::the!("app.todo/position")
+            .of(item)
+            .is("N".to_string())
             .assert(&mut changes);
     }
     dialog_repository::arrive(at.host.branch(), &env, changes).await?;

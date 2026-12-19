@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### The layered todo's list lives in the layer edits go to
 
-Milestone 1's demo, step 3.
+[#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
+demo, step 3).
 
 The layered todo kept which todos are on its list, and where each stands,
 in Base alone, so removing a todo in any layer took it off the list in
@@ -33,6 +34,8 @@ What this changes for you:
 - Removing a todo takes it off the selected layer. A todo another shown
   layer lists stays on the list until that layer is hidden; one the
   selected layer does not list is not touched.
+- A todo is on the list only where a shown layer both lists and places
+  it. The notebook always writes the two together, into one layer.
 - A notebook from before this keeps its list in Base, which still shows
   it.
 

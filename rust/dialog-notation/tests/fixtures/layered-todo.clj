@@ -29,7 +29,9 @@
 ; member's position and nothing else, so two replicas that move one
 ; member at once leave it at one position, the one the ordinary election
 ; keeps, and it never stands twice. Base starts at the origin, `N`, the
-; position the first member of an empty list takes.
+; position the first member of an empty list takes. The list's todos and
+; their positions are kept per layer, in the layer edits go to; the
+; sidebar's layers live in memory.
 (claim (:sidebar/layer* entity :in :memory) :app.sidebar/layer)
 (claim (:layer/position text :in :memory) :app.layer/position)
 (claim (:todo/item* entity) :app.todo/item)
@@ -243,7 +245,9 @@
 ; shown layer lists it, and stands at the position the highest-ranked
 ; shown layer that places it gives. Every change to the list, adding,
 ; removing or moving a todo, is written into the layer edits go to, as
-; a title is.
+; a title is. A todo stands on the list only where a shown layer also
+; places it; the app lists and places a todo in one layer at once, so a
+; todo it lists is placed there too.
 (concept (?todo :todo/listed {:rank (max ?rank)})
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
