@@ -309,6 +309,84 @@ fn among(
     take(&given, &mut taken, &own, rest, bindings, order)
 }
 
+thread_local! {
+    /// How much more work the bounded match under way may do, where it is
+    /// bounded ([`bounded`]); `None` where it is not.
+    static WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded match under way ran out of work.
+    static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Charge `cost` to the bounded match under way: `false` where it is past
+/// what is left, and the match is then given up, `None` all the way out.
+fn charge(cost: usize) -> bool {
+    WORK.with(|work| match work.get() {
+        None => true,
+        Some(left) if left >= cost => {
+            work.set(Some(left - cost));
+            true
+        }
+        Some(_) => {
+            work.set(Some(0));
+            SPENT.with(|spent| spent.set(true));
+            false
+        }
+    })
+}
+
+/// The parts of what `bindings` hold: what a try copies of them.
+fn weight(bindings: &Bindings) -> usize {
+    bindings
+        .values()
+        .map(|binding| match binding {
+            Binding::One(tree) => tree.extent().1,
+            Binding::Many(trees) => trees.iter().map(|tree| tree.extent().1).sum(),
+            Binding::Row(row) => row.values().map(|tree| tree.extent().1).sum(),
+        })
+        .sum()
+}
+
+/// Whether the bounded match under way ran out of work: the match that
+/// just gave `None` gave up, and did not find that its pattern does not
+/// apply.
+pub(crate) fn exhausted() -> bool {
+    SPENT.with(std::cell::Cell::get)
+}
+
+/// What `run` gives, with at most `limit` work spent by the set patterns
+/// it matches, and whether it ran out. A set pattern of `k` members
+/// against a set of `n` may try every way to take `k` of them,
+/// `n!/(n-k)!`, a set within a member multiplies that, and each try
+/// copies what is bound so far and matches a member: so a try costs one,
+/// and the parts of the member and of the bindings it copies. Out of
+/// work, a match gives up as one that does not apply, and [`exhausted`]
+/// says so, so the caller refuses the form rather than take it as
+/// unmatched.
+///
+/// Inside a bounded run, a bounded `run` spends from the same work: one
+/// form's expansion is bounded as a whole, every rule and step of it.
+/// Matching is synchronous, so the work is counted per thread, and the
+/// bound before is put back when the outermost `run` ends, a panic
+/// included.
+pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
+    if WORK.with(|work| work.get().is_some()) {
+        let made = run();
+        return (made, exhausted());
+    }
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORK.with(|work| work.set(None));
+            SPENT.with(|spent| spent.set(false));
+        }
+    }
+    let _restore = Restore;
+    WORK.with(|work| work.set(Some(limit)));
+    SPENT.with(|spent| spent.set(false));
+    let made = run();
+    (made, exhausted())
+}
+
 fn take(
     given: &[&Syntax],
     taken: &mut Vec<bool>,
@@ -332,6 +410,9 @@ fn take(
     for at in 0..given.len() {
         if taken[at] {
             continue;
+        }
+        if !charge(1 + given[at].extent().1 + weight(&bindings)) {
+            return None;
         }
         let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
             continue;

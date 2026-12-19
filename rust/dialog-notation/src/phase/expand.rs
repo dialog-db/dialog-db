@@ -139,6 +139,18 @@ use super::read::{facts, origin, written_path};
 /// about syntax.
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
+/// How much work the set patterns of the rules about syntax may do on
+/// the way from one form to its core form, every rule and step of it,
+/// counted in the parts of the members they try and of what they copy
+/// ([`crate::pattern::bounded`]), before the form is refused as one whose
+/// expansion does not end. A rule a peer wrote could otherwise keep a
+/// check running past any time it is given, its work growing with its
+/// set and with what its members hold. Every test of this crate but the
+/// one that works past a lower bound on purpose passes with the bound at
+/// 50,000 (2026-12-19): the prelude and the documents tested spend far
+/// less on any one form.
+pub(crate) const WORK: usize = 1 << 22;
+
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
 /// `(unless …)` and one for each `!=`; a form that takes this many is one
@@ -432,8 +444,20 @@ impl Rule {
                 builtin: false,
             })
         };
-        let Some(mut bindings) = matches_in(form, &self.pattern, Bindings::new(), Order::Written)
-        else {
+        // A match that runs out of tries is refused, never taken as one
+        // that does not apply: the form would go on to the next rule.
+        let spent = || {
+            refused(Error::Endless(Box::new(crate::Endless {
+                form: form.to_string(),
+                past: format!("the limit of {WORK} parts the set patterns of a form may try"),
+                through: vec![self.name.clone()],
+            })))
+        };
+        let matched = matches_in(form, &self.pattern, Bindings::new(), Order::Written);
+        if crate::pattern::exhausted() {
+            return Err(spent());
+        }
+        let Some(mut bindings) = matched else {
             return Ok(None);
         };
         let holds = |(kind, part): &(String, Syntax)| match part {
@@ -453,7 +477,11 @@ impl Rule {
                 return Ok(None);
             };
             let made = bound.hold(made, form, &self.name)?;
-            match matches_in(&made, output, bindings, Order::Written) {
+            let matched = matches_in(&made, output, bindings, Order::Written);
+            if crate::pattern::exhausted() {
+                return Err(spent());
+            }
+            match matched {
                 Some(bound) => bindings = bound,
                 None => return Ok(None),
             }
@@ -1197,7 +1225,8 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        self.once(form, form, &Bound::of(form))
+        crate::pattern::bounded(WORK, || self.once(form, form, &Bound::of(form)))
+            .0
             .map_err(|refused| refused.0)
     }
 
@@ -1275,6 +1304,12 @@ impl Rules {
     /// [`walk`](Self::walk), saying too whether a built-in macro refused
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
+        // One form's expansion is bounded as a whole, every rule and step.
+        crate::pattern::bounded(WORK, || self.walked_within(form)).0
+    }
+
+    /// [`walked`](Self::walked), within the work it bounds.
+    fn walked_within(&self, form: &Syntax) -> Walk {
         let bound = Bound::of(form);
         let mut steps: Vec<Expansion> = Vec::new();
         let mut seen = vec![facts(form)];

@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax whose set pattern would work past a bound is refused at the check
+
+[#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
+"Macros as data", delivery (a): a peer's looping macro is refused at each
+use).
+
+A set pattern, `#{?a ?b … (:wanted ?x)}`, takes a form's members by
+trying them. A pattern of `k` members can try every way to take `k` of a
+set's `n`, and each try copies what is bound so far. A document's or a
+peer's rule about syntax could therefore keep a check running long past
+any time it is given. Now one form's expansion, every rule and step of
+it, may spend at most 4,194,304 units of work on set patterns. A try
+costs one unit, plus the parts of the member it tries and of the bindings
+it copies. A form past that is refused as `Error::Endless`, naming the
+rules it went through.
+
+What this changes for you:
+
+- A form whose expansion would work past the bound is refused at the
+  check as `Endless`, where the check used to run on.
+- Whether a set pattern finds its match within the bound can depend on
+  the order the set's members are written in, since they are tried in
+  that order. A pattern whose specific members come last against a large
+  set may be refused where the same set, written in another order, is
+  matched. Put a set pattern's specific members first.
+- A match within the bound is unchanged.
+
+Why: what a check is given must end, whatever rule about syntax a
+document or a peer wrote.
+
 ### Breaking: a rule about syntax refuses with a code its author chooses
 
 [#1105](https://github.com/dialog-db/dialog-db/pull/1105) (the milestone
