@@ -923,12 +923,39 @@ impl Query {
             // never a field of a name alike. A fact of one relation is
             // reported by its own read, whose one field is the relation.
             let label = crate::phase::ask::row_field(index);
-            let field = self.fields.iter().find(|(held, _, _)| *held == label).or(
-                match self.fields.as_slice() {
+            // A select whose other premises read more of the subject, one
+            // that may be missing among them, merges them into one read of
+            // the domain, whose fields are named by the claims' attributes,
+            // not by position: the relation's is the one bound to the
+            // variable it was written with, which is its value whatever the
+            // field is called.
+            let bound = match written {
+                Syntax::Variable(name) => Some(
+                    self.variables
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("?{name}")),
+                ),
+                _ => None,
+            };
+            let field = self
+                .fields
+                .iter()
+                .find(|(held, _, _)| *held == label)
+                .or(match self.fields.as_slice() {
                     [field] if self.said.len() == 1 => Some(field),
                     _ => None,
-                },
-            );
+                })
+                .or_else(|| {
+                    let bound = bound.as_deref()?;
+                    // Read straight from the match, or through the
+                    // record of the row a filter or `unless` reads it by.
+                    self.fields.iter().find(|(_, _, slot)| match slot {
+                        Slot::Bound(name) => name == bound,
+                        Slot::Field(_, key) => key == bound,
+                        _ => false,
+                    })
+                });
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
                     // An optional relation the match finds absent is
