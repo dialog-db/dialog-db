@@ -90,7 +90,10 @@ relation form, any other at most a prelude macro.
   the old one by its entity, `(retract rule:…)`.
 - An analyzed tree an embedder kept from an earlier release compiles with
   `compile` unless it holds an operator formula (`+ - * /`), `!=`, `id`
-  or the labelled `position`: those are refused as no formula.
+  or the labelled `position`, refused as no formula, or a rule that
+  writes into the channel under an entity no premise binds (what the
+  older pipeline made of a send in a rule), refused as an unbound head
+  variable.
 
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 
