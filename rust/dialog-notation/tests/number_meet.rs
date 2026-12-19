@@ -257,3 +257,266 @@ async fn it_answers_each_rule_alike_after_later_rules_are_installed() -> Result<
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// The facts of the reads of a relation a rule concludes into: each base
+/// relation's numbers (the review of #1114), and an entity `z:9` holding
+/// 7 as a natural and an integer and 7.5 as a float, both under the base
+/// relations and asserted under the relations the rules conclude into.
+fn concluded_facts() -> Vec<(&'static str, &'static str, Value)> {
+    use Value::{Float, SignedInt, UnsignedInt};
+    vec![
+        ("xyz.a/f", "f:1", Float(3.0)),
+        ("xyz.a/f", "f:2", Float(4.3)),
+        ("xyz.a/f", "f:3", Float(-0.0)),
+        ("xyz.a/f", "f:4", Float(-4.3)),
+        ("xyz.a/n", "n:1", UnsignedInt(3)),
+        ("xyz.a/n", "n:2", UnsignedInt(4)),
+        ("xyz.a/n", "n:3", UnsignedInt(0)),
+        ("xyz.a/i", "i:1", SignedInt(3)),
+        ("xyz.a/i", "i:2", SignedInt(-4)),
+        ("xyz.a/i", "i:3", SignedInt(4)),
+        ("xyz.a/n", "z:9", UnsignedInt(7)),
+        ("xyz.a/i", "z:9", SignedInt(7)),
+        ("xyz.a/f", "z:9", Float(7.5)),
+        ("xyz.dn/v", "z:9", UnsignedInt(7)),
+        ("xyz.di/v", "z:9", SignedInt(7)),
+        ("xyz.df/v", "z:9", Float(7.5)),
+    ]
+}
+
+/// The relation a rule concludes into for each base relation, and the
+/// entities the base relation holds.
+const CONCLUDED: [(&str, &str, &[&str]); 3] = [
+    (":dn/v", ":a/n", &["n:1", "n:2", "n:3", "z:9"]),
+    (":di/v", ":a/i", &["i:1", "i:2", "i:3", "z:9"]),
+    (":df/v", ":a/f", &["f:1", "f:2", "f:3", "f:4", "z:9"]),
+];
+
+/// `rows` sorted, each concluded relation spelled as its base relation and
+/// `head` as `K`, so a read of a concluded relation compares with the same
+/// read of its base.
+fn normalized(rows: &[String], head: &str) -> Vec<String> {
+    let mut rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if !head.is_empty() {
+                row = row.replace(head, "K");
+            }
+            for (concluded, base, _) in CONCLUDED {
+                row = row.replace(&format!("{concluded} "), &format!("{base} "));
+            }
+            row
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Each select joining a read of `relation` with a read of `other`: by
+/// one variable in either order, with either side pinned to each of its
+/// entities, and tied by `=` and by `==`.
+fn joins(relation: &str, other: &str, entities: &[&str], others: &[&str]) -> Vec<String> {
+    let mut bodies = vec![
+        format!("(?q {other} ?y) (?p {relation} ?y)"),
+        format!("(?p {relation} ?y) (?q {other} ?y)"),
+        format!("(?q {other} ?y) (?p {relation} ?z) (?y = ?z)"),
+        format!("(?p {relation} ?z) (?q {other} ?y) (?z = ?y)"),
+        format!("(?q {other} ?y) (?p {relation} ?z) (== ?y is: ?z)"),
+    ];
+    for entity in others {
+        bodies.push(format!("({entity} {other} ?y) (?p {relation} ?y)"));
+    }
+    for entity in entities {
+        bodies.push(format!("({entity} {relation} ?y) (?q {other} ?y)"));
+    }
+    bodies
+}
+
+/// The read of the head of the `k`th rule a test installs.
+type Read = fn(usize) -> String;
+
+/// The rows `read` answers, none refused.
+async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
+    let (rows, said) = notebook.submit(read).await?;
+    assert!(
+        said.iter().all(|said| said.refusal.is_none()),
+        "{read}: {said:?}"
+    );
+    Ok(rows)
+}
+
+/// A relation a rule concludes into is read as its own number type and
+/// joins a read of another by exact value, as a stored relation is and
+/// does: installing a rule into it, one that derives nothing among them,
+/// changes no answer, and once the rule concludes the base relation's
+/// numbers into it every join answers as the join of the base relation
+/// does, reporting the stored number (a stored 4.3 joins no natural 4 and
+/// is never reported as 4), in a select, a `deduce`, a `rule` and a
+/// concept.
+#[dialog_common::test]
+async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
+    let mut notebook = notebook(&concluded_facts()).await?;
+    let (_, said) = notebook
+        .submit(
+            "(claim (:dn/v natural) :xyz.dn/v)\n(claim (:di/v integer) :xyz.di/v)\n\
+             (claim (:df/v float) :xyz.df/v)",
+        )
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut wrong = Vec::new();
+
+    // Only the asserted facts: the relations are read as stored ones.
+    let mut asserted = Vec::new();
+    for (relation, _, entities) in CONCLUDED {
+        for (_, other, others) in CONCLUDED {
+            for body in joins(relation, other, &[], others).into_iter().chain(joins(
+                relation,
+                other,
+                entities,
+                &[],
+            )) {
+                let read = format!("(select {body})");
+                let found = normalized(&rows(&mut notebook, &read).await?, "");
+                asserted.push((read, found));
+            }
+        }
+    }
+    // A rule into each relation that derives nothing changes nothing.
+    let (_, said) = notebook
+        .submit(
+            "(claim (:e/n natural) :xyz.e/n)\n(claim (:e/i integer) :xyz.e/i)\n\
+             (claim (:e/f float) :xyz.e/f)\n\
+             (rule (?p :dn/v ?x) (?p :e/n ?x))\n(rule (?p :di/v ?x) (?p :e/i ?x))\n\
+             (rule (?p :df/v ?x) (?p :e/f ?x))",
+        )
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    for (read, before) in &asserted {
+        let found = normalized(&rows(&mut notebook, read).await?, "");
+        if &found != before {
+            wrong.push(format!("{read}: {before:?} before a rule, {found:?} after"));
+        }
+    }
+
+    // Each relation concludes its base relation's numbers.
+    let (_, said) = notebook
+        .submit(
+            "(rule (?p :dn/v ?x) (?p :a/n ?x))\n(rule (?p :di/v ?x) (?p :a/i ?x))\n\
+             (rule (?p :df/v ?x) (?p :a/f ?x))",
+        )
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut rule = 0;
+    for (relation, base, entities) in CONCLUDED {
+        for (_, other, others) in CONCLUDED {
+            let concluded = joins(relation, other, entities, others);
+            let stored = joins(base, other, entities, others);
+            for (index, (body, against)) in concluded.iter().zip(&stored).enumerate() {
+                let read = format!("(select {body})");
+                let found = normalized(&rows(&mut notebook, &read).await?, "");
+                let expected = normalized(
+                    &rows(&mut notebook, &format!("(select {against})")).await?,
+                    "",
+                );
+                if found != expected {
+                    wrong.push(format!(
+                        "{read}: {found:?}, where {against} gives {expected:?}"
+                    ));
+                }
+                // The joins by one variable and by `=`, read by a rule.
+                if relation == other || index > 2 {
+                    continue;
+                }
+                for body in [body, against] {
+                    let k = format!(":k{rule}/v");
+                    for install in [
+                        format!("(claim ({k}* any) :xyz.k{rule}/v)\n(deduce (?q {k}* ?p) {body})"),
+                        format!("(claim ({k}r any) :xyz.k{rule}/vr)\n(rule (?q {k}r ?y) {body})"),
+                        format!("(concept (?q :c{rule}/k {{:y ?y}}) {body})"),
+                    ] {
+                        let (_, said) = notebook.submit(&install).await?;
+                        if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
+                            wrong.push(format!("{install}: refused {refused:?}"));
+                        }
+                    }
+                    rule += 1;
+                }
+                let reads: [(&str, Read); 3] = [
+                    ("deduce", |k| format!("(select (?q :k{k}/v* ?p))")),
+                    ("rule", |k| format!("(select (?q :k{k}/vr ?y))")),
+                    ("concept", |k| format!("(select (?q :c{k}/k {{:y ?y}}))")),
+                ];
+                for (shape, read) in reads {
+                    let found = normalized(
+                        &rows(&mut notebook, &read(rule - 2)).await?,
+                        &format!("k{}", rule - 2),
+                    );
+                    let expected = normalized(
+                        &rows(&mut notebook, &read(rule - 1)).await?,
+                        &format!("k{}", rule - 1),
+                    );
+                    let (found, expected) = (
+                        found.join(" ").replace(&format!("c{}", rule - 2), "C"),
+                        expected.join(" ").replace(&format!("c{}", rule - 1), "C"),
+                    );
+                    if found != expected {
+                        wrong.push(format!(
+                            "{shape} {body}: {found}, where {against} gives {expected}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // A relation of many values a subject reads its candidates alike.
+    let (_, said) = notebook
+        .submit("(claim (:dm/v* float) :xyz.dm/v)\n(rule (?p :dm/v* ?x) (?p :a/f ?x))")
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    for (_, other, others) in CONCLUDED {
+        let concluded = joins(":dm/v*", other, &["f:1", "f:2"], others);
+        let stored = joins(":a/f", other, &["f:1", "f:2"], others);
+        for (body, against) in concluded.iter().zip(&stored) {
+            let read = format!("(select {body})");
+            let found: Vec<String> = normalized(&rows(&mut notebook, &read).await?, "")
+                .into_iter()
+                .map(|row| row.replace(":dm/v* ", ":a/f "))
+                .collect();
+            let expected = normalized(
+                &rows(&mut notebook, &format!("(select {against})")).await?,
+                "",
+            );
+            if found != expected {
+                wrong.push(format!(
+                    "{read}: {found:?}, where {against} gives {expected:?}"
+                ));
+            }
+        }
+    }
+
+    // The joins the review found answering a floored float.
+    for (read, expected) in [
+        ("(select (?q :a/n ?y) (?p :df/v ?y))", set(&["n:1", "n:3"])),
+        ("(select (?p :df/v ?y) (?q :a/n ?y))", set(&["f:1", "f:3"])),
+        ("(select (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
+        ("(select (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
+        ("(select (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
+        ("(select (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
+        ("(select (z:9 :a/n ?y) (?p :di/v ?y))", set(&["z:9"])),
+        ("(select (?q :a/n ?y) (?p :dm/v* ?y))", set(&["n:1", "n:3"])),
+    ] {
+        let found = answered(&mut notebook, read).await?;
+        if found != expected {
+            wrong.push(format!("{read}: {found:?}, not {expected:?}"));
+        }
+    }
+    let reported = rows(&mut notebook, "(select (?p :df/v ?y))").await?;
+    if !reported.iter().any(|row| row == "(f:2 :df/v 4.3)") {
+        wrong.push(format!("(select (?p :df/v ?y)) reports {reported:?}"));
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

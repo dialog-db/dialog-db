@@ -652,6 +652,11 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
+    /// See [`AttributeQueryAll::is_exact`].
+    pub(crate) fn is_exact(&self) -> bool {
+        self.query.is_exact()
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {

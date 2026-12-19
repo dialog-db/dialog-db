@@ -410,6 +410,12 @@ impl AttributeQueryAll {
         self.ranged || pins(&self.is)
     }
 
+    /// Whether this scan matches numbers as they are
+    /// ([`exact_numbers`](Self::exact_numbers)).
+    pub(crate) fn is_exact(&self) -> bool {
+        self.exact
+    }
+
     /// Whether this scan's value is pinned under a sized float
     /// ([`pinned_value`]), which its own [`admit`](Self::admit) checks.
     pub(crate) fn pins_value(&self) -> bool {
@@ -658,10 +664,13 @@ impl AttributeQueryAll {
     /// number `value` is not: the row is no match, which the caller reads
     /// from [`EvaluationError::Assignment`] ([`agreed`]).
     fn agrees(&self, candidate: &Match, name: &str, value: &Value) -> Result<(), EvaluationError> {
+        // A scan that is not exact looks nothing up.
+        if !self.exact {
+            return Ok(());
+        }
         match candidate.value_of(name) {
             Some(held)
-                if self.exact
-                    && held.data_type().is_number()
+                if held.data_type().is_number()
                     && value.data_type().is_number()
                     && !held.same_number(value) =>
             {

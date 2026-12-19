@@ -23,7 +23,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -151,6 +151,14 @@ impl DynamicAttributeQuery {
         match self {
             DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
             DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+        }
+    }
+
+    /// See [`AttributeQueryAll::is_exact`].
+    pub(crate) fn is_exact(&self) -> bool {
+        match self {
+            DynamicAttributeQuery::All(query) => query.is_exact(),
+            DynamicAttributeQuery::Only(query) => query.is_exact(),
         }
     }
 
@@ -449,10 +457,22 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
+        // A read the rule joins with a read of another number type
+        // ([`AttributeQueryAll::exact_numbers`]) reads the relation through
+        // its own type, and keeps the values that are the number the row
+        // already holds, as its scan does.
+        let exact = self.is_exact().then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(rules, ranking, selection, env, descent));
+                return Ok(read.read_relation(
+                    rules,
+                    ranking,
+                    selection,
+                    env,
+                    exact.clone(),
+                    descent,
+                ));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -462,7 +482,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, descent);
+                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,
