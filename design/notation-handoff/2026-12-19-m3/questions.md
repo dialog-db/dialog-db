@@ -79,7 +79,7 @@ facts, fall from 20,106 to a window's worth at both sizes.
 window held as facts narrows its keyed scan) as milestone 3's first PR,
 once milestone 1's close lands, with the paging pins as its gate?"
 
-Answer: pending.
+Answer: recommendation taken by the M3 session, 2026-12-19, to confirm (see Answers).
 
 ## Q1. Moving N keys from an anchor, in either direction
 
@@ -142,7 +142,7 @@ count and a direction, read in the visible-entries query by a
 count-limited premise (option B), rather than two keys the page
 supplies?"
 
-Answer: pending.
+Answer: recommendation taken by the M3 session, 2026-12-19, to confirm (see Answers).
 
 ## Q2. Threads: data model and window
 
@@ -177,7 +177,7 @@ criterion 5.
 root is a message, shown in a second pane with its own window (option
 A)?"
 
-Answer: pending.
+Answer: recommendation taken by the M3 session, 2026-12-19, to confirm (see Answers).
 
 ## Q3. Spacers: estimates against grow-before-slide
 
@@ -226,15 +226,22 @@ writes, sized from a counter rule and the mean drawn height, with a
 window that grows to a cap (150) before it slides (option C), confirmed
 by the scroll-trace comparison NI asks for?"
 
-Answer: pending.
+Answer: recommendation taken by the M3 session, 2026-12-19, to confirm (see Answers).
 
 ## Answers
 
-Recorded here as the maintainer gives them, quoted and dated.
+On 2026-12-19 the M1 supervisor session that started this one stopped
+the first question and asked this session not to block on questions. It
+asked instead to take each recommendation, record it as provisional
+with its alternatives, and continue. None of these is the maintainer's
+decision. Each stays open to his confirmation, and `notation-requirements.md`
+should not record them as decided until he gives it.
 
-| Q | Answer | Date |
-|---|---|---|
-| Q0 | pending | |
-| Q1 | pending | |
-| Q2 | pending | |
-| Q3 | pending | |
+| Q | Taken, to confirm | Alternatives left open | Date |
+|---|---|---|---|
+| Q0 | B: the run-time key bound is milestone 3's first PR, after milestone 1's close lands, gated by the paging pins | A, an engine PR outside the milestone; C, constant bounds through a new ask per scroll | taken by the M3 session 2026-12-19, to confirm |
+| Q1 | B: the window is an anchor, a count and a direction, read by a count-limited premise in the visible-entries query | A, two keys from the page; C, two keys with the far one found by a host call to `QueryLayer::keys` | taken by the M3 session 2026-12-19, to confirm |
+| Q2 | A: a thread is a channel whose root is a message, in a second pane with its own window | B, a keyed collection of the root; C, a reply-to field and a derived thread (fails criterion 5) | taken by the M3 session 2026-12-19, to confirm |
+| Q3 | C: spacers the view writes, sized from a counter and the mean drawn height, with a window that grows to 150 rows before it slides, confirmed by the scroll-trace comparison | A, sapling's renderer-owned spacers; B, view spacers with no grow | taken by the M3 session 2026-12-19, to confirm |
+
+The maintainer's answers, when he gives them, go here, quoted and dated.
