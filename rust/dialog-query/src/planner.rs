@@ -115,9 +115,17 @@ impl Planner {
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
-                let cost = relative_cost(premise, &bound, self.relative.as_deref())
+                let narrowed = narrowed_cost(premise, &bound, shared.as_deref());
+                let relative = relative_cost(premise, &bound, self.relative.as_deref());
+                // A read that a constant also narrows keeps that cost where
+                // it is lower: the run-time range only adds to it.
+                let cost = match (relative, narrowed) {
+                    (Some(relative), Some(narrowed)) => Some(relative.min(narrowed)),
+                    (relative, _) => relative,
+                };
+                let cost = cost
                     .or_else(|| self.ranged_cost(premise, &bound))
-                    .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
+                    .or(narrowed)
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
                 // Of two premises estimated alike, the one whose bindings

@@ -308,6 +308,16 @@ fn merge_parameters(
     Ok(Some(merged))
 }
 
+/// The ranges a rule's comparisons give a concept read that is a premise
+/// of it: the variables a comparison with a constant proved, and the
+/// comparisons of two variables ([`RelativeBound`]). Carried together from
+/// the plan's step to the read.
+#[derive(Clone, Default)]
+struct Ranges {
+    proved: Option<Arc<Environment>>,
+    relative: Option<Arc<[RelativeBound]>>,
+}
+
 /// Represents an application of a concept with specific term bindings.
 /// This is used when querying for entities that match a concept pattern.
 ///
@@ -722,8 +732,7 @@ impl ConceptQuery {
                 Box::pin(selection),
                 env,
                 false,
-                proved,
-                relative,
+                Ranges { proved, relative },
                 narrowing,
                 descent,
             );
@@ -750,7 +759,14 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(built, env, true, proved, relative, narrowing, descent)
+        .evaluate_erased(
+            built,
+            env,
+            true,
+            Ranges { proved, relative },
+            narrowing,
+            descent,
+        )
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -763,8 +779,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         apart: bool,
-        proved: Option<Arc<Environment>>,
-        relative: Option<Arc<[RelativeBound]>>,
+        ranges: Ranges,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -886,8 +901,7 @@ impl ConceptQuery {
                 rules,
                 input,
                 env,
-                proved,
-                relative,
+                ranges,
                 narrowing,
                 descent.clone(),
             ));
@@ -964,8 +978,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
-        proved: Option<Arc<Environment>>,
-        relative: Option<Arc<[RelativeBound]>>,
+        ranges: Ranges,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -973,6 +986,7 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
+        let Ranges { proved, relative } = ranges;
 
         try_stream! {
             let mut selection = selection;
