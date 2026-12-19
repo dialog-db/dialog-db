@@ -31,7 +31,7 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 
 /// Against twelve members the pattern would try about four million ways
 /// before it fails: the form is refused as `Endless`, naming the rule,
-/// and the check returns.
+/// once its work is spent, and the check returns.
 #[dialog_common::test]
 fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
     let refused = refusals(&format!(
@@ -39,8 +39,39 @@ fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/slow"] && endless.past.contains("a set pattern may try")),
+            if endless.through == ["app/slow"] && endless.past.contains("the set patterns of a form may try")),
         "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A try costs the parts of the member it tries and of what it copies,
+/// so a set of few but large members is refused as soon: twelve lists of
+/// a thousand numbers each, which with tries alone counted ran for
+/// seconds, are refused as `Endless` too.
+#[dialog_common::test]
+fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
+    let list = format!(
+        "[{}]",
+        (1..=1000)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let members = vec![list; 12]
+        .iter()
+        .enumerate()
+        .map(|(at, list)| format!("[{at} {list}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!("{SLOW}\n(app/slow #{{{members}}})"))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/slow"]),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(200).collect::<String>())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -52,7 +83,10 @@ fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
 fn it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply() -> Result<()> {
     let refused = refusals(&format!("{SLOW}\n(app/slow #{{1 2 3 4 5 6 7}})"))?;
     assert!(
-        !refused.is_empty() && !refused.iter().any(|error| matches!(error, Error::Endless(_))),
+        !refused.is_empty()
+            && !refused
+                .iter()
+                .any(|error| matches!(error, Error::Endless(_))),
         "{refused:?}"
     );
     Ok(())
