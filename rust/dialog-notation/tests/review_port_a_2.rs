@@ -168,7 +168,14 @@ async fn an_author_cannot_conclude_a_report_relation() -> Result<()> {
         "(assert (x:1 :dialog.n.query.row/r0 \"Z\"))",
     ] {
         let result = notebook.submit(written).await;
-        assert!(result.is_err(), "{written}: {result:?}");
+        assert!(
+            matches!(
+                result.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+                Err(Some(dialog_notation::Error::Reserved(name)))
+                    if name.contains("dialog.n.query.row")
+            ),
+            "{written}: {result:?}"
+        );
         assert_eq!(notebook.branch.revision(), before, "{written}");
     }
     Ok(())
