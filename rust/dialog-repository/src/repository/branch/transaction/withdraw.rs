@@ -54,7 +54,7 @@ use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
@@ -64,9 +64,6 @@ use std::sync::LazyLock;
 /// The relation a rule's body is stored under, built once: every commit
 /// looks for it.
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
-
-/// The prefix of every relation a rule is stored under.
-const RULE: &str = "dialog.rule/";
 
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
@@ -214,6 +211,11 @@ async fn withdraw_at(
             withdraw.push(Change::Retract(Value::Bytes(bytes)));
         }
     }
+    // The engine's own retraction, written as machinery where nothing
+    // else wrote the cell.
+    if !withdraw.is_empty() {
+        changes.mark_recorded(None, body, place);
+    }
     changes.put_cell(body.clone(), place.clone(), withdraw);
     Ok(())
 }
@@ -301,10 +303,9 @@ async fn settle_at(
     let mut written: Vec<((Relation, Value), bool)> = Vec::new();
     // A fact under `dialog.rule/` that is no rule's storage, a peer's
     // `dialog.rule/x`, is no index of a rule: a commit does not withdraw
-    // it, the gate refusing an application's retraction of it. What
-    // retires the entity whole, `Branch::upgrade_rules`, withdraws it as
-    // machinery.
-    let index = |the: &Relation| the.as_str().starts_with(RULE) && !is_reserved(the.as_str());
+    // it. What retires the entity whole, `Branch::upgrade_rules`,
+    // withdraws it as machinery.
+    let index = |the: &Relation| is_rule_storage(the.as_str());
     for (of, the, change) in changes.iter() {
         if of != place || the == body || !index(the) {
             continue;
@@ -334,6 +335,9 @@ async fn settle_at(
         if kept.contains(&(the.clone(), is.clone())) {
             continue;
         }
+        // The engine's own retraction, written as machinery where
+        // nothing else wrote the cell.
+        changes.mark_recorded(None, &the, place);
         changes.put_cell(the, place.clone(), vec![Change::Retract(is)]);
     }
     Ok(())

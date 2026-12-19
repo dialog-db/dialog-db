@@ -1258,8 +1258,8 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         }
         return Some(Ok(Error::Refused(format!(
             "`{}` is Dialog-DB's own: an attribute under `dialog.` is the database's to write, \
-             but for the facts of rules, concepts, layers, commands and providers; read it, \
-             and write your own domain, `xyz.…`",
+             but for a layer's declaration, a command's status and a page's parameters; read \
+             it, and write your own domain, `xyz.…`",
             field.attribute
         ))));
     }
@@ -1292,11 +1292,12 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 }
 
 /// Whether Dialog-DB refuses to commit a write of `attribute` from an
-/// application: one under `dialog.`, but for the facts of rules,
-/// concepts, layers, commands, providers and a page's path parameters.
-/// A durable layer's pointer, `dialog.branch/revision` and
-/// `dialog.branch/tree`, is among the refused: the stack alone writes
-/// it. The very test the commit applies,
+/// application: one under `dialog.`, but for a durable layer's
+/// declaration, a command's status and a page's path parameters, until
+/// each moves to a command the engine answers (R39). A rule's storage, a
+/// concept's marker, a layer's pointer, a command's or a provider's row
+/// and a durable layer's pointer are among the refused: the engine alone
+/// writes them. The very test the commit applies,
 /// [`dialog_corpus::tree::is_reserved`];
 /// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
 /// (`tests/notation.rs`) commits each on a real branch and fails when

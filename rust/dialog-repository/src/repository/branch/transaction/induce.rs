@@ -109,7 +109,7 @@ use crate::rules::error::{Held, set_aside_cell};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, RuleCache, Staged};
+use crate::{CommitError, RemoteSite, Revision, Staged};
 use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
@@ -182,8 +182,6 @@ where
         + ConditionalSync
         + 'static,
 {
-    // The line's rule cache, which judges what the rounds derive.
-    let rule_cache = view.rule_cache();
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -542,10 +540,7 @@ where
             // set aside with the rule named, and the commit lands; what
             // the store fails with fails it (see [`Judge`]).
             let mut reasons = Vec::new();
-            let judge = Judge {
-                held: layers,
-                cache: &rule_cache,
-            };
+            let judge = Judge { held: layers };
             // A firing in full reads the whole body, and a premise over a
             // command with no row this round ends it with nothing: skip it.
             if full
@@ -1708,8 +1703,6 @@ struct Emits<'e> {
 struct Judge<'c> {
     /// The layers the commit holds.
     held: Option<Held<'c>>,
-    /// The line's rule cache.
-    cache: &'c RuleCache,
 }
 
 /// The reason `rule` is set aside where evaluating it raised `error`,
@@ -2349,7 +2342,6 @@ async fn emit_matches<'a>(
                 value,
                 layer,
                 emits.judge.held,
-                emits.judge.cache,
             ) {
                 // A cell the view already says writes nothing (an
                 // assertion it holds, a retraction of what it lacks), so a
@@ -4991,6 +4983,9 @@ mod tests {
         let old: Entity = "doc:old".parse()?;
         branch
             .commit(install.into_stream())
+            // Landed as a replica wrote it: no application writes a rule's
+            // storage (R39).
+            .machinery()
             .perform(&operator)
             .await?;
         branch.refresh(&operator).await?;

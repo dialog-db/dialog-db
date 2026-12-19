@@ -314,7 +314,8 @@ async fn committed_body<S: PeerSpace>(
 /// Every value that is not bytes, a valid rule's JSON text among them,
 /// is refused under `dialog.rule/source` as a write into what Dialog-DB
 /// keeps, and nothing is written; bytes that are no rule's body are
-/// refused as no rule; a valid body as bytes, the API's own write, lands.
+/// refused as no rule; a valid body as bytes is refused as a write into
+/// what Dialog-DB keeps, the API's install being the engine's own (R39).
 async fn rule_body_commit_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -366,9 +367,19 @@ async fn rule_body_commit_scenario<S: PeerSpace>(
         "bytes that are no body: {committed:?}"
     );
     assert!(!moved, "bytes that are no body: the branch moved");
+    // A valid body as bytes, written as an application's fact, is
+    // refused too: a rule's storage is the engine's to write (R39).
     let (committed, moved) = committed_body(&branch, operator, &rule, Value::Bytes(body)).await?;
-    assert!(committed.is_ok(), "a valid body as bytes: {committed:?}");
-    assert!(moved, "a valid body as bytes lands");
+    assert!(
+        matches!(
+            &committed,
+            Err(CommitError::Fact(
+                dialog_corpus::DialogCorpusError::ReservedRelation(said)
+            )) if said == "dialog.rule/source"
+        ),
+        "a valid body as bytes: {committed:?}"
+    );
+    assert!(!moved, "a valid body as bytes: the branch moved");
     Ok(())
 }
 

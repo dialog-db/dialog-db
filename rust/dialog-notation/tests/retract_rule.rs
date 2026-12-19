@@ -485,11 +485,12 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     let current = compiled.encode();
     let earlier = in_format_4(&compiled)?;
     assert_ne!(earlier, current);
-    let source = |bytes: Vec<u8>| dialog_query::AttributeStatement {
-        the: dialog_query::attribute::Relation::from(dialog_query::rule::statement::source_attr()),
+    // The body as the earlier release's engine stored it: no application
+    // writes a rule's storage (R39).
+    let source = |bytes: Vec<u8>| dialog_query::rule::statement::RuleFact {
+        the: dialog_query::rule::statement::source_attr(),
         of: compiled.this(),
         is: Value::Bytes(bytes),
-        cardinality: Some(dialog_query::Cardinality::Many),
     };
     branch
         .transact(|transaction| {

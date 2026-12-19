@@ -36,7 +36,9 @@ use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
-use crate::rules::error::{Held, refuse_invalid_rules, refuse_laid_facts, set_aside_report};
+use crate::rules::error::{
+    Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
+};
 use crate::stack::durable::{
     Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -1521,6 +1523,9 @@ where
     // A fact under a relation only the notation lays is written into no
     // layer.
     refuse_laid_facts(&changes)?;
+    // Nor a fact under a name the engine keeps, but the engine's own,
+    // written into a session or durable layer.
+    refuse_reserved_shares(&changes)?;
     let mut changes = changes;
     let mut transients = transients;
     let shares = changes.take_shares();
@@ -1736,13 +1741,29 @@ where
     if !pointers.is_empty() {
         machinery.extend(pointers.into_instructions());
     }
+    // What the engine alone wrote of the link's changes (a rule
+    // installed, a concept marked, a layer declared: see
+    // `Update::record`) is machinery; the rest is the application's, and
+    // a `dialog.` relation in it is refused. A link holding any is
+    // checked here and written whole as machinery, in one pass; one
+    // holding none is written as the application's, the tree refusing.
+    let scope = if changes.has_recorded() {
+        if let Some(the) = changes.reserved_application_write() {
+            return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                the.to_string(),
+            )));
+        }
+        WriteScope::Machinery
+    } else {
+        WriteScope::Application
+    };
     let rule_cache = view.rule_cache();
     let outcome = Mint {
         view,
         changes: changes.into_stream(),
         entries: Vec::new(),
         machinery,
-        scope: WriteScope::Application,
+        scope,
         allow_empty,
         canonicalize,
         amend,

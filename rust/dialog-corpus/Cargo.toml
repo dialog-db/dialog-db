@@ -16,6 +16,7 @@ integration-tests = ["dialog-common/integration-tests"]
 web-integration-tests = ["dialog-common/web-integration-tests"]
 
 [dependencies]
+hashbrown = { workspace = true }
 tracing = { workspace = true }
 dialog-common = { workspace = true }
 dialog-capability = { workspace = true }

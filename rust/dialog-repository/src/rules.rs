@@ -121,7 +121,7 @@ pub struct Transient(pub Entity);
 
 impl Statement for Transient {
     fn assert(self, update: &mut impl Update) {
-        update.associate(
+        update.record(
             transient_attr(),
             self.0,
             Value::Boolean(true),
@@ -130,7 +130,7 @@ impl Statement for Transient {
     }
 
     fn retract(self, update: &mut impl Update) {
-        update.dissociate(transient_attr(), self.0, Value::Boolean(true));
+        update.unrecord(transient_attr(), self.0, Value::Boolean(true));
     }
 }
 

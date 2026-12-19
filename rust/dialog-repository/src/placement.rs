@@ -661,7 +661,7 @@ impl LayerDeclaration {
 
 impl Statement for LayerDeclaration {
     fn assert(self, update: &mut impl Update) {
-        update.associate(
+        update.record(
             layer_type_attr(),
             self.layer,
             self.kind.value(),
@@ -670,7 +670,7 @@ impl Statement for LayerDeclaration {
     }
 
     fn retract(self, update: &mut impl Update) {
-        update.dissociate(layer_type_attr(), self.layer, self.kind.value());
+        update.unrecord(layer_type_attr(), self.layer, self.kind.value());
     }
 }
 

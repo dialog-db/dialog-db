@@ -458,12 +458,13 @@ async fn retracted_as_a_peer<E: Writer>(
         .transact(|mut transaction| {
             let facts = facts.clone();
             async move {
+                // Retracted as the engine's own: no application writes a
+                // rule's storage (R39).
                 for claim in facts {
-                    transaction = transaction.retract(dialog_query::AttributeStatement {
-                        the: claim.the.clone(),
+                    transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                        the: claim.the.clone().into(),
                         of: claim.of.clone(),
                         is: claim.is.clone(),
-                        cardinality: Some(dialog_query::Cardinality::Many),
                     });
                 }
                 Ok::<_, anyhow::Error>(transaction)

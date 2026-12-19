@@ -1886,13 +1886,8 @@ mod tests {
             dialog_corpus::Value::String("durable".into()),
             dialog_corpus::Cardinality::One,
         );
-        branch
-            .transaction()
-            .assert(declarations)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+        // As an earlier build stored them: no application writes one now.
+        arrive(&branch, &operator, declarations).await?;
         let stack = branch.stack().perform(&operator).await?;
         assert_eq!(stack.layers(), implied_and([]));
         assert!(
@@ -5083,10 +5078,11 @@ mod tests {
         Ok(())
     }
 
-    /// A rule this replica writes whose head copies a payload into
-    /// `dialog.rule/source` cannot install, through what it derives, a
-    /// rule a commit would refuse: a payload that is a rule declaring a
-    /// layer into a layer is set aside, no body is written, and `session:`
+    /// A rule whose head copies a payload into `dialog.rule/source`, which
+    /// this replica refuses to install (R39) and a peer's arrives already
+    /// written, installs nothing through what it derives: its firing, on a
+    /// payload that is a rule declaring a layer into a layer, is set aside
+    /// as a write of a rule's storage, no body is written, and `session:`
     /// says why under `dialog.rule/set-aside` of the planting rule.
     #[dialog_common::test]
     async fn it_sets_aside_a_declaring_rule_a_local_rule_derives() -> Result<()> {
@@ -5110,13 +5106,9 @@ mod tests {
             }]
         }))?;
         let entity = planter.this();
-        branch
-            .transaction()
-            .assert(planter)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+        let mut peer_rule = Changes::new();
+        planter.assert(&mut peer_rule);
+        arrive(&branch, &operator, peer_rule).await?;
         branch.refresh(&operator).await?;
         let declaring: InductiveRule = serde_json::from_value(serde_json::json!({
             "assert!": {
@@ -5151,7 +5143,12 @@ mod tests {
             .await?;
         let reasons = set_aside_reasons(&stack, &entity)?;
         assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("dialog.layer/type"), "{reasons:?}");
+        // Whatever the payload, no rule's firing writes a rule's
+        // storage (R39): set aside for that.
+        assert!(
+            reasons[0].contains("dialog.rule/source") && reasons[0].contains("Reserved"),
+            "{reasons:?}"
+        );
         branch.refresh(&operator).await?;
         let bodies = branch
             .claims()
