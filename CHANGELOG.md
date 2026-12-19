@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax refuses with a code its author chooses
+
+The milestone "Macros as data", delivery (d).
+
+A rule about syntax may name a code after its refusal's message:
+`(refusal ?part "why" :svg/unknown-element)`. The form is then refused
+as `Error::Coded(code, message)`, with the code written without its
+leading colon (`svg/unknown-element`), so a caller can tell one refusal
+of a macro from another by `matches!` on the code.
+
+What this changes for you:
+
+- New: `Error::Coded(String, String)`. A `match` on `dialog_notation::Error`
+  that lists every variant needs an arm for it.
+- The analyzer's rows of refusals give a coded refusal's code in `code`,
+  where they gave `refused` before.
+- A refusal that names no code is `Error::Refused`, as before.
+- A refusal whose code has no namespace (`:greeted`) or is no keyword is
+  refused where the rule about syntax is read. A code without a
+  namespace is the notation's (R40).
+
+Why: a display defined as data, `view/svg` for one, checks its own
+vocabulary and must say which check refused, the way a built-in macro's
+refusal says by its variant.
+
 ### The layered todo's list lives in the layer edits go to
 
 [#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
