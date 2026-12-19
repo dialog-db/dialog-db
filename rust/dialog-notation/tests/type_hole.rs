@@ -27,6 +27,7 @@ const CLAIMS: &str = r#"
 (claim (:a/any any) :xyz.a/any)
 (claim (:a/f32 float32) :xyz.a/f32)
 (claim (:a/i integer) :xyz.a/i)
+(claim (:a/n natural) :xyz.a/n)
 (claim (:a/f float) :xyz.a/f)
 (claim (:a/f64 float64) :xyz.a/f64)
 (claim (:a/t text) :xyz.a/t)
@@ -872,6 +873,120 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
                     (select (?p :c/kf32 {:x 0.1}))";
     if !refusals(accepted).is_empty() {
         wrong.push(format!("{accepted}: {:?}", refusals(accepted)));
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Entities x:1 to x:4 holding, in a relation of no declared type and in
+/// two `float32` ones, `0.1` and `0.1f32` widened to 64 bits in every mix
+/// (x:1 both `0.1`, x:2 both widened, x:3 `0.1` then widened, x:4 widened
+/// then `0.1`), as a peer's facts arrive: through the `float32` lens all
+/// four hold `0.1`. With `balanced`, 40 more entities hold `0.1` in the
+/// `float32` relation alone and 40 the widened number in the other alone,
+/// so the engine weighs the two reads alike and joins them by a merge.
+async fn mixed_floats(balanced: bool) -> Result<Notebook> {
+    let w = f64::from(0.1f32);
+    let mut facts: Vec<(&str, String, Value)> = Vec::new();
+    for (of, any, f32) in [
+        ("x:1", 0.1, 0.1),
+        ("x:2", w, w),
+        ("x:3", 0.1, w),
+        ("x:4", w, 0.1),
+    ] {
+        facts.push(("xyz.a/any", of.into(), Value::Float(any)));
+        facts.push(("xyz.a/f32", of.into(), Value::Float(f32)));
+        facts.push(("xyz.r/f32", of.into(), Value::Float(f32)));
+    }
+    if balanced {
+        for at in 0..40 {
+            facts.push(("xyz.a/f32", format!("z:{at}"), Value::Float(0.1)));
+            facts.push(("xyz.a/any", format!("q:{at}"), Value::Float(w)));
+        }
+    }
+    let facts: Vec<(&str, &str, Value)> = facts
+        .iter()
+        .map(|(the, of, is)| (*the, of.as_str(), is.clone()))
+        .collect();
+    notebook(&facts).await
+}
+
+/// A number written out tied to a hole a `float32` read narrows meets
+/// every stored number `float32` reads as it, in a select, a `deduce`, a
+/// `rule` and a concept alike, by `=` and by the range spelling, through
+/// a tie, beside a second `float32` read and through the lens written
+/// out: each answers x:1 to x:4. A `rule` and a concept make the number
+/// the value of every read, so the `float32` read is pinned to the stored
+/// numbers reading as `0.1`; where the engine joined it with the hole's
+/// read by a merge on the entity (the `balanced` data), it took the pinned
+/// read for sorted on the entity, and answered only the entities whose
+/// `float32` relation held `0.1` exactly, x:1 and x:4.
+#[dialog_common::test]
+async fn it_meets_a_tied_number_through_a_float32_hole_over_mixed_stored_numbers() -> Result<()> {
+    let mut wrong = Vec::new();
+    for balanced in [false, true] {
+        for body in [
+            "(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)",
+            "(?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1)",
+            "(?p :a/any ?v) (?p :a/f32 ?v) (?v >= 0.1) (?v <= 0.1)",
+            "(?p :a/any ?v) (?p :a/f32 ?w) (?w = ?v) (?w = 0.1)",
+            "(?p :a/any ?v) (?p :a/f32 ?v) (?p :r/f32 ?v) (?v = 0.1)",
+            "(?p :a/any (float32 ?v)) (?p :a/f32 ?v) (?v = 0.1)",
+            "(?p :a/f32 ?v) (?p :r/f32 ?v) (?v = 0.1)",
+        ] {
+            for form in ["select", "deduce", "rule", "concept"] {
+                let mut notebook = mixed_floats(balanced).await?;
+                let rows = match form {
+                    "select" => answered(&mut notebook, &format!("(select {body})")).await?,
+                    "concept" => {
+                        let concept = format!("(concept (?p :c/z {{:x ?v}}) {body})");
+                        answered(&mut notebook, &concept).await?;
+                        answered(&mut notebook, "(select (?p :c/z ?v))").await?
+                    }
+                    _ => {
+                        let rule = format!("({form} (?p :dst/any ?v) {body})");
+                        answered(&mut notebook, &rule).await?;
+                        answered(&mut notebook, "(select (?p :dst/any ?v))").await?
+                    }
+                };
+                if named(&rows) != set(&["x:1", "x:2", "x:3", "x:4"]) {
+                    wrong.push(format!("balanced {balanced}, {form} {body}: {rows:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Arithmetic of a hole an `integer`, `natural` or unsized `float` read
+/// narrows is refused as before, `Unsupported`, in a select and a rule,
+/// in both premise orders and through a tie, as a number tied to such a
+/// hole is: the arithmetic is computed in the type that narrows the hole
+/// and a fraction tied to its result is read through that type, so `0.1`
+/// met a sum of `0`. Only a sized float narrows a hole for arithmetic
+/// (`it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type`).
+#[dialog_common::test]
+fn it_refuses_arithmetic_of_a_hole_a_whole_number_type_narrows() {
+    let mut wrong = Vec::new();
+    for relation in [":a/i", ":a/n", ":a/f"] {
+        for body in [
+            format!("(?p :a/any ?x) (?p {relation} ?x) (?v = (+ ?x : 1)) (?v = 0.1)"),
+            format!("(?p {relation} ?x) (?p :a/any ?x) (?v = (+ ?x : 1)) (?v = 1.5)"),
+            format!("(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math/sum ?v)"),
+            format!("(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math/sum ?v)"),
+            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) (?v = (+ ?x : 1))"),
+            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) (?v = (+ ?x : 1))"),
+        ] {
+            for document in [
+                format!("(select {body})"),
+                format!("(deduce (?p :dst/any ?v) {body})"),
+            ] {
+                let refused = refusals(&document);
+                if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+                    wrong.push(format!("{document}: {refused:?}"));
+                }
+            }
+        }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

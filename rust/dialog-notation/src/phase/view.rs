@@ -1214,6 +1214,20 @@ fn mixed(
     // member or a concept's field, or that `unless` reads too, which
     // Dialog-DB does not narrow, keeps `any` beside its other types.
     let plain = super::resolve::plain_holes(premises, relations);
+    // Only a sized float, `float32` or `float64`, narrows a hole for
+    // arithmetic, as only one narrows a number tied to it
+    // (`super::resolve::tied_across_number_types`): through `integer`,
+    // `natural` or an unsized `float` a stored fraction is not read as the
+    // number the arithmetic compares, so `0` would equal `0.1`. Beside
+    // one such type the hole keeps `any` and is refused; beside two
+    // declared types `any` adds nothing, and the two are refused as such.
+    let narrowed = |kinds: Vec<Type>| -> Option<Vec<Type>> {
+        let held = super::resolve::held(kinds);
+        match held.as_slice() {
+            [Type::Word(word)] if !super::resolve::sized_float(word) => None,
+            _ => Some(held),
+        }
+    };
     let mut unnarrowed = unnarrowed.clone();
     for premise in premises {
         let read = [super::core::Member::at(premise.clone(), Vec::new())];
@@ -1228,10 +1242,11 @@ fn mixed(
         if !kinds.contains(&Type::Any) {
             continue;
         }
-        if plain.contains(name) && !unnarrowed.contains(name) {
-            *kinds = super::resolve::held(std::mem::take(kinds));
-        } else {
-            unnarrowed.insert(name.clone());
+        match narrowed(kinds.clone()) {
+            Some(held) if plain.contains(name) && !unnarrowed.contains(name) => *kinds = held,
+            _ => {
+                unnarrowed.insert(name.clone());
+            }
         }
     }
     // Variables a positive `=` ties, directly or along a chain, are one
@@ -1265,7 +1280,14 @@ fn mixed(
                     unnarrowed.insert((*b).clone());
                     kinds
                 }
-                false => super::resolve::held(kinds),
+                false => match narrowed(kinds.clone()) {
+                    Some(held) => held,
+                    None => {
+                        unnarrowed.insert((*a).clone());
+                        unnarrowed.insert((*b).clone());
+                        kinds
+                    }
+                },
             };
             // In one order whatever order the reads came in, so the
             // merge settles.
