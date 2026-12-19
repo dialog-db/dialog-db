@@ -1531,16 +1531,26 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 }
 
 /// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise elects alike.
+/// written on the value of the concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise
+/// reads, and elects alike: one row an account, the claim the head's
+/// elector chooses. Before, the member was typed `entity` and the
+/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
+/// over a listing waits for A2 and is pinned by the head's test; this
+/// one holds whichever they choose. A rule writing the elected value
+/// where text stands is still refused, `Error::Mistyped`, and leaves the
+/// concepts answering as before.
 #[dialog_common::test]
-#[ignore = "finding: refused as `Error::Mistyped`, the head's field inferred `entity` where the premise reads the listed type; and it waits for A2 (ranked order)"]
 async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
+             (concept (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+             (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1549,14 +1559,47 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
             .submit(&format!("(assert (acct:1 :account/status* {status}))"))
             .await?;
     }
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?a :account/standing {:status ?s}))"
+    notebook
+        .submit("(assert (acct:2 :account/status* :registered))")
+        .await?;
+    let elect = async |notebook: &mut Notebook, premise: &str, head: &str| -> Result<()> {
+        let elected = report(
+            notebook,
+            &format!("(select (?a :{premise} {{:status ?s}}))"),
         )
-        .await?,
-        vec!["(acct:1 :account/standing {:status :suspended})"]
+        .await?;
+        let chosen = report(notebook, &format!("(select (?a :{head} {{:status ?s}}))")).await?;
+        assert_eq!(elected.len(), 2, "one row an account: {elected:?}");
+        assert_eq!(
+            elected,
+            chosen
+                .iter()
+                .map(|row| row.replace(head, premise))
+                .collect::<Vec<_>>(),
+            "{premise} elects as {head} does"
+        );
+        assert!(
+            elected.contains(&format!("(acct:2 :{premise} {{:status :registered}})")),
+            "{elected:?}"
+        );
+        Ok(())
+    };
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    elect(&mut notebook, "account/topmost", "account/latest").await?;
+    let note = "(claim (:account/note text) :xyz.account/note)
+                (deduce (?a :account/note ?s) (?a :account/status* (min ?s)))";
+    let refused = notebook.submit(note).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Mistyped(mistyped)))
+                if mistyped.variable == "?s" && mistyped.declared == "text"
+        ),
+        "{refused:?}"
     );
+    elect(&mut notebook, "account/standing", "account/least").await?;
     Ok(())
 }
 

@@ -2089,6 +2089,14 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
         if let Some((_, inner)) = typed(value) {
             return bind(inner, kind, optional, known);
         }
+        // An elector on a premise's value, `(min ?s)`, chooses one of the
+        // claims the relation holds: what it binds is of the claim's type.
+        if let Some(inner) = crate::primitive::ELECTORS
+            .iter()
+            .find_map(|word| super::wrapped(value, word))
+        {
+            return bind(inner, kind, optional, known);
+        }
         match (value, kind) {
             (Syntax::Variable(name), kind) => known.push((name.clone(), kind.clone(), optional)),
             (Syntax::Map(entries), Type::Record(fields)) => {
