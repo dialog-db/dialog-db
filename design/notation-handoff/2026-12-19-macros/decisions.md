@@ -77,7 +77,7 @@ cover.
     every local document using `view/svg` refused at its next check,
     though nothing local changed.
 
-**Recommendation: A.** It removes the question instead of answering it.
+**Recommendation (first written): A.** Since replaced: see the principle below and the answer. It removes the question instead of answering it.
 It uses the election and layers that already exist for every other
 definition, so a user's layer can override a library's macro the way it
 overrides a library's concept. B gets determinism by losing what the
@@ -95,7 +95,13 @@ That is option C applied to names. It also removes C's cost as stated above. If 
 
 C needs the compiled output stored, which C5 provides. Until confirmed, A stays the one taken.
 
-**Answer.** Not answered. Option A (one definition per word, elected; clauses in written order) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
+**Answer.** Not answered. Option C taken by the macros session on 2026-12-19, to confirm, on the M1 supervisor session's instruction. It replaces A, which was taken earlier the same day. Reason: the maintainer's name-resolution decision of 2026-12-14 (`design/updates/target-notation.md`, line 259) already covers this case. Ambiguity is refused with the choices listed, and the compiled output inlines its choice, so a later form has no effect. A would add a second rule for macros that contradicts it. As taken:
+- each definition holds one word's clauses in written order (A's unit, kept);
+- a word with one definition in force expands by it;
+- a word with two or more definitions in force refuses the form at the check, listing each definition, and the author chooses;
+- what a document compiled to is stored inlined (C5), so a definition that arrives later changes nothing already compiled.
+
+If the maintainer wants A, it changes back.
 
 ## D2. Whether un-namespaced macro words are built-ins only (R40's second half)
 
