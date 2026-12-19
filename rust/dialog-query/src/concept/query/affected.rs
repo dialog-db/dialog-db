@@ -58,6 +58,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
+use crate::rule::statement::Reach;
 use crate::selection::{Binding, Match};
 use crate::source::{DerivesRelation, SelectRules};
 use crate::term::Term;
@@ -799,8 +800,11 @@ struct DerivedRead {
 /// The attribute premises of `premises` that read a relation some rule
 /// the environment holds may derive ([`DerivesRelation`]), each as the
 /// read of the relation's attribute concept the premise makes
-/// ([`AttributeQuery::relation_read`](crate::AttributeQuery)). A read of
-/// written facts alone, and one whose relation is a variable, are none.
+/// ([`AttributeQuery::relation_read`](crate::AttributeQuery)), and each
+/// that reads an entry of a keyed collection some rule concludes entries
+/// of as the read of the collection's attribute concept. A read of
+/// written facts alone, and one whose relation is a variable over no
+/// collection, are none.
 async fn derived_reads<'a, Env>(
     premises: &[Premise],
     env: &'a Env,
@@ -816,13 +820,32 @@ where
             Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
             _ => continue,
         };
-        let Some((read, _)) = query.relation_read() else {
+        // A named relation is read through its attribute concept, and,
+        // where some rule concludes entries of the keyed collection it
+        // is an entry of, through the collection's too; a variable one
+        // over a collection's entries through the collection's. Each
+        // read is built only once something is found to derive it.
+        if query.written_only() {
+            continue;
+        }
+        if let Term::Constant(Value::Symbol(relation)) = query.the() {
+            let reach = Reach::Relation(relation.clone());
+            if !Provider::<DerivesRelation>::execute(env, reach).await? {
+                continue;
+            }
+            if let Some((read, _)) = query.relation_read() {
+                reads.push(DerivedRead {
+                    premise: at,
+                    concept: read.predicate,
+                });
+            }
+        }
+        let Some((collection, _)) = query.collection() else {
             continue;
         };
-        let Term::Constant(Value::Symbol(relation)) = query.the() else {
-            continue;
-        };
-        if Provider::<DerivesRelation>::execute(env, relation.clone()).await? {
+        if Provider::<DerivesRelation>::execute(env, Reach::of(&collection)).await?
+            && let Some((read, _, _)) = query.collection_read()
+        {
             reads.push(DerivedRead {
                 premise: at,
                 concept: read.predicate,

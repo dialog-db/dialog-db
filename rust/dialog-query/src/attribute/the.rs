@@ -129,6 +129,11 @@ impl Relation {
         str::from_utf8(&bytes[..slash]).expect("domain is valid UTF-8")
     }
 
+    /// Returns the relation in full, `domain/name`, borrowed.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     /// Returns the relation name.
     pub fn name(&self) -> &str {
         let bytes = self.0.key_bytes();

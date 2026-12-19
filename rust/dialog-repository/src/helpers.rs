@@ -1121,6 +1121,19 @@ where
         .await
 }
 
+/// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
+/// program analysis, as the analysis would not see a cycle a peer's rules
+/// close through an edge it does not model. Evaluation still follows
+/// them: a read going round the cycle meets what the analysis missed.
+/// Only `branch` is affected, for as long as it is held, so no other
+/// test's branch is.
+pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().hide(node);
+}
+
 #[cfg(test)]
 mod prune_tests {
     #[cfg(target_arch = "wasm32")]

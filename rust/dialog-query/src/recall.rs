@@ -23,6 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
@@ -263,6 +264,21 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
+        self.rows_for_within(this, env, &Descent::default()).await
+    }
+
+    /// [`rows_for`](Self::rows_for), the reads of the body polled on
+    /// `descent`: that of the read the rows are recalled for (see
+    /// [`nesting`](crate::concept::query::nesting)).
+    pub(crate) async fn rows_for_within<'a, Env>(
+        &self,
+        this: Option<&Value>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<Arc<Vec<Match>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
         let key = match this {
             Some(value) => encode(value),
             None => Vec::new(),
@@ -283,7 +299,7 @@ impl Recall {
             .body
             .as_ref()
             .clone()
-            .evaluate(seed.seed(), env)
+            .evaluate_within(seed.seed(), env, descent.clone())
             .try_collect()
             .await?;
         let rows = Arc::new(rows);
@@ -323,9 +339,26 @@ impl Recall {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of the body polled on
+    /// `descent`: that of the read this step is a premise of.
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         let this_term = Term::<Any>::var("this");
         let value_term = Term::<Any>::var(ConceptDescriptor::VALUE);
-        let key_term = Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE));
+        let key_term = self
+            .key
+            .is_some()
+            .then(|| Term::<Any>::var(The::key_operand(ConceptDescriptor::VALUE)));
         try_stream! {
             for await input in selection {
                 let input = input?;
@@ -339,7 +372,20 @@ impl Recall {
                 } else {
                     None
                 };
-                let rows = self.rows_for(this.as_ref(), env).await?;
+                // A head concluding the entry at one key derives
+                // nothing for a read of another: its body is not
+                // evaluated for it, so a read of one entry reads no rule
+                // of another, as the program analysis has it. Keys are
+                // compared by band identity (`same_number`), which agrees
+                // with `identity_key` on numbers and values without
+                // allocating for text keys.
+                if let (Some(Term::Constant(key)), Some(key_term)) = (&self.key, &key_term)
+                    && let Ok(Binding::Present(asked)) = input.lookup(key_term)
+                    && !asked.same_number(key)
+                {
+                    continue;
+                }
+                let rows = self.rows_for_within(this.as_ref(), env, &descent).await?;
                 for row in rows.iter() {
                     let mut extension = input.clone();
                     if !self.bound {
@@ -364,10 +410,10 @@ impl Recall {
                         }
                         _ => continue,
                     }
-                    if let Some(key) = &self.key {
+                    if let (Some(key), Some(key_term)) = (&self.key, &key_term) {
                         match row.lookup(key) {
                             Ok(Binding::Present(value)) => {
-                                if extension.bind(&key_term, value).is_err() {
+                                if extension.bind(key_term, value).is_err() {
                                     continue;
                                 }
                             }

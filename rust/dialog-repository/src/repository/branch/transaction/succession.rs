@@ -511,37 +511,48 @@ async fn derived_candidates(
     if rules.installed().is_empty() {
         return Ok(Vec::new());
     }
-    let mut terms = Parameters::new();
-    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
-    terms.insert(
-        ConceptDescriptor::VALUE.to_string(),
-        Term::<Any>::var(ConceptDescriptor::VALUE),
-    );
-    let rows: Vec<Match> = Box::pin(
+    let query = |predicate| {
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+        terms.insert(
+            ConceptDescriptor::VALUE.to_string(),
+            Term::<Any>::var(ConceptDescriptor::VALUE),
+        );
         ConceptQuery { terms, predicate }
-            .evaluate(Match::new().seed(), view)
-            .try_vec(),
-    )
-    .await
-    .map_err(|error| match error {
-        // The store's failure is the succession's.
-        EvaluationError::Store(_) => failed(&error),
-        // A layer standing at a claim this replica cannot read fails the
-        // read, naming the layer and the block.
-        EvaluationError::UnreadLayer {
-            layer,
-            tree,
-            reason,
-        } => CommitError::Fact(DialogCorpusError::UnreadLayer {
-            layer,
-            tree,
-            reason,
-        }),
-        // What the rules deriving the cell raise is what a read of the
-        // relation raises: a commit's rules set the match it settles
-        // aside for it (see `induce`'s `Judge`).
-        error => CommitError::Read(error),
-    })?;
+    };
+    let mut predicate = Some(predicate);
+    let rows: Vec<Match> = view
+        .setting_aside(|| {
+            // The first run takes the predicate made above; a run again,
+            // once a rule of a cycle the read went round is set aside,
+            // makes it afresh.
+            let predicate = predicate.take().unwrap_or_else(|| relation_predicate(the));
+            Box::pin(
+                query(predicate)
+                    .evaluate(Match::new().seed(), view)
+                    .try_vec(),
+            )
+        })
+        .await
+        .map_err(|error| match error {
+            // The store's failure is the succession's.
+            EvaluationError::Store(_) => failed(&error),
+            // A layer standing at a claim this replica cannot read fails the
+            // read, naming the layer and the block.
+            EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            }),
+            // What the rules deriving the cell raise is what a read of the
+            // relation raises: a commit's rules set the match it settles
+            // aside for it (see `induce`'s `Judge`).
+            error => CommitError::Read(error),
+        })?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {

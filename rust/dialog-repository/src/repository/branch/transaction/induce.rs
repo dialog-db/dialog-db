@@ -87,6 +87,7 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::attribute::The;
+use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::{
@@ -1387,18 +1388,30 @@ impl<'a> Dispatch<'a> {
             {
                 continue;
             }
-            let plan =
-                match Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
+            let planned = || {
+                Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
                     .plan(&Environment::new())
-                {
-                    Ok(plan) => plan,
-                    Err(error) => {
-                        aside.push(planning(rule, "its command premise", error));
-                        return Ok(true);
-                    }
-                };
-            let mut rows = Box::pin(plan.evaluate(Match::new().seed(), view));
-            match rows.try_next().await {
+            };
+            let mut plan = match planned() {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    aside.push(planning(rule, "its command premise", error));
+                    return Ok(true);
+                }
+            };
+            let first = view
+                .setting_aside(|| {
+                    // The first run takes the plan made above; a run
+                    // again, once a rule of a cycle the read went round
+                    // is set aside, plans the premise afresh.
+                    let plan = plan
+                        .take()
+                        .unwrap_or_else(|| planned().expect("a premise planned once plans again"));
+                    let mut rows = Box::pin(plan.evaluate(Match::new().seed(), view));
+                    async move { rows.try_next().await }
+                })
+                .await;
+            match first {
                 Ok(Some(_)) => {}
                 Ok(None) => return Ok(true),
                 Err(error) => {
@@ -1753,8 +1766,14 @@ async fn fire<'a>(
 ) -> Result<(), CommitError> {
     #[cfg(test)]
     oracle::fired_in_full();
-    let plan = rule.plan(&Environment::new());
-    let matches: Vec<Match> = match plan.evaluate(Match::new().seed(), view).try_collect().await {
+    let matches: Vec<Match> = match view
+        .setting_aside(|| {
+            rule.plan(&Environment::new())
+                .evaluate(Match::new().seed(), view)
+                .try_collect()
+        })
+        .await
+    {
         Ok(matches) => matches,
         Err(error) => {
             emits
@@ -1989,22 +2008,39 @@ async fn evaluate_seed<'a, 'r>(
     rule: &InductiveRule,
     premises: Option<&[Premise]>,
     query: &ConceptQuery,
-    rows: impl IntoIterator<Item = &'r Fact>,
+    rows: impl IntoIterator<Item = &'r Fact> + Clone,
     view: &QueryEnv<'a>,
 ) -> Result<Vec<Match>, Seeded> {
-    let Some((matched, scope)) = seed(query, rows) else {
+    let planned = || {
+        let Some((matched, scope)) = seed(query, rows.clone()) else {
+            return Ok(None);
+        };
+        let plan = match premises {
+            Some(premises) => Planner::with_types(premises.to_vec(), rule.analysis().types.clone())
+                .plan(&scope)?,
+            None => rule.plan(&scope),
+        };
+        Ok(Some((plan, matched)))
+    };
+    let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
+    else {
         return Ok(Vec::new());
     };
-    let plan = match premises {
-        Some(premises) => Planner::with_types(premises.to_vec(), rule.analysis().types.clone())
-            .plan(&scope)
-            .map_err(|error| Seeded::Planning(error.to_string()))?,
-        None => rule.plan(&scope),
-    };
-    plan.evaluate(matched.seed(), view)
-        .try_collect()
-        .await
-        .map_err(Seeded::Evaluation)
+    let mut first = Some(first);
+    view.setting_aside(|| {
+        // The first run takes the seed and the plan made above; a run
+        // again, once a rule of a cycle the body went round is set aside,
+        // seeds and plans the body afresh.
+        let (plan, matched) = first.take().unwrap_or_else(|| {
+            planned()
+                .ok()
+                .flatten()
+                .expect("a body seeded and planned once is seeded and planned again")
+        });
+        plan.evaluate(matched.seed(), view).try_collect()
+    })
+    .await
+    .map_err(Seeded::Evaluation)
 }
 
 /// Why a seed found no matches: its plan or its evaluation failed.

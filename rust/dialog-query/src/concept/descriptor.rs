@@ -338,6 +338,14 @@ impl ConceptDescriptor {
         self.identity.get_or_init(|| self.identify()).1.clone()
     }
 
+    /// The cell this concept's identity is kept in, shared with every
+    /// copy of it and filled the first time any asks for
+    /// [`this`](Self::this): what a read holds to name its concept
+    /// without computing the identity itself.
+    pub(crate) fn identity_cell(&self) -> Memo<(Reference, Entity)> {
+        self.identity.clone()
+    }
+
     /// The concept's implicit rule: an entity carrying every required
     /// attribute is an instance.
     pub fn implicit_rule(&self) -> DeductiveRule {
