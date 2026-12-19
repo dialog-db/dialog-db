@@ -63,6 +63,12 @@ elements made where a page draws them.
 
 - Nothing stored is rewritten: an element's namespace is read from its
   template where it is drawn, and no fact or rule holds it.
+- A view whose template writes `:xmlns` below its root, as a variable,
+  or naming SVG's namespace under the HTML display was accepted before
+  (as an attribute) and is now refused. Views landed after v0.5.0, so
+  v0.5.0 stored none (R3). One stored or synced since is refused when it
+  is drawn, as any template its display's policy refuses is, and every
+  other view draws as before; write it again without `:xmlns`.
 - The page wire is version 5. A page applier of version 4 refuses a
   version 5 stream whole, applying none of it, as it refuses any other
   version; a host and the `applier.js` its pages load are deployed

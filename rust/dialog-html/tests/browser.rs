@@ -1505,10 +1505,10 @@ fn it_hosts_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
         made.namespace_uri().as_deref(),
         Some("http://www.w3.org/2000/svg")
     );
+    let refused = host.set(&circle, element("circle", Namespace::Html));
     assert!(
-        host.set(&circle, element("circle", Namespace::Html))
-            .is_err(),
-        "a Set gives no node another namespace"
+        matches!(&refused, Err(dialog_html::HtmlError::Host(said)) if said.contains("namespace")),
+        "a Set gives no node another namespace: {refused:?}"
     );
     Ok(())
 }
@@ -1539,6 +1539,17 @@ fn it_makes_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
     assert_eq!(
         page.at("div")?.namespace_uri().as_deref(),
         Some("http://www.w3.org/1999/xhtml")
+    );
+    // A Set that would give the circle HTML's namespace is refused whole:
+    // a node keeps the namespace it was made in.
+    let refused = page.apply(serde_json::json!([
+        { "Set": { "id": 2, "node": element("circle", serde_json::json!([["r", "9"]])) } },
+    ]));
+    assert!(refused.is_err(), "a Set of another namespace is refused");
+    assert_eq!(
+        page.at("circle")?.get_attribute("r").as_deref(),
+        Some("4"),
+        "nothing of the refused Set applied"
     );
     Ok(())
 }
