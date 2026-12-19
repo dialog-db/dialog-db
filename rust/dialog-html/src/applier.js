@@ -170,9 +170,11 @@ export function mount(root, fire) {
     if (before !== null && !next) throw new Error(`no node ${before} to place before`);
     under.insertBefore(node, next);
     // A select's value is set when it is made, before its options are
-    // there to take it: each option placed under it takes it again.
-    if (under.tagName === "SELECT" && under.hasAttribute("value") && !focused(under)) {
-      under.value = under.getAttribute("value");
+    // there to take it: each option placed under it, or under one of its
+    // groups, takes it again.
+    const select = under.tagName === "SELECT" ? under : under.closest && under.closest("select");
+    if (select && select.hasAttribute("value") && !focused(select)) {
+      select.value = select.getAttribute("value");
     }
   }
 

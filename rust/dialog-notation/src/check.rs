@@ -268,8 +268,8 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             }
         }
     }
-    let laid = lay_folds(&mut steps, &mut forms, trial.folded());
     hold_folds(&mut steps, &forms, &mut trial);
+    let laid = lay_folds(&mut steps, &mut forms, trial.folded());
     stored.retain(|(origin, _, rules)| {
         !rules
             .iter()
@@ -402,11 +402,14 @@ fn lay_folds(
 
 /// Give each view of `steps` the rules of the folds it reads, kept in
 /// `analyzer` with it: the rules `steps` install of the same form, which
-/// a view's form installs for its folds alone (`Expander::check`). They
-/// stay installed as well, for whatever else reads the fold; a view lays
-/// them while it is watched ([`Shaped::laid`](crate::view::shape::Shaped)),
-/// so a peer that takes the stored rule away does not change what it
-/// shows.
+/// a view's form installs for its folds alone (`Expander::check`). Runs
+/// before [`lay_folds`], which installs a rule two forms store once, so
+/// that a view reading a fold another form also reads is given its rules
+/// too. They stay installed as well, for whatever else reads the fold; a
+/// view lays them while it is watched
+/// ([`Shaped::laid`](crate::view::shape::Shaped)), so a peer that takes
+/// the stored rule away does not change what it shows. A select of a view
+/// compiled before this ran, in the same document, is given them here.
 fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
     let mut folds: BTreeMap<usize, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
     for (step, origin) in steps.iter().zip(forms) {
@@ -417,14 +420,23 @@ fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
     if folds.is_empty() {
         return;
     }
+    let mut held: BTreeMap<String, Vec<dialog_query::DeductiveRule>> = BTreeMap::new();
     for (step, origin) in steps.iter_mut().zip(forms) {
         if let Step::Shaped(shaped) = step
             && let Some(rules) = folds.get(origin)
         {
             shaped.laid = rules.clone();
+            held.insert(shaped.name.clone(), rules.clone());
             if analyzer.shapes().contains_key(&shaped.name) {
                 analyzer.keep_shape(shaped);
             }
+        }
+    }
+    for step in steps.iter_mut() {
+        if let Step::Subscribed(subscription) = step
+            && let Some(rules) = held.get(&subscription.shaped.name)
+        {
+            subscription.shaped.laid = rules.clone();
         }
     }
 }
@@ -816,12 +828,12 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             .extend(std::iter::repeat_n(origin, steps.len()));
         checked.steps.extend(steps);
     }
+    hold_folds(&mut checked.steps, &checked.step_forms, analyzer);
     lay_folds(
         &mut checked.steps,
         &mut checked.step_forms,
         analyzer.folded(),
     );
-    hold_folds(&mut checked.steps, &checked.step_forms, analyzer);
     said(&mut checked.steps, &checked.step_forms, &trees);
     checked.repeats = analysis
         .repeats

@@ -689,6 +689,50 @@ async fn it_keeps_a_view_reading_a_fold_a_peer_took_away_on_a_filesystem_branch(
     keeps_a_view_reading_a_fold_a_peer_took_away(operator, branch).await
 }
 
+/// A view is given the rules of the folds it reads however the document
+/// holding it is written: with a select of it, which compiles before the
+/// view's rules are known, and after another form that reads the same
+/// fold, whose rule the document installs once. What it is given is what
+/// it lays while it is watched, as the test above shows.
+#[dialog_common::test]
+async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result<()> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let scores = check(&mut analyzer, SCORES);
+    anyhow::ensure!(scores.refusals().next().is_none(), "the scores check");
+    let view = "(claim (:p/page {:html any}) :app.p/page)
+(view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
+  (?h = [:p ?m \" \" ?n]))";
+    let rule = fold_rule(&analyzer, view)?;
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
+(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
+    for text in [
+        format!("{view}\n(select (?b :p/page ?v))"),
+        format!("{tally}\n{view}"),
+    ] {
+        let checked = check(&mut analyzer.clone(), &text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let laid: Vec<_> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                Step::Shaped(shaped) => Some(&shaped.laid),
+                Step::Subscribed(subscription) => Some(&subscription.shaped.laid),
+                _ => None,
+            })
+            .collect();
+        assert!(!laid.is_empty(), "{text}: a view");
+        for rules in laid {
+            assert!(
+                rules.iter().any(|laid| laid.this() == rule),
+                "{text}: the fold's rule is laid, of {rules:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A fold rule a peer took away arrives again by sync: the peer stores
 /// the definition again, which stores its fold's rule again, and the
 /// replica that only pulls, never checking the definition, answers

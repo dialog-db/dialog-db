@@ -580,8 +580,9 @@ impl Kept {
 /// the check `determined`, the engine's election at equal standing: the
 /// greatest [`Value::tiebreak`], as a cardinality-one read elects between
 /// two claims no version separates. The fold carries no standing, so this
-/// is that election's tie-break, the same on every replica. For any other hole, the least, as the mount orders values: a
-/// member under two keys of one collection stands at its least key.
+/// is that election's tie-break, the same on every replica. For any
+/// other hole, the least, as the mount orders values: a member under two
+/// keys of one collection stands at its least key.
 fn chosen(hole: &str, items: Vec<Value>, determined: bool) -> Option<Value> {
     if determined {
         return items.into_iter().max_by_key(Value::tiebreak);

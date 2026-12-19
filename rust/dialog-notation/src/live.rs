@@ -510,8 +510,9 @@ impl Live {
     /// read under `policies`, and the first frame of its chains' level
     /// subscriptions, every chain's snapshot. What a renderer draws a view
     /// from once, `dialog_html::render`, with the policy and the encoding
-    /// a watched view gets. Nothing is laid on the branch, and nothing of
-    /// it stands once it returns.
+    /// a watched view gets. The rules of the folds it reads are laid on
+    /// the session's overlay while it reads, nothing is laid on the
+    /// branch, and nothing of it stands once it returns.
     #[cfg(feature = "markup")]
     pub async fn once<E: Reader>(
         &self,

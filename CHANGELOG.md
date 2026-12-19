@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A view keeps the folds it reads; a page's time fills a float field only; a position that does not parse is open
 
-[#1025](https://github.com/dialog-db/dialog-db/pull/1025) (milestone 1's
+[#1087](https://github.com/dialog-db/dialog-db/pull/1087) (milestone 1's
 combined review).
 
 A view reading a fold, `(?b :board/score* (count ?n))`, read the rule
@@ -33,10 +33,11 @@ and the set holds every other value. The page applier draws the page
 again from its stream's `Begin` after ops it cannot apply part way, and
 a select made with a value shows it once its options are placed.
 A position a peer wrote that does not parse, such as `"zzz"`, was read
-as no room at all, so nothing could be placed beside it: it reads as an
-open bound now, and a new member lands after the others. A branch's
-layer layout read from storage no longer replaces a newer layout that
-was read or published while the read was under way.
+as no room at all, so nothing could be placed beside it, and a list
+whose last position it was took no new member: it reads as an open
+bound now, so a member is still placed. While it is the greatest
+position a list has, a new member is placed as in an empty list, not
+after the others.
 
 What this changes for you:
 
