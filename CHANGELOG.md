@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value read through a fact-level `(option …)` keeps its type
+
+[#1077](https://github.com/dialog-db/dialog-db/issues/1077).
+
+A read of one fact whose value may be missing, `(?p :a/n (option ?v))`, is now compiled with its value typed as the claim reads it, and the check compares that type with the value's other reads, as it already did for a record's member that may be missing. Before, the compile dropped the type, Dialog-DB read the value as any value or missing, and the check skipped the read.
+
+What this changes for you:
+
+- Newly refused at the check: an `option` read whose type no other read of the value shares. Text against natural is `Error::Refused` ("no value is both"); natural against integer is `Error::Unsupported`, the number pair #1076 refuses until #1078. Before, the text pair was accepted and answered nothing, and the number pair was refused by Dialog-DB's inference as `Error::Refused` naming a variable of its own (`c0`) and the bits of its types.
+- An `option` read that agrees with the value's other reads answers as before, whether the fact is there or not. A value it binds is read through the claim's type, so a row reporting it prints it as that type reads it (a `float32` `3.0` read beside a natural option read prints `3`).
+- A rule compiled now from a document with such a read is a new rule, with a new identity: its body holds the type. A rule stored before keeps its spelling and identity and answers as before.
+
+Why: what the check accepts must run, and a refusal is said where the author can act on it, in the author's terms (`.claude/rules/design-principles.md`). The scope note is `design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`, step 1.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. The rule head takes no new field: the type is on the value's variable, which older builds already decode, so an older build reads a rule this one writes. A stored rule with an untyped `option` read, a peer's included, keeps answering as it did. The same document submitted again installs a second rule of a new identity beside the stored one, which answers the same rows; nothing need be run.
+
 ### A value read as two types no value is of is refused by name at the check, and a select whose first read takes a record apart joins
 
 [#1074](https://github.com/dialog-db/dialog-db/issues/1074).

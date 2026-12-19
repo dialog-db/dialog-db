@@ -1801,8 +1801,10 @@ pub(crate) fn tied_across_number_types(
 /// every read of it holds, the meet of them ([`primitives`]), so the reads
 /// it refuses are those Dialog-DB's inference refuses, here where the
 /// author can act on it and named in the author's terms ([`typed_reads`]).
-/// `any`, and a fact whose value may be missing, take nothing away; a
-/// sized number, `float32` among them, reads every number, so it narrows
+/// `any` takes nothing away. A fact whose value may be missing, `(?p :a/n
+/// (option ?y))`, is typed as its claim reads it, as a record's member
+/// that may be missing is (#1077): a missing value matches no other read,
+/// so what it holds where it is there must agree with them. A sized number, `float32` among them, reads every number, so it narrows
 /// nothing, while a natural and an integer read beside it still contradict.
 /// Two number types are compared only through one in milestone 1, as
 /// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
@@ -1863,8 +1865,8 @@ pub(crate) fn read_as_disjoint_types(
 /// a type, `(natural ?x)`, that type as well; and a concept's member read
 /// as several number types each of them ([`Claim::read_as`]). A record's
 /// member that may be missing is read as its type, which a value it holds
-/// is; a fact whose whole value may be missing, `(?p :a/i (option ?y))`,
-/// types nothing, since Dialog-DB does not type it.
+/// is, and so is a fact whose whole value may be missing, `(?p :a/i
+/// (option ?y))`, which the compile types as Dialog-DB reads it (#1077).
 fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String)> {
     fn word(kind: &Type) -> Option<String> {
         match kind {
@@ -1918,9 +1920,6 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         };
         if let (Syntax::Variable(name), Some(_)) = (subject, relation.as_label()) {
             known.push((name.clone(), "entity".to_string()));
-        }
-        if option(&value).is_some() {
-            continue;
         }
         let Some(claim) = relation
             .as_label()

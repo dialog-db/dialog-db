@@ -215,7 +215,10 @@ fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
 /// What some value is of both reads is accepted and answers: a keyword
 /// read beside an entity, a record's member that may be missing beside
 /// its own type, a value wrapped in a type beside a sized number, and a
-/// fact whose whole value may be missing, which Dialog-DB does not type.
+/// fact whose whole value may be missing beside a sized number. A fact
+/// whose whole value may be missing is typed as its claim reads it
+/// (#1077), so beside a read of a number type no value of it is, it is
+/// refused as any other read is.
 #[dialog_common::test]
 async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -225,7 +228,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "(assert (z:1 :a/opt {:k 1 :c 2}))\n(assert (z:2 :a/n 2))\n\
              (assert (z:3 :a/k :z/one))\n(assert (z:4 :a/e :z/one))\n\
              (assert (z:5 :a/n8 2))\n(assert (z:6 :a/any 2))\n\
-             (assert (z:7 :a/n 3))\n(assert (z:7 :a/i 3))",
+             (assert (z:7 :a/n 3))\n(assert (z:7 :a/i 3))\n(assert (z:7 :a/n64 3))",
         )
         .await?;
     for (document, expected) in [
@@ -235,7 +238,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
         ),
         ("(select (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
         ("(select (?p :a/any (natural ?x)) (?q :a/n8 ?x))", "z:6"),
-        ("(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))", "z:7"),
+        ("(select (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))", "z:7"),
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -245,6 +248,12 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "{document}: {rows:?}"
         );
     }
+    let document = "(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
+    let refused = refusals(document)?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(_)]),
+        "{document}: {refused:?}"
+    );
     Ok(())
 }
 
