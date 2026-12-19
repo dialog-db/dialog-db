@@ -98,3 +98,32 @@ Not reserved until each moves to its command (decision 3):
   syntax the repository never sees. Moving the input to the compiled
   premise renames stored helpers (an upgrade path); moving the rendering
   down a crate keeps names. Next pull request.
+
+## #1099 merged (2026-12-19)
+
+Merged into `feat/m1.2` as e1d0272fe by the coordinator. Native release and
+web runs were still in progress at the merge; checked afterwards.
+
+## Next: C1 (scope from the M1 supervisor session, 2026-12-19, to confirm)
+
+Spec: `design/updates/target-notation.md` (branch `design/target-notation`),
+C1, and R45–R48 in the requirements index. Branch `wip/m1.2-c1` from
+`feat/m1.2` (e1d0272fe); stays out of the legacy deletion's files
+(`src/prelude.clj`, `expand.rs`, `definition.rs`, the test ports, #1097).
+
+Plan, in pull requests of its own each where they stand alone:
+
+1. Probe and pin cardinality of a layer read (R45, the maintainer
+   2026-12-19): `(?e :todo/title ?t :in ?layer)` with `?layer` free reads
+   one row a layer, so it is many though `:todo/title` has no `*`; with
+   `?layer` bound, or `:in :memory` / `:in :session` / unmarked, it is one.
+   A concept field or select fed by the free read without an aggregator is
+   held to R11 (refused at the check, naming `max`/`min`/`distinct`/`count`
+   or `*`). Reading of `:in _`, to confirm: one value, elected across every
+   layer by R28's last-then-tie-break.
+2. `!` is `:in :channel` on reads and writes, refused with `:in`;
+   `command` dropped from the prelude and `phase/claim.rs`; claims carry no
+   `:in` (R46–R48).
+3. An unmarked read means `:in :memory` (R45); the fixtures' bare reads of
+   session facts (`:layer/hidden`, `:sidebar/*`) write `:in :session`, and
+   cross-layer election tests write `:in _`.
