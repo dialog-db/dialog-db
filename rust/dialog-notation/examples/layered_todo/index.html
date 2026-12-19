@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>notebook</title>
+    <!--
+      A page for any notebook whose page is a view. What it shows, and
+      every control on it, is the view, drawn by dialog-html's applier
+      from the ops the server streams: each change is the ops of what it
+      changed, so nothing is drawn again and what is being typed stays.
+      The page holds where it stands in the stream, applies only the ops
+      that follow, and sends back each control used, one request at a
+      time, each from where the last answer left it. It knows nothing of
+      what the notebook is about: how it looks is the notebook's own
+      stylesheet, served at /notebook.css.
+    -->
+    <!-- The notebook's own stylesheet, served beside it: how the
+         notebook looks is the notebook's, over the classes its views
+         write. -->
+    <link rel="stylesheet" href="/notebook.css" />
+    <style>
+      output { display: block; max-width: 66rem; margin: 1rem auto; white-space: pre-wrap; color: #96441d; font: 13px ui-monospace, monospace; }
+      details { max-width: 66rem; margin: 3rem auto; padding: 0 1.5rem; color: #666; }
+      details form { display: flex; gap: 0.5rem; }
+      details textarea { flex: 1; font: 13px ui-monospace, monospace; min-height: 3rem; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <output id="refused"></output>
+    <details>
+      <summary>Send notation (to look into the notebook; nothing on the page needs it)</summary>
+      <form id="command">
+        <textarea name="source"></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </details>
+    <script type="module">
+      import { connect } from "/applier.js";
+
+      const refused = document.getElementById("refused");
+
+      // One request to the host: a poll is a GET of the ops after where
+      // the page stands, anything else a POST of what it says.
+      async function transport(path, body) {
+        const response =
+          path === "/ops"
+            ? await fetch(`/ops?nonce=${body.nonce}&after=${body.after}`)
+            : await fetch(path, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              });
+        const json =
+          response.status === 204
+            ? null
+            : response.ok || response.status === 409
+              ? await response.json()
+              : await response.text();
+        return { status: response.status, json };
+      }
+
+      // Every request goes one at a time, each from where the answer to
+      // the one before left the page (`connect` in the applier).
+      const page = connect(document.getElementById("app"), transport, (text) => {
+        refused.textContent = text;
+      });
+
+      document.getElementById("command").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const field = event.target.elements.source;
+        await page.post("/send", { source: field.value });
+        if (!refused.textContent) field.value = "";
+      });
+
+      async function poll() {
+        await page.poll();
+        setTimeout(poll, 1000);
+      }
+      poll();
+    </script>
+  </body>
+</html>

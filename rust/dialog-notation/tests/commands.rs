@@ -1,0 +1,1700 @@
+//! Commands. A command is declared with `command`, which expands to an
+//! ordinary claim of facts kept in the channel. It is sent by
+//! writing its name and its payload, `(:todo/create {…})`, in a rule's
+//! conclusion, a handler or as data: the expansion writes the fact of the
+//! invocation, an entity derived from the relation and the payload, and
+//! that derivation. A rule receives it as any fact, binding the
+//! invocation, `(?task :todo/create {…})`, or writing `_`. The same
+//! command with the same payload is the same invocation. Each phase's
+//! form, the refusals, and the todo list and the grocery list run on it.
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::phase::{self, Core, Definition, Relations};
+use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The todo list, its commands declared with `command`.
+const TODO: &str = include_str!("fixtures/haiku-todo.clj");
+
+/// Bob's grocery list, its toggle declared with `command`.
+const GROCERY: &str = include_str!("fixtures/grocery.clj");
+
+/// `text` read as one form.
+fn one(text: &str) -> Syntax {
+    dialog_notation::parse(text)
+        .expect("reads")
+        .into_iter()
+        .next()
+        .expect("one form")
+}
+
+/// `text`, a core form, as a phase prints it.
+fn core_form(text: &str) -> Syntax {
+    Core::read(&one(text))
+        .expect("a core form")
+        .expect("a core form")
+        .form()
+}
+
+/// The relations the claims of `text` declare.
+fn relations(text: &str) -> Result<Relations> {
+    let mut relations = Relations::new();
+    let refused = phase::declare(&phase::read(text)?, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    Ok(relations)
+}
+
+/// The forms of `text` that are claims, as one document.
+fn claims(text: &str) -> Result<String> {
+    Ok(phase::read(text)?
+        .iter()
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// `text` expanded and resolved through `relations`, its keys left out.
+fn resolved(text: &str, relations: &Relations) -> Result<Syntax, (Vec<Segment>, Error)> {
+    let core = phase::expand(&one(text))?.expect("a core form");
+    Ok(phase::resolve(&core, relations)?.primitive.bare().form())
+}
+
+/// The refusals `text` meets after the claims of `claims`, each with
+/// where it is said.
+fn refusals(claims: &str, text: &str) -> Result<Vec<(Vec<Segment>, Error)>> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    Ok(checked
+        .refusals()
+        .filter_map(|diagnostic| {
+            diagnostic
+                .refusal
+                .clone()
+                .map(|error| (diagnostic.path.clone(), error))
+        })
+        .collect())
+}
+
+/// What `text` compiles to after `claims`: each rule by its entity, and
+/// each command issued once.
+fn steps(claims: &str, text: &str) -> Result<Vec<String>> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    anyhow::ensure!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Induce(rule) => Some(format!("induce {}", rule.this())),
+            Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
+            Step::Issue(statement) => Some(format!("issue {statement:?}")),
+            _ => None,
+        })
+        .collect())
+}
+
+/// `form` printed, the invocation the rule `send` names apart,
+/// `?invocation[0]`, written as a primitive form writes it.
+fn apart(form: &Syntax) -> String {
+    form.to_string().replace("?invocation[0]", "?invocation")
+}
+
+/// The rows `select` answers.
+async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(select).await?.0)
+}
+
+/// `command` is a written form of the prelude, a rule about syntax: it
+/// expands to an ordinary claim, of any entity, its layer the channel
+/// written in its head, `(claim (:grocery/toggle {:item entity} :in
+/// :channel) {:the :demo.grocery/toggle})`, one value a subject as any
+/// claim with no star. A document may write that claim out in full: it
+/// is the command's claim. A command whose payload is no record, or
+/// that says more than its attribute, is refused as no command.
+#[dialog_common::test]
+fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
+    let command = one("(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})");
+    let step = phase::expand_once(&command)
+        .map_err(|(_, e)| e)?
+        .expect("a step");
+    assert_eq!(step.rule, "command");
+    assert_eq!(step.form.applies(), Some("claim"));
+    let claim = "(claim (:grocery/toggle {:item entity} :in :channel) {:the :demo.grocery/toggle})";
+    type Declared = (String, String, Option<String>, phase::Selector);
+    let declared = |text: &str| -> Result<Vec<Declared>> {
+        Ok(relations(text)?
+            .claims("grocery/toggle")
+            .iter()
+            .map(|claim| {
+                (
+                    claim.signature(),
+                    claim.the.clone(),
+                    claim.layer.clone(),
+                    claim.selector(),
+                )
+            })
+            .collect())
+    };
+    let expected = [(
+        "(:grocery/toggle {:item entity})".to_string(),
+        "demo.grocery/toggle".to_string(),
+        Some("channel".to_string()),
+        phase::Selector::One,
+    )];
+    assert_eq!(declared(&step.form.to_string())?, expected);
+    assert_eq!(declared(&command.to_string())?, expected);
+    let refused = refusals("", claim)?;
+    assert!(
+        refused.is_empty(),
+        "a document may write the command's claim in full: {refused:?}"
+    );
+    assert_eq!(declared(claim)?, expected);
+    for text in [
+        "(command (:grocery/note text) {:the :demo.grocery/note})",
+        "(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle :cardinality :one})",
+    ] {
+        let refused = refusals("", text)?;
+        assert!(
+            matches!(refused.as_slice(), [(_, Error::Refused(message))] if message.contains("is no command")),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Expanding a send, `(:grocery/toggle {:item item:1})`, takes it to the
+/// fact of its invocation and the derivation of that entity: the rule
+/// `fact` asserts it, `assert` makes the `induce`, and `send` writes the
+/// fact. A receive is a fact of the invocation, kept as written.
+#[dialog_common::test]
+fn it_expands_a_send_to_the_fact_of_its_invocation() -> Result<()> {
+    let mark = phase::read(TODO)?
+        .into_iter()
+        .find(|form| {
+            form.operand().is_some_and(|operand| {
+                operand
+                    .items
+                    .iter()
+                    .any(|item| item.as_label() == Some("todo/mark-done"))
+            })
+        })
+        .expect("todo/mark-done");
+    let core = phase::expand(&mark)
+        .map_err(|(_, e)| e)?
+        .expect("a core form");
+    assert_eq!(
+        core.form(),
+        core_form(
+            r#"(induce {:when   #{(_ :todo/complete {:todo ?todo})}
+                        :assert #{(?todo :todo/status :done)}
+                        :name   :todo/mark-done
+                        :description "No receipt is wanted, so the rule does not bind the invocation."})"#
+        )
+    );
+    let toggle = phase::read(GROCERY)?
+        .into_iter()
+        .find(|form| form.applies() == Some("assert"))
+        .expect("the flip");
+    let core = phase::expand(&toggle)
+        .map_err(|(_, e)| e)?
+        .expect("a core form");
+    assert_eq!(core.when[0].form, one("(_ :grocery/toggle {:item ?item})"));
+
+    let send = one(r#"(:grocery/toggle {:item item:1})"#);
+    let rules: Vec<String> = phase::expand::steps(&send)
+        .map_err(|(_, e)| e)?
+        .iter()
+        .map(|step| step.rule.clone())
+        .collect();
+    assert_eq!(rules, ["fact", "assert", "send"]);
+    // A variable the rule makes is named apart, `?invocation[0]`.
+    assert_eq!(
+        phase::expand(&send)
+            .map_err(|(_, e)| e)?
+            .expect("a core form")
+            .form()
+            .to_string(),
+        "(induce {:when #{({:relation :grocery/toggle :payload {:item item:1}} entity/from \
+         ?invocation[0])} :assert #{(?invocation[0] :grocery/toggle {:item item:1})}})"
+    );
+    Ok(())
+}
+
+/// A receive resolves to one fact pattern in the claim's layer: its
+/// subject a hole where the rule leaves it out, the variable it binds
+/// where it works under the invocation.
+#[dialog_common::test]
+fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
+    let grocery = relations(GROCERY)?;
+    assert_eq!(
+        resolved(
+            "(assert (?item :grocery/done ?flipped)
+               (_ :grocery/toggle {:item ?item})
+               (?item :grocery/item {:done ?done})
+               (?done boolean/not ?flipped))",
+            &grocery
+        )
+        .map_err(|(_, e)| e)?,
+        core_form(
+            r#"(induce
+                 {:when   #{(:channel claim/one
+                              {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
+                            (_ claim/one
+                              {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
+                            (?done boolean/not ?flipped)}
+                  :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
+        )
+    );
+    let todo = relations(TODO)?;
+    assert_eq!(
+        resolved(
+            "(assert* [(?todo :todo/title ?title :todo/status :todo)
+                       (?list :list/item {?position ?todo})
+                       (?task :command/status :done)]
+               (?task :todo/create {:list ?list :title ?title :position ?position})
+               ({:todo ?task} entity/from ?todo))",
+            &todo
+        )
+        .map_err(|(_, e)| e)?,
+        core_form(
+            r#"(induce
+                 {:when   #{(:channel claim/one
+                              {:the :app.todo/create :of ?task
+                               :is {:list (entity ?list) :title (text ?title)
+                                    :position (text ?position) ... _}})
+                            ({:todo ?task} entity/from ?todo)}
+                  :assert #{(:memory claim/one {:the :app.todo/title :of ?todo :is ?title})
+                            (:memory claim/one {:the :app.todo/status :of ?todo :is :todo})
+                            (:memory claim/one {:the {:domain :app.list.item :name ?position}
+                                                :of ?list :is ?todo})
+                            (:channel claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
+        )
+    );
+    Ok(())
+}
+
+/// A send, as data or in a rule's head, resolves to the write and the
+/// derivation of its entity: the `entity/from` formula in `:when`, the
+/// variable it derives as `:of`. The primitive form prints, reads back
+/// as itself, and compiles to what the written form compiles to.
+#[dialog_common::test]
+fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<()> {
+    let todo = relations(TODO)?;
+    let data = r#"(:todo/create {:list list:home :title "Buy milk" :position "a"})"#;
+    let primitive = r#"(induce
+         {:when   #{({:relation :app.todo/create
+                       :payload {:list list:home :position "a" :title "Buy milk"}}
+                     entity/from ?invocation)}
+          :assert #{(:channel claim/one
+                      {:the :app.todo/create :of ?invocation
+                       :is {:list list:home :position "a" :title "Buy milk"}})}})"#;
+    let sent = resolved(data, &todo).map_err(|(_, e)| e)?;
+    // The rule's variable is named apart, `?invocation[0]`; the primitive
+    // form written with `?invocation` is the same form.
+    assert_eq!(apart(&sent), core_form(primitive).to_string());
+    assert_eq!(
+        sent.to_string(),
+        "(induce {:when #{({:relation :app.todo/create :payload {:list list:home :position \"a\" \
+         :title \"Buy milk\"}} entity/from ?invocation[0])} :assert #{(:channel claim/one {:the \
+         :app.todo/create :of ?invocation[0] :is {:list list:home :position \"a\" :title \"Buy \
+         milk\"}})}})"
+    );
+    // The primitive form, written, reads back as itself.
+    let back = Definition::read(&one(primitive)).map_err(|(_, e)| e)?;
+    assert_eq!(back.form(), core_form(primitive));
+    let claims = claims(TODO)?;
+    let written = steps(&claims, data)?;
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].starts_with("issue "), "{written:?}");
+    assert_eq!(steps(&claims, primitive)?, written);
+
+    // In a head: the rule that sends it derives its entity when it runs.
+    let head = "(assert (:todo/complete {:todo ?todo}) (?todo :todo/tag* \"done\"))";
+    let primitive = r#"(induce
+         {:when   #{(_ claim/many {:the :app.todo/tag :of ?todo :is "done"})
+                    ({:relation :app.todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
+          :assert #{(:channel claim/one
+                      {:the :app.todo/complete :of ?invocation :is {:todo ?todo}})}})"#;
+    assert_eq!(
+        apart(&resolved(head, &todo).map_err(|(_, e)| e)?),
+        core_form(primitive).to_string()
+    );
+    let written = steps(&claims, head)?;
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].starts_with("induce rule:"), "{written:?}");
+    assert_eq!(steps(&claims, primitive)?, written);
+    // A variable of the form's own is never taken for the entity.
+    assert_eq!(
+        resolved(
+            "(assert (:todo/complete {:todo ?invocation}) (?invocation :todo/tag* \"done\"))",
+            &todo
+        )
+        .map_err(|(_, e)| e)?
+        .to_string(),
+        "(induce {:when #{(_ claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
+         ({:relation :app.todo/complete :payload {:todo ?invocation}} entity/from \
+         ?invocation[0])} :assert #{(:channel claim/one {:the :app.todo/complete :of \
+         ?invocation[0] :is {:todo ?invocation}})}})"
+    );
+    Ok(())
+}
+
+/// A command written with no subject where a rule reads, in `:when` or
+/// in `:unless`, is read as the fact of any invocation, `(_
+/// :todo/complete {:todo ?todo})`: the rule is the one written with `_`,
+/// and it fires on what is sent. A fact of a relation that is no command
+/// is still refused there (`tests/relations.rs`, `tests/star.rs`).
+#[dialog_common::test]
+async fn it_reads_a_send_where_a_rule_reads_as_any_invocation() -> Result<()> {
+    let claims = claims(TODO)?;
+    let relations = relations(&claims)?;
+    for (bare, blank) in [
+        (
+            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#,
+            r#"(assert (?todo :todo/tag* "done") (_ :todo/complete {:todo ?todo}))"#,
+        ),
+        (
+            r#"(assert (?todo :todo/tag* "open") (?todo :todo/title _)
+                 (unless (:todo/complete {:todo ?todo})))"#,
+            r#"(assert (?todo :todo/tag* "open") (?todo :todo/title _)
+                 (unless (_ :todo/complete {:todo ?todo})))"#,
+        ),
+    ] {
+        // The engine refuses a negated read of a record pattern, either
+        // way it is written; the notation refuses neither.
+        assert_eq!(
+            refusals(&claims, bare)?,
+            refusals(&claims, blank)?,
+            "{bare}"
+        );
+        assert_eq!(
+            resolved(bare, &relations).map_err(|(_, e)| e)?,
+            resolved(blank, &relations).map_err(|(_, e)| e)?,
+            "{bare}"
+        );
+    }
+
+    assert!(
+        refusals(
+            &claims,
+            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#
+        )?
+        .is_empty()
+    );
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&accepted(true)?).await?;
+    notebook
+        .submit(r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#)
+        .await?;
+    let milk = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
+    notebook
+        .submit(&format!("(:todo/complete {{:todo {milk}}})"))
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
+        [format!(r#"({milk} :todo/tag* "done")"#)]
+    );
+    Ok(())
+}
+
+/// A send to a relation no claim declares is refused, as data and in a
+/// rule's head, and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
+    let claims = claims(TODO)?;
+    for text in [
+        r#"(:todo/archive {:todo todo:1})"#,
+        r#"(assert (:todo/archive {:todo ?todo}) (?todo :todo/status :done))"#,
+    ] {
+        let refused = refusals(&claims, text)?;
+        assert!(
+            matches!(refused.as_slice(), [(_, Error::Undeclared(name))] if name == ":todo/archive"),
+            "{text}: {refused:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&accepted(true)?).await?;
+    let refused = notebook.submit("(:todo/archive {:todo todo:1})").await;
+    assert!(
+        matches!(
+            refused.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Undeclared(_)))
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        rows(
+            &mut notebook,
+            "(select ({:relation :todo/archive :payload {:todo todo:1}} entity/from ?e))"
+        )
+        .await
+        .map(|found| found.is_empty())
+        .unwrap_or(true)
+    );
+    Ok(())
+}
+
+/// A command declared, sent and received: a ping, its receipt, the rule
+/// that sends it, the button whose handler sends it, and the entity its
+/// payload derives, asked of the engine.
+const PING: &str = r#"
+(command (:demo/ping {:n text}) {:the :demo.test/ping})
+(claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go})
+(claim (:demo/button {:html any}) {:the :demo.test/button})
+(assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
+(view/html (?x :demo/button ?view)
+  (?x :demo/go ?n)
+  (?view = [:button {:onclick (:demo/ping {:n ?n})}]))
+(concept (?x :demo/expected ?e)
+  (?x :demo/go ?n)
+  ({:relation :demo.test/ping :payload {:n ?n}} entity/from ?e))"#;
+
+/// A command declared with `command`, sent as data, from a rule's head
+/// and from a handler, is received as a fact of its invocation; each
+/// send of the same payload is the same invocation, the entity the
+/// engine derives from the relation and the payload, so a payload sent
+/// twice is received once.
+#[dialog_common::test]
+async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(PING).await?;
+    assert!(said.is_empty(), "{said:?}");
+
+    // As data, twice in one commit and again in another.
+    notebook
+        .submit(r#"(:demo/ping {:n "a"}) (:demo/ping {:n "a"})"#)
+        .await?;
+    notebook.submit(r#"(:demo/ping {:n "a"})"#).await?;
+    let heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
+    let [receipt] = heard.as_slice() else {
+        panic!("{heard:?}");
+    };
+    let invocation = receipt
+        .trim_start_matches('(')
+        .split_whitespace()
+        .next()
+        .expect("an entity")
+        .to_string();
+
+    // From a rule's head: the rule sends it once `x:1` goes, and it is
+    // the invocation the data was.
+    notebook
+        .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))"#)
+        .await?;
+    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
+        heard
+    );
+    // The engine derives the same entity from the relation and payload.
+    assert_eq!(
+        rows(&mut notebook, "(select (?x :demo/expected ?e))").await?,
+        [format!("(x:1 :demo/expected {invocation})")]
+    );
+    // From a handler: the button drawn on a page, clicked, posts the
+    // command of the same payload, which sent is the same invocation.
+    let mut page = notebook
+        .page(
+            "(select (x:1 :demo/button {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, r#"(:demo/ping {:n "a"})"#);
+    notebook.submit(&sent).await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
+        heard
+    );
+    Ok(())
+}
+
+/// A rule that wants the invocation writes its derivation itself, and
+/// writes a second fact of the same entity beside the command's: the
+/// receipt and the note are of one entity, the one the send derives.
+#[dialog_common::test]
+async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            r#"{PING}
+               (claim (:demo/note* text) {{:the :demo.test/note :cardinality :many}})
+               (assert* [(?task :demo/ping {{:n ?n}}) (?task :demo/note* "sent by a rule")]
+                 (?x :demo/go ?n)
+                 ({{:relation :demo/ping :payload {{:n ?n}}}} entity/from ?task))"#
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook.submit(r#"(x:1 :demo/go "b")"#).await?;
+    let expected = rows(&mut notebook, "(select (?x :demo/expected ?e))").await?;
+    let [expected] = expected.as_slice() else {
+        panic!("{expected:?}");
+    };
+    let invocation = expected
+        .trim_end_matches(')')
+        .split_whitespace()
+        .last()
+        .expect("an entity");
+    assert_eq!(
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
+        [format!(r#"({invocation} :demo/heard* "b")"#)]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?task :demo/note* ?n))").await?,
+        [format!(r#"({invocation} :demo/note* "sent by a rule")"#)]
+    );
+    Ok(())
+}
+
+/// A relation of any claim written with no subject, as data and in a
+/// head, is the fact of the entity its relation and value derive, as a
+/// command's send is (C34: subjectless writes apply to any claim, not
+/// only a command's). A retract written with no subject is still
+/// refused at the relation, `Error::Subjectless`, and nothing is
+/// retracted.
+#[dialog_common::test]
+async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retracted() -> Result<()>
+{
+    let claims = claims(TODO)?;
+    for text in [
+        r#"(:todo/title "x")"#,
+        r#"(assert (:todo/title "x") (?l :list/name "Home"))"#,
+    ] {
+        let refused = refusals(&claims, text)?;
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+    }
+    let at = phase::read(&claims)?.len();
+    let refused = refusals(
+        &claims,
+        r#"(retract (:todo/title "x") (?l :list/name "Home"))"#,
+    )?;
+    assert!(
+        matches!(refused.as_slice(), [(path, Error::Subjectless(_))]
+            if path == &vec![Segment::Item(at), Segment::Item(0), Segment::Operator]),
+        "{refused:?}"
+    );
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&accepted(true)?).await?;
+    let before = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    notebook.submit(r#"(:todo/title "Derived")"#).await?;
+    let derived = rows(
+        &mut notebook,
+        r#"(select (?e :todo/title ?x)
+                   ({:relation :app.todo/title :payload ?x} entity/from ?e))"#,
+    )
+    .await?;
+    assert_eq!(derived.len(), 1, "{derived:?}");
+    let after = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    let dropped = notebook
+        .submit(r#"(retract (:todo/title "Derived") (?l :list/name "Home"))"#)
+        .await;
+    assert!(
+        matches!(
+            dropped.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Subjectless(_)))
+        ),
+        "{dropped:?}"
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
+        after
+    );
+    Ok(())
+}
+
+/// What tells which invocation each todo was made under: a fact kept of
+/// the todo, naming the invocation it was made under, as `:todo/add`
+/// derives the todo from it.
+const MADE_UNDER: &str = "
+(claim (:todo/made-under* entity) {:the :app.todo/made-under :cardinality :many})
+(assert (?todo :todo/made-under* ?task)
+  (?task :todo/create {:list ?list :title ?title :position ?position})
+  ({:todo ?task} entity/from ?todo))";
+
+/// The forms of the todo list the notation accepts, as one document,
+/// with or without the two `:todo/create` it sends as data. The two
+/// queries of pages name `:site/param`, which nothing declares, and
+/// `:list/remaining` counts rows (`tests/relations.rs`).
+fn accepted(sends: bool) -> Result<String> {
+    let parsed = dialog_notation::parse_document(TODO);
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::check_forms(&mut analyzer, TODO);
+    let lines: Vec<&str> = TODO.lines().collect();
+    let mut kept = String::new();
+    for (at, _) in parsed.trees.iter().enumerate() {
+        if checked
+            .refusals()
+            .any(|diagnostic| diagnostic.path.first() == Some(&Segment::Item(at)))
+        {
+            continue;
+        }
+        let span = parsed
+            .written
+            .span(&[Segment::Item(at)])
+            .ok_or_else(|| anyhow::anyhow!("a place for form {at}"))?;
+        let text = lines[span.start.line as usize..=span.end.line as usize].join("\n");
+        if !sends && text.starts_with("(assert (:todo/create") {
+            continue;
+        }
+        kept.push_str(&text);
+        kept.push('\n');
+    }
+    Ok(kept)
+}
+
+/// The invocation of `:todo/create` with the members `payload`, and the
+/// todo made under it, each as `entity/from` derives it when asked.
+async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, String)> {
+    let found = rows(
+        notebook,
+        &format!(
+            "(select (?todo :todo/made-under* ?task)
+               ({{:relation :app.todo/create :payload {{{payload}}}}} entity/from ?task)
+               ({{:todo ?task}} entity/from ?todo))"
+        ),
+    )
+    .await?;
+    let [row] = found.as_slice() else {
+        anyhow::bail!("{payload}: {found:?}");
+    };
+    let parts: Vec<&str> = row
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect();
+    Ok((parts[2].to_string(), parts[0].to_string()))
+}
+
+/// The todo list end to end: its data asserted, two `:todo/create` with
+/// different payloads sent in one commit give two todos, uncrossed, each
+/// made under its own invocation; `:todo/complete` and `:todo/rename`
+/// take effect; and the same command with the same payload sent again,
+/// twice in one commit, in a later commit, or from a rule's head, is the
+/// same invocation and makes nothing new.
+#[dialog_common::test]
+async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(&format!("{}\n{MADE_UNDER}", accepted(false)?))
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?l :list/name ?n))").await?,
+        [r#"(list:home :list/name "Home")"#]
+    );
+    assert!(
+        rows(&mut notebook, "(select (?t :todo/title ?x))")
+            .await?
+            .is_empty()
+    );
+
+    notebook
+        .submit(
+            r#"(:todo/create {:list list:home :title "Buy milk" :position "a"})
+               (:todo/create {:list list:home :title "Call the plumber" :position "b"})"#,
+        )
+        .await?;
+    let (milk_task, milk) = derived(
+        &mut notebook,
+        r#":list list:home :title "Buy milk" :position "a""#,
+    )
+    .await?;
+    let (plumber_task, plumber) = derived(
+        &mut notebook,
+        r#":list list:home :title "Call the plumber" :position "b""#,
+    )
+    .await?;
+    assert_ne!(milk_task, plumber_task);
+    assert_ne!(milk, plumber);
+    // The same todos `tests/forms.rs` runs the fixture's own data to.
+    assert_eq!(milk, "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV");
+    assert_eq!(plumber, "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R");
+    let mut made = rows(&mut notebook, "(select (?t :todo/made-under* ?task))").await?;
+    made.sort();
+    let mut expected = vec![
+        format!("({milk} :todo/made-under* {milk_task})"),
+        format!("({plumber} :todo/made-under* {plumber_task})"),
+    ];
+    expected.sort();
+    assert_eq!(made, expected);
+    // Uncrossed: each todo has its own title, and sits at its own
+    // position.
+    let mut titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    titles.sort();
+    let mut expected = vec![
+        format!(r#"({milk} :todo/title "Buy milk")"#),
+        format!(r#"({plumber} :todo/title "Call the plumber")"#),
+    ];
+    expected.sort();
+    assert_eq!(titles, expected);
+    assert_eq!(
+        rows(&mut notebook, "(select (?l :list/item {?p ?t}))").await?,
+        [
+            format!(r#"(list:home :list/item {{"a" {milk}}})"#),
+            format!(r#"(list:home :list/item {{"b" {plumber}}})"#),
+        ]
+    );
+
+    // Completing the milk marks it done, and nothing else.
+    notebook
+        .submit(&format!("(:todo/complete {{:todo {milk}}})"))
+        .await?;
+    let mut statuses = rows(&mut notebook, "(select (?t :todo/status ?s))").await?;
+    statuses.sort();
+    let mut expected = vec![
+        format!("({milk} :todo/status :done)"),
+        format!("({plumber} :todo/status :todo)"),
+    ];
+    expected.sort();
+    assert_eq!(statuses, expected);
+    // Renaming the plumber retitles it, and nothing else.
+    notebook
+        .submit(&format!(
+            r#"(:todo/rename {{:todo {plumber} :title "Call Mario"}})"#
+        ))
+        .await?;
+    let mut titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    titles.sort();
+    let mut expected = vec![
+        format!(r#"({milk} :todo/title "Buy milk")"#),
+        format!(r#"({plumber} :todo/title "Call Mario")"#),
+    ];
+    expected.sort();
+    assert_eq!(titles, expected);
+
+    // The same command with the same payload, sent twice in one commit,
+    // its members in another order the second time, is one invocation:
+    // one todo, made under it.
+    notebook
+        .submit(
+            r#"(:todo/create {:list list:home :title "Water plants" :position "c"})
+               (:todo/create {:position "c" :title "Water plants" :list list:home})"#,
+        )
+        .await?;
+    let (water_task, water) = derived(
+        &mut notebook,
+        r#":list list:home :title "Water plants" :position "c""#,
+    )
+    .await?;
+    let titled = |rows: &[String], title: &str| {
+        rows.iter()
+            .filter(|row| row.ends_with(&format!(r#":todo/title "{title}")"#)))
+            .count()
+    };
+    assert_eq!(
+        titled(
+            &rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
+            "Water plants"
+        ),
+        1
+    );
+    // Sent again in a later commit, and from a rule's head, it is the
+    // same invocation, worked out by the rule when it runs: still the
+    // one todo, made under the one invocation. The rule that sends
+    // another payload beside it makes the one new todo, so the rules
+    // ran.
+    notebook
+        .submit(
+            r#"(:todo/create {:list list:home :title "Water plants" :position "c"})
+               (claim (:list/watered boolean) {:the :app.list/watered :cardinality :one})
+               (assert (:todo/create {:list ?l :title "Water plants" :position "c"})
+                 (?l :list/watered true))
+               (assert (:todo/create {:list ?l :title "Feed the cat" :position "d"})
+                 (?l :list/watered true))"#,
+        )
+        .await?;
+    notebook.submit("(list:home :list/watered true)").await?;
+    let titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    assert_eq!(titled(&titles, "Water plants"), 1, "{titles:?}");
+    assert_eq!(titled(&titles, "Feed the cat"), 1, "{titles:?}");
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    assert_eq!(
+        rows(
+            &mut notebook,
+            &format!("(select ({water} :todo/made-under* ?task))")
+        )
+        .await?,
+        [format!("({water} :todo/made-under* {water_task})")]
+    );
+    // The cat's todo is made under the invocation its payload derives.
+    derived(
+        &mut notebook,
+        r#":list list:home :title "Feed the cat" :position "d""#,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Nothing depends on the order commands are claimed in: a document
+/// written after everything else, its rule before the claim of the
+/// command it reads, and the command sent after it, works. No rule
+/// ranges over the commands known when it was compiled.
+#[dialog_common::test]
+async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&accepted(true)?).await?;
+    let milk = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
+    notebook
+        .submit(
+            r#"; Flag a todo urgent.
+               (assert (?todo :todo/tag* "urgent")
+                 :name :todo/flag
+                 (_ :todo/flag {:todo ?todo}))
+
+               (command (:todo/flag {:todo entity})
+                 {:the :app.todo/flag})"#,
+        )
+        .await?;
+    notebook
+        .submit(&format!("(:todo/flag {{:todo {milk}}})"))
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
+        [format!(r#"({milk} :todo/tag* "urgent")"#)]
+    );
+    Ok(())
+}
+
+/// Bob's toggle: two items, the toggle sent for one flips it and leaves
+/// the other; sent again, it flips back.
+#[dialog_common::test]
+async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/done false)
+               (item:2 :grocery/name "eggs" :grocery/done false)"#,
+        )
+        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/item {:name ?n :done ?d}))"
+        )
+        .await?,
+        [
+            r#"(item:1 :grocery/item {:done true :name "milk"})"#,
+            r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
+        ]
+    );
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :grocery/item {:name ?n :done ?d}))"
+        )
+        .await?,
+        [
+            r#"(item:1 :grocery/item {:done false :name "milk"})"#,
+            r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// A keyword key is kept as written in every phase, and where it holds a
+/// `/` or a `.`, which the name of an attribute cannot, it is refused
+/// where it is compiled: nothing rewrites it into another name.
+#[dialog_common::test]
+fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
+    let claims = "(claim (:doc/index* {keyword any})
+                    {:the :demo.doc.index :cardinality :many})";
+    let refused = refusals(claims, "(doc:1 :doc/index* {:todo/create 1})")?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
+        "{refused:?}"
+    );
+    let refused = refusals(
+        claims,
+        "(assert (doc:1 :doc/index* {:todo ?e}) ({:todo/create ?e} entity/from ?e))",
+    )?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
+        "{refused:?}"
+    );
+    assert!(refusals(claims, "(doc:1 :doc/index* {:todo 1})")?.is_empty());
+    Ok(())
+}
+
+/// The claims of a note posted with members named as the derivation's
+/// own words, the result's and the subject's, and of what a rule says it
+/// heard.
+const POST: &str = r#"(command (:note/post {:the text :relation text :payload text :is text :of text})
+                        {:the :demo.note/post})
+                      (claim (:note/heard* text) {:the :demo.note/heard :cardinality :many})
+                      (assert (note:1 :note/heard* ?is)
+                        (_ :note/post {:the ?the :relation ?relation :payload ?payload :is ?is
+                                     :of ?of}))"#;
+
+/// The entity of an invocation is derived from `{:relation <attribute>
+/// :payload <value>}`, the payload nested whole, so no member name is
+/// the derivation's: a payload may name `:the`, `:relation`, `:payload`,
+/// `:is` and `:of`. The send resolves to the derivation of its whole
+/// payload, and is delivered: the rule receiving it reads each member.
+#[dialog_common::test]
+async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named() -> Result<()> {
+    let send = r#"(:note/post {:the "a" :relation "b" :payload "c" :is "d" :of "e"})"#;
+    assert_eq!(
+        apart(&resolved(send, &relations(&claims(POST)?)?).map_err(|(_, e)| e)?),
+        core_form(
+            r#"(induce
+                 {:when   #{({:relation :demo.note/post
+                              :payload  {:is "d" :of "e" :payload "c" :relation "b" :the "a"}}
+                             entity/from ?invocation)}
+                  :assert #{(:channel claim/one
+                              {:the :demo.note/post :of ?invocation
+                               :is {:is "d" :of "e" :payload "c" :relation "b" :the "a"}})}})"#
+        )
+        .to_string()
+    );
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(POST).await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (_, said) = notebook.submit(send).await?;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?n :note/heard* ?x))").await?,
+        [r#"(note:1 :note/heard* "d")"#]
+    );
+    Ok(())
+}
+
+/// A send whose payload is one variable, bound whole to a record: its
+/// entity is derived from that record, the same entity the send written
+/// member by member derives, and it is delivered as that send is.
+#[dialog_common::test]
+async fn it_sends_a_payload_bound_whole() -> Result<()> {
+    let requests = r#"(claim (:grocery/request* {:item entity})
+                        {:the :demo.grocery/request :cardinality :many})
+                      ; A request toggles its item: its payload is sent whole.
+                      (assert (:grocery/toggle ?payload)
+                        :name :grocery/requested
+                        (?request :grocery/request* ?payload))"#;
+    let relations = relations(&format!("{GROCERY}\n{requests}"))?;
+    assert_eq!(
+        resolved(
+            "(assert (:grocery/toggle ?payload) (?request :grocery/request* ?payload))",
+            &relations
+        )
+        .map_err(|(_, e)| e)?
+        .to_string()
+        .replace("?invocation[0]", "?invocation"),
+        core_form(
+            r#"(induce
+                 {:when   #{(_ claim/many {:the :demo.grocery/request :of ?request :is ?payload})
+                            ({:relation :demo.grocery/toggle :payload ?payload}
+                             entity/from ?invocation)}
+                  :assert #{(:channel claim/one
+                              {:the :demo.grocery/toggle :of ?invocation :is ?payload})}})"#
+        )
+        .to_string()
+    );
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(&format!("{GROCERY}\n{requests}")).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/done false)
+               (item:2 :grocery/name "eggs" :grocery/done false)"#,
+        )
+        .await?;
+    notebook
+        .submit("(request:1 :grocery/request* {:item item:1})")
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        [
+            "(item:1 :grocery/done true)",
+            "(item:2 :grocery/done false)",
+        ]
+    );
+    // The invocation is the one the send written member by member is: a
+    // record is one value however it is spelled. A request holds several
+    // payloads, so the concepts of their invocations are starred.
+    notebook
+        .submit(
+            "(concept (?r :grocery/whole* ?e)
+               (?r :grocery/request* ?p)
+               ({:relation :demo.grocery/toggle :payload ?p} entity/from ?e))
+             (concept (?r :grocery/written* ?e)
+               (?r :grocery/request* _)
+               ({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?e))",
+        )
+        .await?;
+    let whole = rows(&mut notebook, "(select (?r :grocery/whole* ?e))").await?;
+    let written = rows(&mut notebook, "(select (?r :grocery/written* ?e))").await?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert_eq!(
+        whole[0].replace(":grocery/whole*", ":grocery/written*"),
+        written[0]
+    );
+    Ok(())
+}
+
+/// What a todo is planned with: a command that may carry a due date, the
+/// rule that sends it, from a plan, with the todo's due date where it has
+/// one, the rule that receives it under its invocation, and the two
+/// invocations a todo's schedule may be, with and without a due date.
+const SCHEDULE: &str = r#"
+(command (:todo/plan {:todo entity}) {:the :app.todo/plan})
+(command (:todo/schedule {:todo entity :due (option text)})
+  {:the :app.todo/schedule})
+(claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
+(assert (:todo/schedule {:todo ?todo :due (option ?due)})
+  :name :todo/schedule
+  (_ :todo/plan {:todo ?todo})
+  (?todo :todo/due (option ?due)))
+(assert (?todo :todo/scheduled* ?task)
+  (?task :todo/schedule {:todo ?todo}))
+(concept (?todo :todo/dated-schedule ?task)
+  (?todo :todo/title _)
+  ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity/from ?task))
+(concept (?todo :todo/undated-schedule ?task)
+  (?todo :todo/title _)
+  ({:relation :app.todo/schedule :payload {:todo ?todo}} entity/from ?task))"#;
+
+/// The last word of the row of `found` about `todo`: what it says of it.
+fn said_of(found: &[String], todo: &str) -> String {
+    found
+        .iter()
+        .find(|row| row.contains(todo))
+        .and_then(|row| row.trim_end_matches(')').split_whitespace().last())
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+/// A send with a member that may be missing, `(option ?due)`: where the
+/// todo has a due date the payload holds it, and where it has none the
+/// member is left out of the payload, so the invocation is the one the
+/// send written without it derives. Each is delivered.
+#[dialog_common::test]
+async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
+    let relations = relations(&format!("{}\n{SCHEDULE}", claims(TODO)?))?;
+    assert_eq!(
+        resolved(
+            "(assert (:todo/schedule {:todo ?todo :due (option ?due)})
+               (_ :todo/plan {:todo ?todo}) (?todo :todo/due (option ?due)))",
+            &relations
+        )
+        .map_err(|(_, e)| e)?
+        .to_string()
+        .replace("?invocation[0]", "?invocation"),
+        core_form(
+            r#"(induce
+                 {:when   #{(:channel claim/one
+                              {:the :app.todo/plan :of _ :is {:todo (entity ?todo) ... _}})
+                            (_ claim/one {:the :app.todo/due :of ?todo :is (option (text ?due))})
+                            ({:relation :app.todo/schedule
+                              :payload  {:due (option (text ?due)) :todo ?todo}}
+                             entity/from ?invocation)}
+                  :assert #{(:channel claim/one
+                              {:the :app.todo/schedule :of ?invocation
+                               :is {:due (option (text ?due)) :todo ?todo}})}})"#
+        )
+        .to_string()
+    );
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!("{}\n{SCHEDULE}", accepted(true)?))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let (milk, plumber) = (
+        "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV",
+        "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R",
+    );
+    notebook
+        .submit(&format!(r#"({milk} :todo/due "monday")"#))
+        .await?;
+    notebook
+        .submit(&format!(
+            "(:todo/plan {{:todo {milk}}}) (:todo/plan {{:todo {plumber}}})"
+        ))
+        .await?;
+    let dated = rows(&mut notebook, "(select (?t :todo/dated-schedule ?task))").await?;
+    let undated = rows(&mut notebook, "(select (?t :todo/undated-schedule ?task))").await?;
+    let mut scheduled = rows(&mut notebook, "(select (?t :todo/scheduled* ?task))").await?;
+    scheduled.sort();
+    let mut expected = vec![
+        format!("({milk} :todo/scheduled* {})", said_of(&dated, milk)),
+        format!(
+            "({plumber} :todo/scheduled* {})",
+            said_of(&undated, plumber)
+        ),
+    ];
+    expected.sort();
+    assert_eq!(scheduled, expected);
+    assert_ne!(said_of(&dated, milk), said_of(&undated, milk));
+    Ok(())
+}
+
+/// A command is a claim in the channel of one value a subject: two sends
+/// of one command with different payloads in one turn are two
+/// invocations, each its own entity derived from the relation and its
+/// payload, and a rule reading the command receives both; two identical
+/// sends are one invocation. A send under a subject written out, two
+/// payloads of one subject in one document, is a relation of one value
+/// a subject as any unstarred one: the later payload is what the
+/// subject holds, and the rule receives that one.
+#[dialog_common::test]
+async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(PING).await?;
+    assert!(said.is_empty(), "{said:?}");
+
+    notebook
+        .submit(r#"(:demo/ping {:n "a"}) (:demo/ping {:n "b"})"#)
+        .await?;
+    let mut heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
+    heard.sort_by_key(|row| row.rsplit(' ').next().map(str::to_string));
+    let invocations: std::collections::BTreeSet<String> = heard
+        .iter()
+        .filter_map(|row| {
+            row.trim_start_matches('(')
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert_eq!(invocations.len(), 2, "two invocations: {heard:?}");
+    assert!(
+        heard[0].ends_with(r#":demo/heard* "a")"#) && heard[1].ends_with(r#":demo/heard* "b")"#),
+        "{heard:?}"
+    );
+
+    notebook
+        .submit(r#"(:demo/ping {:n "c"}) (:demo/ping {:n "c"})"#)
+        .await?;
+    let heard = rows(&mut notebook, r#"(select (?task :demo/heard* "c"))"#).await?;
+    assert_eq!(heard.len(), 1, "two identical sends are one: {heard:?}");
+
+    notebook
+        .submit(r#"(task:1 :demo/ping {:n "x"}) (task:1 :demo/ping {:n "y"})"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (task:1 :demo/heard* ?n))").await?,
+        [r#"(task:1 :demo/heard* "y")"#]
+    );
+    Ok(())
+}
+
+/// A command keeps the layer its head ends with, and a view's handler
+/// may post only a command kept in the channel: one kept `:in :memory`
+/// is no command a page sends, refused at the check, and nothing of
+/// the document is kept.
+#[dialog_common::test]
+async fn it_refuses_a_handler_posting_a_command_kept_outside_the_channel() -> Result<()> {
+    let claims = r#"(command (:demo/save {:n text} :in :memory) :demo.test/save)
+                    (claim (:demo/go text) :demo.test/go)
+                    (claim (:demo/button {:html any}) :demo.test/button)"#;
+    let relations = relations(claims)?;
+    let [save] = relations.claims("demo/save") else {
+        panic!("one claim of demo/save");
+    };
+    assert_eq!(save.layer.as_deref(), Some("memory"));
+    let view = r#"(view/html (?x :demo/button ?view)
+                    (?x :demo/go ?n)
+                    (?view = [:button {:onclick (:demo/save {:n ?n})}]))"#;
+    let refused = refusals(claims, view)?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Refused(why))]
+            if why.contains("demo/save") && why.contains("channel")),
+        "{refused:?}"
+    );
+    let mut notebook = Notebook::open().await?;
+    let submitted = notebook.submit(&format!("{claims}\n{view}")).await;
+    assert!(
+        matches!(
+            submitted.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(_)))
+        ),
+        "{submitted:?}"
+    );
+    notebook.submit(claims).await?;
+    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
+    assert!(
+        rows(&mut notebook, "(select (?x :demo/button {:html ?h}))")
+            .await
+            .map(|found| found.is_empty())
+            .unwrap_or(true)
+    );
+    Ok(())
+}
+
+/// A fact or a premise written with no subject is of any claim, not
+/// only a command's: written, `(:note/text "x")` is the fact of the
+/// entity its relation and its value derive, as a send's is, and read,
+/// `(:note/text ?t)` reads it of any subject, `(_ :note/text ?t)`.
+#[dialog_common::test]
+async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
+    let claims = r#"(claim (:note/text text :in :memory) :demo.note/text)
+                    (claim (:note/card {:title text} :in :memory) :demo.note/card)
+                    (claim (:note/seen* text :in :memory) :demo.note/seen)
+                    (concept (?e :note/derived ?d)
+                      (?e :note/text ?t)
+                      ({:relation :demo.note/text :payload ?t} entity/from ?d))"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(claims).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(r#"(:note/text "x") (:note/card {:title "a"})"#)
+        .await?;
+    let derived = rows(&mut notebook, "(select (?e :note/derived ?d))").await?;
+    let [row] = derived.as_slice() else {
+        panic!("{derived:?}");
+    };
+    let mut parts = row
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split_whitespace();
+    let (subject, invocation) = (parts.next(), parts.last());
+    assert_eq!(subject, invocation, "the subject is the one derived: {row}");
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?e :note/derived ?d) (:note/card {:title ?c}))"
+        )
+        .await?
+        .len(),
+        1
+    );
+    notebook
+        .submit(r#"(assert (s:1 :note/seen* ?t) (:note/card {:title ?t}))"#)
+        .await?;
+    notebook.submit(r#"(:note/card {:title "b"})"#).await?;
+    let mut seen = rows(&mut notebook, "(select (s:1 :note/seen* ?t))").await?;
+    seen.sort();
+    assert_eq!(
+        seen,
+        [r#"(s:1 :note/seen* "a")"#, r#"(s:1 :note/seen* "b")"#]
+    );
+    Ok(())
+}
+
+/// A `deduce` whose head has no subject concludes the fact of the
+/// entity its relation and its value derive, one subject a value: its
+/// value is never one of several of a subject, so a value a formula
+/// computes, `(?t text/upper-case ?u)`, or a premise reads of any
+/// subject, `(?e :n/text ?t)`, is accepted as a constant is, and each
+/// value read is concluded once. It was refused as a value a subject
+/// has several of.
+#[dialog_common::test]
+async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:n/text text) :demo.n/text)
+               (claim (:n/up text) :demo.n/up)
+               (claim (:n/copy text) :demo.n/copy)
+               (assert (n:1 :n/text "a"))
+               (assert (n:2 :n/text "b"))"#,
+        )
+        .await?;
+    for (rule, select, values) in [
+        (
+            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(select (?e :n/up ?u))",
+            [r#":n/up "A""#, r#":n/up "B""#],
+        ),
+        (
+            "(deduce (:n/copy ?t) (?e :n/text ?t))",
+            "(select (?e :n/copy ?u))",
+            [r#":n/copy "a""#, r#":n/copy "b""#],
+        ),
+    ] {
+        let (_, said) = notebook.submit(rule).await?;
+        assert!(said.is_empty(), "{rule}: {said:?}");
+        let found = rows(&mut notebook, select).await?;
+        assert_eq!(found.len(), 2, "{rule}: {found:?}");
+        for value in values {
+            assert!(
+                found.iter().any(|row| row.contains(value)),
+                "{rule}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A handler posts a command into the default channel; an inductive rule
+/// receives it, binding its invocation, and asserts a fact into a named
+/// channel, `:in channel:outbox`. Another rule reads that fact in the
+/// named channel during the tick and keeps what it saw in memory; rules
+/// reading it in the default channel and in memory see nothing. After the
+/// tick the fact is in no layer: a channel holds a fact for its tick only.
+#[dialog_common::test]
+async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(claim (:mail/out {:to text}) :demo.mail/out)
+(claim (:mail/seen* text) :demo.mail/seen)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/out {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/seen* ?t) (?i :mail/out {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/out {:to ?t} :in :channel))
+(assert (?i :mail/kept* ?t) (?i :mail/out {:to ?t} :in :memory))"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut page = notebook
+        .page(
+            "(select (x:1 :mail/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let sent = page
+        .html
+        .fired(&dialog_html::Fired {
+            binding: 0,
+            data: Vec::new(),
+        })?
+        .text()?;
+    assert_eq!(sent, r#"(:mail/send {:to "ada"})"#);
+    let post = checked(&mut analyzer, &sent);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    let report = transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+    assert!(
+        report
+            .commands()
+            .iter()
+            .any(|command| command.the.to_string() == "demo.mail/send"),
+        "{:?}",
+        report.commands()
+    );
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/seen* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+        "(select (?i :mail/kept* ?t))",
+        "(select (?i :mail/out {:to ?t} :in channel:outbox))",
+        "(select (?i :mail/out {:to ?t} :in :channel))",
+        "(select (?i :mail/out {:to ?t} :in :memory))",
+        "(select (?i :mail/out {:to ?t}))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [seen, defaulted, kept, after @ ..] = rows.as_slice() else {
+        unreachable!("seven reads");
+    };
+    assert!(
+        matches!(seen.as_slice(), [row] if row.ends_with(r#":mail/seen* "ada")"#)),
+        "{seen:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(after.iter().all(Vec::is_empty), "{after:?}");
+    Ok(())
+}
+
+/// The command contract of 2026-12-14: "an inductive rule's assert may
+/// say `:in channel:outbox`". A rule receiving a posted command asserts
+/// an invocation of another command into the named channel, and a rule
+/// reading that command in the named channel during the tick sees it and
+/// keeps what it saw in memory; read in the default channel it is not
+/// there. A command is still kept in no layer but a channel: an assert of
+/// it `:in :memory` or `:in session:x`, or a variable layer, is refused,
+/// and a handler's send still names no layer.
+#[dialog_common::test]
+async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
+    const MAIL: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/defaulted* text) :demo.mail/defaulted)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+    const ROUTES: &str = r#"(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/defaulted* ?t) (?i :mail/relay {:to ?t} :in :channel))"#;
+    for refused in [
+        "(assert (?i :mail/relay {:to ?t} :in :memory) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in session:x) (?i :mail/send {:to ?t}))",
+        "(assert (?i :mail/relay {:to ?t} :in ?l) (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t} :in ?l))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{MAIL}\n{refused}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Refused(why)]
+                if why.ends_with("needs a layer compatible with its declaration")),
+            "{refused}: {errors:?}"
+        );
+    }
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{MAIL}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    let routes = checked(&mut analyzer, &format!("{MAIL}\n{ROUTES}"));
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &routes, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let post = checked(&mut analyzer, r#"(:mail/send {:to "ada"})"#);
+    let (transaction, _) =
+        dialog_notation::stage(stack.transaction(), &post, &notebook.operator).await?;
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+
+    let mut rows = Vec::new();
+    for read in [
+        "(select (?i :mail/relayed* ?t))",
+        "(select (?i :mail/defaulted* ?t))",
+    ] {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    let [relayed, defaulted] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(defaulted.is_empty(), "{defaulted:?}");
+    Ok(())
+}
+
+/// The mail claims the named-channel tests below share.
+const OUTBOX: &str = r#"(command (:mail/send {:to text}) :demo.mail/send)
+(command (:mail/relay {:to text}) :demo.mail/relay)
+(claim (:mail/got text) :demo.mail/got)
+(claim (:mail/relayed* text) :demo.mail/relayed)
+(claim (:mail/kept* text) :demo.mail/kept)
+(claim (:mail/log* text) :demo.mail/log)
+(claim (:mail/page {:html any}) :demo.mail/page)
+(claim (:mail/to text) :demo.mail/to)"#;
+
+/// After [`OUTBOX`], `routes` staged on a branch, then `(:mail/send {:to
+/// "ada"})` posted, the rows of each of `reads`.
+async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(&format!(
+            "{OUTBOX}\n(view/html (?x :mail/page [:button {{:onclick (:mail/send {{:to ?t}})}} \
+             \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
+        ))
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    let stack = notebook.branch.stack().perform(&notebook.operator).await?;
+    stack.channel(&"channel:outbox".parse()?)?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = |analyzer: &mut Analyzer, text: &str| {
+        let checked = check(analyzer, text);
+        let refused: Vec<String> = checked
+            .refusals()
+            .map(|said| said.message.clone())
+            .collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        checked
+    };
+    for document in [
+        format!("{OUTBOX}\n{routes}"),
+        r#"(:mail/send {:to "ada"})"#.into(),
+    ] {
+        let document = checked(&mut analyzer, &document);
+        let (transaction, _) =
+            dialog_notation::stage(stack.transaction(), &document, &notebook.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+    }
+    let mut rows = Vec::new();
+    for read in reads {
+        let read = checked(&mut analyzer, read);
+        let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
+        let mut found = Vec::new();
+        for form in answers.forms {
+            found.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.push(found);
+    }
+    Ok(rows)
+}
+
+/// What is accepted runs, for a form the named-channel contract newly
+/// accepts (2860121f4; before, "needs a layer compatible with its
+/// declaration"): a `deduce` reading a command kept in a named channel,
+/// `(?i :mail/relay {:to ?t} :in channel:outbox)`, concludes of it during
+/// the tick, as a `deduce` reading the default channel does, so an
+/// inductive rule reading the conclusion keeps it; after the tick the
+/// channel holds nothing and the conclusion holds of nothing.
+#[dialog_common::test]
+async fn it_deduces_from_a_command_in_a_named_channel_during_its_tick() -> Result<()> {
+    let rows = routed(
+        "(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))
+(deduce (?i :mail/got ?t) (?i :mail/relay {:to ?t} :in channel:outbox))
+(assert (?i :mail/kept* ?t) (?i :mail/got ?t))",
+        &["(select (?i :mail/kept* ?t))", "(select (?i :mail/got ?t))"],
+    )
+    .await?;
+    let [kept, got] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(kept.as_slice(), [row] if row.ends_with(r#":mail/kept* "ada")"#)),
+        "{kept:?}"
+    );
+    assert!(got.is_empty(), "{got:?}");
+    Ok(())
+}
+
+/// What is accepted runs, for `assert*`, which the named-channel contract
+/// newly accepts (before, "needs a layer compatible with its
+/// declaration"): its heads asserted together, one a command into a
+/// named channel, which a rule reading the channel sees during the tick,
+/// and one a fact kept in memory.
+#[dialog_common::test]
+async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
+    let rows = routed(
+        "(assert* [(?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/log* ?t)] \
+         (?i :mail/send {:to ?t}))
+(assert (?i :mail/relayed* ?t) (?i :mail/relay {:to ?t} :in channel:outbox))",
+        &[
+            "(select (?i :mail/relayed* ?t))",
+            "(select (?i :mail/log* ?t))",
+        ],
+    )
+    .await?;
+    let [relayed, log] = rows.as_slice() else {
+        unreachable!("two reads");
+    };
+    assert!(
+        matches!(relayed.as_slice(), [row] if row.ends_with(r#":mail/relayed* "ada")"#)),
+        "{relayed:?}"
+    );
+    assert!(
+        matches!(log.as_slice(), [row] if row.ends_with(r#":mail/log* "ada")"#)),
+        "{log:?}"
+    );
+    Ok(())
+}
+
+/// A retract of a command in a named channel, `(retract (?i :mail/relay
+/// {:to ?t} :in channel:outbox) …)` or through `retract*`, is refused at
+/// the check, `Error::Unsupported`, as a retract of one in the default
+/// channel is: what retracting a command means is not decided. Accepted
+/// (2860121f4), it retracted nothing, the rule reading the channel seeing
+/// the command all the same. Refused, nothing of the document is staged.
+#[dialog_common::test]
+async fn it_refuses_retracting_a_command_in_a_named_channel() -> Result<()> {
+    for retract in [
+        "(retract (?i :mail/relay {:to ?t} :in channel:outbox) \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract* [(?i :mail/relay {:to ?t} :in channel:outbox)] \
+         (?i :mail/relay {:to ?t} :in channel:outbox))",
+        "(retract (?i :mail/send {:to ?t}) (?i :mail/send {:to ?t}))",
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{OUTBOX}\n{retract}"));
+        let errors: Vec<Error> = checked
+            .refusals()
+            .filter_map(|said| said.refusal.clone())
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [Error::Unsupported(why)]
+                if why.contains("retracts a command")),
+            "{retract}: {errors:?}"
+        );
+        assert!(checked.steps().is_empty(), "{retract}");
+    }
+    Ok(())
+}

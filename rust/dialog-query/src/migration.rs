@@ -25,7 +25,7 @@
 //! | 0 | 0.1.0 | blake3 of dag-cbor `{domain, name, cardinality, type}`, the type by its legacy name (`Text`) | blake3 of dag-cbor, each attribute's generation 0 URI to `{optional, conforms}` | blake3 of its encoded body |
 //! | none | 0.2.0 | blake3 of dag-cbor `{domain, name, then, type, pick, among}` | as generation 0, over these attribute URIs | blake3 of dag-cbor of its canonical descriptor |
 //! | 1 | 0.3.0, 0.4.0, 0.5.0 | merkle reference under [`ATTRIBUTE`](crate::identity::ATTRIBUTE) of `{the: [relations], pick, as, among}` | merkle reference under [`CONCEPT`](crate::identity::CONCEPT) of each attribute's reference to the field's options | merkle reference under [`RULE`](crate::identity::RULE) of its head, premises and reduce, over generation 1 concepts and attributes |
-//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | as generation 1, over these concepts and attributes |
+//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | merkle reference under `RULE` of its kind (`deduce`, `induce`) to its set of writes, and its premises, over these concepts and attributes ([`rule_identity_v2`]) |
 //!
 //! The functions for each generation:
 //!
@@ -426,13 +426,16 @@ impl<'a> From<&'a InductiveRule> for AnyRule<'a> {
 /// names it, and this release. Every rule has one.
 ///
 /// `rule:` followed by the base58 of the merkle reference under
-/// [`RULE`](crate::identity::RULE) of its canonical spelling: its head
-/// (`deduce`, `assert!` or `retract!`) as the concluded concept's
-/// [generation 2 reference](ConceptDescriptor::reference) with each
-/// head field bound to the canonical variable it names, its positive
-/// and its negated premises as sets, each concept application by its
-/// concept's reference and its bindings keyed by the fields they bind,
-/// and its reductions.
+/// [`RULE`](crate::identity::RULE) of its canonical spelling: its kind
+/// (`deduce` or `induce`) to its head, the set of its assertions and,
+/// for a rule that retracts, the set of its retractions, each write by
+/// its attribute's [generation 2 reference](AttributeDescriptor::reference)
+/// with its options and layer, and the canonical terms of its entity,
+/// value and key; its positive and its negated premises as sets, each
+/// concept application by its concept's reference and its bindings keyed
+/// by the fields they bind. Generation 2 is not yet released: until it
+/// is, a change to what a rule hashes re-pins it rather than starting
+/// generation 3.
 ///
 /// It calls the identity this release computes. When
 /// [`IDENTITY_GENERATION`] moves past 2, this becomes a copy of what it
@@ -751,11 +754,12 @@ mod tests {
     }
 
     /// The fixed definitions below hold a pattern where they say so: the
-    /// pinned rule is stored in the format that writes one.
+    /// pinned rule is stored in the format of a set of writes, which
+    /// writes one.
     #[dialog_common::test]
     fn the_pinned_pattern_rule_holds_a_pattern() -> anyhow::Result<()> {
         let stored = patterned()?.encode();
-        assert_eq!(format_of(&stored), Some(5));
+        assert_eq!(format_of(&stored), Some(6));
         Ok(())
     }
 
@@ -796,9 +800,9 @@ mod tests {
                 ],
                 "concept:AfWxzEqSu1uz9W9JsB6m2QXrQP2QeVo62SiyFRZsYVfh".to_string(),
                 [
-                    Some("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR".to_string()),
-                    Some("rule:4NfJKBSbBV3VS98HiZUaKERC1TfBxgjHcwsGx9BBY13d".to_string()),
-                    Some("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk".to_string()),
+                    Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
+                    Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
+                    Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
                 ],
             )
         );
@@ -833,9 +837,9 @@ mod tests {
                 rule(rule_identity_v2(&inductive()?)),
             ],
             [
-                Some("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR".to_string()),
-                Some("rule:4NfJKBSbBV3VS98HiZUaKERC1TfBxgjHcwsGx9BBY13d".to_string()),
-                Some("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk".to_string()),
+                Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
+                Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
+                Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
             ]
         );
         Ok(())

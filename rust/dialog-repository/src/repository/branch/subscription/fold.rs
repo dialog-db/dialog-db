@@ -85,7 +85,7 @@ use dialog_query::selection::Match;
 use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
-use crate::{Branch, OpenStackEnv, Stack};
+use crate::{Branch, Entry, OpenStackEnv, Stack};
 
 /// How many times one poll polls both inner subscriptions again when
 /// something they read moved while they were polled. Past it the poll
@@ -440,6 +440,11 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
     /// outermost first: none for a plain query.
     fn level_counts(&self, _counts: &mut Vec<LevelCounts>) {}
 
+    /// What the rows this source and every level below it hold left
+    /// out, added to `into`, each once: what their evaluations reported
+    /// (see [`Subscription::report`]).
+    fn left_out(&self, into: &mut Vec<Entry>);
+
     /// This source with `laid` laid over every evaluation of it, at
     /// every level below.
     fn lay(self, laid: Changes) -> Self
@@ -466,6 +471,14 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        for entry in self.report.entries() {
+            if !into.contains(&entry) {
+                into.push(entry);
+            }
+        }
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -524,6 +537,11 @@ where
             recomputes: self.recomputes(),
         });
         self.inputs.level_counts(counts);
+    }
+
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        self.groups.left_out(into);
+        self.inputs.left_out(into);
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -948,6 +966,9 @@ where
         Ok(delta)
     }
 }
+
+mod deep;
+pub use deep::DeepSubscription;
 
 mod levels;
 pub use levels::{

@@ -201,7 +201,7 @@ impl Value {
             return self
                 .clone()
                 .viewed_as(asserted.data_type())
-                .is_some_and(|viewed| viewed == *asserted);
+                .is_some_and(|viewed| viewed.same_number(asserted));
         }
         self == asserted
     }
@@ -231,10 +231,24 @@ impl Value {
     /// `1e30` is the natural `10^30` while `2^64` as a float is the natural
     /// 18446744073709552000 and not `2^64`. Two values that are not both
     /// numbers are the same number when they are equal.
+    ///
+    /// This is the one equality of numbers every comparison of values
+    /// decides by: an equality, a pattern's value, a pinned scan, a
+    /// formula's output against its constant and a join of a variable,
+    /// so each agrees with every other of a value, the zeros included.
+    /// Two numbers of one type compare without allocating: two whole
+    /// numbers by their value, two floats as IEEE-754 compares them
+    /// (`-0.0` is `0.0`), but for NaN, which is one value, equal to
+    /// itself.
     pub fn same_number(&self, other: &Value) -> bool {
-        match (self.number(), other.number()) {
-            (Some(a), Some(b)) => a == b,
-            _ => self == other,
+        match (self, other) {
+            (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
+            (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ => match (self.number(), other.number()) {
+                (Some(a), Some(b)) => a == b,
+                _ => self == other,
+            },
         }
     }
 
@@ -582,7 +596,9 @@ impl Value {
             Value::Symbol(_) => ValueDataType::Symbol,
             Value::Composite(composite) => match composite.kind() {
                 CompositeKind::Map => ValueDataType::Map,
-                CompositeKind::List => ValueDataType::List,
+                // A set is typed as the list it is kept as, in its members'
+                // order, each once.
+                CompositeKind::List | CompositeKind::Set => ValueDataType::List,
             },
         }
     }
@@ -1548,7 +1564,8 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`. Types a slot, never a key.
+    /// A list: `composite:list`, and a set, a list kept in its members'
+    /// order, each once. Types a slot, never a key.
     List = 25,
 }
 
@@ -1823,7 +1840,7 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
-            ValueDataType::List => composite.is_list(),
+            ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
     }

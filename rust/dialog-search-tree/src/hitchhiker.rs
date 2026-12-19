@@ -871,10 +871,10 @@ where
 
     /// Streams `range` over this tree's stored entries, ignoring every buffer.
     ///
-    /// The live spine is walked for its persistent subtrees (by hash) and live
-    /// leaves (from memory) without reading any buffer, so this yields exactly
-    /// the pre-buffer state that [`stream_range`](Self::stream_range) merges
-    /// buffered ops over.
+    /// The spine is streamed as a half-loaded tree (persistent subtrees by
+    /// hash, live leaves from memory, see [`collect_stored_plan`]), blind to
+    /// `novelty`, so this yields exactly the pre-buffer state that
+    /// [`stream_range`](Self::stream_range) merges buffered ops over.
     fn persistent_range<R, Env>(
         &self,
         range: R,
@@ -1359,7 +1359,9 @@ where
 /// winners. Persistent children are skipped: their buffers, if any, were
 /// sealed into the stored bytes and are read back by
 /// [`persistent_range`](HitchhikerTree::persistent_range) as part of the base.
-fn collect_novelty_in_range<Key, Value, R>(
+/// [`TransientTree::stream_range`](crate::TransientTree::stream_range) merges
+/// the same ops over its own spine.
+pub(crate) fn collect_novelty_in_range<Key, Value, R>(
     node: &TransientNode<Key, Value>,
     range: &R,
     pending: &mut Vec<NoveltyEntry<Value>>,
@@ -3434,6 +3436,65 @@ mod tests {
             !scanned.contains(&probe()),
             "the range scan must let the root-most retract hide the deeper assert"
         );
+        Ok(())
+    }
+
+    /// The probe as a range scan over an edit of the reopened tree reads
+    /// it: one write elsewhere lifts the root, whose sealed buffers then
+    /// ride the edit's spine.
+    async fn scanned_in_an_edit(op: NoveltyOp<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+        let (tree, _base, mut storage) = buffered_at_two_levels(op.clone()).await?;
+        let mut delta = Delta::zero();
+        let root = tree.persist(&mut delta)?;
+        spec_flush(&mut delta, &mut storage).await?;
+        assert_probe_spans_two_levels(&root, &storage, &op).await?;
+
+        let edit = SpecTree::at(crate::helpers::test_subject(), root)
+            .edit()
+            .insert(far_key(), vec![9], &storage)
+            .await?;
+        let expected = match &op {
+            NoveltyOp::Assert(value) => Some(value.clone()),
+            NoveltyOp::Retract => None,
+        };
+        assert_eq!(
+            edit.get(&probe(), &storage).await?,
+            expected,
+            "the point read of the edit resolves the root-most op"
+        );
+        let mut scanned = None;
+        let stream = edit.stream_range(.., &storage);
+        futures_util::pin_mut!(stream);
+        while let Some(entry) = futures_util::StreamExt::next(&mut stream)
+            .await
+            .transpose()?
+        {
+            if entry.key == probe() {
+                scanned = Some(entry.value);
+            }
+        }
+        Ok(scanned)
+    }
+
+    /// A range scan of an edit merges the buffers its spine carries, as a
+    /// point read of it does: the root-most op stands, not the deeper,
+    /// older one. A scan blind to them read the stale value, and a merge's
+    /// coverage repair that read it retired the live claim standing at
+    /// the same key.
+    #[dialog_common::test]
+    async fn it_scans_the_shallowest_op_in_an_edit_of_a_buffered_tree() -> Result<()> {
+        assert_eq!(
+            scanned_in_an_edit(NoveltyOp::Assert(vec![2])).await?,
+            Some(vec![2])
+        );
+        Ok(())
+    }
+
+    /// The retract flavor: a root-most buffered retract hides the key from
+    /// a range scan of an edit.
+    #[dialog_common::test]
+    async fn it_hides_a_shallow_retract_in_an_edit_of_a_buffered_tree() -> Result<()> {
+        assert_eq!(scanned_in_an_edit(NoveltyOp::Retract).await?, None);
         Ok(())
     }
 

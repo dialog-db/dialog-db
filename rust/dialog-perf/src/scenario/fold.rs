@@ -154,7 +154,7 @@ impl Prepared for Levels {
             let [LevelChange::Changed { parents, holes, .. }] = batch.changes.as_slice() else {
                 anyhow::bail!("one changed card, got {:?}", batch.changes);
             };
-            let tags = Value::Composite(Composite::list([text(TAG), text(ADDED)])?);
+            let tags = Value::Composite(Composite::set([text(TAG), text(ADDED)])?);
             anyhow::ensure!(
                 parents.len() == 1 && holes == &BTreeMap::from([("tags".into(), Some(tags))]),
                 "the change is the card's tags under its notebook: {parents:?} {holes:?}"

@@ -114,6 +114,47 @@ impl Equality {
         }
     }
 
+    /// Whether two values are equal as this constraint decides it of a
+    /// row both of whose sides are bound: one value, or two numbers of
+    /// one value whatever types they were read as, the zeros one number
+    /// (see [`Value::same_number`]), as a pattern and a pinned scan
+    /// decide it.
+    pub fn holds(this: &Value, is: &Value) -> bool {
+        // `same_number` of two values that are not both numbers is `==`,
+        // asked already.
+        this == is
+            || (this.data_type().is_number() && is.data_type().is_number() && this.same_number(is))
+    }
+
+    /// Whether `this_val` and `is_val`, the values of the terms `this` and
+    /// `is`, are one value as this constraint decides it. Two variables of
+    /// declared types are compared as one variable read by both reads
+    /// them: through the meet of their types ([`Kind::intersect`]), as a
+    /// join of the two reads binds one variable of that type, so a peer's
+    /// `0.1` read as `any` and a `float:32` read of `0.1` are one value
+    /// here as they are one in the join, and `!=`, which is the absence
+    /// of this, keeps exactly the rows the join leaves out. A value the
+    /// meet does not read is no value of the joined variable, so it equals
+    /// nothing. Any other pair, a constant among them, is compared as it
+    /// was read ([`Self::holds`]): a literal takes its reading of the
+    /// variable's type at planning (`read_literals`).
+    fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        let meet = match (this, is) {
+            (Term::Variable { .. }, Term::Variable { .. }) => this
+                .kind()
+                .zip(is.kind())
+                .and_then(|(this, is)| this.intersect(&is)),
+            _ => None,
+        };
+        match meet {
+            Some(meet) => match (meet.view(this_val.clone()), meet.view(is_val.clone())) {
+                (Some(this_val), Some(is_val)) => Self::holds(&this_val, &is_val),
+                _ => false,
+            },
+            None => Self::holds(this_val, is_val),
+        }
+    }
+
     /// Creates a new equality constraint between two parameters.
     pub fn new(this: Term<Any>, is: Term<Any>) -> Self {
         Self {
@@ -203,10 +244,7 @@ impl Equality {
                             // numbers of one value whatever types they
                             // were read as (see [`Value::same_number`]).
                             (Ok(Binding::Present(this_val)), Ok(Binding::Present(is_val))) => {
-                                if this_val == is_val
-                                    || (this_val.data_type() != is_val.data_type()
-                                        && this_val.same_number(&is_val))
-                                {
+                                if Self::read_as_one(this, is, &this_val, &is_val) {
                                     yield base;
                                 }
                             }
@@ -296,10 +334,7 @@ impl Equality {
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
             (Some(this_val), Some(is_val)) => {
-                let equal = this_val == is_val
-                    || (this_val.data_type() != is_val.data_type()
-                        && this_val.same_number(&is_val));
-                return Ok(equal.then_some(base));
+                return Ok(Self::holds(&this_val, &is_val).then_some(base));
             }
             (Some(value), None) => (value, is),
             (None, Some(value)) => (value, this),

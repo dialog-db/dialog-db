@@ -281,3 +281,81 @@ async fn it_joins_concurrent_gets_within_a_vault_only() -> Result<()> {
     );
     Ok(())
 }
+
+/// A GET every caller abandoned does not answer the next GET of its block.
+///
+/// The site joins concurrent GETs of one block, and a walk that fails on
+/// one node drops its reads of the others. A GET dropped after it issued
+/// its read, which finds the block absent, is uploaded past, and the next
+/// GET of the block must find it. When the site held its GETs strongly
+/// (`Flight`), the abandoned GET stayed joinable, the next GET joined it,
+/// and it answered the absence it had read before the upload.
+#[dialog_common::test]
+async fn it_does_not_answer_an_abandoned_get_after_an_upload() -> Result<()> {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let env = setup().await;
+    let site = dialog_remote_fs::Fs::default();
+    let content = format!("uploaded late {}", dialog_storage::unique_name("block")).into_bytes();
+    let digest = Blake3Hash::hash(&content);
+    let get = || {
+        env.subject
+            .clone()
+            .reader()
+            .archive()
+            .catalog("index")
+            .get(digest.clone())
+            .fork(&env.address)
+    };
+
+    // Drive one GET until it has read the block absent, then abandon it
+    // there, before it answers. The hold keeps the GET waiting at exactly
+    // that point however fast the read is, so the test does not race the
+    // filesystem for it (#1103). The hold is on this block only.
+    use dialog_storage::resource::Resource as _;
+    let filesystem = dialog_storage::provider::FileSystem::open(env.address.location()).await?;
+    let mut context = Context::from_waker(Waker::noop());
+    let hold = dialog_remote_fs::simulation::hold_gets(&digest);
+    let invocation = get().attest(dialog_remote_fs::FsAuthorization::new(filesystem.clone()));
+    let mut abandoned = Box::pin(invocation.perform(&site));
+    // The read runs on a pool of its own: poll until the GET has read and
+    // waits on the hold, which it does within one poll of the read ending.
+    let mut polls = 0;
+    while hold.reached() == 0 {
+        let poll = abandoned.as_mut().poll(&mut context);
+        assert!(poll.is_pending(), "a held GET does not answer: {poll:?}");
+        polls += 1;
+        assert!(polls < 10_000, "the GET never read the block");
+        dialog_common::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let poll = abandoned.as_mut().poll(&mut context);
+    assert!(
+        poll.is_pending(),
+        "a GET that read waits on the hold: {poll:?}"
+    );
+    drop(abandoned);
+    // Nothing holds the block now: a site that kept the abandoned GET
+    // would let it answer the absence it read.
+    hold.release();
+
+    helpers::perform_through(
+        &site,
+        env.subject
+            .clone()
+            .writer()
+            .archive()
+            .catalog("index")
+            .put(content.clone())
+            .fork(&env.address),
+    )
+    .await??;
+
+    let found = helpers::perform_through(&site, get()).await??;
+    assert_eq!(
+        found,
+        Some(content),
+        "a GET after the upload finds the block"
+    );
+    Ok(())
+}

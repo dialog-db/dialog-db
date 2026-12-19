@@ -18,10 +18,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -981,9 +981,7 @@ async fn rename_in_a_layer<S: PeerSpace>(
         retract_layered_title,
         assert_layered_title,
     )?;
-    let mut transaction = branch
-        .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session));
+    let mut transaction = branch.transaction();
     for rule in pair.rules() {
         transaction = transaction.assert(rule);
     }
@@ -1075,7 +1073,6 @@ async fn title_in_a_layer_the_command_names<S: PeerSpace>(
     let domain = "cmd.where";
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(title_where_told(domain)?)
         .commit()
         .publish()
@@ -1114,12 +1111,38 @@ async fn title_in_a_layer_the_command_names<S: PeerSpace>(
     Ok(())
 }
 
-/// What the state layer of `stack` holds of `the` of the task.
+/// The reasons `rule`'s firings were set aside, as `session:` of `stack`
+/// gives them under `dialog.rule/set-aside`.
+fn set_aside(stack: &crate::Stack, rule: &Entity) -> Result<Vec<String>> {
+    let session = stack
+        .layer(&crate::session_layer())
+        .and_then(|layer| layer.ephemeral().cloned())
+        .ok_or_else(|| anyhow::anyhow!("the session layer"))?;
+    Ok(reasons(&session, rule))
+}
+
+/// The reasons `rule`'s firings were set aside, as `session` gives them.
+fn reasons(session: &crate::Ephemeral, rule: &Entity) -> Vec<String> {
+    session
+        .scan(
+            &Selector::new()
+                .the(relation("dialog.rule/set-aside"))
+                .of(rule.clone()),
+        )
+        .into_iter()
+        .map(|fact| format!("{:?}", fact.is))
+        .collect()
+}
+
+/// What the state layer of `stack` holds of `the` of the task: nothing
+/// before a write makes the layer.
 fn in_state(stack: &crate::Stack, the: &str) -> Result<Vec<Value>> {
-    let memory = stack
+    let Some(memory) = stack
         .layer(&state())
         .and_then(|layer| layer.ephemeral().cloned())
-        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
+    else {
+        return Ok(Vec::new());
+    };
     Ok(memory
         .scan(&Selector::new().the(relation(the)).of(task()))
         .into_iter()
@@ -1186,10 +1209,7 @@ async fn heads_in_layers_premises_bind<S: PeerSpace>(
         Value::Entity(state()),
         Cardinality::One,
     );
-    let mut transaction = branch
-        .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
-        .assert(place);
+    let mut transaction = branch.transaction().assert(place);
     for rule in &rules {
         transaction = transaction.assert(rule.clone());
     }
@@ -1289,7 +1309,6 @@ async fn title_in_a_layer_nothing_names<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .commit()
         .publish()
         .perform(session)
@@ -1307,14 +1326,9 @@ async fn title_in_a_layer_nothing_names<S: PeerSpace>(
         ))
         .perform(session)
         .await?;
-    let memory = stack
-        .layer(&state())
-        .and_then(|layer| layer.ephemeral().cloned())
-        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
-    assert!(
-        memory
-            .scan(&Selector::new().the(relation("task/title")).of(task()))
-            .is_empty(),
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
         "no title in the state layer"
     );
     assert_eq!(
@@ -1351,8 +1365,10 @@ fn title_where_typed(domain: &str, kind: Option<&str>) -> Json {
 /// only to text, or in a blank, is refused as it compiles. A head
 /// written in a variable the body may bind to anything compiles, and a
 /// command binding it to text naming the state layer, or to a number,
-/// is refused as it is dispatched, with nothing written: the state
-/// layer and the primary hold no title.
+/// lands: the firing is the data's, so it is set aside, with
+/// `HeadLayerNotEntity` its reason under `dialog.rule/set-aside`, and
+/// the state layer and the primary hold no title. Each commit's report
+/// of the rule replaces the one before.
 async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1386,11 +1402,11 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     let rule: InductiveRule =
         serde_json::from_value::<InductiveRuleDescriptor>(title_where_typed(domain, None))?
             .compile()?;
+    let entity = rule.this();
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(rule)
         .commit()
         .publish()
@@ -1398,8 +1414,13 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
         .await?;
     branch.refresh(session).await?;
     let stack = branch.stack().perform(session).await?;
-    for at in [text("session:state"), Value::UnsignedInt(7)] {
-        let refused = stack
+    // Each commit's report replaces the last one's: the rule keeps one
+    // report per reason, the latest commit's.
+    for (at, said) in [
+        (text("session:state"), "session:state"),
+        (Value::UnsignedInt(7), "UnsignedInt(7)"),
+    ] {
+        stack
             .invoke(command(
                 domain,
                 &[
@@ -1409,15 +1430,14 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
                 ],
             ))
             .perform(session)
-            .await;
+            .await?;
+        let reasons = set_aside(&stack, &entity)?;
+        assert_eq!(reasons.len(), 1, "{at:?}: {reasons:?}");
         assert!(
-            matches!(
-                &refused,
-                Err(crate::CommitError::HeadLayerNotEntity { attribute, .. })
-                    if attribute == "task/title"
-            ),
-            "{at:?}: {:?}",
-            refused.map(|_| ())
+            reasons.iter().all(|reason| reason.contains("task/title")
+                && reason.contains(said)
+                && reason.contains("which is no entity")),
+            "{at:?}: {reasons:?}"
         );
         assert_eq!(
             in_state(&stack, "task/title")?,
@@ -1433,11 +1453,13 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule firing whose head layer is bound to an entity the stack holds
-/// no layer for is refused with `UnboundLayer`, with nothing written, as
-/// a command and as a plain commit whose facts fire the rule; the
-/// release before wrote such a head into the primary. Bound to
-/// `memory:`, the primary's own name, the head writes the primary.
+/// A rule firing whose head layer is bound to a durable layer the stack
+/// holds none of (`memory:nowhere`, a layer the branch never declared) writes the head nowhere, as a command and as a plain
+/// commit whose facts fire the rule; the release before wrote such a
+/// head into the primary. The layer is the data's, so the commit lands
+/// with what it staged and the head is set aside, reported under
+/// `dialog.rule/set-aside` of the rule. Bound to `memory:`, the primary's
+/// own name, the head writes the primary.
 async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1459,11 +1481,12 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         }]
     }))?
     .compile()?;
+    let command_entity = command_rule.this();
+    let plain_entity = plain_rule.this();
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(command_rule)
         .assert(plain_rule)
         .commit()
@@ -1471,10 +1494,10 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         .perform(session)
         .await?;
     branch.refresh(session).await?;
-    let nowhere = entity("layer:nowhere");
+    let nowhere = entity("memory:nowhere");
 
     let stack = branch.stack().perform(session).await?;
-    let refused = stack
+    stack
         .invoke(command(
             domain,
             &[
@@ -1484,15 +1507,12 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
             ],
         ))
         .perform(session)
-        .await;
+        .await?;
+    let said = set_aside(&stack, &command_entity)?;
+    assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        matches!(
-            &refused,
-            Err(crate::CommitError::UnboundLayer { attribute, layer })
-                if attribute == "task/title" && layer == "layer:nowhere"
-        ),
-        "{:?}",
-        refused.map(|_| ())
+        said[0].contains("task/title") && said[0].contains("memory:nowhere"),
+        "{said:?}"
     );
     assert_eq!(
         in_state(&stack, "task/title")?,
@@ -1516,29 +1536,26 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         changes.associate(relation("plain/at"), task(), at, Cardinality::One);
         changes
     };
-    let refused = branch
+    branch
         .transaction()
         .integrate(fire(Value::Entity(nowhere)))
         .commit()
         .publish()
         .perform(session)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(crate::CommitError::UnboundLayer { attribute, layer })
-                if attribute == "task/title" && layer == "layer:nowhere"
-        ),
-        "{:?}",
-        refused.map(|_| ())
+        .await?;
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "the head is written nowhere"
     );
-    for the in ["task/title", "plain/title", "plain/at"] {
-        assert_eq!(
-            values(&branch, session, the, &task()).await?,
-            Vec::<Value>::new(),
-            "a refused commit writes no {the}"
-        );
-    }
+    assert_eq!(
+        values(&branch, session, "plain/title", &task()).await?,
+        vec![text("Buy milk")],
+        "what the commit staged lands"
+    );
+    let said = reasons(branch.overlay(), &plain_entity);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("memory:nowhere"), "{said:?}");
 
     branch
         .transaction()
@@ -1669,14 +1686,14 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_refuses_a_head_written_in_a_layer_that_is_no_entity() -> Result<()> {
+            async fn it_sets_aside_a_head_written_in_a_layer_that_is_no_entity() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_no_entity_names(&session, &peer).await
             }
 
             #[dialog_common::test]
-            async fn it_refuses_a_head_written_in_a_layer_the_branch_lacks() -> Result<()> {
+            async fn it_sets_aside_a_head_written_in_a_layer_the_branch_lacks() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_the_branch_lacks(&session, &peer).await

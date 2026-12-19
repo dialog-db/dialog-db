@@ -15,6 +15,7 @@
 //! [`AnalyzerError`](crate::AnalyzerError)) reference, so error
 //! reporting is uniform across both kinds.
 
+use crate::Constraint;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -23,12 +24,16 @@ use crate::pattern;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
+use crate::type_system::Type as Kind;
+use crate::type_system::wire::{uninhabited, unspellable};
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::iter;
 use std::sync::Arc;
 
 /// Rule analysis: inference and dependency graph over premises.
@@ -53,6 +58,8 @@ pub mod statement;
 pub mod types;
 /// When trait and tuple implementations.
 pub mod when;
+/// A rule's head: a set of writes.
+pub mod write;
 
 pub use analyzer::{AnalyzedRule, analyze};
 pub use deductive::DeductiveRule;
@@ -62,6 +69,8 @@ pub use inductive::descriptor::InductiveRuleDescriptor;
 pub use premises::*;
 pub use types::{DeadOptionality, Narrowing, TypeEnv};
 pub use when::*;
+use write::Polarity;
+pub use write::{Deduce, DeduceDescriptor, Induce, InduceDescriptor, Write, Writes};
 
 /// A compiled rule: either deductive or inductive.
 ///
@@ -200,7 +209,174 @@ pub(crate) fn compile_rule<T: Compile>(
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });
     }
-    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Stored)
+    if !reduce.is_empty() {
+        return compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Stored, None);
+    }
+    concluding::<T>(conclusion, Polarity::Assert, premises)
+}
+
+/// Compile a rule concluding `conclusion`: the set of writes of one
+/// entity, `this`, one per field, under `polarity`, with `conclusion` as
+/// the head it is evaluated and shown by.
+pub(crate) fn concluding<T: Compile>(
+    conclusion: ConceptDescriptor,
+    polarity: Polarity,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    canonical::reserved(&conclusion)?;
+    let writes = Writes::of_concept(&conclusion, polarity);
+    compile_writes::<T>(Some(conclusion), writes, premises)
+}
+
+/// Compile a rule whose head is `writes`. A head of one entity whose
+/// values are variables of their own is a concept's (see
+/// [`Writes::concept`]): its entity is renamed `this`, and the rule is
+/// evaluated as one concluding that concept, `conclusion` when the rule
+/// was written against one. Any other head is evaluated by its writes.
+pub(crate) fn compile_writes<T: Compile>(
+    conclusion: Option<ConceptDescriptor>,
+    writes: Writes,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)
+}
+
+/// [`compile_writes`] for a rule the engine rebuilds while it reads (one
+/// whose premises it rewrote): no body stores it, so its spelling is not
+/// planned as a stored one (see [`Spelling::Now`]).
+pub(crate) fn compile_writes_internal<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+) -> Result<T, TypeError> {
+    compile_writes_as::<T>(None, writes, premises, Spelling::Now)
+}
+
+fn compile_writes_as<T: Compile>(
+    conclusion: Option<ConceptDescriptor>,
+    writes: Writes,
+    premises: Vec<Premise>,
+    spelling: Spelling,
+) -> Result<T, TypeError> {
+    writes.check(T::KIND)?;
+    if writes.folds() {
+        return compile_folding::<T>(writes, premises, spelling);
+    }
+    if writes.subject().is_none() {
+        let view = writes.view();
+        return compile_rule_as::<T>(view, premises, Vec::new(), spelling, Some((writes, false)));
+    }
+    // The entity becomes `this` and each key its value's key operand; a
+    // variable already named so moves aside.
+    let mut map = writes.operands();
+    let (premises, writes) = if map.is_empty() {
+        (premises, writes)
+    } else {
+        let mut taken = deductive::rename::variables(&premises);
+        taken.extend(writes.variables());
+        let targets: BTreeSet<String> = map.values().cloned().collect();
+        let mut aside = deductive::rename::Rename::new();
+        for variable in &taken {
+            if targets.contains(variable) && !map.contains_key(variable) {
+                let fresh = deductive::rename::fresh_name(variable, &taken, &map);
+                aside.insert(variable.clone(), fresh);
+            }
+        }
+        map.extend(aside);
+        let premises = deductive::rename::rename_premises(&premises, &map)?;
+        let writes = writes.map_terms(|term| deductive::rename::rename_term(term, &map));
+        (premises, writes)
+    };
+    // Renamed, the head is still of one subject, now `this`; its writes
+    // may still make no concept (every one optional, say), which is
+    // refused rather than evaluated.
+    let conclusion = match conclusion {
+        Some(conclusion) => conclusion,
+        None => match writes.concept() {
+            Some(concept) => concept?,
+            None => {
+                let view = writes.view();
+                return compile_rule_as::<T>(
+                    view,
+                    premises,
+                    Vec::new(),
+                    spelling,
+                    Some((writes, false)),
+                );
+            }
+        },
+    };
+    compile_rule_as::<T>(
+        conclusion,
+        premises,
+        Vec::new(),
+        spelling,
+        Some((writes, true)),
+    )
+}
+
+/// Compile a rule one of whose writes folds its value (see
+/// [`write::Fold`]). It runs as a rule concluding a concept that folds
+/// its fields: each folding write's value is a field the fold defines,
+/// grouped by the entity and the other writes' values, which is the
+/// fold a rule the engine writes for itself runs by. It is stored and
+/// shown by its writes, each fold where its author wrote it.
+///
+/// Only a deduction folds, every write about one entity: a group is
+/// the matches that agree on what the head writes, besides the folded
+/// values, and an induction writes per match.
+fn compile_folding<T: Compile>(
+    writes: Writes,
+    premises: Vec<Premise>,
+    spelling: Spelling,
+) -> Result<T, TypeError> {
+    let first = || {
+        writes
+            .iter()
+            .find(|(_, write)| write.fold.is_some())
+            .map(|(_, write)| write.the().to_string())
+            .unwrap_or_default()
+    };
+    if matches!(T::KIND, RuleKind::Inductive) {
+        return Err(TypeError::WriteFold {
+            the: first(),
+            reason: "an induction cannot: it writes for each match, and a fold is of a group"
+                .to_string(),
+        });
+    }
+    let (unfolded, _) = writes.unfolded();
+    if unfolded.subject().is_none() {
+        return Err(TypeError::WriteFold {
+            the: first(),
+            reason: "needs every write of its head about one entity, each other value a                      variable of its own: those are the group"
+                .to_string(),
+        });
+    }
+    // The entity becomes `this`, as a concept's head's does; a variable
+    // already named so moves aside.
+    let mut map = unfolded.operands();
+    let (premises, writes) = if map.is_empty() {
+        (premises, writes)
+    } else {
+        let mut taken = deductive::rename::variables(&premises);
+        taken.extend(writes.variables());
+        let targets: BTreeSet<String> = map.values().cloned().collect();
+        let mut aside = deductive::rename::Rename::new();
+        for variable in &taken {
+            if targets.contains(variable) && !map.contains_key(variable) {
+                let fresh = deductive::rename::fresh_name(variable, &taken, &map);
+                aside.insert(variable.clone(), fresh);
+            }
+        }
+        map.extend(aside);
+        let premises = deductive::rename::rename_premises(&premises, &map)?;
+        let writes = writes.map_terms(|term| deductive::rename::rename_term(term, &map));
+        (premises, writes)
+    };
+    let (unfolded, reduce) = writes.unfolded();
+    let conclusion = unfolded
+        .concept()
+        .expect("a head of one subject is a concept's")?;
+    compile_rule_as::<T>(conclusion, premises, reduce, spelling, Some((writes, true)))
 }
 
 /// When a compiled rule takes its canonical spelling, and whether that
@@ -232,7 +408,7 @@ pub(crate) fn compile_internal<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now)
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now, None)
 }
 
 /// [`compile_internal`] for a selecting rule some of whose fields read a
@@ -243,7 +419,7 @@ pub(crate) fn compile_selective<T: Compile>(
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now, None)
 }
 
 /// [`compile_selective`] for a concept's own rule, the rule the engine
@@ -256,7 +432,7 @@ pub(crate) fn compile_concept<T: Compile>(
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
 }
 
 #[cfg(test)]
@@ -323,17 +499,52 @@ fn spoiled(mut canonical: canonical::Canonical) -> Result<canonical::Canonical, 
     Ok(canonical)
 }
 
+/// The shared pipeline. `head` is the rule's set of writes and whether
+/// `conclusion` is its concept (see [`compile_writes`]); `None` for a
+/// rule the engine writes for itself, whose writes are its concept's
+/// when it folds nothing.
 fn compile_rule_as<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
     spelling: Spelling,
+    head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
+    let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
+    // A rule the engine writes for itself (no `head`) is a concept's head,
+    // whose writes are its fields'; they are spelled out only where its
+    // identity is asked for.
+    let writes: Option<Writes> = head.map(|(writes, _)| writes);
+    // The writes the analysis reads the head by, for a head that is no
+    // concept's.
+    let unshaped = writes.as_ref().filter(|_| !shaped);
     // A concept with no required (`with`) attributes is
     // unconstructable (see `ConceptDescriptor`'s `TryFrom` /
     // `Deserialize` and the `#[derive(Concept)]` compile-time
     // assertion), so `conclusion` is guaranteed non-degenerate
     // here; no explicit emptiness check is needed.
+
+    // An inductive rule wakes by the relations its premises read, and a
+    // direct read of a relation that is not a constant names none: a
+    // write it would match could never wake the rule. It is refused
+    // here, before it is stored, rather than left to fire on its other
+    // premises only.
+    if matches!(T::KIND, RuleKind::Inductive)
+        && let Some(premise) = premises.iter().find_map(|premise| {
+            let proposition = match premise {
+                Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
+                    proposition
+                }
+            };
+            let direct = matches!(
+                proposition,
+                Proposition::Attribute(_) | Proposition::OptionalAttribute(_)
+            );
+            (direct && statement::direct_reach(proposition).is_none()).then(|| premise.to_string())
+        })
+    {
+        return Err(TypeError::UnnamedRelation { premise });
+    }
 
     // Analyze first: inference + narrowing + required-head /
     // Coalesce / reduce checks + dependency graph, all from the
@@ -374,7 +585,7 @@ fn compile_rule_as<T: Compile>(
     } else {
         premises
     };
-    let once = if reads_optional {
+    let mut once = if reads_optional {
         canonical::once_used(
             &conclusion,
             &premises,
@@ -384,6 +595,11 @@ fn compile_rule_as<T: Compile>(
     } else {
         BTreeSet::new()
     };
+    if let Some(writes) = writes.as_ref().filter(|_| !once.is_empty()) {
+        for name in writes.variables() {
+            once.remove(&name);
+        }
+    }
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
@@ -401,70 +617,129 @@ fn compile_rule_as<T: Compile>(
     // that variable and the pattern follows it, so everything that
     // analyses or evaluates the body meets terms only.
     let display_premises = premises.clone();
-    let premises = pattern::lower(premises);
+    // A shaped premise and a write holding a pattern, or retracting what
+    // a cell holds, are kept as written (`written`) for the rule's
+    // identity and its body, and run as what they lower to. A rule
+    // holding neither lowers nothing and keeps nothing apart.
+    if let Some(premise) = shaped::negated(&premises) {
+        return Err(TypeError::TypeInference {
+            reason: format!(
+                "{premise} is negated: a read or a formula holding a pattern, or a read by key, \
+                 is more than one premise, and a negation is of one"
+            ),
+        });
+    }
+    let mut number = 0u64;
+    let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
+    // A write's lowering names what it adds apart from a premise's: a
+    // whole by its pattern alone, a retracted value by its relation.
+    let lowered_writes = writes.as_ref().and_then(|writes| writes.lowered(&mut 0));
+    let holds_shaped = premises.iter().any(shaped::lowers);
+    let written: Option<Vec<Premise>> =
+        (holds_shaped || lowered_writes.is_some()).then(|| premises.clone());
+    let premises = if holds_shaped {
+        pattern::lower_with(premises, pattern::Lowering::Every, &mut number)
+    } else {
+        premises
+    };
+    let (run_writes, write_premises) = match lowered_writes {
+        Some((writes, premises)) => (Some(writes), premises),
+        None => (None, Vec::new()),
+    };
+    let premises = if write_premises.is_empty() {
+        premises
+    } else {
+        premises
+            .into_iter()
+            .chain(write_premises.iter().cloned())
+            .collect()
+    };
+    // The writes the analysis reads the head by, as the rule makes them.
+    let unshaped = match &run_writes {
+        Some(run) if !shaped => Some(run),
+        _ => unshaped,
+    };
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
-    let analysis = match analyzer::analyze_with(conclusion.clone(), premises, T::KIND, reduce) {
-        Ok(analysis) => analysis,
-        Err(err) => {
-            let rule = T::in_progress(conclusion, display_premises);
-            return Err(match err {
-                AnalysisError::Inference { reason } => TypeError::TypeInference { reason },
-                AnalysisError::RequiredHeadFromOptional { variable } => {
-                    TypeError::RequiredHeadFromOptional {
-                        rule: Box::new(rule.into()),
-                        variable,
-                    }
+    if let Some(writes) = &writes {
+        for (_, write) in writes.iter() {
+            for term in [Some(&write.of), write.key.as_ref()]
+                .into_iter()
+                .flatten()
+                .chain(write.value_terms())
+            {
+                if let Term::Constant(value) = term {
+                    encodable(value)?;
                 }
-                AnalysisError::CoalesceTypeMismatch { reason } => TypeError::CoalesceTypeMismatch {
-                    rule: Box::new(rule.into()),
-                    reason,
-                },
-                AnalysisError::NegatedOptional => TypeError::NegatedOptional {
-                    rule: Box::new(rule.into()),
-                },
-                AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
-                    rule: Box::new(rule.into()),
-                    concept,
-                },
-                AnalysisError::SuppliedInRule { formula } => TypeError::SuppliedInRule { formula },
-                AnalysisError::ReducedFieldCollision { field } => {
-                    TypeError::ReducedFieldCollision {
+            }
+        }
+    }
+    let analysis =
+        match analyzer::analyze_head(conclusion.clone(), premises, T::KIND, reduce, unshaped) {
+            Ok(analysis) => analysis,
+            Err(err) => {
+                let rule = T::in_progress(conclusion, display_premises);
+                return Err(match err {
+                    AnalysisError::Inference { reason } => TypeError::TypeInference { reason },
+                    AnalysisError::RequiredHeadFromOptional { variable } => {
+                        TypeError::RequiredHeadFromOptional {
+                            rule: Box::new(rule.into()),
+                            variable,
+                        }
+                    }
+                    AnalysisError::CoalesceTypeMismatch { reason } => {
+                        TypeError::CoalesceTypeMismatch {
+                            rule: Box::new(rule.into()),
+                            reason,
+                        }
+                    }
+                    AnalysisError::NegatedOptional => TypeError::NegatedOptional {
+                        rule: Box::new(rule.into()),
+                    },
+                    AnalysisError::SelfNegation { concept } => TypeError::SelfNegation {
+                        rule: Box::new(rule.into()),
+                        concept,
+                    },
+                    AnalysisError::SuppliedInRule { formula } => {
+                        TypeError::SuppliedInRule { formula }
+                    }
+                    AnalysisError::ReducedFieldCollision { field } => {
+                        TypeError::ReducedFieldCollision {
+                            rule: Box::new(rule.into()),
+                            field,
+                        }
+                    }
+                    AnalysisError::HeadField {
+                        field,
+                        declared,
+                        variable,
+                        inferred,
+                        reason,
+                        bound_by,
+                    } => TypeError::HeadField {
                         rule: Box::new(rule.into()),
                         field,
-                    }
-                }
-                AnalysisError::HeadField {
-                    field,
-                    declared,
-                    variable,
-                    inferred,
-                    reason,
-                    bound_by,
-                } => TypeError::HeadField {
-                    rule: Box::new(rule.into()),
-                    field,
-                    declared,
-                    variable,
-                    inferred,
-                    reason,
-                    bound_by,
-                },
-                AnalysisError::HeadLayer {
-                    field,
-                    layer,
-                    reason,
-                } => TypeError::HeadLayer {
-                    rule: Box::new(rule.into()),
-                    field,
-                    layer,
-                    reason,
-                },
-                // Entry-scoped reduce errors pass through unchanged.
-                AnalysisError::Reduce(error) => *error,
-            });
-        }
-    };
+                        declared,
+                        variable,
+                        inferred,
+                        reason,
+                        bound_by,
+                    },
+                    AnalysisError::HeadLayer {
+                        field,
+                        layer,
+                        reason,
+                    } => TypeError::HeadLayer {
+                        rule: Box::new(rule.into()),
+                        field,
+                        layer,
+                        reason,
+                    },
+                    // Entry-scoped reduce errors pass through unchanged.
+                    AnalysisError::Reduce(error) => *error,
+                });
+            }
+        };
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
@@ -478,8 +753,27 @@ fn compile_rule_as<T: Compile>(
     // never the body — but each fold's input variable must itself be
     // bound by the body.
     let reduced = |name: &str| analysis.reduce.iter().any(|entry| entry.field == name);
-    let unbound = conclusion
-        .required_operands()
+    // A head of writes that is no concept's needs each write's entity and
+    // key bound, and the value of each write it makes wherever the body
+    // matches.
+    let required: Vec<String> = match unshaped {
+        Some(writes) => writes
+            .iter()
+            .flat_map(|(_, write)| {
+                let mut names: Vec<String> = Vec::new();
+                for term in [Some(&write.of), write.key.as_ref()].into_iter().flatten() {
+                    names.extend(term.name().map(String::from));
+                }
+                if !write.optional {
+                    names.extend(write.value().name().map(String::from));
+                }
+                names
+            })
+            .collect(),
+        None => conclusion.required_operands().collect(),
+    };
+    let unbound = required
+        .into_iter()
         .filter(|name| !reduced(name))
         .find(|name| !join.binds.contains(name))
         .or_else(|| {
@@ -505,7 +799,11 @@ fn compile_rule_as<T: Compile>(
             analysis
                 .reduce
                 .iter()
-                .filter_map(|entry| entry.input.name())
+                .flat_map(|entry| {
+                    iter::once(&entry.input)
+                        .chain(entry.by.as_ref())
+                        .filter_map(Term::name)
+                })
                 .find(|name| !join.binds.contains(name))
                 .map(String::from)
         });
@@ -549,37 +847,75 @@ fn compile_rule_as<T: Compile>(
     if let Some(field) = stray {
         return Err(TypeError::UnknownField { field });
     }
-    canonical::reserved(&conclusion)?;
+    if shaped {
+        canonical::reserved(&conclusion)?;
+    }
+    let mut analysis = analysis;
+    analysis.shaped = shaped;
     if spelling == Spelling::Deferred {
+        analysis.writes = writes.map(Arc::new);
         return Ok(T::from_analysis(analysis));
     }
-    let canonical = canonical::canonicalize(
-        &conclusion,
-        &analysis.premises,
-        &authored_reduce
-            .iter()
-            .map(|(field, _)| {
-                let entry = analysis
-                    .reduce
-                    .iter()
-                    .find(|entry| entry.field == *field)
-                    .expect("an analysed reduce clause keeps every field");
-                (field.clone(), ReduceSpec::from(entry))
-            })
-            .collect::<Vec<_>>(),
-    )?;
+    // The rule as written, which its identity and its body hold: the
+    // premises before a shaped one was lowered, and the writes before one
+    // holding a pattern was.
+    let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
+    let canonical = match &writes {
+        // A folding write's fold reads only variables its write names,
+        // which the working spelling keeps as given.
+        Some(writes) if writes.folds() => canonical::Canonical {
+            reduce: authored_reduce.clone(),
+            ..canonical::canonicalize_writes(writes, spelled)?
+        },
+        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
+        None if authored_reduce.is_empty() => canonical::canonicalize_writes(
+            &Writes::of_concept(&conclusion, Polarity::Assert),
+            spelled,
+        )?,
+        None => canonical::canonicalize(
+            &conclusion,
+            &analysis.premises,
+            &authored_reduce
+                .iter()
+                .map(|(field, _)| {
+                    let entry = analysis
+                        .reduce
+                        .iter()
+                        .find(|entry| entry.field == *field)
+                        .expect("an analysed reduce clause keeps every field");
+                    (field.clone(), ReduceSpec::from(entry))
+                })
+                .collect::<Vec<_>>(),
+        )?,
+    };
     #[cfg(test)]
     let canonical = spoiled(canonical)?;
-    let respelled = canonical.premises != analysis.premises;
+    let respelled = canonical.premises != spelled;
+    let kept = written.is_some();
     let authored = Authored {
-        premises: analysis.premises,
+        premises: written.unwrap_or(analysis.premises),
         reduce: analysis.reduce,
+        writes: run_writes
+            .as_ref()
+            .and_then(|_| writes.clone())
+            .map(Arc::new),
     };
-    let mut analysis = analyzer::analyze_with(
+    // The working spelling as the engine runs it: its shaped premises
+    // lowered, and the premises its writes need beside them, which name
+    // only the head's variables, kept as written.
+    let working = if kept {
+        let mut working = pattern::lower_with(canonical.premises, pattern::Lowering::Every, &mut 0);
+        working.extend(write_premises);
+        working
+    } else {
+        canonical.premises
+    };
+    let mut analysis = analyzer::analyze_head(
         conclusion.clone(),
-        canonical.premises,
+        working,
         T::KIND,
         canonical.reduce,
+        unshaped,
     )
     .map_err(|error| TypeError::TypeInference {
         reason: format!("canonical spelling fails analysis: {error:?}"),
@@ -597,11 +933,35 @@ fn compile_rule_as<T: Compile>(
             Planner::with_types(analysis.premises.clone(), analysis.types.clone())
                 .plan(&Environment::new())?;
         }
+    }
+    if respelled || kept {
         analysis.authored = Some(Arc::new(authored));
     }
+    analysis.shaped = shaped;
+    analysis.writes = run_writes.or(writes).map(Arc::new);
     analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))
+}
+
+/// Refuse a constant no stored body can carry (see
+/// [`encodable_constants`]).
+fn encodable(value: &Value) -> Result<(), TypeError> {
+    let reason = match value {
+        Value::Float(float) if float.is_nan() => "NaN is not a value",
+        Value::Float(float) if float.is_infinite() => "a stored rule holds finite floats",
+        Value::UnsignedInt(natural) if *natural > u128::from(u64::MAX) => {
+            "a stored rule holds integers of at most 64 bits"
+        }
+        Value::SignedInt(integer) if i64::try_from(*integer).is_err() => {
+            "a stored rule holds integers of at most 64 bits"
+        }
+        _ => return Ok(()),
+    };
+    Err(TypeError::UnencodableConstant {
+        value: format!("{value:?}"),
+        reason: reason.to_string(),
+    })
 }
 
 /// Refuse a constant no stored body can carry, before the rule is
@@ -641,12 +1001,38 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
+    // A type whose bounds no value of it lies within is refused: its
+    // interval is advisory, so it would admit every value of its members.
+    // So is a type bounded by a float that is not finite and left (an
+    // infinity at the end of its side bounds nothing and is no longer
+    // there): it has no spelling a body reads back (see
+    // `wire::unspellable`), and is refused as a constant no body can carry
+    // is. Emptiness first, so `{int} >= inf` is named for what it is.
+    let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
+        if let Some(bounds) = kind.as_ref().and_then(uninhabited) {
+            return Err(TypeError::EmptyInterval { bounds });
+        }
+        match kind.as_ref().and_then(unspellable) {
+            Some((bound, reason)) => Err(TypeError::UnencodableConstant {
+                value: format!("{bound:?}"),
+                reason: reason.to_string(),
+            }),
+            None => Ok(()),
+        }
+    };
     listed(conclusion)?;
     for premise in premises {
         for (_, term) in premise.parameters().iter() {
-            if let Term::Constant(value) = term {
-                refuse(value)?;
+            match term {
+                Term::Constant(value) => refuse(value)?,
+                variable => spelled(variable.kind())?,
             }
+        }
+        if let Premise::Assert(Proposition::Constraint(Constraint::TypeOf(type_of)))
+        | Premise::Unless(Negation(Proposition::Constraint(Constraint::TypeOf(type_of)))) =
+            premise
+        {
+            spelled(Some(type_of.is.clone()))?;
         }
         // A constant inside a map or a list of terms is stored as one
         // is anywhere else.

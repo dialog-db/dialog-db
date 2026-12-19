@@ -227,7 +227,7 @@ async fn stored<S: PeerSpace>(
     let Value::Bytes(bytes) = &source.is else {
         anyhow::bail!("the body is bytes");
     };
-    assert_eq!(format_of(bytes), Some(5), "the body is in format 5");
+    assert_eq!(format_of(bytes), Some(6), "the body is a set of writes");
     Ok(bytes.clone())
 }
 
@@ -481,7 +481,7 @@ async fn it_holds_a_pattern_rule_in_the_session_overlay() -> Result<()> {
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body, found {}", sources.len());
     };
-    assert!(matches!(&source.is, Value::Bytes(bytes) if format_of(bytes) == Some(5)));
+    assert!(matches!(&source.is, Value::Bytes(bytes) if format_of(bytes) == Some(6)));
     let rows = branch
         .query()
         .select(headings())
@@ -530,7 +530,7 @@ async fn it_holds_a_pattern_rule_in_the_session_overlay() -> Result<()> {
     let Value::Bytes(body) = &source.is else {
         anyhow::bail!("the body is bytes");
     };
-    assert_eq!(format_of(body), Some(5));
+    assert_eq!(format_of(body), Some(6));
     assert!(
         DeductiveRule::decode(body)
             .map_err(anyhow::Error::msg)?
@@ -982,14 +982,12 @@ async fn invalid<S: PeerSpace>(
         .collect())
 }
 
-/// `Branch::upgrade_rules` rewrites a body below format 4 into the
-/// format this release writes for its rule, and leaves a body in
-/// format 4 or 5 as it is: no earlier format wrote a pattern, so nothing
-/// is rewritten into format 5, and a rule of terms is written in format
-/// 4. A format 3 body of a rule of terms is rewritten into format 4, the
-/// bytes the rule encodes to now, and the pattern rule's format 5 body
-/// and the plain rule's format 4 body are not touched; a second run
-/// rewrites nothing.
+/// `Branch::upgrade_rules` rewrites a body in an earlier format, stored
+/// under the rule's identity, into the format this release writes, a set
+/// of writes, and leaves a body in that format as it is. A format 3 body
+/// of a rule of terms is rewritten, the bytes the rule encodes to now,
+/// and the pattern rule's and the plain rule's bodies are not touched; a
+/// second run rewrites nothing.
 #[dialog_common::test]
 async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -1021,8 +1019,8 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
             }))
         }],
     )?;
-    assert_eq!(format_of(&plain.encode()), Some(4));
-    assert_eq!(format_of(&pattern.encode()), Some(5));
+    assert_eq!(format_of(&plain.encode()), Some(6));
+    assert_eq!(format_of(&pattern.encode()), Some(6));
     #[allow(deprecated)]
     branch
         .transaction()
@@ -1036,7 +1034,7 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
         &branch,
         &session,
         &earlier,
-        restamped(&earlier.encode(), 3)?,
+        stamped(Some(3), &earlier.descriptor())?,
     )
     .await?;
     assert_eq!(
@@ -1051,7 +1049,7 @@ async fn it_rewrites_only_bodies_below_format_4_on_upgrade() -> Result<()> {
     assert_eq!(
         stored_bytes(&repo, &session, &earlier.this()).await?,
         earlier.encode(),
-        "rewritten into format 4"
+        "rewritten as a set of writes"
     );
     assert_eq!(
         stored_bytes(&repo, &session, &plain.this()).await?,
@@ -1098,7 +1096,7 @@ async fn stored_bytes<S: PeerSpace>(
 /// reads up to format 4 meets the format 5 body of a pattern rule: it
 /// does not read it, so the rule is inert, derives nothing, and is listed
 /// in `dialog.rule/invalid` as newer, and no read fails over it. Pinned
-/// here with the pattern rule's body stamped format 6, the format after
+/// here with the pattern rule's body stamped format 7, the format after
 /// this release's, on the same path.
 #[dialog_common::test]
 async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
@@ -1107,7 +1105,7 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
     let branch = repo.branch("main").open().perform(&session).await?;
     seed(&branch, &session).await?;
     let rule = deductive()?;
-    install_as(&branch, &session, &rule, restamped(&rule.encode(), 6)?).await?;
+    install_as(&branch, &session, &rule, restamped(&rule.encode(), 7)?).await?;
     assert!(
         derived(&repo, "main", &session).await?.is_empty(),
         "the rule derives nothing"
@@ -1116,7 +1114,7 @@ async fn it_leaves_a_body_in_a_later_format_inert() -> Result<()> {
         invalid(&branch, &session).await?,
         vec![(
             rule.this(),
-            text("newer: the body is in format 6, and this release reads up to 5")
+            text("newer: the body is in format 7, and this release reads up to 6")
         )]
     );
     Ok(())
@@ -1207,7 +1205,7 @@ async fn composite_scenario<S: PeerSpace>(
         .await?;
     let body = stored_bytes(&repo, session, &rule.this()).await?;
     assert_eq!(body, rule.encode(), "the body is the rule's encoding");
-    assert_eq!(format_of(&body), Some(4), "no pattern is held");
+    assert_eq!(format_of(&body), Some(6), "a set of writes");
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         invalid(&branch, session).await?,
@@ -1315,13 +1313,16 @@ fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
     let deductive = deductive()?;
     let inductive = inductive()?;
 
-    let four = stamped(Some(4), &deductive.canonical_descriptor())?;
+    let four = stamped(Some(4), &deductive.descriptor())?;
     let judged = judge(&deductive.this(), &four);
     assert!(
         matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("in format 4, which writes no pattern")),
         "{judged:?}"
     );
-    let four = stamped(Some(4), &inductive.canonical_descriptor())?;
+    let four = stamped(
+        Some(4),
+        &inductive.concept_descriptor().expect("one concept"),
+    )?;
     let judged = judge(&inductive.this(), &four);
     assert!(
         matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("missing field `deduce`")),
@@ -1331,9 +1332,12 @@ fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
     for this in [deductive.this(), inductive.this()] {
         let descriptor = |format| -> Result<Vec<u8>> {
             if this == deductive.this() {
-                stamped(format, &deductive.canonical_descriptor())
+                stamped(format, &deductive.descriptor())
             } else {
-                stamped(format, &inductive.canonical_descriptor())
+                stamped(
+                    format,
+                    &inductive.concept_descriptor().expect("one concept"),
+                )
             }
         };
         let judged = judge(&this, &descriptor(Some(3))?);

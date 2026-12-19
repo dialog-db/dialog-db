@@ -98,7 +98,7 @@ fn id(value: &Value) -> Vec<u8> {
 impl Model {
     fn of(composite: &Composite) -> Model {
         match composite.kind() {
-            CompositeKind::List => Model::List(composite.items().collect()),
+            CompositeKind::List | CompositeKind::Set => Model::List(composite.items().collect()),
             CompositeKind::Map => {
                 let mut map: BTreeMap<Vec<u8>, (Value, Vec<Value>)> = BTreeMap::new();
                 for (key, value) in composite.entries() {
@@ -197,6 +197,7 @@ fn it_holds_what_a_plain_model_holds() {
                 assert_eq!(again.to_bytes(), composite.to_bytes(), "seed {seed}");
                 assert_eq!(again.reference(), composite.reference(), "seed {seed}");
             }
+            CompositeKind::Set => unreachable!("the generator makes maps and lists, never a set"),
         }
         let read = Composite::from_bytes(&composite.to_bytes()).expect("its bytes read back");
         assert_eq!(read, composite, "seed {seed}");
@@ -367,6 +368,93 @@ fn it_keeps_a_lists_order_and_repeats() {
             .unwrap()
             .reference()
     );
+}
+
+/// A set holds each member once, in the order a key's values are kept,
+/// whatever order it was given in: one value, of one encoding and one
+/// identity. It is none of the list of its members, the key holding each
+/// of them, or the empty list or map; the empty set is a value.
+#[dialog_common::test]
+fn it_keeps_a_set_of_members_each_once() {
+    let set = Composite::set([natural(3), text("a"), natural(1), natural(3)]).unwrap();
+    assert!(set.is_set() && !set.is_list() && !set.is_map());
+    assert_eq!(set.kind(), CompositeKind::Set);
+    assert_eq!(
+        set.items().collect::<Vec<_>>(),
+        [text("a"), natural(1), natural(3)]
+    );
+    let again = Composite::set([natural(1), Value::Float(3.0), text("a")]).unwrap();
+    assert_eq!(set, again, "one value whatever order and number type");
+    assert_eq!(set.to_bytes(), again.to_bytes());
+    assert_eq!(set.reference(), again.reference());
+    assert_eq!(
+        set.reference(),
+        SET_TYPE.set([
+            text("a").reference(),
+            natural(1).reference(),
+            natural(3).reference()
+        ])
+    );
+    let list = Composite::list([text("a"), natural(1), natural(3)]).unwrap();
+    assert_ne!(set, list);
+    assert_ne!(set.reference(), list.reference());
+    // A set held under a key is not the key holding each member.
+    let held = Composite::map([(text("k"), Value::Composite(set.clone()))]).unwrap();
+    let each = Composite::map([
+        (text("k"), text("a")),
+        (text("k"), natural(1)),
+        (text("k"), natural(3)),
+    ])
+    .unwrap();
+    assert_ne!(held.reference(), each.reference());
+    let empty = Composite::set([]).unwrap();
+    assert!(empty.is_set() && empty.is_empty());
+    assert_ne!(empty, Composite::list([]).unwrap());
+    assert_ne!(empty, Composite::map([]).unwrap());
+    assert_ne!(empty.reference(), Composite::list([]).unwrap().reference());
+    // Its bytes read back as it, nested or alone.
+    assert_eq!(Composite::from_bytes(&set.to_bytes()).unwrap(), set);
+    let nested = Composite::set([
+        Value::Composite(set.clone()),
+        Value::Composite(list.clone()),
+        natural(9),
+    ])
+    .unwrap();
+    let read = Composite::from_bytes(&nested.to_bytes()).unwrap();
+    assert_eq!(read, nested);
+    assert_eq!(read.len(), 3);
+    assert_eq!(
+        Value::Composite(set.clone()).data_type(),
+        ValueDataType::List,
+        "a set is typed as the list it is kept as"
+    );
+    assert!(ValueDataType::List.holds(&Value::Composite(set.clone())));
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(serde_json::from_value::<Composite>(json).unwrap(), set);
+}
+
+/// A set's members out of order, or one twice, are not its canonical
+/// bytes, and are refused.
+#[dialog_common::test]
+fn it_refuses_a_set_out_of_order_or_holding_a_member_twice() {
+    let set = Composite::set([natural(1), natural(2)]).unwrap();
+    let bytes = set.to_bytes().into_owned();
+    let seq = set.seq().unwrap();
+    let members = bytes[seq.items..].to_vec();
+    let half = members.len() / 2;
+    let mut swapped = bytes[..seq.items].to_vec();
+    swapped.extend_from_slice(&members[half..]);
+    swapped.extend_from_slice(&members[..half]);
+    assert!(matches!(refused(&swapped), CompositeError::NotCanonical));
+    let once = Composite::set([natural(1)]).unwrap();
+    let bytes = once.to_bytes().into_owned();
+    let seq = once.seq().unwrap();
+    let member = bytes[seq.items..].to_vec();
+    let mut twice = bytes[..once.body].to_vec();
+    twice.extend_from_slice(&[SET, 2, (2 * member.len()) as u8]);
+    twice.extend_from_slice(&member);
+    twice.extend_from_slice(&member);
+    assert!(matches!(refused(&twice), CompositeError::NotCanonical));
 }
 
 /// A record is the map whose every key is an attribute: told by its keys,

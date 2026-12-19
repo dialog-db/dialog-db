@@ -39,7 +39,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
+    Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -48,8 +49,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
-    Parameters, Standing, Term,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
+    Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
 use std::collections::{HashMap, HashSet};
@@ -510,19 +511,48 @@ async fn derived_candidates(
     if rules.installed().is_empty() {
         return Ok(Vec::new());
     }
-    let mut terms = Parameters::new();
-    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
-    terms.insert(
-        ConceptDescriptor::VALUE.to_string(),
-        Term::<Any>::var(ConceptDescriptor::VALUE),
-    );
-    let rows: Vec<Match> = Box::pin(
+    let query = |predicate| {
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+        terms.insert(
+            ConceptDescriptor::VALUE.to_string(),
+            Term::<Any>::var(ConceptDescriptor::VALUE),
+        );
         ConceptQuery { terms, predicate }
-            .evaluate(Match::new().seed(), view)
-            .try_vec(),
-    )
-    .await
-    .map_err(|error| failed(&error))?;
+    };
+    let mut predicate = Some(predicate);
+    let rows: Vec<Match> = view
+        .setting_aside(|| {
+            // The first run takes the predicate made above; a run again,
+            // once a rule of a cycle the read went round is set aside,
+            // makes it afresh.
+            let predicate = predicate.take().unwrap_or_else(|| relation_predicate(the));
+            Box::pin(
+                query(predicate)
+                    .evaluate(Match::new().seed(), view)
+                    .try_vec(),
+            )
+        })
+        .await
+        .map_err(|error| match error {
+            // The store's failure is the succession's.
+            EvaluationError::Store(_) => failed(&error),
+            // A layer standing at a claim this replica cannot read fails the
+            // read, naming the layer and the block.
+            EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            }),
+            // What the rules deriving the cell raise is what a read of the
+            // relation raises: a commit's rules set the match it settles
+            // aside for it (see `induce`'s `Judge`).
+            error => CommitError::Read(error),
+        })?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {
@@ -708,13 +738,13 @@ mod tests {
     /// What a round of induction may succeed among the rows its view
     /// reads of a cell: a stored claim and the commit's own write bound
     /// for the primary, an earlier round's included. A row a layer's
-    /// share holds, or the loopback (`control:`), a transient, is read
+    /// share holds, or the loopback (`channel:`), a transient, is read
     /// and is no claim a write succeeds.
     #[dialog_common::test]
     async fn it_succeeds_the_commits_own_writes_and_no_transient_or_share() -> Result<()> {
         use crate::repository::branch::session::{QueryEnv, shared_metadata};
         use crate::repository::source::Live;
-        use crate::{Staged, control_layer};
+        use crate::{Staged, channel_layer};
         use dialog_corpus::Update as _;
         use dialog_effects::authority::Identify;
         use std::slice::from_ref;
@@ -752,7 +782,7 @@ mod tests {
         let metadata = shared_metadata(from_ref(&view), &identity);
         let round = QueryEnv::new(vec![view.into_source()], metadata, &operator).with_layers(vec![
             Staged::from(written),
-            Staged::from(transient).in_layer(control_layer()),
+            Staged::from(transient).in_layer(channel_layer()),
             Staged::from(shared).in_layer("session:state".parse()?),
         ]);
 

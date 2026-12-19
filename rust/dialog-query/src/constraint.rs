@@ -67,6 +67,18 @@ pub enum Constraint {
 }
 
 impl Constraint {
+    /// The name each constraint is asserted by, as its premise writes it.
+    pub(crate) const NAMES: [&'static str; 8] = [
+        "==",
+        "coalesce",
+        "type",
+        "starts-with",
+        "<",
+        "<=",
+        ">",
+        ">=",
+    ];
+
     /// Returns the schema for this constraint.
     pub fn schema(&self) -> Schema {
         match self {

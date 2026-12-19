@@ -1,5 +1,6 @@
 use core::pin::Pin;
 
+use crate::concept::query::nesting::Descent;
 use crate::selection::Selection;
 use crate::stream::{fork_stream, stream_select};
 use crate::try_stream;
@@ -69,6 +70,21 @@ impl Disjunction {
         }
     }
 
+    /// This disjunction with `narrowed` stated on every alternative's scans
+    /// and nested concept reads. See [`Conjunction::narrowed`].
+    pub fn narrowed(&self, narrowed: &[(String, Kind)]) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.narrowed(narrowed)),
+            Self::Duet(first, second) => {
+                Self::Duet(first.narrowed(narrowed), second.narrowed(narrowed))
+            }
+            Self::Or(rest, last) => {
+                Self::Or(Box::new(rest.narrowed(narrowed)), last.narrowed(narrowed))
+            }
+        }
+    }
+
     /// Evaluate all alternatives, merging their result streams.
     ///
     /// Returns `Pin<Box<...>>` because Disjunction is recursive — Or holds a
@@ -82,11 +98,28 @@ impl Disjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of the alternatives polled
+    /// on `descent`: that of the read whose rules these are (see
+    /// [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
             Self::Empty => Box::pin(empty()),
-            Self::Solo(join) => Box::pin(join.evaluate(selection, env)),
-            Self::Duet(left, right) => Self::merge(Self::Solo(left), right, selection, env),
-            Self::Or(left, right) => Self::merge(*left, right, selection, env),
+            Self::Solo(join) => Box::pin(join.evaluate_within(selection, env, descent)),
+            Self::Duet(left, right) => {
+                Self::merge(Self::Solo(left), right, selection, env, descent)
+            }
+            Self::Or(left, right) => Self::merge(*left, right, selection, env, descent),
         }
     }
 }
@@ -105,6 +138,7 @@ impl Disjunction {
         right: Conjunction,
         selection: M,
         env: &'a Env,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -112,8 +146,8 @@ impl Disjunction {
         Box::pin(try_stream! {
             let (left_input, right_input) = fork_stream(selection);
 
-            let left_output = left.evaluate(left_input, env);
-            let right_output = right.evaluate(right_input, env);
+            let left_output = left.evaluate_within(left_input, env, descent.clone());
+            let right_output = right.evaluate_within(right_input, env, descent);
 
             tokio::pin!(left_output);
             tokio::pin!(right_output);

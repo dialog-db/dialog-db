@@ -1,0 +1,254 @@
+; table: a <tonk-table> spreadsheet over individuated claims, ported from
+; tonk's rust/tonk-core/assets/library/table.yaml at bfb2d72, form by form
+; and in its order, in the agreed spelling (design/notation-integration.md),
+; with a struct's keys as keywords. YAML 1-19.
+;
+; The workbook is not a blob: every sheet and every non-empty cell is its
+; own claim instance, so cells are addressable, concurrent editors merge at
+; cell grain, and rules can react to individual cells. Only the raw input
+; is stored (`"=B2*C2"`, `"3.5"`); computed values are derived, and every
+; replica's IronCalc engine recomputes them.
+;
+; Wiring follows the board pattern: directory views materialize each claim
+; as a hidden data-row div inside the element's light DOM (claims in, via
+; the element's MutationObserver); the element emits one typed CustomEvent
+; per user mutation (claims out), each bound to a command whose rule
+; asserts or retracts the one claim. A rule writes the one fact it
+; changes, and clearing a cell retracts its content, the keystone fact
+; whose absence unmatches the cell from `:table/cell`.
+;
+; The table reads nothing core declares. It is read after core, as tonk
+; reads a component, and its views are in table-views.clj, read after it.
+;
+; A line starting `; GAP:` says what the design has no spelling for, and the
+; YAML lines that need it. The form under it is the nearest the design can
+; say.
+
+; Attributes: a claim each, its relation and type, and the attribute it is
+; kept as. One value an entity: the YAML's fields give no pick, and tonk
+; reads such a field's newest claim. YAML 21-91.
+
+; The workbook's display name.
+(claim (:table/name text) :xyz.tonk.table/name)
+
+; The workbook a sheet belongs to. YAML 25.
+(claim (:sheet/table entity) :xyz.tonk.table.sheet/table)
+
+; The sheet's display name. YAML 30.
+(claim (:sheet/name text) :xyz.tonk.table.sheet/name)
+
+; Lexicographic key ordering sheets in the tab strip. YAML 35.
+(claim (:sheet/order text) :xyz.tonk.table.sheet/order)
+
+; The sheet a cell belongs to. YAML 40.
+(claim (:cell/sheet entity) :xyz.tonk.table.cell/sheet)
+
+; The cell's A1-style address ("B2"). YAML 45.
+(claim (:cell/at text) :xyz.tonk.table.cell/at)
+
+; The cell's raw user input, a formula ("=B2*C2") or a literal ("3.5",
+; "Widget"). Never the computed value: values are derived by the engine on
+; every replica. YAML 50.
+(claim (:cell/content text) :xyz.tonk.table.cell/content)
+
+; Optional style JSON (font/fill/format), absent when plain. YAML 58.
+(claim (:cell/style text) :xyz.tonk.table.cell/style)
+
+; The sheet a sized column belongs to. YAML 63.
+(claim (:column/sheet entity) :xyz.tonk.table.column/sheet)
+
+; The column's letters ("B"). YAML 68.
+(claim (:column/at text) :xyz.tonk.table.column/at)
+
+; The column's width in px, as decimal text. YAML 73.
+(claim (:column/width text) :xyz.tonk.table.column/width)
+
+; The sheet a sized row belongs to. YAML 78.
+(claim (:row/sheet entity) :xyz.tonk.table.row/sheet)
+
+; The row's 1-based number, as text ("2"). YAML 83.
+(claim (:row/at text) :xyz.tonk.table.row/at)
+
+; The row's height in px, as decimal text. YAML 88.
+(claim (:row/height text) :xyz.tonk.table.row/height)
+
+; Concepts: each of the YAML's concepts read whole, a record of its
+; fields. A field's own fact is written and read through its claim, so
+; the YAML's facet concepts (a sheet's name, a cell's content, a column's
+; width) are the claims above.
+
+; GAP: a concept pinned to an entity, `this: tonk:table/sheet`. The design
+; gives a concept the identity of its attributes. YAML 107.
+
+; One sheet of a table workbook.
+(concept (?s :table/sheet {:table ?table :name ?name :order ?order})
+  (?s :sheet/table ?table :sheet/name ?name :sheet/order ?order))
+
+; GAP: a concept pinned to an entity, `this: tonk:table/cell`. YAML 121.
+; GAP: an optional field, `maybe: style`: the cell's style, absent when
+; plain, is not among the record's fields. YAML 127-128.
+
+; One non-empty cell of a sheet.
+(concept (?c :table/cell {:sheet ?sheet :at ?at :content ?content})
+  (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content))
+
+; Sizing claims: only explicitly sized columns and rows have one. Every
+; other line uses the engine default, so a fresh sheet mints zero sizing
+; claims.
+
+; GAP: a concept pinned to an entity, `this: tonk:table/column`. YAML 149.
+
+; An explicitly-sized column of a sheet.
+(concept (?k :table/column {:sheet ?sheet :at ?at :width ?width})
+  (?k :column/sheet ?sheet :column/at ?at :column/width ?width))
+
+; GAP: a concept pinned to an entity, `this: tonk:table/row`. YAML 162.
+
+; An explicitly-sized row of a sheet.
+(concept (?r :table/row {:sheet ?sheet :at ?at :height ?height})
+  (?r :row/sheet ?sheet :row/at ?at :row/height ?height))
+
+; Commands: domain-shaped, each a relation of its own so one can never
+; read as another. `time` is a component-minted monotonic nonce that keeps
+; otherwise-identical creates distinct. YAML 174-179.
+
+; Events: how <tonk-table>'s CustomEvents fill the commands. Each is inline
+; in the view that binds it, in table-views.clj, as `:on<type>` with paths,
+; so the nine `event!` forms have no form of their own here. YAML 181-251.
+
+; Create a sheet in workbook `table`, named `name`, at tab-strip order
+; `order` (computed by the element).
+(command (:table/create-sheet! {:table entity :name text :order text :time natural})
+  :xyz.tonk.table/create-sheet)
+
+; Rename `sheet` to `name`.
+(command (:table/rename-sheet! {:sheet entity :name text})
+  :xyz.tonk.table/rename-sheet)
+
+; Set a previously-empty cell (mints its claim): its sheet, its A1-style
+; address and its raw input.
+(command (:table/create-cell! {:sheet entity :at text :content text :time natural})
+  :xyz.tonk.table/create-cell)
+
+; Replace `cell`'s raw input.
+(command (:table/edit-cell! {:cell entity :content text})
+  :xyz.tonk.table/edit-cell)
+
+; Empty `cell` (retracts it from the sheet).
+(command (:table/clear-cell! {:cell entity})
+  :xyz.tonk.table/clear-cell)
+
+; Size a previously-default column (mints its claim): its sheet, its
+; letters and its width in px, as decimal text.
+(command (:table/create-column! {:sheet entity :at text :width text :time natural})
+  :xyz.tonk.table/create-column)
+
+; Change `column`'s width.
+(command (:table/resize-column! {:column entity :width text})
+  :xyz.tonk.table/resize-column)
+
+; Size a previously-default row (mints its claim): its sheet, its number
+; and its height in px, as decimal text.
+(command (:table/create-row! {:sheet entity :at text :height text :time natural})
+  :xyz.tonk.table/create-row)
+
+; Change `row`'s height.
+(command (:table/resize-row! {:row entity :height text})
+  :xyz.tonk.table/resize-row)
+
+; Rules.
+
+; Sheet lifecycle. The created sheet's entity is the command's own: the
+; premise names the invocation, as the YAML reads it with `this: ?this`.
+; YAML 399-404.
+
+; Creates a sheet.
+(assert (?this :sheet/table ?table :sheet/name ?name :sheet/order ?order)
+  (?this :table/create-sheet! {:table ?table :name ?name :order ?order}))
+
+; Renames a sheet.
+(assert (?sheet :sheet/name ?name)
+  (_ :table/rename-sheet! {:sheet ?sheet :name ?name}))
+
+; Cell lifecycle. Created cells are the command's own entity; edits write
+; the content in place. YAML 415-420.
+
+; Sets a previously-empty cell.
+(assert (?this :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
+  (?this :table/create-cell! {:sheet ?sheet :at ?at :content ?content}))
+
+; Replaces an edited cell's input.
+(assert (?cell :cell/content ?content)
+  (_ :table/edit-cell! {:cell ?cell :content ?content}))
+
+; Clearing retracts the content fact, the keystone whose absence unmatches
+; the cell from `:table/cell` (its style may linger on the entity,
+; harmlessly, until the address is written again).
+
+; Empties a cleared cell.
+(retract (?cell :cell/content ?content)
+  (_ :table/clear-cell! {:cell ?cell})
+  (?cell :cell/content ?content))
+
+; Sizing lifecycle, same shape as cells: creates make the command's own
+; entity, resizes write the one fact. YAML 443-462.
+
+; Sizes a previously-default column.
+(assert (?this :column/sheet ?sheet :column/at ?at :column/width ?width)
+  (?this :table/create-column! {:sheet ?sheet :at ?at :width ?width}))
+
+; Resizes a column.
+(assert (?column :column/width ?width)
+  (_ :table/resize-column! {:column ?column :width ?width}))
+
+; Sizes a previously-default row.
+(assert (?this :row/sheet ?sheet :row/at ?at :row/height ?height)
+  (?this :table/create-row! {:sheet ?sheet :at ?at :height ?height}))
+
+; Resizes a row.
+(assert (?row :row/height ?height)
+  (_ :table/resize-row! {:row ?row :height ?height}))
+
+; Views: the data-row views that feed the element, the live grid and the
+; directory, `(view table/sheet :directory …)`, `(view table :ui …)` and
+; the rest as they were, are views in table-views.clj. YAML 471-549.
+
+; Starter content: one workbook, one sheet, and the demo cells, each cell
+; its own claim (`tonk query table/cell` lists them; agents assert more).
+; Stable `id:` URIs keep re-seeding idempotent. Only raw input is seeded;
+; D-column values compute on load. YAML 551-556.
+
+(assert (id:table/book :table/name "Demo"))
+
+(assert (id:table/book/sheet1 :sheet/table id:table/book :sheet/name "Sheet1" :sheet/order "m"))
+
+; The YAML's `---` between the cells separates documents of one file; the
+; notation's document is a set of forms, so it has no form here.
+
+(assert (id:table/book/s1!A1 :cell/sheet id:table/book/sheet1 :cell/at "A1" :cell/content "Item"))
+
+(assert (id:table/book/s1!B1 :cell/sheet id:table/book/sheet1 :cell/at "B1" :cell/content "Qty"))
+
+(assert (id:table/book/s1!C1 :cell/sheet id:table/book/sheet1 :cell/at "C1" :cell/content "Price"))
+
+(assert (id:table/book/s1!D1 :cell/sheet id:table/book/sheet1 :cell/at "D1" :cell/content "Total"))
+
+(assert (id:table/book/s1!A2 :cell/sheet id:table/book/sheet1 :cell/at "A2" :cell/content "Widget"))
+
+(assert (id:table/book/s1!B2 :cell/sheet id:table/book/sheet1 :cell/at "B2" :cell/content "2"))
+
+(assert (id:table/book/s1!C2 :cell/sheet id:table/book/sheet1 :cell/at "C2" :cell/content "3.5"))
+
+(assert (id:table/book/s1!D2 :cell/sheet id:table/book/sheet1 :cell/at "D2" :cell/content "=B2*C2"))
+
+(assert (id:table/book/s1!A3 :cell/sheet id:table/book/sheet1 :cell/at "A3" :cell/content "Gadget"))
+
+(assert (id:table/book/s1!B3 :cell/sheet id:table/book/sheet1 :cell/at "B3" :cell/content "1"))
+
+(assert (id:table/book/s1!C3 :cell/sheet id:table/book/sheet1 :cell/at "C3" :cell/content "12"))
+
+(assert (id:table/book/s1!D3 :cell/sheet id:table/book/sheet1 :cell/at "D3" :cell/content "=B3*C3"))
+
+(assert (id:table/book/s1!C4 :cell/sheet id:table/book/sheet1 :cell/at "C4" :cell/content "Sum"))
+
+(assert (id:table/book/s1!D4 :cell/sheet id:table/book/sheet1 :cell/at "D4" :cell/content "=SUM(D2:D3)"))

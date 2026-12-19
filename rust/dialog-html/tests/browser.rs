@@ -1,0 +1,1882 @@
+//! The HTML applier in a page's DOM: a row moved by the mount is the
+//! element the page already holds, placed again, so what a person did
+//! in it stays. An input moved to another list keeps the text typed
+//! into it, its selection, and, where the page can move a node without
+//! taking it out (`moveBefore`), its focus.
+//!
+//! Browser only: it needs a DOM, which a dedicated worker has not. The
+//! native tests of the applier, `tests/html.rs`, run on a host that keeps
+//! a tree as a page does.
+#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+
+use dialog_corpus::Value;
+use dialog_html::{BrowserHost, HtmlMount};
+use dialog_notation::view::mount::{
+    Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
+};
+use dialog_notation::view::places::{Places, Repeat};
+use dialog_notation::{Analyzer, Step, check};
+use wasm_bindgen::{JsCast as _, JsValue};
+use wasm_bindgen_test::wasm_bindgen_test;
+use web_sys::{Element, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
+
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+/// Notebooks, each a section of its cards, a card an input of its
+/// title.
+const NOTEBOOKS: &str = r#"
+    (claim (:notebook/name text) :xyz.notebook/name)
+    (claim (:card/notebook entity) :xyz.card/notebook)
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (view/html (?c :card/item ?item)
+      (?c :card/title ?title)
+      (?item = [:li [:input {:name ?title}]]))
+    (view/html (?n :notebook/cards ?view)
+      (?n :notebook/name ?name)
+      (?c :card/notebook ?n)
+      (?c :card/item {:html ?item})
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
+
+/// The select of the notebooks' sections.
+const SECTIONS: &str = "(select (?n :notebook/cards {:html ?view}))";
+
+fn failed(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+/// The places of [`NOTEBOOKS`] with its card drawn as `card`, which may
+/// say `?title`.
+fn places_with(card: &str) -> Result<Places, JsValue> {
+    places_of(
+        &NOTEBOOKS.replace("[:li [:input {:name ?title}]]", card),
+        SECTIONS,
+    )
+}
+
+/// The places of the view `select` selects, checked by `documents`.
+fn places_of(documents: &str, select: &str) -> Result<Places, JsValue> {
+    let mut analyzer = Analyzer::new()
+        .map_err(failed)?
+        .with_policies(dialog_html::policies());
+    for text in [documents, select] {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            return Err(failed(format!(
+                "refused: {} {:?}",
+                refused.message, refused.path
+            )));
+        }
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some(subscription),
+            _ => None,
+        }) {
+            return Places::shaped(&subscription.shaped, &dialog_html::policies()).map_err(failed);
+        }
+    }
+    Err(failed(format!("no view: {select}")))
+}
+
+fn key(name: &str) -> RowKey {
+    RowKey::new([("this", Some(Value::String(name.into())))])
+}
+
+/// A row of `repeat` keyed `name`, each hole of it given `text`.
+fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> LevelRow {
+    let holes: Holes = repeat
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String(text.into()))))
+        .collect();
+    LevelRow {
+        key: key(name),
+        holes,
+        children,
+    }
+}
+
+/// With `moveBefore` where the page has it: the node never leaves the
+/// document. Chromium 144 (CI's web job) keeps the input's value through
+/// `moveBefore` but not its selection, which the host gives back; Chrome
+/// 158 keeps both. Where the page has no `moveBefore` this takes the
+/// fallback, and its focus is not checked: the fallback is checked in
+/// full by the test below.
+#[wasm_bindgen_test]
+fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<(), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let probe: JsValue = document.create_element("div")?.into();
+    let moves_in_place = js_sys::Reflect::has(&probe, &JsValue::from_str("moveBefore"))?;
+    moved(true, moves_in_place)
+}
+
+/// Without `moveBefore`, as a page that has none moves: the node is
+/// taken out and put back, and the host gives back its focus and its
+/// selection.
+#[wasm_bindgen_test]
+fn it_moves_an_input_without_move_before_and_gives_back_its_focus() -> Result<(), JsValue> {
+    moved(false, true)
+}
+
+/// Move a card whose input was typed into, selected and focused, with
+/// `moveBefore` used or not, and check what the input kept; its focus
+/// is checked where `focus` says it is kept.
+fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
+    let places = places_with("[:li [:input {:name ?title}]]")?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let host = match move_before {
+        true => host,
+        false => host.without_move_before(),
+    };
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![
+                row(
+                    &section,
+                    "home",
+                    "Home",
+                    vec![row(&card, "milk", "Buy milk", vec![])],
+                ),
+                row(&section, "work", "Work", vec![]),
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the card's input")?
+        .dyn_into()?;
+    input.set_value("half typed");
+    input.focus()?;
+    input.set_selection_range(2, 6)?;
+
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![
+                LevelChange::Retracted {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                },
+                LevelChange::Asserted {
+                    parents: vec![key("work")],
+                    row: row(&card, "milk", "Buy milk", vec![]),
+                },
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+
+    let moved: HtmlInputElement = root
+        .query_selector("section:nth-of-type(2) input")?
+        .ok_or("the input under the second section")?
+        .dyn_into()?;
+    assert!(
+        moved.is_same_node(Some(&input)),
+        "the same input, placed again"
+    );
+    assert!(
+        root.query_selector("section:nth-of-type(1) input")?
+            .is_none()
+    );
+    assert_eq!(moved.value(), "half typed");
+    assert_eq!(
+        (moved.selection_start()?, moved.selection_end()?),
+        (Some(2), Some(6))
+    );
+    if focus {
+        let focused = document.active_element().ok_or("a focused element")?;
+        assert!(focused.is_same_node(Some(&input)), "focus stays");
+    }
+    root.remove();
+    Ok(())
+}
+
+/// The card of [`NOTEBOOKS`] as an input holding its title as its value.
+const VALUED: &str = "[:li [:input {:value ?title}]]";
+
+/// A `value` the view sets reaches what an input shows, after someone
+/// typed into it, unless they are in it: then what they type stays, and
+/// the attribute takes the view's value.
+#[wasm_bindgen_test]
+fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValue> {
+    let places = places_with(VALUED)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(
+                &section,
+                "home",
+                "Home",
+                vec![row(&card, "milk", "Buy milk", vec![])],
+            )],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the card's input")?
+        .dyn_into()?;
+    assert_eq!(input.value(), "Buy milk");
+
+    let mut generation = 0;
+    let mut retitle = |mount: &mut Mount, html: &mut HtmlMount<_>, title: &str| {
+        let holes: Holes = card
+            .holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::String(title.into()))))
+            .collect();
+        let edits = mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.clone(),
+                from: generation,
+                to: generation + 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                    holes,
+                }],
+            })])
+            .map_err(failed)?;
+        generation += 1;
+        html.apply(&edits).map_err(failed)
+    };
+
+    // Typed into and left: the view's next value is what it shows.
+    input.set_value("typed");
+    retitle(&mut mount, &mut html, "Buy oat milk")?;
+    assert_eq!(input.value(), "Buy oat milk");
+
+    // Typed into and still in it: what is typed stays.
+    input.focus()?;
+    input.set_value("mine");
+    retitle(&mut mount, &mut html, "Buy bread")?;
+    assert_eq!(input.value(), "mine");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("Buy bread"));
+    root.remove();
+    Ok(())
+}
+
+/// A site's page reads the view of the document the site is at, `(?s
+/// :site/at ?d) (?d :doc/ui {:html ?ui})`. `?d` is determined by the site
+/// (`:site/at` is one a subject), so the page's root is one row a site
+/// (`design/views/differential-subscriptions.md` §3.1, "The root is one
+/// per subject: its identity is the subject"), and going to another
+/// document is a `set` of that row's holes, the same elements kept. What
+/// a person typed into an input of the document they left, and is still
+/// in, stays in the input now showing the other document: the hazard of
+/// that rule, kept here as it stands (a spec question of 2026-12-13).
+#[wasm_bindgen_test]
+fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> Result<(), JsValue> {
+    let places = places_of(
+        r#"
+        (claim (:site/at entity) :xyz.site/at)
+        (claim (:doc/title text) :xyz.doc/title)
+        (claim (:doc/ui {:html any}) :xyz.doc/ui)
+        (claim (:site/page {:html any}) :xyz.site/page)
+        (view/html (?d :doc/ui ?v)
+          (?d :doc/title ?t)
+          (?v = [:article [:input {:value ?t}]]))
+        (view/html (?s :site/page ?p)
+          (?s :site/at ?d)
+          (?d :doc/ui {:html ?ui})
+          (?p = [:main ?ui]))"#,
+        "(select (?s :site/page {:html ?p}))",
+    )?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let page = places.get(&chain, 0).ok_or("the page")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(&page, "site:1", "One", vec![])],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert_eq!(input.value(), "One");
+    input.focus()?;
+    input.set_value("typed for One");
+
+    let holes: Holes = page
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String("Two".into()))))
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("site:1"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let now: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the document's input")?
+        .dyn_into()?;
+    assert!(now.is_same_node(Some(&input)), "the same input, set");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("Two"));
+    assert_eq!(input.value(), "typed for One", "what was typed stays");
+    root.remove();
+    Ok(())
+}
+
+/// An attribute the element or the page set on itself is its own: a Set
+/// of the view's attributes leaves it, as a custom element that marks
+/// itself keeps its mark when the view's title changes.
+#[wasm_bindgen_test]
+fn it_leaves_an_attribute_the_view_did_not_write() -> Result<(), JsValue> {
+    let places = places_with(VALUED)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(
+                &section,
+                "home",
+                "Home",
+                vec![row(&card, "milk", "Buy milk", vec![])],
+            )],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input = root.query_selector("input")?.ok_or("the card's input")?;
+    input.set_attribute("class", "marked-by-itself")?;
+    let holes: Holes = card
+        .holes
+        .iter()
+        .map(|hole| {
+            (
+                hole.field.clone(),
+                Some(Value::String("Buy oat milk".into())),
+            )
+        })
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![key("home")],
+                key: key("milk"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    assert_eq!(
+        input.get_attribute("value").as_deref(),
+        Some("Buy oat milk")
+    );
+    assert_eq!(
+        input.get_attribute("class").as_deref(),
+        Some("marked-by-itself"),
+        "its own attribute stays"
+    );
+    root.remove();
+    Ok(())
+}
+
+/// An element that replaces what it holds takes the mount's nodes out
+/// of the page: the next edit of one is refused as detached, not applied
+/// to a node no one sees.
+#[wasm_bindgen_test]
+fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
+    let places = places_with(VALUED)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(
+                &section,
+                "home",
+                "Home",
+                vec![row(&card, "milk", "Buy milk", vec![])],
+            )],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    root.query_selector("section")?
+        .ok_or("the section")?
+        .set_inner_html("<p>the element's own</p>");
+    let holes: Holes = card
+        .holes
+        .iter()
+        .map(|hole| {
+            (
+                hole.field.clone(),
+                Some(Value::String("Buy oat milk".into())),
+            )
+        })
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![key("home")],
+                key: key("milk"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    let refused = html.apply(&edits);
+    assert!(
+        matches!(refused, Err(dialog_html::HtmlError::Detached)),
+        "{refused:?}"
+    );
+    root.remove();
+    Ok(())
+}
+
+/// An empty element under the page's body, to mount on.
+fn mount_root() -> Result<(web_sys::Document, Element), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    Ok((document, root))
+}
+
+/// A view drawn once as text, parsed by the page, is the tree a page
+/// draws of it: a void element, `br`, `img`, `input`, is written with no
+/// end tag, so the parse holds no second `br` and nothing out of place.
+#[wasm_bindgen_test]
+fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
+    const VOID: &str = r#"
+        (claim (:note/text text) :xyz.note/text)
+        (claim (:note/item {:html any}) :xyz.note/item)
+        (view/html (?n :note/item ?item)
+          (?n :note/text ?text)
+          (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
+    let places = places_of(VOID, "(select (?n :note/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let note = places.get(&chain, 0).ok_or("the note")?.clone();
+    let frame = || {
+        vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(&note, "n1", "hi", vec![])],
+        })]
+    };
+    let text = dialog_html::render(places.clone(), frame()).map_err(failed)?;
+    let (document, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    html.apply(&mount.apply(frame()).map_err(failed)?)
+        .map_err(failed)?;
+    let parsed = document.create_element("div")?;
+    parsed.set_inner_html(&text);
+    let p = parsed.query_selector("p")?.ok_or("the parsed p")?;
+    // Text, `br`, `img`, `input`, text: no `br` the end tag made.
+    let children = js_sys::Reflect::get(&p, &JsValue::from_str("childNodes"))?;
+    let count = js_sys::Reflect::get(&children, &JsValue::from_str("length"))?;
+    assert_eq!(count.as_f64(), Some(5.0), "{text}");
+    assert_eq!(parsed.child_element_count(), 1, "{text}");
+    assert_eq!(parsed.inner_html(), root.inner_html());
+    root.remove();
+    Ok(())
+}
+
+/// A box the view ticks, unticks and ticks again follows it, its
+/// `checked` attribute there or not and what the page shows with it:
+/// on a box no one touched, whose attribute drives it, and on one someone
+/// ticked, whose attribute no longer does.
+#[wasm_bindgen_test]
+fn it_ticks_and_unticks_a_box_as_the_view_says() -> Result<(), JsValue> {
+    for touched in [false, true] {
+        ticked(touched)?;
+    }
+    Ok(())
+}
+
+fn ticked(touched: bool) -> Result<(), JsValue> {
+    const DONE: &str = r#"
+        (claim (:todo/done boolean) :xyz.todo/done)
+        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (view/html (?t :todo/item ?item)
+          (?t :todo/done ?done)
+          (?item = [:input {:type "checkbox" :checked ?done}]))"#;
+    let places = places_of(DONE, "(select (?t :todo/item {:html ?item}))")?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let item = places.get(&chain, 0).ok_or("the item")?.clone();
+    let done = |value: bool| -> Holes {
+        item.holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::Boolean(value))))
+            .collect()
+    };
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("milk"),
+                holes: done(true),
+                children: vec![],
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root.query_selector("input")?.ok_or("the box")?.dyn_into()?;
+    assert!(input.checked(), "ticked (touched: {touched})");
+    if touched {
+        // Unticked and ticked again by hand: its attribute no longer
+        // drives it.
+        input.click();
+        input.click();
+        assert!(input.checked());
+    }
+    for (generation, value) in [(0, false), (1, true)] {
+        let edits = mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.clone(),
+                from: generation,
+                to: generation + 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: vec![],
+                    key: key("milk"),
+                    holes: done(value),
+                }],
+            })])
+            .map_err(failed)?;
+        html.apply(&edits).map_err(failed)?;
+        assert_eq!(
+            input.checked(),
+            value,
+            "shown as the view says (touched: {touched})"
+        );
+        assert_eq!(
+            input.has_attribute("checked"),
+            value,
+            "its attribute there or not (touched: {touched})"
+        );
+    }
+    root.remove();
+    Ok(())
+}
+
+/// Draw a card, `card` its markup, under the first of two sections; let
+/// `touch` act in it as a person would; then move the card under the
+/// second section, by `moveBefore` where `move_before` says and the page
+/// has it, and by taking it out and putting it back where not. The mount
+/// root is given back, to be looked at and then removed.
+fn move_card(
+    card: &str,
+    move_before: bool,
+    touch: impl FnOnce(&Element) -> Result<(), JsValue>,
+) -> Result<Element, JsValue> {
+    let places = places_with(card)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let item = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let host = match move_before {
+        true => host,
+        false => host.without_move_before(),
+    };
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![
+                row(
+                    &section,
+                    "home",
+                    "Home",
+                    vec![row(&item, "milk", "Buy milk", vec![])],
+                ),
+                row(&section, "work", "Work", vec![]),
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let drawn = root.query_selector("li")?.ok_or("the card")?;
+    touch(&drawn)?;
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![
+                LevelChange::Retracted {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                },
+                LevelChange::Asserted {
+                    parents: vec![key("work")],
+                    row: row(&item, "milk", "Buy milk", vec![]),
+                },
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let moved = root
+        .query_selector("section:nth-of-type(2) li")?
+        .ok_or("the card under the second section")?;
+    assert!(
+        moved.is_same_node(Some(&drawn)),
+        "the same card, placed again"
+    );
+    Ok(root)
+}
+
+/// The element the page has focused, where it is `element`.
+fn focused_on(element: &Element) -> Result<bool, JsValue> {
+    let document = element.owner_document().ok_or("a document")?;
+    Ok(document
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(element))))
+}
+
+/// A focused text area moved keeps its selection, a backward one, and
+/// how far it is scrolled, which taking it out resets. On both paths:
+/// Chromium 144 (CI's web job) loses the selection through `moveBefore`,
+/// so that path is checked there, not where the page keeps it.
+#[wasm_bindgen_test]
+fn it_moves_a_textarea_keeping_a_backward_selection_and_its_scroll() -> Result<(), JsValue> {
+    for move_before in [true, false] {
+        let mut scrolled = 0.0;
+        let root = move_card("[:li {:title ?title} [:textarea]]", move_before, |card| {
+            let area: HtmlTextAreaElement = card
+                .query_selector("textarea")?
+                .ok_or("the text area")?
+                .dyn_into()?;
+            area.set_attribute("style", "height: 3em")?;
+            area.set_value(
+                &(0..60)
+                    .map(|line| format!("line {line}\n"))
+                    .collect::<String>(),
+            );
+            area.focus()?;
+            area.set_selection_range_with_direction(20, 40, "backward")?;
+            area.set_scroll_top(120.0);
+            scrolled = area.scroll_top();
+            Ok(())
+        })?;
+        let area: HtmlTextAreaElement = root
+            .query_selector("textarea")?
+            .ok_or("the text area")?
+            .dyn_into()?;
+        assert!(scrolled > 0.0, "the text area scrolls ({move_before})");
+        assert_eq!(
+            (
+                area.selection_start()?,
+                area.selection_end()?,
+                area.selection_direction()?
+            ),
+            (Some(20), Some(40), Some("backward".to_string())),
+            "its selection ({move_before})"
+        );
+        assert_eq!(area.scroll_top(), scrolled, "its scroll ({move_before})");
+        assert!(focused_on(&area)?, "its focus ({move_before})");
+        root.remove();
+    }
+    Ok(())
+}
+
+/// A selection in a `contenteditable`, from one text node into another
+/// and backward, is the page's, not a field's: it is given back by its
+/// nodes and offsets, which keeps its direction. On both paths.
+#[wasm_bindgen_test]
+fn it_moves_a_contenteditable_keeping_a_selection_across_two_text_nodes() -> Result<(), JsValue> {
+    for move_before in [true, false] {
+        let mut ends = None;
+        let root = move_card(
+            "[:li {:title ?title} [:div {:contenteditable \"true\"} \"alpha \" [:b \"beta\"]]]",
+            move_before,
+            |card| {
+                let editable: HtmlElement = card
+                    .query_selector("div")?
+                    .ok_or("the editable")?
+                    .dyn_into()?;
+                let alpha = editable.first_child().ok_or("the first text")?;
+                let beta = card
+                    .query_selector("b")?
+                    .and_then(|bold| bold.first_child())
+                    .ok_or("the second text")?;
+                editable.focus()?;
+                let selection = web_sys::window()
+                    .and_then(|window| window.get_selection().ok().flatten())
+                    .ok_or("a selection")?;
+                selection.set_base_and_extent(&beta, 3, &alpha, 2)?;
+                ends = Some((beta, alpha));
+                Ok(())
+            },
+        )?;
+        let (beta, alpha) = ends.ok_or("the text nodes")?;
+        let selection = web_sys::window()
+            .and_then(|window| window.get_selection().ok().flatten())
+            .ok_or("a selection")?;
+        assert!(
+            selection
+                .anchor_node()
+                .is_some_and(|node| node.is_same_node(Some(&beta)))
+                && selection.anchor_offset() == 3,
+            "its anchor, in the second text ({move_before})"
+        );
+        assert!(
+            selection
+                .focus_node()
+                .is_some_and(|node| node.is_same_node(Some(&alpha)))
+                && selection.focus_offset() == 2,
+            "its focus end, in the first text ({move_before})"
+        );
+        let editable = root.query_selector("div")?.ok_or("the editable")?;
+        assert!(focused_on(&editable)?, "its focus ({move_before})");
+        root.remove();
+    }
+    Ok(())
+}
+
+/// A focused button moved keeps the focus. On both paths.
+#[wasm_bindgen_test]
+fn it_moves_a_focused_button_keeping_its_focus() -> Result<(), JsValue> {
+    for move_before in [true, false] {
+        let root = move_card(
+            "[:li {:title ?title} [:button \"Go\"]]",
+            move_before,
+            |card| {
+                let button: HtmlElement = card
+                    .query_selector("button")?
+                    .ok_or("the button")?
+                    .dyn_into()?;
+                button.focus()
+            },
+        )?;
+        let button = root.query_selector("button")?.ok_or("the button")?;
+        assert!(focused_on(&button)?, "its focus ({move_before})");
+        root.remove();
+    }
+    Ok(())
+}
+
+/// A card whose button rates it, as `tests/events.rs` draws it.
+#[cfg(feature = "wire")]
+const RATED: &str = r#"
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (command (:card/rate {:card entity :title text :stars natural :said text}) :xyz.card/rate)
+    (view/html (?c :card/item ?item)
+      (?c :card/title ?title)
+      (?item = [:button {:title ?title
+                         :onclick (:card/rate {:card ?c :title ?title :stars 3
+                                               :said .target.value})}
+                 ?title]))"#;
+
+/// One click on a page builds the command a page across a wire builds
+/// from the same read: the in-page host and the wire host share the
+/// binding table and the build step, so the embedder has one path.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Result<(), JsValue> {
+    use dialog_html::wire::{WireHost, WireOp};
+    use dialog_html::{Fired, HtmlNode};
+
+    let snapshot = |places: &Places| -> Result<Vec<Broadcast>, JsValue> {
+        let [chain] = places.chains() else {
+            return Err(failed("one chain"));
+        };
+        let card = Value::Entity("card:1".parse().map_err(failed)?);
+        Ok(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.id.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: RowKey::new([("c", Some(card.clone()))]),
+                holes: [
+                    ("c".to_string(), Some(card)),
+                    ("title".to_string(), Some(Value::String("Milk".into()))),
+                ]
+                .into_iter()
+                .collect(),
+                children: Vec::new(),
+            }],
+        })])
+    };
+    let places = places_of(RATED, "(select (?c :card/item {:html ?item}))")?;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let woken = std::rc::Rc::new(std::cell::Cell::new(0));
+    let wake = woken.clone();
+    let host = BrowserHost::new(root.clone(), move || wake.set(wake.get() + 1)).map_err(failed)?;
+    let mut page = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    page.apply(&mount.apply(snapshot(&places)?).map_err(failed)?)
+        .map_err(failed)?;
+    let button: HtmlElement = root
+        .query_selector("button")?
+        .ok_or("the button")?
+        .dyn_into()?;
+    button.set_attribute("value", "five")?;
+    button.click();
+    assert_eq!(woken.get(), 1, "the embedder is woken once");
+    let [fired] = page
+        .host_mut()
+        .take_fired()
+        .try_into()
+        .map_err(|all: Vec<Fired>| failed(format!("one fired: {all:?}")))?;
+    let in_page = page.fired(&fired).map_err(failed)?;
+    // A `Set` gives the button its binding again: its old listener is
+    // taken off, so a click after it fires once, under the same id.
+    let [chain] = places.chains() else {
+        return Err(failed("one chain"));
+    };
+    page.apply(
+        &mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.id.clone(),
+                from: 0,
+                to: 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: Vec::new(),
+                    key: RowKey::new([(
+                        "c",
+                        Some(Value::Entity("card:1".parse().map_err(failed)?)),
+                    )]),
+                    holes: [("title".to_string(), Some(Value::String("Oat milk".into())))]
+                        .into_iter()
+                        .collect(),
+                }],
+            })])
+            .map_err(failed)?,
+    )
+    .map_err(failed)?;
+    assert_eq!(button.get_attribute("title").as_deref(), Some("Oat milk"));
+    button.click();
+    let again = page.host_mut().take_fired();
+    assert_eq!(again.len(), 1, "one listener after the set: {again:?}");
+    assert_eq!(again[0].binding, fired.binding);
+
+    let mut wired = HtmlMount::new(WireHost::new(), places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    wired
+        .apply(&mount.apply(snapshot(&places)?).map_err(failed)?)
+        .map_err(failed)?;
+    let binding = wired
+        .host_mut()
+        .take()
+        .into_iter()
+        .find_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { tag, events, .. },
+                ..
+            } if tag == "button" => events.first().map(|event| event.binding),
+            _ => None,
+        })
+        .ok_or("the button's binding")?;
+    let across = wired
+        .fired(&Fired {
+            binding,
+            data: fired.data.clone(),
+        })
+        .map_err(failed)?;
+
+    assert_eq!(in_page, across);
+    assert!(
+        in_page.fields.contains(&(
+            "said".into(),
+            dialog_html::Field::Read(dialog_html::Datum::Text("five".into()))
+        )),
+        "{in_page:?}"
+    );
+    root.remove();
+    Ok(())
+}
+
+/// The page's applier of the wire contract (`wire.rs`, "The contract a
+/// page's applier keeps"), as an embedder serves it.
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/applier.js")]
+extern "C" {
+    /// An applier of a stream of ops.
+    type Applier;
+
+    /// `mount(root, fire)`: an applier of ops to `root`.
+    #[wasm_bindgen(js_name = mount)]
+    fn mount_applier(root: &Element, fire: &js_sys::Function) -> Applier;
+
+    /// `apply(ops)`, throwing on a stream it refuses.
+    #[wasm_bindgen(method, catch)]
+    fn apply(this: &Applier, ops: &JsValue) -> Result<(), JsValue>;
+
+    /// A page kept from a host's stream.
+    type Connected;
+
+    /// `connect(root, transport, said)`.
+    #[wasm_bindgen(js_name = connect)]
+    fn connect_page(
+        root: &Element,
+        transport: &js_sys::Function,
+        said: &js_sys::Function,
+    ) -> Connected;
+
+    /// Ask for the ops after where the page stands.
+    #[wasm_bindgen(method)]
+    fn poll(this: &Connected) -> js_sys::Promise;
+
+    /// Settles once every request made so far is answered.
+    #[wasm_bindgen(method)]
+    fn settled(this: &Connected) -> js_sys::Promise;
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export function plain(kind) { return new Event(kind, { cancelable: true, bubbles: true }); }
+export function custom(kind, detail) { return new CustomEvent(kind, { detail, cancelable: true }); }
+export function scripted(replies) {
+  const posted = [];
+  let next = 0;
+  return {
+    transport: (path, body) => {
+      posted.push([path, JSON.parse(JSON.stringify(body))]);
+      const reply = replies[next++];
+      return new Promise((resolve) => setTimeout(() => resolve(reply), 0));
+    },
+    posted: () => JSON.stringify(posted),
+  };
+}
+")]
+extern "C" {
+    /// An event of `kind`, cancelable, that bubbles.
+    fn plain(kind: &str) -> web_sys::Event;
+    /// A custom event of `kind` whose `detail` is `detail`.
+    fn custom(kind: &str, detail: &JsValue) -> web_sys::Event;
+
+    /// A host that answers each request with the next of `replies`, a
+    /// turn later, and records what was asked.
+    type Scripted;
+    fn scripted(replies: &JsValue) -> Scripted;
+    #[wasm_bindgen(method, getter)]
+    fn transport(this: &Scripted) -> js_sys::Function;
+    /// Each request asked, `[path, body]`, as JSON.
+    #[wasm_bindgen(method)]
+    fn posted(this: &Scripted) -> String;
+}
+
+/// A text input and a checkbox, each bound to its `change`: the first
+/// five ops of a stream.
+fn bound(tag: &str, attributes: serde_json::Value, binding: u32, read: &str) -> serde_json::Value {
+    serde_json::json!({ "Element": {
+        "tag": tag,
+        "attributes": attributes,
+        "events": [{
+            "kind": "change",
+            "binding": binding,
+            "reads": [{ "Target": read }],
+            "posts": true,
+            "prevent_default": false,
+            "stop_propagation": false
+        }]
+    } })
+}
+
+/// [`bound`]'s text input, of `value`.
+fn title_of(value: &str) -> serde_json::Value {
+    bound("input", serde_json::json!([["value", value]]), 1, "Value")
+}
+
+fn two_controls() -> serde_json::Value {
+    serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": title_of("") } },
+        { "Create": { "id": 1, "node": bound("input", serde_json::json!([["type", "checkbox"]]), 2, "Checked") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": null, "before": null } },
+    ])
+}
+
+/// Two events fired in one turn, a title changed and a box ticked, are
+/// sent one after the other: the second once the first's answer was
+/// applied, from where that answer left the page. A host never sees the
+/// second from where the page stood before the first, so it never refuses
+/// it as behind, and the page is never drawn again from a `Begin`: the
+/// elements stay the ones the page holds.
+#[wasm_bindgen_test]
+async fn it_sends_two_events_of_one_turn_one_after_the_other() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let replies = serde_json::json!([
+        { "status": 200, "json": { "nonce": "7", "from": 0, "ops": two_controls() } },
+        { "status": 200, "json": { "nonce": "7", "from": 5, "ops": [
+            { "Set": { "id": 0, "node": element("input", serde_json::json!([["value", "typed"]])) } }
+        ] } },
+        { "status": 200, "json": { "nonce": "7", "from": 6, "ops": [
+            { "Set": { "id": 1, "node": element("input", serde_json::json!([["type", "checkbox"], ["checked", ""]])) } }
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let said = Posted::default();
+    let heard = said.clone();
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        if let Some(text) = text.as_string().filter(|text| !text.is_empty()) {
+            heard.borrow_mut().push(serde_json::Value::String(text));
+        }
+    });
+    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let title: HtmlInputElement = root
+        .query_selector("input:not([type])")?
+        .ok_or("the title")?
+        .dyn_into()?;
+    let checkbox: HtmlInputElement = root
+        .query_selector("input[type=checkbox]")?
+        .ok_or("the box")?
+        .dyn_into()?;
+    title.set_value("typed");
+    title.dispatch_event(&plain("change"))?;
+    checkbox.set_checked(true);
+    checkbox.dispatch_event(&plain("change"))?;
+    wasm_bindgen_futures::JsFuture::from(page.settled()).await?;
+    let posted: serde_json::Value = serde_json::from_str(&host.posted()).map_err(failed)?;
+    let posted = posted.as_array().ok_or("posted")?;
+    assert_eq!(posted.len(), 3, "a poll and two events: {posted:?}");
+    assert_eq!(posted[1][0], "/fired");
+    assert_eq!(
+        posted[1][1]["after"], 5,
+        "the first from where the poll left it"
+    );
+    assert_eq!(posted[1][1]["fired"]["binding"], 1);
+    assert_eq!(posted[2][0], "/fired");
+    assert_eq!(
+        posted[2][1]["after"], 6,
+        "the second from where the first's answer left it"
+    );
+    assert_eq!(posted[2][1]["fired"]["binding"], 2);
+    assert!(
+        said.borrow().is_empty(),
+        "nothing refused: {:?}",
+        said.borrow()
+    );
+    assert!(
+        title.is_connected() && checkbox.is_connected(),
+        "the same elements: nothing drawn again"
+    );
+    assert_eq!(title.value(), "typed");
+    assert!(checkbox.checked());
+    root.remove();
+    Ok(())
+}
+
+/// An answer to a change of a focused text input is applied only while
+/// the input still holds what was sent: what was typed after the event,
+/// before its answer, is the person's and stays. Holding what was sent,
+/// it is set as the answer says.
+#[wasm_bindgen_test]
+fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("abc");
+    input.dispatch_event(&plain("change"))?;
+    input.set_value("abcd");
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("abc") } }]))?;
+    assert_eq!(input.value(), "abcd", "typed after the event: kept");
+    // Holding what it sent, the answer sets it, focused as it is.
+    input.set_value("xyz");
+    input.dispatch_event(&plain("change"))?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("Xyz") } }]))?;
+    assert_eq!(input.value(), "Xyz", "the answer, as the data says");
+    Ok(())
+}
+
+/// A person types into a text input, selects part of it and commits it
+/// (`change`) while still in it, and the host's answer sets the input to
+/// what they typed, as a rename does (milestone 1's demo, step 5): the
+/// input is the same element, keeps its focus, and keeps its selection.
+#[wasm_bindgen_test]
+fn it_keeps_an_inputs_focus_and_selection_through_the_answer_to_its_change() -> Result<(), JsValue>
+{
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("Oat milk");
+    input.set_selection_range(1, 4)?;
+    input.dispatch_event(&plain("change"))?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("Oat milk") } }]))?;
+    let after = page.at("input:not([type])")?;
+    assert!(after.is_same_node(Some(&input)), "the same element");
+    assert!(focused_on(&input)?, "its focus");
+    assert_eq!(input.value(), "Oat milk");
+    assert_eq!(
+        (input.selection_start()?, input.selection_end()?),
+        (Some(1), Some(4)),
+        "its selection"
+    );
+    Ok(())
+}
+
+/// An event whose answer set nothing leaves nothing behind: once the
+/// answer was applied, a later Set of the input, someone typing in it,
+/// leaves what they typed, as it would had the event never fired.
+#[wasm_bindgen_test]
+async fn it_forgets_an_event_once_its_answer_was_applied() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("mine");
+    input.dispatch_event(&plain("change"))?;
+    // The page's `fire` here answers at once: the answer set nothing.
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&JsValue::NULL)).await?;
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("input", serde_json::json!([["value", "theirs"]])) } }
+    ]))?;
+    assert_eq!(
+        input.value(),
+        "mine",
+        "a focused input keeps what was typed"
+    );
+    Ok(())
+}
+
+/// A select is set to the value a Set gives it, as an input is: what a
+/// host puts back of a choice the data did not take.
+#[wasm_bindgen_test]
+fn it_sets_a_selects_value() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("select", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
+        { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    let select: web_sys::HtmlSelectElement = page.at("select")?.dyn_into()?;
+    assert_eq!(select.value(), "a");
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } }
+    ]))?;
+    assert_eq!(select.value(), "b");
+    Ok(())
+}
+
+/// A select made with a value shows that value once its options are
+/// placed under it, not the first option: the value is set before the
+/// options are there to take it.
+#[wasm_bindgen_test]
+fn it_shows_the_value_a_select_is_made_with() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } },
+        { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
+        { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    let select: web_sys::HtmlSelectElement = page.at("select")?.dyn_into()?;
+    assert_eq!(select.value(), "b");
+    Ok(())
+}
+
+/// Ops a page cannot apply part way, a `Set` of a node it does not hold,
+/// leave the page no longer where it says it stands: the next poll asks
+/// for the stream from its start, nonce `"0"` and after `0`, so the
+/// page is drawn again from a `Begin` and shows each node once, not a
+/// second copy of what was applied before the op that threw.
+#[wasm_bindgen_test]
+async fn it_asks_for_the_stream_again_after_ops_it_cannot_apply() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let span = serde_json::json!({ "Element": {
+        "tag": "span", "attributes": [], "events": []
+    } });
+    let replies = serde_json::json!([
+        { "status": 200, "json": { "nonce": "7", "from": 0, "ops": [
+            { "Begin": { "version": 4 } },
+            { "Create": { "id": 1, "node": span } },
+            { "Place": { "id": 1, "parent": null, "before": null } },
+            { "Set": { "id": 9, "node": element("span", serde_json::json!([])) } },
+        ] } },
+        { "status": 200, "json": { "nonce": "8", "from": 0, "ops": [
+            { "Begin": { "version": 4 } },
+            { "Create": { "id": 1, "node": span } },
+            { "Place": { "id": 1, "parent": null, "before": null } },
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let said = Posted::default();
+    let heard = said.clone();
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        if let Some(text) = text.as_string().filter(|text| !text.is_empty()) {
+            heard.borrow_mut().push(serde_json::Value::String(text));
+        }
+    });
+    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    assert!(!said.borrow().is_empty(), "the op that threw is said");
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let posted: serde_json::Value = serde_json::from_str(&host.posted()).map_err(failed)?;
+    let posted = posted.as_array().ok_or("posted")?;
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert_eq!(posted[1][1]["nonce"], "0", "from the stream's start");
+    assert_eq!(posted[1][1]["after"], 0, "from the stream's start");
+    assert_eq!(
+        root.query_selector_all("span")?.length(),
+        1,
+        "each node once"
+    );
+    root.remove();
+    Ok(())
+}
+
+/// The JSON a page posts of what it was handed.
+type Posted = std::rc::Rc<std::cell::RefCell<Vec<serde_json::Value>>>;
+
+/// A mount root under the page's body, the applier mounted on it, and
+/// each `Fired` it sent, as the JSON a page posts.
+struct Applied {
+    root: Element,
+    applier: Applier,
+    fired: Posted,
+    _fire: wasm_bindgen::closure::Closure<dyn FnMut(JsValue)>,
+}
+
+impl Applied {
+    fn new() -> Result<Self, JsValue> {
+        let (_, root) = mount_root()?;
+        let fired = Posted::default();
+        let sent = fired.clone();
+        let fire = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |each| {
+            let text = js_sys::JSON::stringify(&each)
+                .ok()
+                .and_then(|text| text.as_string())
+                .unwrap_or_default();
+            sent.borrow_mut()
+                .push(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
+        });
+        let applier = mount_applier(&root, fire.as_ref().unchecked_ref());
+        Ok(Applied {
+            root,
+            applier,
+            fired,
+            _fire: fire,
+        })
+    }
+
+    /// `ops`, as serde writes them, applied.
+    fn apply(&self, ops: serde_json::Value) -> Result<(), JsValue> {
+        self.applier.apply(&js_sys::JSON::parse(&ops.to_string())?)
+    }
+
+    /// The mount root's markup.
+    fn html(&self) -> String {
+        self.root.inner_html()
+    }
+
+    /// The element at `selector` under the root.
+    fn at(&self, selector: &str) -> Result<Element, JsValue> {
+        self.root
+            .query_selector(selector)?
+            .ok_or_else(|| failed(format!("no {selector} in {}", self.html())))
+    }
+
+    /// What the applier sent, taken.
+    fn take_fired(&self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut *self.fired.borrow_mut())
+    }
+}
+
+impl Drop for Applied {
+    fn drop(&mut self) {
+        self.root.remove();
+    }
+}
+
+/// An element op's node: `tag`, its attributes and no events.
+fn element(tag: &str, attributes: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "Element": { "tag": tag, "attributes": attributes, "events": [] } })
+}
+
+/// `Begin` names the version: a stream in another is refused whole,
+/// nothing of it applied, and one in this version empties the root and
+/// forgets every node it held.
+#[wasm_bindgen_test]
+fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("p", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": { "Text": "kept" } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    assert_eq!(page.html(), "<p>kept</p>");
+
+    // Version 3, before a binding said whether it posts, is refused: an
+    // applier of it would send back every event, `dragover` too.
+    for version in [3, 5] {
+        let refused = page.apply(serde_json::json!([
+            { "Begin": { "version": version } },
+            { "Create": { "id": 5, "node": { "Text": "new" } } },
+            { "Place": { "id": 5, "parent": null, "before": null } },
+        ]));
+        assert!(refused.is_err(), "version {version} is refused");
+        assert_eq!(
+            page.html(),
+            "<p>kept</p>",
+            "nothing of version {version} applied"
+        );
+    }
+    // A stream whose `Begin` comes later is refused before its first op.
+    let refused = page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": { "Text": "changed" } } },
+        { "Begin": { "version": 3 } },
+    ]));
+    assert!(refused.is_err());
+    assert_eq!(page.html(), "<p>kept</p>");
+
+    page.apply(serde_json::json!([{ "Begin": { "version": 4 } }]))?;
+    assert_eq!(page.html(), "", "Begin empties the root");
+    let forgotten = page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": { "Text": "again" } } },
+    ]));
+    assert!(forgotten.is_err(), "Begin forgot the nodes it held");
+    Ok(())
+}
+
+/// `Create` makes a detached node: a text as text, never parsed as
+/// markup, and an element with each attribute that has a value set, one
+/// with none left out.
+#[wasm_bindgen_test]
+fn it_creates_a_detached_node_setting_attributes_as_given() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("a", serde_json::json!([
+            ["href", "/x?y=<z>"], ["title", null], ["class", "link"]
+        ])) } },
+        { "Create": { "id": 1, "node": { "Text": "<b>not bold</b>" } } },
+    ]))?;
+    assert_eq!(page.html(), "", "a created node is detached");
+    page.apply(serde_json::json!([
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let link = page.at("a")?;
+    assert_eq!(link.get_attribute("href").as_deref(), Some("/x?y=<z>"));
+    assert_eq!(link.get_attribute("class").as_deref(), Some("link"));
+    assert!(
+        !link.has_attribute("title"),
+        "an attribute with no value is left out"
+    );
+    assert_eq!(link.text_content().as_deref(), Some("<b>not bold</b>"));
+    assert!(
+        page.root.query_selector("b")?.is_none(),
+        "text is never markup"
+    );
+    Ok(())
+}
+
+/// `Set` touches only the attributes it lists: one with a value is set,
+/// one with none removed, and one the page set itself stays. A text's
+/// `Set` gives it new text.
+#[wasm_bindgen_test]
+fn it_sets_only_the_attributes_it_lists() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("p", serde_json::json!([
+            ["class", "a"], ["title", "old"]
+        ])) } },
+        { "Create": { "id": 1, "node": { "Text": "one" } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let p = page.at("p")?;
+    p.set_attribute("data-page", "mine")?;
+    page.apply(serde_json::json!([
+        { "Set": { "id": 0, "node": element("p", serde_json::json!([
+            ["class", "b"], ["title", null]
+        ])) } },
+        { "Set": { "id": 1, "node": { "Text": "two" } } },
+    ]))?;
+    assert_eq!(p.get_attribute("class").as_deref(), Some("b"));
+    assert!(
+        !p.has_attribute("title"),
+        "an attribute with no value is removed"
+    );
+    assert_eq!(
+        p.get_attribute("data-page").as_deref(),
+        Some("mine"),
+        "an attribute the page set survives"
+    );
+    assert_eq!(p.text_content().as_deref(), Some("two"));
+    Ok(())
+}
+
+/// The value of an input someone is typing in is theirs: a `Set` while it
+/// is focused sets its attribute but not what it shows; once it is not
+/// focused, a `Set` sets what it shows too.
+#[wasm_bindgen_test]
+fn it_leaves_a_focused_inputs_value_to_whoever_is_typing() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let input_of = |value: &str| element("input", serde_json::json!([["value", value]]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": input_of("first") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+    assert_eq!(input.value(), "first");
+    input.focus()?;
+    input.set_value("typed");
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": input_of("second") } }]))?;
+    assert_eq!(
+        input.value(),
+        "typed",
+        "a focused input keeps what was typed"
+    );
+    assert_eq!(input.get_attribute("value").as_deref(), Some("second"));
+    input.blur()?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": input_of("third") } }]))?;
+    assert_eq!(
+        input.value(),
+        "third",
+        "an input no one is in shows the view's value"
+    );
+    Ok(())
+}
+
+/// `Place` puts a node under its parent before a sibling, or last; a node
+/// already placed is moved, the same node.
+#[wasm_bindgen_test]
+fn it_places_before_a_sibling_and_moves_the_same_node() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let item = |name: &str| element("li", serde_json::json!([["id", name]]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": item("a") } },
+        { "Create": { "id": 2, "node": item("b") } },
+        { "Create": { "id": 3, "node": item("c") } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+        { "Place": { "id": 3, "parent": 0, "before": 1 } },
+    ]))?;
+    assert_eq!(
+        page.html(),
+        r#"<ul><li id="c"></li><li id="a"></li><li id="b"></li></ul>"#
+    );
+    let b = page.at("#b")?;
+    b.set_attribute("data-page", "mine")?;
+    page.apply(serde_json::json!([{ "Place": { "id": 2, "parent": 0, "before": 3 } }]))?;
+    assert_eq!(
+        page.html(),
+        r#"<ul><li id="b" data-page="mine"></li><li id="c"></li><li id="a"></li></ul>"#
+    );
+    let moved = page.at("#b")?;
+    assert!(moved.is_same_node(Some(&b)), "a move keeps the node");
+    assert_eq!(moved.get_attribute("data-page").as_deref(), Some("mine"));
+    Ok(())
+}
+
+/// `Remove` takes a node out with everything under it, and forgets each
+/// id it drops: a later op naming one is refused.
+#[wasm_bindgen_test]
+fn it_removes_a_node_and_forgets_what_it_drops() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": element("li", serde_json::json!([])) } },
+        { "Create": { "id": 2, "node": element("p", serde_json::json!([])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": null, "before": null } },
+    ]))?;
+    assert_eq!(page.html(), "<ul><li></li></ul><p></p>");
+    page.apply(serde_json::json!([{ "Remove": { "id": 0, "dropped": [0, 1] } }]))?;
+    assert_eq!(page.html(), "<p></p>");
+    for id in [0, 1] {
+        let forgotten = page.apply(serde_json::json!([
+            { "Place": { "id": id, "parent": null, "before": null } },
+        ]));
+        assert!(forgotten.is_err(), "{id} is forgotten");
+    }
+    assert_eq!(page.html(), "<p></p>");
+    Ok(())
+}
+
+/// `stopPropagation` is called where the binding says, and only there:
+/// a click on a button whose binding stops it fires that binding alone,
+/// not the one of the form around it, and the default is left as it is;
+/// once the button's binding no longer stops it, both fire, the
+/// button's first.
+#[wasm_bindgen_test]
+fn it_stops_an_event_going_further_where_the_binding_says() -> Result<(), JsValue> {
+    let bound = |binding: u32, stop: bool| {
+        serde_json::json!({
+            "kind": "click",
+            "binding": binding,
+            "reads": [],
+            "posts": true,
+            "prevent_default": false,
+            "stop_propagation": stop
+        })
+    };
+    let with = |tag: &str, events: serde_json::Value| serde_json::json!({ "Element": { "tag": tag, "attributes": [], "events": events } });
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": with("div", serde_json::json!([bound(1, false)])) } },
+        { "Create": { "id": 1, "node": with("button", serde_json::json!([bound(2, true)])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+    ]))?;
+    let click = plain("click");
+    page.at("button")?.dispatch_event(&click)?;
+    assert!(!click.default_prevented(), "the default is left as it is");
+    let bindings = |fired: Vec<serde_json::Value>| -> Vec<u64> {
+        fired
+            .iter()
+            .filter_map(|each| each["binding"].as_u64())
+            .collect()
+    };
+    assert_eq!(
+        bindings(page.take_fired()),
+        [2],
+        "the div's binding never fires"
+    );
+    page.apply(serde_json::json!([
+        { "Set": { "id": 1, "node": with("button", serde_json::json!([bound(2, false)])) } },
+    ]))?;
+    page.at("button")?.dispatch_event(&plain("click"))?;
+    assert_eq!(
+        bindings(page.take_fired()),
+        [2, 1],
+        "both fire, the button's first"
+    );
+    Ok(())
+}
+
+/// A binding that posts nothing, `{:prevent-default true}` on
+/// `dragover`, prevents the event's default and sends nothing back.
+#[wasm_bindgen_test]
+fn it_prevents_the_default_and_sends_nothing_for_a_binding_that_posts_nothing()
+-> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "li",
+            "attributes": [],
+            "events": [{
+                "kind": "dragover",
+                "binding": 4,
+                "reads": [],
+                "posts": false,
+                "prevent_default": true,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let event = plain("dragover");
+    page.at("li")?.dispatch_event(&event)?;
+    assert!(
+        event.default_prevented(),
+        "the binding prevents the default"
+    );
+    let fired = page.take_fired();
+    assert!(fired.is_empty(), "nothing is sent back: {fired:?}");
+    Ok(())
+}
+
+/// A bound event sends back `{binding, data}`, each read as a `Datum`: a
+/// string, a number or a boolean as it is, nothing there as `Absent`.
+/// `preventDefault` is called where the binding says.
+#[wasm_bindgen_test]
+fn it_sends_back_what_a_bound_event_reads_as_datums() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "input",
+            "attributes": [["value", "hi"]],
+            "events": [{
+                "kind": "input",
+                "binding": 7,
+                "reads": [{ "Target": "Value" }, { "Current": "Checked" }, "Key", "Time",
+                          "Submitter", { "Detail": ["n"] }],
+                "posts": true,
+                "prevent_default": true,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let input = page.at("input")?;
+    let event = plain("input");
+    input.dispatch_event(&event)?;
+    assert!(
+        event.default_prevented(),
+        "the binding prevents the default"
+    );
+    let fired = page.take_fired();
+    let [fired] = fired.as_slice() else {
+        return Err(failed(format!("one fired: {fired:?}")));
+    };
+    assert_eq!(
+        fired.as_object().map(|fields| fields.len()),
+        Some(2),
+        "{fired}"
+    );
+    assert_eq!(fired["binding"], 7);
+    let data = fired["data"].as_array().ok_or("the data")?;
+    assert_eq!(data.len(), 6, "{fired}");
+    assert_eq!(data[0], serde_json::json!({ "Text": "hi" }));
+    assert_eq!(data[1], serde_json::json!({ "Boolean": false }));
+    assert_eq!(
+        data[2],
+        serde_json::json!("Absent"),
+        "a plain event has no key"
+    );
+    assert!(
+        data[3]["Number"].is_number(),
+        "the time is a number: {}",
+        data[3]
+    );
+    assert_eq!(data[4], serde_json::json!("Absent"));
+    assert_eq!(data[5], serde_json::json!("Absent"));
+    #[cfg(feature = "wire")]
+    {
+        let read: dialog_html::Fired = serde_json::from_value(fired.clone()).map_err(failed)?;
+        assert_eq!(read.binding, 7);
+        assert_eq!(read.data[0], dialog_html::Datum::Text("hi".into()));
+    }
+    Ok(())
+}
+
+/// A number read off an event that JSON cannot spell, `NaN` or
+/// `Infinity`, is sent as `Unreadable`, as an object is, never as the
+/// `null` JSON would write of it; a finite one as it is, and a step past
+/// nothing as `Absent`.
+#[wasm_bindgen_test]
+fn it_sends_a_number_json_cannot_spell_as_unreadable() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": { "Element": {
+            "tag": "div",
+            "attributes": [],
+            "events": [{
+                "kind": "pick",
+                "binding": 3,
+                "reads": [{ "Detail": ["nan"] }, { "Detail": ["infinite"] },
+                          { "Detail": ["below"] }, { "Detail": ["object"] },
+                          { "Detail": ["finite"] }, { "Detail": ["missing", "deeper"] }],
+                "posts": true,
+                "prevent_default": false,
+                "stop_propagation": false
+            }]
+        } } } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+    ]))?;
+    let detail = js_sys::Object::new();
+    for (name, value) in [
+        ("nan", JsValue::from_f64(f64::NAN)),
+        ("infinite", JsValue::from_f64(f64::INFINITY)),
+        ("below", JsValue::from_f64(f64::NEG_INFINITY)),
+        ("object", js_sys::Object::new().into()),
+        ("finite", JsValue::from_f64(1.5)),
+    ] {
+        js_sys::Reflect::set(&detail, &JsValue::from_str(name), &value)?;
+    }
+    page.at("div")?.dispatch_event(&custom("pick", &detail))?;
+    let fired = page.take_fired();
+    assert_eq!(
+        fired,
+        [serde_json::json!({
+            "binding": 3,
+            "data": ["Unreadable", "Unreadable", "Unreadable", "Unreadable",
+                     { "Number": 1.5 }, "Absent"]
+        })]
+    );
+    #[cfg(feature = "wire")]
+    {
+        let read: dialog_html::Fired = serde_json::from_value(fired[0].clone()).map_err(failed)?;
+        assert_eq!(read.data[0], dialog_html::Datum::Unreadable);
+    }
+    Ok(())
+}
+
+/// A stream's nonce crosses to a page and back as the page's own JSON
+/// reads and writes it, and comes back the nonce it was: it crosses as
+/// text. As a number it would not: a nonce drawn from the clock in
+/// nanoseconds is past 2^53, and the page holds it as the nearest
+/// double, another nonce.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_takes_a_nonce_through_a_pages_json_and_back_as_it_was() -> Result<(), JsValue> {
+    let failed = |error: serde_json::Error| JsValue::from_str(&error.to_string());
+    for nonce in [
+        1_800_000_000_000_000_123_u64,
+        1_765_432_109_876_543_211,
+        u64::MAX,
+        7,
+    ] {
+        let sent = serde_json::json!({
+            "nonce": dialog_html::wire::nonce::serialize(&nonce, serde_json::value::Serializer)
+                .map_err(failed)?,
+            "from": 0,
+        });
+        // What the page reads, and what it sends back of it.
+        let read = js_sys::JSON::parse(&sent.to_string())?;
+        let held = js_sys::Reflect::get(&read, &JsValue::from_str("nonce"))?;
+        let back = js_sys::Object::new();
+        js_sys::Reflect::set(&back, &JsValue::from_str("nonce"), &held)?;
+        let back: String = js_sys::JSON::stringify(&back)?.into();
+        let back: serde_json::Value = serde_json::from_str(&back).map_err(failed)?;
+        let returned = dialog_html::wire::nonce::deserialize(&back["nonce"]).map_err(failed)?;
+        assert_eq!(returned, nonce, "the nonce came back as it was sent");
+
+        // The same nonce as a number is held as another.
+        if nonce > dialog_html::wire::nonce::EXACT {
+            let read = js_sys::JSON::parse(&nonce.to_string())?;
+            let back: String = js_sys::JSON::stringify(&read)?.into();
+            assert_ne!(back, nonce.to_string(), "a page holds {nonce} as another");
+        }
+    }
+    Ok(())
+}

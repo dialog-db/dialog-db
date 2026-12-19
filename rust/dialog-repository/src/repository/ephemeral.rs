@@ -58,6 +58,7 @@ mod chunks;
 
 use chunks::Chunks;
 
+use crate::placement::refuse_unbuildable_layers;
 use crate::rules::is_rule_attribute;
 
 /// How many instants the ring retains. A subscription pinned further
@@ -126,6 +127,10 @@ pub struct Instant {
 #[derive(Clone, Debug, Default)]
 pub struct Ephemeral {
     state: Arc<RwLock<State>>,
+    /// Whether this line is a branch's session store, which a stack
+    /// reads layer declarations from: one refuses a declaration no stack
+    /// can build ([`Ephemeral::session_store`]).
+    guarded: bool,
 }
 
 #[derive(Debug, Default)]
@@ -752,6 +757,19 @@ impl Ephemeral {
         Self::default()
     }
 
+    /// An empty line kept as a branch's session store: a stack reads the
+    /// layers it builds from it, beside the primary's tree, so a write
+    /// declaring a layer no stack can build (a `dialog.layer/type` a
+    /// commit refuses) is refused with
+    /// [`UnbuildableLayer`](DialogCorpusError::UnbuildableLayer) and
+    /// nothing in its batch lands.
+    pub(crate) fn session_store() -> Self {
+        Self {
+            guarded: true,
+            ..Self::default()
+        }
+    }
+
     /// A line holding the facts of `changes` as one instant, with its
     /// asset changes dropped: what a query reads beside its lines, which
     /// is facts only. Lines built from equal batches carry equal
@@ -787,6 +805,7 @@ impl Ephemeral {
         state.mint(delta);
         Self {
             state: Arc::new(RwLock::new(state)),
+            guarded: false,
         }
     }
 
@@ -809,6 +828,7 @@ impl Ephemeral {
         state.mint(delta);
         Self {
             state: Arc::new(RwLock::new(state)),
+            guarded: false,
         }
     }
 
@@ -848,6 +868,23 @@ impl Ephemeral {
                 "an ephemeral line".into(),
             ));
         }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        if self.guarded {
+            refuse_unbuildable_layers(changes.iter())
+                .map_err(|error| DialogCorpusError::UnbuildableLayer(error.to_string()))?;
+        }
+        self.apply_unguarded(changes)
+    }
+
+    /// [`apply`](Self::apply), with no layer declaration refused: what a
+    /// test plants in a session store to stand for one another release
+    /// wrote.
+    pub(crate) fn apply_unguarded(
+        &self,
+        changes: Changes,
+    ) -> Result<Option<Instant>, DialogCorpusError> {
         if changes.is_empty() {
             return Ok(None);
         }

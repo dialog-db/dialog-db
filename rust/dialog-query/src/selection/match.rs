@@ -174,6 +174,7 @@ struct Frame {
     eager: bool,
 }
 
+use dialog_corpus::LayerId;
 /// What a row brings to a cardinality-one election: the standing of
 /// the fact it cites, as [`FactView::elect`] compares it and as a
 /// succession orders stored claims. A row derived by a rule stands as
@@ -341,6 +342,13 @@ impl Match {
             .map(|(_, standing)| standing)
             .max()
             .cloned()
+    }
+
+    /// The layer of each fact this row cites, `None` for one of the
+    /// primary or read with no layer said: what a conclusion drawn from
+    /// the row is visible where.
+    pub(crate) fn cited_layers(&self) -> impl Iterator<Item = Option<LayerId>> + '_ {
+        self.standings().map(|(_, standing)| standing.layer)
     }
 
     /// Adopt every standing `other` cites for a variable this row cites
