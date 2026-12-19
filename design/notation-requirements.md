@@ -100,6 +100,41 @@ value a view's premise cannot use is dropped silently (`live.rs`
 `it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use`,
 NI §5).
 
+**R68.** Queries, subscriptions and transactions return a report beside
+their result: what ran, what did not, and why. 0.6 may set aside what
+it cannot use without reporting it; reports come in 0.7, or in 0.8 as a
+fast follow. This is where R2's "reported" lands.
+Source: BB thread `thr_efgcrzvpyg`, 2026-12-04T07:14Z, "especially if we make
+queries and transactions return reports (not just result) so they could
+call out when they encounter something they do not support"; 07:30Z,
+"I am willing to accept 0.6 that simply ignores without reporting,
+however I no longer think we could leave it out of 0.7 because we'll
+really suffer then. Well actually I suppose it could be 0.8 fast follow
+that does just that."; 2026-12-05T23:19Z, "I feel like my request that
+queries and evaluations carry reports is kind of on that track meaning
+we want to say what ran what didn't and why not". Closes open decision
+8 in direction (where: in the report).
+State: not built. Milestone 1 reports set-aside rules and `left_out`
+reads; a query returns no report.
+
+**R77.** A wart is fixed at its cause, not papered over, and what is
+built is the agreed model, in the order it would be used.
+Source: BB thread `thr_efgcrzvpyg`, 2026-12-06T17:34Z, of a keyword used as a
+dictionary key being stored: "Seems like wart and we should address it
+not paper over it"; 17:40Z, "Objective is to implement what we agreed on
+as o coherent model in order you'd use not pretending we built it to
+while running something else"; earlier, 2026-12-05T18:23Z, "keep a
+critical eye on what may not work out or has flaws or warts so we avoid
+discovering them after they've built". Recorded in
+`design/stored-definitions/journal.md` on `design/stored-definitions`
+(line 846).
+
+**R74.** Nothing in dialog depends on conduct or on a wasm runtime.
+Source: `design/macros.md` (line 29), his list of 2026-11-10 recorded
+"as Irakli said it": "Nothing in dialog may depend on conduct or on a
+wasm runtime." (`design/macros/claims.md` line 90 marks it "decides".)
+State: in force; not checked by a test.
+
 ### Compatibility and process
 
 **R3.** Compatibility is owed only to what v0.5.0 stored or synced;
@@ -120,6 +155,12 @@ from 0.6 that would be better, but we can do it later"; #1072).
 First said 2026-12-01 (`design/macros/journal.md` line 2190): "next
 update will be 0.6 and it will need to migrate rules. Any other
 compatibility can be left out."
+Which release breaks: superseded 2026-12-05 (BB thread
+`thr_efgcrzvpyg`, 18:16Z), "0.7 is a breaking change we're working on so lets
+think of it as single breaking change from 0.6 to 0.7"; the latest is
+2026-12-16, OQ5 (R54), "Either way 0.6 is breaking change so I want 0.6
+to do what's best not compromise and require another breaking change".
+The one breaking release is 0.6.
 State: not checked (a policy; see the CHANGELOG's compatibility bullets).
 
 **R4.** All notation, layer and view work lands on
@@ -130,6 +171,16 @@ other stacked PRs and new ones could target `feat/notation-integration`
 and land there. We can then merge the whole thing in one step once ready
 to main."
 State: in force. PR #1025 targets `feat/notation-integration`.
+
+**R75.** New code has no `unsafe`; work lands in slices, each as it
+passes review.
+Source: relayed, not his words: the M1 supervisor to the port-A thread
+(BB thread `thr_hku9z8bfy5`, 2026-12-15T06:05Z), "New rule from the
+maintainer: no unsafe in new code (#1031 adds unsafe_code lints to every
+crate). He also ruled: land in slices as each passes review." #1031
+(`chore(rules): no unsafe in the code base`) was closed unmerged, and
+`.claude/rules/` has no `no-unsafe.md`. His own words not found; to
+confirm.
 
 **R5.** The integration branch carries no legacy form: the older
 pipeline and every older spelling are removed, and a removed form fails
@@ -318,6 +369,44 @@ and `design/updates/journal.md` on `design/updates` (UJ).
 State: as each bullet says; R41's own state is in milestones 1, 1.1 and
 1.2 below.
 
+**R69.** Decimals: precision and rounding are part of the type. The
+check refuses a contradiction at compile time; a read filters out what
+does not fit; constructing an attribute that contradicts fails; and
+where the rounding cannot be known statically the author must say it.
+Source: BB thread `thr_whr58j8rax` (PR #1050), 2026-12-15T18:21Z, with
+the guide's numbers section, "perhaps precision (rounding) expressed as
+type would be coherent with the rest"; 19:43Z, "Should we have decimal:
+similar to how we have integer: is it even possible ?"; 21:47Z, "I think
+type checker should ensure alignment and of there's contradiction reject
+rule compilation. Reads could just filter out. Constructing attributes
+that contradict should also fail."; 23:13Z, "I think it should be
+possible to specify rounding so something like 1/3 could be expressed";
+23:28Z, "We basically want compiler / type checker refuse inconsistency
+and force to address of rounding when it can not be known staticly";
+2026-12-16T00:04Z, "ok can you start implementing it ?"; 06:45Z, "I
+expect a pr that brings decimals and passes all existing and new test
+that pin behavior".
+With R41's `/`: until decimals land, `/` gives a float. Whether `/` of
+decimals requires the rounding to be said, and where decimals sit in
+R41's number types, is open decision 25. What the agent designed and he
+did not state is under "Taken by agents, to confirm"; a read that
+rounds instead of filtering is open decision 24.
+State: PR #1050 (`feat/decimal-arithmetic` into `main`, design under
+`design/decimal-arithmetic*` on that branch) is open, not merged. It is
+the dialog-query API (`decimal:` types); the notation has no decimal
+spelling.
+
+**R70.** Narrowing a variable's type through what it is equal to, and
+passing a caller's narrower type into a concept's plan, works for every
+type, not only numbers.
+Source: BB thread `thr_2ud6uexua4` (#1071), 2026-12-17T21:36Z, "Did you
+made it number specific or generic across all types ?", then 21:49Z,
+"yes please lets mage it general not number specific". It extends
+R41's type hole and R42.
+State: by the worker's report on that thread, the equality settling was
+already generic and the concept-plan narrowing was made generic; not
+re-checked here.
+
 **R13.** Supplied formulas are written infix,
 `({:text ?s} syntax/read {:at ?n :tree ?t})`; the labelled spelling is
 legacy.
@@ -345,19 +434,30 @@ lines 917 to 977):
   `design/target-notation`, Part 4): "Yes it always meant to be a macro
   also `[?x ?y]` is single parameter or it meant to be". It settles his
   doubt of the same day, "I don't know what the spelling is I suppose",
-  and "lets leave it all out of M1" stands.
+  and "lets leave it all out of M1" stands. Superseded: 2026-12-06
+  (BB thread `thr_efgcrzvpyg`, 09:16Z), of `({:value ?done} boolean/not
+  ?flipped)`, "This is odd why not `?done boolean/not ?flipped", recorded
+  as decided in `design/stored-definitions/journal.md` (line 786), "A
+  formula with one input takes it bare".
 - `!=` is not in the notation for now; write `(unless (?a = ?b))`.
   2026-12-16, PR #1066's thread: "We don't need `!=` lets leave it out
   from notation for now". Not built: the prelude's `:unequal` rules are
   on `feat/layered-todo-m1` (`src/phase/prelude.clj` lines 320 to 340).
+- Reading syntax is `({:source ?s} syntax/read {:at ?n :syntax ?t})`,
+  his spelling of 2026-12-16 in the same thread. It supersedes the cell
+  `form` of 2026-12-06 (BB thread `thr_efgcrzvpyg`, 09:26Z, "sounds like it
+  should not be called :tree but rather :form", then 09:27Z, "or
+  alternatively :syntax"; `design/stored-definitions/journal.md` line
+  792 recorded `form`). The relations over text and forms are named
+  after Racket, 2026-12-06T09:30Z, "it should be syntax/read
+  syntax/analyze etc.. following more of a racket naming"; the columns
+  stay `start-column` and `end-column` (R66).
 - Formula names, 2026-12-16, same thread: of `dialog/position`, "Maybe
   this should be called `position/derive` instead"; of `entity/from`,
-  "Maybe this should be called entity/derive"; and `({:text ?s}
-  syntax/read {:at ?n :tree ?t})` written as "({:source ?s} syntax/read
-  {:at ?n :syntax ?t})". The coordinator relays these as decided;
+  "Maybe this should be called entity/derive". Both are his "maybe";
   `target-notation.md` (line 160) records them as "Proposed … to
-  confirm", and two are his "maybe". Ambiguous, to confirm. Not built:
-  `entity/from` and `dialog/position` are today's names.
+  confirm". Open (open decision 21). Not built: `entity/from` and
+  `dialog/position` are today's names.
 State: not built. The operator spellings (`(+ ?x ?y)`, `(?r = (+ ?x :
 1))`, legacy L11) are still accepted on `feat/layered-todo-m1`; their
 removal is milestone 1.2 (criteria 4a to 4c).
@@ -421,13 +521,24 @@ and "same name could point to multiple different concepts with
 different signatures and we should be able to disambiguate by
 signature. New concept with the same exact signature supersedes the old
 one."; 2026-12-04 (`design/relations/journal.md` on
-`design/relations-commands`, line 529), recorded without his words:
-several definitions of one query are alternatives, each contributing its
-rows; 2026-12-05 (`design/stored-definitions/journal.md` on
-`design/stored-definitions`, line 369), recorded without his words:
-"both are kept and the read picks the winner, by the reconciliation that
-settles two replicas writing at once", which the 2026-12-13 election
-agrees with.
+`design/relations-commands`, line 529): several definitions of one
+query are alternatives, each contributing its rows; his words (BB thread
+`thr_efgcrzvpyg`, 2026-12-04T21:41Z), "I actually meant more like they are
+disjuncts. I also think that may be a better option. If you want to have
+intersection you can define third one that intersects"; 2026-12-05
+(`design/stored-definitions/journal.md` on `design/stored-definitions`,
+line 369): "both are kept and the read picks the winner, by the
+reconciliation that settles two replicas writing at once"; his words
+(17:28Z), "I expect former and I believe engine already works this way.
+… I think we should pick one that read reconciliation would pick and
+drop the other or we retain both and allow read to pick winner", which
+the 2026-12-13 election agrees with. Also 2026-12-05 (20:40Z): "My
+inclination is that if you have a concept with same name and
+canonicalized head it retracts existing one and asserts new one
+(pushback if it doesn't makes sense to you)", and of a rule, "If you
+define rule with same head but different body that I don't think should
+displace existing rule unless it has same name & it's the only name"
+(see R67).
 State: built on `feat/layered-todo-m1` for the election
 (`election.rs`
 `an_unstarred_concept_of_two_definitions_elects_one_whole_record`); the
@@ -507,6 +618,18 @@ instead use whichever spelling hiccup uses."; 2026-12-13T21:45Z,
 something like dialog-html not something concept or view has to worry
 about".
 State: built on `feat/layered-todo-m1` (the layered todo's handlers).
+
+**R71.** Markup that refers to an optional value with none omits its
+outermost element, as a repeat of zero; a comment on a form is sugar for
+`:description`; a command's payload may have an optional member.
+Source: BB thread `thr_efgcrzvpyg`, 2026-12-04T02:20Z, "We would need to omit
+whole element that mentions optional not just attribute"; 20:47Z,
+"Outmost element referring to optional with none is omitted, it's like
+repeat with cardinality 0.", and of comment or `:description`, "Either
+comment is sugar for it"; 20:36Z, of an optional payload member, "Sure
+why not". Recorded in `design/relations/journal.md` on
+`design/relations-commands` (line 261).
+State: not checked here.
 
 **R21.** Views nest without a depth limit.
 Source: 2026-12-12T09:44Z, "I assume no nesting limit in the views like
@@ -589,6 +712,13 @@ entity}) :app.list.items)`: 2026-12-16, PR #1066's thread (recorded in
 `design/updates/target-notation.md` on `design/target-notation`, line
 38), "We also need (claim (:list/items* {position entity})
 :app.list.items)". State: not checked.
+
+An idea he raised, not a decision (open decision 23): 2026-12-19, "I feel
+like maybe there is an opportunity in dealing with duplicates in a query
+itself using same deterministic winner like elsewhere. Not in scope now
+but just thinking out loud". The case: two concurrent moves in a
+positional list, each a retract and an assert, can show one member
+twice.
 
 **R23.** A collection claim names the domain its entries are stored in,
 since the key or position is the attribute's name; sharing a domain with
@@ -822,20 +952,32 @@ different channels … it's not handlers job to decide where command
 goes". Later the same day (lines 740 to 743), of a handler naming a
 channel: "Seems like a bad idea, but maybe not … Other end of the
 spectrum would be no just ! into loopback and effect there can decide".
-Ambiguous, to confirm: the handler half (his "but maybe not"), and the
-deduction half, which he put as a question. It revises 2026-12-06
-(`design/stored-definitions/journal.md` on `design/stored-definitions`,
-line 724, recorded without his words): "The layer of a deduction: the
-layer its asserted claim spells, and when it spells none, inferred from
-what it was deduced from." NI §6, "Which layer a deduced fact is in",
-records "A deduced fact is in no layer; it has sources" as "Agreed in
-direction by the maintainer on 2026-12-11", without his words; his
-question of 2026-12-14 agrees with it. So the deduction half is likely
-settled; to confirm with his words.
+The deduction half is settled by his latest words, 2026-12-14, relayed
+verbatim by the M1 supervisor (BB thread `thr_hku9z8bfy5`, 15:59Z, and
+`thr_c4retia4dz`, 16:38Z): "compiling concept that targets channel
+should probably fail at compile time and have no effect at runtime,
+because deductions aren't visible to external processes", and
+"Inductive rules can write deductive rules can't". A deduction is in no
+layer, and one that concludes a claim kept in a channel is refused at
+the check. The handler half stands on "it's not handlers job to decide
+where command goes" and "I don't think UI should have that capability";
+his later "Seems like a bad idea, but maybe not" is kept as his
+reservation.
+Superseded: 2026-12-06 (`design/stored-definitions/journal.md` on
+`design/stored-definitions`, line 724), his words (BB thread
+`thr_efgcrzvpyg`, 08:43Z): "In deductive rules we write claims that are asserted
+and those either have layer in which case that the one to use and when
+they don't I think layer should be inferred based on what it was deduced
+from. In the concept or a view we do not spell layer but again we should
+probably infer it from what it is inferred from." NI §6 records "A
+deduced fact is in no layer; it has sources" as agreed in direction on
+2026-12-11.
 State: an inductive rule writing into a named channel is built
 (`tests/commands.rs`
 `it_routes_a_received_command_into_a_named_channel_for_its_tick`). A
-handler naming no layer: not checked.
+handler naming no layer: not checked. A deduction concluding a channel
+claim refused at the check: `Error::Concluded` on port A, by the
+supervisor's record; not re-checked here.
 
 **R51.** No check refuses a mix of a layer and a channel: `:in ?layer`
 is bound from data, and a refusal at run time would break R1.
@@ -866,6 +1008,26 @@ State: the file's application of it (the `unheld` exception goes, round
 4's `PushError::Uncarried` comes back) is the supervisor's reading, to
 confirm; not checked here.
 
+**R73.** Layer policy is enforced at sync, not at write: a replica may
+write into any layer locally, and what an upstream is not authorized to
+see is flagged before sync carries it.
+Source: BB thread `thr_2vm29iw874`, 2026-12-10T21:04Z, "every write to
+layer is local and actual propagation happens through sync. That is to
+say system can freely write data into the target layer yet get flagged
+as policy violation to be reviewed before sync propagates."; BB thread
+`thr_c4retia4dz`, 2026-12-12T02:29Z, "the way I was conceiving this
+before was that at runtime you could write to any layer but all the
+policy enforcement would take place during sync so if upstream is not
+authorized to see that information that is where you'd see a banner".
+The same evening (02:28Z): memory branches are local and propagate
+through upstreams, which may not have access to the primary; "if layer
+was a branch that also names a repository did than two kind of become
+the same, it is embedded if repo did matches layer did and it is mounted
+if they do not match", and "So basically mounts could be upstreams
+directly"; and groups of principals with UCAN delegations to guide the
+flow. Design: `design/cross-layer-confidentiality` (branch).
+State: not built.
+
 **R39.** Nothing an application or a rule writes may name a `dialog.`
 relation: it is refused at the check, at rule install and at the commit.
 Layers, their pointers and rule storage live under `dialog.` and are
@@ -879,8 +1041,9 @@ check, "Refuse at check". Earlier: 2026-11-14 (`design/macros/journal.md`
 line 1074, recorded without his words), "`dialog.` stays closed, a
 description is ordinary metadata outside it"; 2026-12-03
 (`design/stored-definitions/journal.md` on `design/stored-definitions`,
-line 42, recorded without his words), stored definitions under the
-`dialog.` prefix.
+line 42), stored definitions under the `dialog.` prefix; his words (BB
+thread `thr_efgcrzvpyg`, 2026-12-04T04:22Z), "Yes we should put things under
+dialog. prefix because that is only one we have reserved".
 State: not built. `is_reserved` (`rust/dialog-corpus/src/tree.rs`) exempts
 `dialog.branch/tree` and `dialog.branch/revision` and admits other
 `dialog.*` names; a review showed a rule deriving a pointer fails a stack's
@@ -946,6 +1109,10 @@ lines 785 to 786), "I'm ok with not requiring it and inferring it
 instead"; 2026-12-05 (`design/stored-definitions/journal.md` on
 `design/stored-definitions`, line 100), "Types should be inferred at
 compile time since we always decompose to claims and those are typed."
+Superseded: 2026-12-06 (`design/stored-definitions/journal.md` on
+`design/stored-definitions`, line 843, recorded as decided without his
+words), "`concept` expands to a claim definition and a `deduce`
+definition", replaced by the 2026-12-14 words above.
 State: not checked.
 
 **R56.** The star stays as it is: an unstarred name holds one value a
@@ -1123,6 +1290,20 @@ State: partly built. After expansion a view is a concept on
 `feat/m1-view`; `Live::standing` keeps a select of a concept current
 (coordinator's record, not re-checked).
 
+**R72.** A subscription is identified by the hash of its query; a
+snapshot may come at any point, may reset the generation, and carries a
+lineage value; the applier keeps focus and selection across a move;
+laziness is a condition the author writes over a `session:` fact; a
+view always knows cardinality.
+Source: `design/views/journal.md` (lines 50 to 97), 2026-11-30, the
+maintainer's corrections "relayed" (not his words, except): "We should
+always know cardinality."; on selection, "Specifically selection and is
+something I'd like to retain". The same entries: an unwritten
+cardinality is many, a pick of one value signals one; `(max ?t)` does
+not change cardinality; HTML rendering in `dialog-html`, a
+`dialog-tui` expected beside it. To confirm the relayed items.
+State: `dialog-html` exists; the rest not re-checked.
+
 **R32.** Everything on the page is drawn by the notebook's views; the
 host page knows nothing of the application.
 Source: 2026-12-12T02:47Z (Goal 2), "uses our view system for all of
@@ -1131,6 +1312,61 @@ somehow".
 State: built on `feat/layered-todo-m1`:
 `examples/layered_todo/index.html` holds only the generic transport,
 `dialog-html`'s applier and a debugging field.
+
+### Definitions and source maps
+
+**R66.** A definition is stored in its compiled form, the form cheapest
+to evaluate, with a source map from which what the author wrote can be
+derived: the names as written and the entities they resolved to, the
+order of parameters and premises as written, `start-column` and
+`end-column`, and every macro expansion, so the pre-expanded form can
+be printed back. A rename shows in the projected source. It is used on
+search, when a rule is quarantined, and for LSP features. Milestone:
+"Stored definitions with source maps".
+Source, BB thread `thr_efgcrzvpyg`: 2026-12-04T11:28Z, "I thought there was an
+agreement that we would not store source but rather store source
+mapping info so that original source could be derived from the
+definition"; 2026-12-05T16:48Z, "1. Store compiled form the most
+efficient representation for evaluating. 2. We store source mapping info
+that allow us to show original syntax user wrote so that we can show on
+search or when we quarantine rules. It implies storing whatever all the
+expansion mapping that takes place so it can be shown."; 16:57Z, "if I
+say renamed concept / claim projected source should be reflecting new
+name. We also want to allow LSP functionality like when you click form
+it takes you to a definition etc.."; 17:06Z, "I think we need basically
+unisons approach but we also need to store mapping so we can present
+order of parameters and premises as they were written as opposed to
+canonical form. … If I had to compromise I'd probably compromise on
+closeness to written form" (`design/stored-definitions/journal.md` line
+272); 2026-12-06T09:40Z, "I like calling it start-column end-column
+instead of character" (same journal, line 792). 2026-12-14, relayed
+verbatim by the M1 supervisor (BB thread `thr_hku9z8bfy5`, 16:21Z):
+"command should just be macro expanding to a claim. And we should be
+able to print back into pre-expanded form just like all macro expanded
+forms through captures source mapping." Earlier: 2026-11-19 (R33,
+`human.md` line 165). When: after the realignment (R48).
+State: not built; draft PR #1056 and `wip/engine-fold` (see the
+milestone).
+
+**R67.** A definition is addressed by its hash and never changed: a new
+one is defined and the name moved. A use whose definition is no longer
+named shows as `<name>#<hash segment>` and opens by hash, then history,
+then from the inlined form. Names hold definitions as references hold
+objects in a garbage collector: a definition goes when its last name
+does. Alternatives are by head.
+Source: BB thread `thr_efgcrzvpyg`, 2026-12-05T19:13Z, "concept is hash
+addressed form and source map captures that hash and what was a name at
+that point. You can't change concept you can define new one and change a
+name to point to new hash. … So rendering rule whose concept is no
+longer named … still can display <original name>#<hash_segment>";
+20:40Z, "Alternatives are by head and I stand by it.", and "I think what
+I'm arriving at is it's like names are like references in gc and if all
+named references are gone it's gets garbage collected." Recorded in
+`design/stored-definitions/journal.md` (line 448). Earlier: `design/macros.md`,
+2026-11-10, "Perhaps, like Unison, everything is hash addressed and a
+name is a fact that associates a name with a hash." How a same-name
+definition replaces or adds is R14, which this does not change.
+State: `definition:<hash>` on `wip/engine-fold`, never merged.
 
 ### Macros as data
 
@@ -1196,6 +1432,16 @@ in lisp" and "Maybe we can express that allowing macros to do
 resolution".
 State: not built (gaps listed under the milestone below).
 
+**R76.** Macro hygiene comes from content addressing: a name a macro
+introduces is derived by hashing.
+Source: 2026-12-16 (`design/updates/journal.md` on `design/updates`,
+line 947): "Our macros should just leverage hashing everything is
+content addressed so we could potentially derive things but if not maybe
+we do need some inline form". The supervisor's reading of how (a hashed
+name in a namespace no author writes, derived from the subexpression and
+its scope) stays theirs, to confirm.
+State: not built.
+
 ### Styles and components
 
 **R37.** A stylesheet is data in the notation, in a hiccup-like form,
@@ -1244,17 +1490,20 @@ each is under that journal's "Decided" line of its date.
 | 2026-12-01 | "Constraints in heads should be allowed is so common in datalog we can't not support it and we should fix support for it."; "We need to support head constant discrimination in regular rules also" | MJ 2195 | carried by R14 (elect, then narrow) |
 | 2026-12-02 | Two definitions of one name: "Well it should be more like last write wins. Basically what we do for concepts in tonk."; by signature | MJ 2245 | superseded by R14 |
 | 2026-12-02 | A constant written in a body is lifted into the head: "query / rule where body has `(= ?display :tui)` or `(= :tui ?display)` should lift `:tui` into a head so different spelling does not affect identity or cause override" | MJ 2245 | not checked |
-| 2026-12-03 | Stored definitions under `dialog.`; macros are stored; stored forms retractable (recorded without his words) | SJ 42 | R33, R39 |
-| 2026-12-04 | Cross-branch and cross-space reads out of scope for the transition; commands are nominal, one relation each (recorded without his words) | RJ 113 | the second carried by R48 |
+| 2026-12-04 | Stored definitions under `dialog.`; macros are stored; the silent winner stands; stored forms retractable: "Yes we should put things under dialog. prefix because that is only one we have reserved", "Macros should also be stored", "Yes that is expected behavior", "No we need to figure out retracting forms" (BB `thr_efgcrzvpyg` 04:22Z) | SJ 42 | R33, R39 |
+| 2026-12-04 | Cross-branch and cross-space reads out of scope for the transition: "in practice we don't really do cross branch / repo views so I think we should be able to transition without this"; commands are nominal: "I think this move makes them more nominal which I think is a good thing" (BB `thr_efgcrzvpyg` 17:37Z) | RJ 113 | the second carried by R48 |
 | 2026-12-04 | Reserved names: "un-namespaced attributes are reserved by runtime meaning user space can't define them." | RJ 271 | R40 |
 | 2026-12-04 | `option` belongs to the read: "that matches my expectations also"; a head naming bare what a premise read with `option`: "we should fail and compiler should explain what to do." | RJ 421, 438 | not checked |
 | 2026-12-04 | Rules have no order: "Yes it's datalog" | RJ 461 | R42 |
 | 2026-12-04 | Views: no overload, a relation name of its own (R18); no parameter a reader must give: "In rules we require that no parameter is required to find matches, I think we do the same for queries / concepts but if we are not we could do that" | RJ 717 | R18, R12 |
-| 2026-12-04 | One core form, the others macros over it; `claim` a base form (recorded without his words); "We need sets." | RJ 978, 1001 | sets built; the core forms are `deduce` and `induce` (below) |
+| 2026-12-04 | One core form, the others macros over it; `claim` a base form: "I want us to define core form of the rule and then define macro that would expand into it … I think `claim` would need to be base form though", and "maybe it also worth considering that concept itself is just macro for a rule" (BB `thr_efgcrzvpyg` 2026-12-05T00:29Z, 00:42Z); "We need sets." | RJ 978, 1001 | sets built; the core forms are `deduce` and `induce` (below) |
 | 2026-12-05 | A concept's type is inferred: "Types should be inferred at compile time since we always decompose to claims and those are typed." | SJ 100 | R55 |
 | 2026-12-05 | A stored definition is decomposed to typed fact reads and writes: "Precisely this." | SJ 330 | R54 |
 | 2026-12-06 | Two core forms, `deduce` and `induce`, with `:when`, `:unless`, `:assert` (and `:retract` for `induce`): "I think we finally arrived to an agreement"; one form for both "could be a pitfall because you can have a rule that is both" | SJ 627 | in force (R7) |
-| 2026-12-06 | The layer of a deduction is the one its claim spells, else inferred from what it was deduced from (recorded without his words) | SJ 724 | revised by R50, ambiguous |
+| 2026-12-06 | What 0.7's body format takes on: an `induce` with `:assert` and `:retract`, and writes of several entities, storable ("This is why we were going on defining primitive forms"); aggregation in a stored rule ("Is there good reason not to ? If not lets address aggregation"); one pattern for stored and deduced facts ("Seems like something we should address"); a negated optional read and a `deduce` negating its conclusion refused ("I think both are things we should probably refuse no ?"); `claim/one`, `claim/many`, `claim/max`, `claim/min` ("ok"); deduced is a field of the claim record ("If that meant to be a field on claim record that works for me yeah") (BB `thr_efgcrzvpyg` 08:43Z) | SJ 713 | 0.6 is the breaking release (R3); not checked item by item |
+| 2026-12-06 | The layer of a deduction is the one its claim spells, else inferred from what it was deduced from: "when they don't I think layer should be inferred based on what it was deduced from" (BB `thr_efgcrzvpyg` 08:43Z) | SJ 724 | superseded by R50 (no layer; a concept targeting a channel refused, 2026-12-14) |
+| 2026-12-06 | The go-ahead: a one-input formula bare (superseded, R13); a toggle as the example ("command should be toggle and rule should toggle"); relations named after Racket, `syntax/read` (R13); the cell `form` (superseded, R13); `start-column` and `end-column` (R66); no `:deduced` on a read unless asked ("Makes no sense why does it need to be deduced?", as the journal quotes); "please go ahead with an implementation" (BB `thr_efgcrzvpyg` 08:56Z to 09:54Z) | SJ 785 | as each item says |
+| 2026-12-06 | A value spelled as one value is stored as one ("It is spelled as one value so it should be stored as such"); a claim is identified by name and signature ("I expected name + signature to be unique not just name e.g two with different types should be allowed"); every `:the` is `domain/name` with a `.` in the domain; `concept` expands to a claim and a `deduce` (superseded, R55); dialog does not say `tonk`; warts fixed at the cause (R77) (BB `thr_efgcrzvpyg` 17:34Z, 17:40Z; the `:the`, `concept` and `tonk` items recorded without his words) | SJ 835 | name and signature carried by R53, R54 |
 | 2026-12-07 | `command` a written form; sends derive the invocation by `entity/from`; a `!` mark on a relation set aside; a writing rule with no name is stored but not active (recorded without his words) | SJ 888 | `command` and `!` superseded (R46, R48); the invocation carried by R49; the inactive unnamed rule not checked |
 | 2026-12-10 | Layers have no declarations; a name's scheme says its kind; a layer exists by being named (recorded as resting on his opinions) | LJ 139 | R25 (memory layers still declared) |
 
@@ -1321,8 +1570,9 @@ item; a closed item names the R entry that closed it.
    would dissolve the first].
 7. A deduction citing two unordered layers, read `:in ?l` (breaks R1)
    [none on record: set aside per read, or answer in each layer cited].
-8. Where a value a premise cannot use is reported (breaks R2) [none on
-   record: beside `left_out`, in the subscription, or as a query].
+8. Closed in direction: what a premise cannot use is reported in the
+   report a query, subscription or transaction returns (R68); 0.6 may
+   leave it unreported, 0.7 or 0.8 brings reports.
 9. Typed text carried to another document when a site changes document
    [none; behaviour kept].
 10. Whether a hand-written primitive `deduce` holding a handler is an
@@ -1368,18 +1618,57 @@ item; a closed item names the R entry that closed it.
 17. Closed: a formula's inputs are a named record; other forms are
     prelude macros, R13 (OQ3).
 18. Whether claims default to many and concepts to one, his concern of
-    2026-12-14 (R56) [keep the star as today]. (Whether an attribute
+    2026-12-14 (R56) [keep the star as today]. His proposal the same day,
+    as `design/updates/journal.md` (lines 702 to 712) records it: "(2)
+    cardinality many needs no declaration, a `*` on the name in a
+    premise or assertion proposes it; (3) a concept still declares its
+    relation with an explicit `*` for many, else the check reports the
+    misalignment"; the one verbatim phrase there, "If we just left layer
+    out of claim definition things would become simpler". His full
+    message is not in BB thread `thr_c4retia4dz`'s log; the journal's
+    wording is the coordinator's. (Whether an attribute
     implies a cardinality is closed: it does, R53.)
-19. Whether a handler may name a channel (R50, his "but maybe not")
-    [a handler sends with `!` only]; and his words for "a deduction is in
-    no layer" (NI §6 records it as agreed in direction, 2026-12-11).
+19. Closed: a deduction is in no layer and one concluding a channel
+    claim is refused at the check; a handler names no channel (R50, his
+    2026-12-14 words, relayed in BB thread `thr_c4retia4dz`, 16:38Z).
 20. Whether `<type>/round` is still wanted beside `math/round` (R41)
     [#1060: infer `math/round`'s output type instead].
-21. The formula renames `position/derive`, `entity/derive` and
-    `syntax/read {:at :syntax}` (R13), relayed as decided, recorded as
-    "to confirm".
+21. The formula renames `position/derive` and `entity/derive` (R13),
+    his "maybe" of 2026-12-16. (`syntax/read {:at :syntax}` is decided,
+    R13.)
 22. A bare name as the repository's, a namespace as a layer (2026-11-26,
     "Earlier decisions") [never carried forward].
+
+23. Not a decision, an idea he raised 2026-12-19 (R22): deduplicate a
+    query's rows by the same deterministic winner used elsewhere. "Not in
+    scope now but just thinking out loud". Open points: R22 lets a
+    positional list hold a member at several positions on purpose, so
+    deduplication would be opted into, per read or per claim; and the
+    losing entries stay stored.
+24. A read through a decimal type: his "Reads could just filter out"
+    (2026-12-15, R69) against the agent's table that PR #1050 implements,
+    where a read of 4.369 through `decimal:2` gives 4.36 (floor on read)
+    and only infinity is filtered. He did not answer this point.
+25. Decimals in the notation: how they are spelled, and where they sit in
+    R41's number types and lossless widening. Is integer to decimal
+    lossless? Is float to decimal refused? Does `/` of decimals require
+    the rounding to be said? Nothing on record decides these; #1050 is
+    the dialog-query API only.
+
+### Superseded, settled by his latest words
+
+Where his words disagree, the latest dated ones stand; the earlier stay
+quoted in the entry named.
+
+- A formula with one input: bare, 2026-12-06 → a named record,
+  2026-12-16 (R13).
+- Where a deduction lands: inferred from its sources, 2026-12-06 → no
+  layer, and a concept targeting a channel refused, 2026-12-14 (R50).
+- The breaking release: 0.7, 2026-12-05 → 0.6, 2026-12-16 (R3).
+- The syntax cell: `form`, 2026-12-06 → `{:at ?n :syntax ?t}`,
+  2026-12-16 (R13).
+- Not a contradiction: `/` gives a float (R41) until decimals land
+  (R69); what `/` of decimals requires is open decision 25.
 
 ### Taken by agents, to confirm
 
@@ -1390,11 +1679,12 @@ until he says so; each names who took it and where. Scan and overrule.
 |---|---|---|
 | macros session, 2026-12-19 | D1: first A (one stored macro definition per word, elected), then, the same day, C: a word with two or more definitions in force is refused at the check with each listed, and the compiled form is stored inlined (C5); taken from his name-resolution words of 2026-12-14 (R54), so ambiguous between "a layer overrides a macro silently" and "ambiguity is refused"; D4's backstop: a fired payload is also checked against the claim at the commit, for a host that skips the analyzer (plan 6b, waits on C5); D3: a macro resolves through check clauses after declaration, inferred types as obligations; D5: a macro stored as its source bytes under `dialog.syntax/*`, expanded in Rust; D6: a peer's macro that cannot be read is set aside, one that loops refuses each use (he asked what D6 means, 2026-12-19); D7: `view/svg` under the same `:html` key, namespace by ancestry, a Rust safety floor; D8: 1.5, then macros as data, then 2. (D2 and D4 he decided: R40, R43.) | `design/notation-handoff/2026-12-19-macros/decisions.md` |
 | M3 session, 2026-12-19 | Q0: the run-time key bound is milestone 3's first PR; Q1: option E (revised from B the same day), a chat log keyed by the post counter as a fixed-width number, the window as numbers in `session:` that a rule turns into two key bounds, scroll commands move it, B the fallback; Q2: a thread is a channel rooted at a message, in a second pane; Q3: view-written spacers, a window that grows to 150 rows before it slides | `design/notation-handoff/2026-12-19-m3/questions.md` |
+| decimals worker, 2026-12-15 to 16 | `decimal:` is any finite number and `decimal:n` sets the number of places; the type gives the precision and the operation gives the rounding; rounding modes floor, nearest and truncate, nearest rounding ties away from zero; exactness inference, a+b at the larger scale, a×b at the sum of scales (R69) | BB thread `thr_whr58j8rax`; PR #1050, `design/decimal-arithmetic*` on `feat/decimal-arithmetic` |
 | milestone 2 track, 2026-12-19 | Policy E, every eligible candidate observed, E as the engine's "last", `:in (last ?layer)` and `:seen ?seen`, session candidates by version: recommendations only, not taken | `design/notation-handoff/2026-12-19-m2/policy.md`, `decisions.md` |
 | coordinator (updates topic), 2026-12-13 to 14 | Approach E's storage first; a name holds a set of effects (Q8, "adds"); removal is `(retract FACT)`, `void` withdrawn (Q12); a concept reading an instant is just a concept (Q15); `:in channel:<name>` addresses an outside consumer (Q19); `effect/on` as the trigger's relation (Q26, now R61's "resolved attribute"); a declared subject checked against sends left open (Q2) | `design/updates/questions.md`, `journal.md` on `design/updates` |
 | coordinator, 2026-12-14 | The election made visible through a starred read of the candidates; an attribute does not imply cardinality (overruled by his OQ9, R53); refuse two types of one identifier in one document (replaced by his R54) | `design/updates/journal.md` lines 790 to 799, 693 to 697 |
 | supervisor (M1), 2026-12-15 | An unmarked write goes to `:memory` "as today" (now his, R45); a claim names no layer and `command` is dropped (now his, R47, R48); realignment right after milestone 1, before tonk switches | `design/updates/journal.md` lines 859 to 895 |
-| supervisor (M1), 2026-12-16 | Order after milestone 1: realign the notation, then stored definitions with source maps, then #1055, then macros as data; operator expressions go, comparisons stay (comparisons now his, R13); a hashed name for macro hygiene; `unless` over several premises as a helper rule | `design/updates/journal.md` lines 913 to 961 |
+| supervisor (M1), 2026-12-16 | Order after milestone 1: realign the notation, then stored definitions with source maps, then #1055, then macros as data; operator expressions go, comparisons stay (comparisons now his, R13); a hashed name for macro hygiene (the principle now his, R76; the reading of how stays theirs); `unless` over several premises as a helper rule | `design/updates/journal.md` lines 913 to 961 |
 | supervisor (M1), 2026-12-16 | `/` of a type exact in a float (natural8/16/32, integer8/16/32, float32) accepted; a decimal literal into a float type is reading, not conversion; no `integer/approximate` | `design/updates/journal.md` lines 1008 to 1014; `legacy-number-ruling.md` |
 | supervisor (M1), 2026-12-16 | The application of "pull follows `Download`" (R52): the `unheld` exception goes, `PushError::Uncarried` comes back | `design/notation-handoff/2026-12-14-cloud/layer-fix-round-3.md` |
 | supervisor (M1), 2026-12-17 | A variable's type is the intersection of its uses; every read goes through it (R41, type hole) | `design/updates/journal.md` lines 1042 to 1048 |
@@ -1627,7 +1917,8 @@ drag the same layer in each, sync, both show one order.
 
 ### Milestone: Stored definitions with source maps
 
-Source maps were set aside for milestone 1 only. They are not optional.
+Source maps were set aside for milestone 1 only. They are not optional
+(R66, R67).
 His design, 2026-11-19 (`human.md` line 165): "Like concepts, rules,
 queries, macros should all be stored in db and references resolved an
 inlined with source mapping capturing name it had amd entity it
@@ -1841,6 +2132,20 @@ are decided; what NI already requires of them:
 second replica synced in the other order.
 
 ### Milestone 3: Sapling-style chat
+
+What is agreed about the window is listed, each line with his quote, in
+`design/window-bounds/sketch.md` ("What is agreed", written by the
+coordinator 2026-12-02 from his messages, awaiting his confirmation):
+the window (scroll position, cursor, size) is state in `session:` that
+drives a query; a window reads a fraction of the list, never the whole;
+the engine narrows a scan by a bound an earlier premise binds; a scroll
+event moves the window from the notation; the live driver subscribes
+through the stack; a list is a keyed collection; no custom web component
+draws it, and a limit is sound in a query because a query is terminal;
+the acceptance is `chat.clj`; an event is bound inline with `:assert`
+and `:onscroll`-style keys; the window's data is separate from its
+view; not wanted: a live query per segment, a row number or offset,
+pixels in the session.
 
 Defined in NI ("Milestone 3"). His earlier words, `human.md` line 2369
 (2026-12-01): "We should also define something like chat.clj should
