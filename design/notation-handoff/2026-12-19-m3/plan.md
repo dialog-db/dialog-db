@@ -114,6 +114,20 @@ gate is PR 2's `chat_scale.rs`: equal rows at 512 and 10,000.
 
 **Size:** M.
 
+## Follow-up: the bound's supplier is planned first even when it scans a whole relation
+
+Found in PR 1c's review (2026-12-19). `ranging_cost` caps the cost of any
+premise that binds a variable a keyed read's range waits on. For a window
+that is right: a few facts range a long list. But in a rule such as
+`(?c :channel/log {?k ?m}) (?m2 :message/position ?p) (< ?k ?p)` the
+supplier is a scan of every message, and the log is then read once per
+row with a range that may cover most of it. Answers are unchanged; the
+read can cost O(N·L) where it was O(L + N). The concept path has done
+this since #1107; PR 1c extends it to every keyed read the notation
+writes. To do: cap only a supplier whose own read is not a whole-relation
+scan (its entity or a field bound, or few facts by declaration), and pin
+the shape above in a plan test.
+
 ## PR 2. The chat at 10,000 messages
 
 **Meets:** criterion 1 (open and post, out-of-order fixtures in key
