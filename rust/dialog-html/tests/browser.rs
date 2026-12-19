@@ -1498,8 +1498,10 @@ fn it_hosts_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
     let circle = host
         .create(element("circle", Namespace::Svg))
         .map_err(failed)?;
-    host.place(&svg, None, None).map_err(failed)?;
+    // A row is built under its own node, then placed under the root, as
+    // the mount does: once a node is under the root, none is fresh.
     host.place(&circle, Some(&svg), None).map_err(failed)?;
+    host.place(&svg, None, None).map_err(failed)?;
     let made = root.query_selector("circle")?.ok_or("a circle")?;
     assert_eq!(
         made.namespace_uri().as_deref(),
