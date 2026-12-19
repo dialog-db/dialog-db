@@ -671,6 +671,13 @@ pub fn matches_in(
                 .map(|(_, rest)| rest);
             let named: Vec<&(Syntax, Syntax)> =
                 patterns.iter().filter(|(key, _)| !dots(key)).collect();
+            // Each named key is looked for among the entries, and each
+            // entry among the named keys: a bounded match pays for both
+            // scans, which a set pattern's tries would otherwise repeat
+            // at a fraction of their price.
+            if !charge_by(|| 2 * named.len() * entries.len()) {
+                return None;
+            }
             let mut bindings = named
                 .iter()
                 .try_fold(bindings, |bindings, (key, pattern)| {
