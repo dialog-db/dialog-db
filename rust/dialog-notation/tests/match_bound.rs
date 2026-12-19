@@ -154,6 +154,24 @@ fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() ->
     Ok(())
 }
 
+/// The forms of a document are bounded together, by its size: a short
+/// use of a costly rule repeated through a document spends little more
+/// than one use does, and each use is refused as `Endless`. Bounded form
+/// by form alone, forty uses ran for 28 seconds.
+#[dialog_common::test]
+fn it_bounds_the_work_of_a_documents_forms_together() -> Result<()> {
+    let uses = vec!["(app/slow #{1 2 3 4 5 6 7 8 9 10 11 12})"; 40].join("\n");
+    let refused = refusals(&format!("{SLOW}\n{uses}"))?;
+    assert_eq!(refused.len(), 40, "{refused:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|error| matches!(error, Error::Endless(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// Against seven members the same pattern fails within its tries, `7!`:
 /// the rule does not apply, and the form is refused as any form no rule
 /// expands is, not as one whose expansion does not end.

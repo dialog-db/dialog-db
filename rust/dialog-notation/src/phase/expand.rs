@@ -152,6 +152,30 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// passes with the bound at 200,000. The bound is ten times the heaviest.
 pub(crate) const WORK: usize = 1 << 22;
 
+/// How much more work a check may spend for each part of the document it
+/// checks, beyond [`WORK`] ([`document_work`]): the forms of a document
+/// together are bounded by its size, as each is by [`WORK`], so a short
+/// use of a costly rule repeated through a document spends little more
+/// than one use does. Measured 2026-12-19: the layered todo notebook,
+/// 89 forms and 22 KB, spends 812,046 in all and at most 4,952 on any one
+/// expansion, far below the bound of either.
+pub(crate) const WORK_PER_PART: usize = 1 << 10;
+
+/// How many times a check expands one form, at most: to declare, to
+/// define, to derive, to trace and to compile it, each walk bounded by
+/// [`WORK`] (the layered todo notebook takes 543 walks for its 89 forms).
+pub(crate) const WALKS: usize = 8;
+
+/// The work a check of `trees` may spend on the patterns of its rules about
+/// syntax in all: [`WORK`] for each walk of one form ([`WALKS`]), so that
+/// a form spending its whole bound is refused for that and not for the
+/// document's, and [`WORK_PER_PART`] more for each part of the document.
+pub(crate) fn document_work(trees: &[Syntax]) -> usize {
+    let parts: usize = trees.iter().map(|tree| tree.extent().1).sum();
+    WORK.saturating_mul(WALKS)
+        .saturating_add(WORK_PER_PART.saturating_mul(parts))
+}
+
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
 /// `(unless …)` and one for each `!=`; a form that takes this many is one
@@ -448,9 +472,17 @@ impl Rule {
         // A match that runs out of tries is refused, never taken as one
         // that does not apply: the form would go on to the next rule.
         let spent = || {
+            let past = match crate::pattern::cut() {
+                // The document's bound ran out, not this form's: what was
+                // being matched when it did is not what spent it.
+                true => "the limit of the work the rules about syntax of a document of this \
+                         size may do, spent by its earlier forms"
+                    .to_string(),
+                false => format!("the limit of {WORK} parts the set patterns of a form may try"),
+            };
             refused(Error::Endless(Box::new(crate::Endless {
                 form: form.to_string(),
-                past: format!("the limit of {WORK} parts the set patterns of a form may try"),
+                past,
                 through: vec![self.name.clone()],
             })))
         };

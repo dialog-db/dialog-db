@@ -30,13 +30,18 @@ match pays one unit and the parts of the pattern it walks at every place
 it is tried, and a try of a set's member pays too for the parts of the
 member and of the bindings it copies, as does a rest for the members left
 to it and a map pattern for each key it compares. A form past that is refused as `Error::Endless`, naming the rules
-it went through. The check expands a form a few times (to declare, to
-derive, to trace), each within the bound.
+it went through. The forms of a document are bounded together too: a
+check may spend eight times that bound, enough for every walk the check
+makes of one form, and 1,024 units more for each part of the document.
+So a short use of a costly rule repeated through a document spends little
+more than one use does. A form refused because the document's work ran
+out, not its own, says so.
 
 What this changes for you:
 
 - A form whose expansion would work past the bound is refused at the
-  check as `Endless`, where the check used to run on.
+  check as `Endless`, where the check used to run on; so is every form
+  after the point where the document's work runs out.
 - Whether a set pattern finds its match within the bound can depend on
   the order the set's members are written in, since they are tried in
   that order. A pattern whose specific members come last against a large

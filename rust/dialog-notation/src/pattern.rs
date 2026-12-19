@@ -315,6 +315,17 @@ thread_local! {
     static WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Whether the bounded match under way ran out of work.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the bounded match under way was given less than its own
+    /// limit, what an outer bound had left: running out is then the outer
+    /// bound's, not the match's.
+    static CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the bound of the match under way was cut short by an outer
+/// one ([`bounded`]): where it ran out, it is the outer bound, the
+/// document's, that it went past.
+pub(crate) fn cut() -> bool {
+    CUT.with(std::cell::Cell::get)
 }
 
 /// Charge `cost` to the bounded match under way: `false` where it is past
@@ -369,34 +380,50 @@ pub(crate) fn exhausted() -> bool {
 /// within a member multiplies that, and each try walks a member pattern,
 /// copies what is bound so far and matches a member. So a match pays one
 /// and the parts of its pattern ([`matches_in`]), a try the parts of the
-/// member and of the bindings it copies, and a rest the parts of the
-/// members left to it: what the work is, not only how many tries. Out of
-/// work, a match gives up as one that does not apply, and [`exhausted`]
-/// says so, so the caller refuses the form rather than take it as
-/// unmatched.
+/// member and of the bindings it copies, a rest the parts of the members
+/// left to it, and a map pattern each key it compares: what the work is,
+/// not only how many tries. Out of work, a match gives up as one that
+/// does not apply, and [`exhausted`] says so, so the caller refuses the
+/// form rather than take it as unmatched.
 ///
-/// Inside a bounded run, a bounded `run` spends from the same work: one
-/// form's expansion is bounded as a whole, every rule and step of it.
-/// Matching is synchronous, so the work is counted per thread, and the
-/// bound before is put back when the outermost `run` ends, a panic
+/// Bounds nest: inside a bounded run, a bounded `run` may spend at most
+/// the lesser of its `limit` and what the outer run has left, and what it
+/// spends is taken from the outer run too. A check bounds the whole
+/// document, and each expansion of a form within it, so no form may spend
+/// more than its own limit and the forms together no more than the
+/// document's. Matching is synchronous, so the work is counted per
+/// thread, and the outer bound is put back when `run` ends, a panic
 /// included.
 pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
-    if WORK.with(|work| work.get().is_some()) {
-        let made = run();
-        return (made, exhausted());
+    struct Restore {
+        outer: Option<usize>,
+        outer_spent: bool,
+        outer_cut: bool,
+        start: usize,
     }
-    struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            WORK.with(|work| work.set(None));
-            SPENT.with(|spent| spent.set(false));
+            let left = WORK.with(|work| work.get()).unwrap_or(0);
+            let used = self.start.saturating_sub(left);
+            WORK.with(|work| work.set(self.outer.map(|outer| outer.saturating_sub(used))));
+            SPENT.with(|spent| spent.set(self.outer_spent));
+            CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    let _restore = Restore;
-    WORK.with(|work| work.set(Some(limit)));
+    let outer = WORK.with(|work| work.get());
+    let start = outer.map_or(limit, |left| limit.min(left));
+    let _restore = Restore {
+        outer,
+        outer_spent: exhausted(),
+        outer_cut: cut(),
+        start,
+    };
+    WORK.with(|work| work.set(Some(start)));
     SPENT.with(|spent| spent.set(false));
+    CUT.with(|cut| cut.set(start < limit));
     let made = run();
-    (made, exhausted())
+    let ran_out = exhausted();
+    (made, ran_out)
 }
 
 fn take(
@@ -675,7 +702,11 @@ pub fn matches_in(
             // entry among the named keys: a bounded match pays for both
             // scans, which a set pattern's tries would otherwise repeat
             // at a fraction of their price.
-            if !charge_by(|| 2 * named.len() * entries.len()) {
+            if !charge_by(|| {
+                let keys: usize = named.iter().map(|(key, _)| key.extent().1).sum();
+                let given: usize = entries.iter().map(|(key, _)| key.extent().1).sum();
+                named.len() * given + entries.len() * keys
+            }) {
                 return None;
             }
             let mut bindings = named
