@@ -88,8 +88,9 @@ async fn answered(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
 /// refuses until #1078. In a select and a rule, joined by one variable or
 /// by `=`, with the option read before or after the other. Before, the
 /// check skipped the option read: by one variable the engine refused the
-/// pair naming a variable of its own (`c0`) and its type bits, and tied
-/// by `=` the pair was accepted (the text pair answering nothing).
+/// pair naming a variable of its own (`c0`) and its type bits; tied by
+/// `=` the text pair was refused so in a select and accepted, answering
+/// nothing, in a rule.
 #[dialog_common::test]
 fn it_refuses_an_option_read_disjoint_from_another_read() {
     let mut wrong = Vec::new();
