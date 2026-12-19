@@ -95,7 +95,10 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 /// in each binding whether the page sends its event back at all,
 /// `posts`: a handler that only prevents the default, `{:prevent-default
 /// true}` on `dragover`, posts nothing, which a version 3 applier would
-/// not read, and would send back every such event.
+/// not read, and would send back every such event. Version 5 says of each
+/// element the namespace it is made in, `namespace`: SVG's for an SVG
+/// drawing's elements, which a version 4 applier would make as HTML
+/// elements that draw nothing.
 pub const VERSION: u32 = 5;
 
 /// A page's applier of this contract, in JavaScript, for an embedder to
