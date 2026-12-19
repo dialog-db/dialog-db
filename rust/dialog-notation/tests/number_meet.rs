@@ -520,3 +520,55 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A fact whose value may be missing, `(option ?y)`, read as one number
+/// type where another read of `?y` is of another, is refused at the check
+/// as `Unsupported`: Dialog-DB would read the fact through the other
+/// read's type, a stored `4.3` as the natural `4`. Bound apart and tied by
+/// `=`, the two are compared by value and answer by exact value. The same
+/// pair read through one variable without `option` is accepted (#1078).
+#[dialog_common::test]
+async fn it_refuses_an_option_read_across_number_types_and_ties_it_by_value() -> Result<()> {
+    use Value::{Float, UnsignedInt};
+    let mut notebook = notebook(&[
+        ("xyz.a/n", "x:1", UnsignedInt(4)),
+        ("xyz.a/n", "x:2", UnsignedInt(4)),
+        ("xyz.a/f", "x:1", Float(4.3)),
+        ("xyz.a/f", "x:2", Float(4.0)),
+        ("xyz.a/i", "x:1", Value::SignedInt(4)),
+        ("xyz.a/i", "x:2", Value::SignedInt(4)),
+    ])
+    .await?;
+    let mut wrong = Vec::new();
+    for body in [
+        "(?q :a/n ?y) (?q :a/f (option ?y))",
+        "(?q :a/i ?y) (?q :a/f (option ?y))",
+        "(?q :a/f ?y) (?q :a/n (option ?y))",
+        "(?q :a/f (option ?y)) (?q :a/n ?y)",
+    ] {
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?q :o/k* ?q) {body})"),
+        ] {
+            let refused = notebook.submit(&document).await;
+            let fits = matches!(
+                refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+                Err(Some(dialog_notation::Error::Unsupported(why))) if why.contains("may be missing")
+            );
+            if !fits {
+                wrong.push(format!("{document}: {:?}", refused.map(|(rows, _)| rows)));
+            }
+        }
+    }
+    for body in [
+        "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = ?z)",
+        "(?q :a/i ?y) (?q :a/f (option ?z)) (?z = ?y)",
+    ] {
+        let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
+        if said.iter().any(|said| said.refusal.is_some()) || subjects(&rows) != set(&["x:2"]) {
+            wrong.push(format!("{body}: {rows:?} {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

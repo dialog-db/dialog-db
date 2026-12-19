@@ -27,6 +27,7 @@ What this changes for you:
 - Dialog-DB's inference meets the two types (`Primitive::meet_values`, `Type::meet_values`, `Context::unify_values`) where it raised `InferenceError::Conflict`. Two variables a `=` ties keep their own types, and the equality compares their numbers by value; a float it carries into an integer variable is that integer exactly or no row.
 - Such a join matches by exact value whichever read binds the value first, and whichever join the planner picks: a read of one number type joined with a read of another keeps its own type and compares the number as it is, and two bindings of one number in two types combine to the narrower. A value a single typed read reads through its type, and a number written out, read through its lens as before (#1106 tracks a join of two reads of no type, which still compares through the first value's lens in one premise order).
 - A number written out tied to a variable read as two number types, `(?p :a/i ?x) (?q :a/f ?x) (?x = 3)`, is still refused as `Error::Unsupported`: in a rule each read would match the number through its own lens.
+- A fact whose value may be missing read as one number type where the same variable is read as another, `(?q :a/n ?y) (?q :a/f (option ?y))`, is still refused as `Error::Unsupported`: Dialog-DB reads that fact through the other read's type. Bound apart and tied, `(?q :a/f (option ?z)) (?y = ?z)`, it answers by exact value.
 
 #### Compatibility and migration
 
