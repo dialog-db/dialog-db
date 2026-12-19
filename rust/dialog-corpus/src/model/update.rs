@@ -7,7 +7,7 @@ use dialog_search_tree::Manifest;
 use futures_util::Stream;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
 use std::pin::Pin;
@@ -295,6 +295,44 @@ pub trait Update {
     /// [`dissociate`](Self::dissociate), from `layer`.
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value);
 
+    /// [`associate`](Self::associate), as the engine's own write: what
+    /// the engine stores of the machinery it keeps under `dialog.` (a
+    /// rule's storage, a concept's marker, a layer's declaration or
+    /// pointer), which only a statement the engine defines writes. A
+    /// [`Changes`] batch keeps such a cell apart from the application's
+    /// writes, and a commit writes it under
+    /// [`WriteScope::Machinery`](crate::tree::WriteScope::Machinery)
+    /// (see [`Changes::take_machinery`]); a cell the application also
+    /// writes in the batch is the application's, and refused where its
+    /// attribute is reserved. A target that keeps no such distinction
+    /// takes it as an ordinary write.
+    fn record(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality) {
+        self.associate(the, of, is, cardinality);
+    }
+
+    /// [`dissociate`](Self::dissociate), as the engine's own write (see
+    /// [`record`](Self::record)).
+    fn unrecord(&mut self, the: Relation, of: Entity, is: Value) {
+        self.dissociate(the, of, is);
+    }
+
+    /// [`record`](Self::record), into `layer`.
+    fn record_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+    ) {
+        self.associate_in(layer, the, of, is, cardinality);
+    }
+
+    /// [`unrecord`](Self::unrecord), from `layer`.
+    fn unrecord_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
+        self.dissociate_in(layer, the, of, is);
+    }
+
     /// Store `asset` when this batch commits.
     ///
     /// The commit writes the asset's bytes through the blob store and
@@ -396,7 +434,18 @@ pub struct Changes {
     /// The writes whose descriptor names a layer (`in:`), by layer. A
     /// write with no layer named is in `facts`, bound for the primary.
     layers: BTreeMap<Entity, Facts>,
+    /// The cells the engine wrote and nothing else did
+    /// ([`Update::record`]), each by the layer it is written into (none
+    /// for the primary), its entity and its attribute. A cell is the
+    /// engine's only while every write of it in the batch is: an
+    /// application's write of it makes it the application's. Never
+    /// serialized: a batch read back is the application's, all of it.
+    engine: HashSet<Cell>,
 }
+
+/// A cell of a [`Changes`] batch: the layer it is written into (none for
+/// the primary), its entity and its attribute.
+type Cell = (Option<Entity>, Entity, Relation);
 
 /// [`ChangesWithAssets`] borrowed from a batch, for encoding without
 /// copying its facts or any asset's bytes.
@@ -522,19 +571,109 @@ impl Changes {
     /// is bound for the primary. The commit routes each share to its
     /// layer.
     pub fn take_shares(&mut self) -> Vec<(Entity, Changes)> {
+        let mut engine = HashSet::new();
+        self.engine.retain(|cell| match cell {
+            (None, ..) => true,
+            (Some(_), ..) => {
+                engine.insert(cell.clone());
+                false
+            }
+        });
         take(&mut self.layers)
             .into_iter()
             .map(|(layer, facts)| {
+                let engine = engine
+                    .iter()
+                    .filter(|(at, ..)| at.as_ref() == Some(&layer))
+                    .map(|(_, of, the)| (None, of.clone(), the.clone()))
+                    .collect();
                 (
                     layer,
                     Changes {
                         facts,
                         assets: BTreeMap::new(),
                         layers: BTreeMap::new(),
+                        engine,
                     },
                 )
             })
             .collect()
+    }
+
+    /// Take the cells bound for the primary that the engine alone wrote
+    /// ([`Update::record`]) out of the batch, as a batch of their own:
+    /// what a commit writes under
+    /// [`WriteScope::Machinery`](crate::tree::WriteScope::Machinery),
+    /// beside the application's writes, which stay. Writes into layers
+    /// are taken with [`take_shares`](Self::take_shares), each share's
+    /// own engine cells with it.
+    pub fn take_machinery(&mut self) -> Changes {
+        let mut taken = Changes::new();
+        for (layer, of, the) in take(&mut self.engine) {
+            if layer.is_some() {
+                self.engine.insert((layer, of, the));
+                continue;
+            }
+            let Some(attributes) = self.facts.get_mut(&of) else {
+                continue;
+            };
+            let Some(cell) = attributes.remove(&the) else {
+                continue;
+            };
+            if attributes.is_empty() {
+                self.facts.remove(&of);
+            }
+            taken.facts.entry(of).or_default().insert(the, cell);
+        }
+        taken
+    }
+
+    /// Whether the engine alone wrote the cell `the` of `of`, bound for
+    /// `layer` (none for the primary): see [`Update::record`].
+    pub fn records(&self, layer: Option<&Entity>, the: &Relation, of: &Entity) -> bool {
+        self.engine
+            .contains(&(layer.cloned(), of.clone(), the.clone()))
+    }
+
+    /// Mark the cell `the` of `of`, bound for `layer` (none for the
+    /// primary), as one the engine alone wrote, as
+    /// [`Update::record`] does: for a store that keeps a batch's writes
+    /// in a form of its own and hands them back as a batch, before it
+    /// puts the cell's writes back ([`put_cell`](Self::put_cell)).
+    pub fn mark_recorded(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity) {
+        let held = match layer {
+            None => Some(&self.facts),
+            Some(layer) => self.layers.get(layer),
+        }
+        .and_then(|facts| facts.get(of))
+        .is_some_and(|attributes| attributes.contains_key(the));
+        if !held {
+            self.engine
+                .insert((layer.cloned(), of.clone(), the.clone()));
+        }
+    }
+
+    /// Mark the cell an engine write lands in as the engine's, when
+    /// nothing else has written it in this batch.
+    fn engine_write(&mut self, layer: Option<Entity>, the: &Relation, of: &Entity) {
+        let cell = (layer, of.clone(), the.clone());
+        let facts = match &cell.0 {
+            None => Some(&self.facts),
+            Some(layer) => self.layers.get(layer),
+        };
+        let written = facts
+            .and_then(|facts| facts.get(of))
+            .is_some_and(|attributes| attributes.contains_key(the));
+        if !written {
+            self.engine.insert(cell);
+        }
+    }
+
+    /// The cell an application write lands in is the application's.
+    fn application_write(&mut self, layer: Option<Entity>, the: &Relation, of: &Entity) {
+        if !self.engine.is_empty() {
+            self.engine.remove(&(layer, of.clone(), the.clone()));
+        }
     }
 
     /// This batch with every write bound for the primary moved into
@@ -544,6 +683,39 @@ impl Changes {
         let facts = take(&mut self.facts);
         if facts.is_empty() {
             return self;
+        }
+        // A cell stays the engine's in the layer only where the layer's
+        // own cell is too, or the layer has none.
+        let primary: Vec<(Entity, Relation)> = self
+            .engine
+            .iter()
+            .filter(|(at, ..)| at.is_none())
+            .map(|(_, of, the)| (of.clone(), the.clone()))
+            .collect();
+        let primary_engine: HashSet<(Entity, Relation)> = primary.iter().cloned().collect();
+        for (of, the) in primary {
+            self.engine.remove(&(None, of.clone(), the.clone()));
+            let held = self
+                .layers
+                .get(&layer)
+                .and_then(|facts| facts.get(&of))
+                .is_some_and(|attributes| attributes.contains_key(&the));
+            let cell = (Some(layer.clone()), of, the);
+            if !held || self.engine.contains(&cell) {
+                self.engine.insert(cell);
+            }
+        }
+        // An application's cell moved onto one the engine wrote in the
+        // layer makes that cell the application's.
+        if !self.engine.is_empty() {
+            for (of, attributes) in &facts {
+                for the in attributes.keys() {
+                    if !primary_engine.contains(&(of.clone(), the.clone())) {
+                        self.engine
+                            .remove(&(Some(layer.clone()), of.clone(), the.clone()));
+                    }
+                }
+            }
         }
         let share = self.layers.entry(layer).or_default();
         for (entity, attributes) in facts {
@@ -659,46 +831,7 @@ impl Changes {
     /// still supersedes earlier changes to its `(entity, attribute)`, and
     /// `other`'s asset changes follow this batch's.
     pub fn merge(&mut self, other: Changes) {
-        for change in other.assets.into_values() {
-            self.change_asset(change);
-        }
-        for (entity, attributes) in other.facts {
-            for (attribute, changes) in attributes {
-                for change in changes {
-                    match change {
-                        Change::Assert(value, cardinality) => {
-                            self.associate(attribute.clone(), entity.clone(), value, cardinality)
-                        }
-                        Change::Retract(value) => {
-                            self.dissociate(attribute.clone(), entity.clone(), value)
-                        }
-                    }
-                }
-            }
-        }
-        for (layer, facts) in other.layers {
-            for (entity, attributes) in facts {
-                for (attribute, changes) in attributes {
-                    for change in changes {
-                        match change {
-                            Change::Assert(value, cardinality) => self.associate_in(
-                                layer.clone(),
-                                attribute.clone(),
-                                entity.clone(),
-                                value,
-                                cardinality,
-                            ),
-                            Change::Retract(value) => self.dissociate_in(
-                                layer.clone(),
-                                attribute.clone(),
-                                entity.clone(),
-                                value,
-                            ),
-                        }
-                    }
-                }
-            }
-        }
+        other.assert(self);
     }
 
     /// [`merge`](Self::merge) `other`, noting in `undo` what it replaced,
@@ -730,6 +863,21 @@ impl Changes {
             let into = self.layers.entry(layer.clone()).or_default();
             merge_cells(into, facts, Some(&layer), &mut noted);
         }
+        // Each cell the merge touched is the engine's after it when it
+        // was before (or did not exist) and `other` holds it as the
+        // engine's; what it was is noted beside what it held.
+        if !self.engine.is_empty() || !other.engine.is_empty() {
+            for (layer, entity, attribute, before, was) in &mut noted {
+                let cell = (layer.clone(), entity.clone(), attribute.clone());
+                *was = self.engine.contains(&cell);
+                let engine = other.engine.contains(&cell) && (before.is_none() || *was);
+                if engine {
+                    self.engine.insert(cell);
+                } else if *was {
+                    self.engine.remove(&cell);
+                }
+            }
+        }
         undo.cells.push(noted);
     }
 
@@ -741,7 +889,13 @@ impl Changes {
             .into_iter()
             .rev()
             .flat_map(|noted| noted.into_iter().rev());
-        for (layer, entity, attribute, before) in cells {
+        for (layer, entity, attribute, before, was) in cells {
+            let cell = (layer.clone(), entity.clone(), attribute.clone());
+            if was {
+                self.engine.insert(cell);
+            } else if !self.engine.is_empty() {
+                self.engine.remove(&cell);
+            }
             let facts = match &layer {
                 None => &mut self.facts,
                 Some(layer) => self.layers.entry(layer.clone()).or_default(),
@@ -855,6 +1009,16 @@ impl Changes {
             }
             !attributes.is_empty()
         });
+        if !self.engine.is_empty() {
+            for (entity, attributes) in &taken.facts {
+                for attribute in attributes.keys() {
+                    let cell = (None, entity.clone(), attribute.clone());
+                    if self.engine.remove(&cell) {
+                        taken.engine.insert(cell);
+                    }
+                }
+            }
+        }
         taken
     }
 
@@ -989,8 +1153,9 @@ pub struct Undo {
 }
 
 /// A cell a noted merge touched: the layer it is written into (none for
-/// the primary), its entity and attribute, and what it held before.
-type NotedCell = (Option<Entity>, Entity, Relation, Option<Vec<Change>>);
+/// the primary), its entity and attribute, what it held before, and
+/// whether it was the engine's alone (see [`Update::record`]).
+type NotedCell = (Option<Entity>, Entity, Relation, Option<Vec<Change>>, bool);
 
 /// Merge `other`'s cells into `into`, the cells of the primary or of
 /// `layer`, noting what each held before in `undo`.
@@ -1009,11 +1174,12 @@ fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, noted: &m
                         entity.clone(),
                         attribute,
                         Some(cell.get().clone()),
+                        false,
                     ));
                     cell.into_mut()
                 }
                 Entry::Vacant(cell) => {
-                    noted.push((layer.cloned(), entity.clone(), attribute, None));
+                    noted.push((layer.cloned(), entity.clone(), attribute, None, false));
                     cell.insert(Vec::new())
                 }
             };
@@ -1056,11 +1222,13 @@ fn associate_cell(cell: &mut Vec<Change>, is: Value, cardinality: Cardinality) {
 
 impl Update for Changes {
     fn associate(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality) {
+        self.application_write(None, &the, &of);
         let cell = self.facts.entry(of).or_default().entry(the).or_default();
         associate_cell(cell, is, cardinality);
     }
 
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value) {
+        self.application_write(None, &the, &of);
         self.facts
             .entry(of)
             .or_default()
@@ -1077,6 +1245,7 @@ impl Update for Changes {
         is: Value,
         cardinality: Cardinality,
     ) {
+        self.application_write(Some(layer.clone()), &the, &of);
         let cell = self
             .layers
             .entry(layer)
@@ -1089,6 +1258,55 @@ impl Update for Changes {
     }
 
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
+        self.application_write(Some(layer.clone()), &the, &of);
+        self.layers
+            .entry(layer)
+            .or_default()
+            .entry(of)
+            .or_default()
+            .entry(the)
+            .or_default()
+            .push(Change::Retract(is));
+    }
+
+    fn record(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality) {
+        self.engine_write(None, &the, &of);
+        let cell = self.facts.entry(of).or_default().entry(the).or_default();
+        associate_cell(cell, is, cardinality);
+    }
+
+    fn unrecord(&mut self, the: Relation, of: Entity, is: Value) {
+        self.engine_write(None, &the, &of);
+        self.facts
+            .entry(of)
+            .or_default()
+            .entry(the)
+            .or_default()
+            .push(Change::Retract(is));
+    }
+
+    fn record_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+    ) {
+        self.engine_write(Some(layer.clone()), &the, &of);
+        let cell = self
+            .layers
+            .entry(layer)
+            .or_default()
+            .entry(of)
+            .or_default()
+            .entry(the)
+            .or_default();
+        associate_cell(cell, is, cardinality);
+    }
+
+    fn unrecord_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
+        self.engine_write(Some(layer.clone()), &the, &of);
         self.layers
             .entry(layer)
             .or_default()
@@ -1252,7 +1470,8 @@ pub fn sort_key(fact: &Fact, manifest: &Manifest) -> SortKey {
 impl Statement for Changes {
     /// Replay every change into `update` as it was recorded, each
     /// assertion under its cardinality, so a batch asserted into another
-    /// keeps what its writes meant.
+    /// keeps what its writes meant. A cell the engine alone wrote
+    /// ([`Update::record`]) is replayed as the engine's.
     fn assert(mut self, update: &mut impl Update) {
         for change in self.take_assets() {
             match change {
@@ -1260,15 +1479,24 @@ impl Statement for Changes {
                 AssetChange::Discard(asset) => update.discard(asset),
             }
         }
+        let engine = take(&mut self.engine);
         for (entity, attributes) in self.facts {
             for (attribute, changes) in attributes {
+                let recorded = !engine.is_empty()
+                    && engine.contains(&(None, entity.clone(), attribute.clone()));
                 for change in changes {
-                    match change {
-                        Change::Assert(value, cardinality) => {
+                    match (change, recorded) {
+                        (Change::Assert(value, cardinality), false) => {
                             update.associate(attribute.clone(), entity.clone(), value, cardinality)
                         }
-                        Change::Retract(value) => {
+                        (Change::Assert(value, cardinality), true) => {
+                            update.record(attribute.clone(), entity.clone(), value, cardinality)
+                        }
+                        (Change::Retract(value), false) => {
                             update.dissociate(attribute.clone(), entity.clone(), value)
+                        }
+                        (Change::Retract(value), true) => {
+                            update.unrecord(attribute.clone(), entity.clone(), value)
                         }
                     }
                 }
@@ -1277,21 +1505,25 @@ impl Statement for Changes {
         for (layer, facts) in self.layers {
             for (entity, attributes) in facts {
                 for (attribute, changes) in attributes {
+                    let recorded = !engine.is_empty()
+                        && engine.contains(&(
+                            Some(layer.clone()),
+                            entity.clone(),
+                            attribute.clone(),
+                        ));
                     for change in changes {
-                        match change {
-                            Change::Assert(value, cardinality) => update.associate_in(
-                                layer.clone(),
-                                attribute.clone(),
-                                entity.clone(),
-                                value,
-                                cardinality,
-                            ),
-                            Change::Retract(value) => update.dissociate_in(
-                                layer.clone(),
-                                attribute.clone(),
-                                entity.clone(),
-                                value,
-                            ),
+                        let (layer, the, of) = (layer.clone(), attribute.clone(), entity.clone());
+                        match (change, recorded) {
+                            (Change::Assert(is, cardinality), false) => {
+                                update.associate_in(layer, the, of, is, cardinality)
+                            }
+                            (Change::Assert(is, cardinality), true) => {
+                                update.record_in(layer, the, of, is, cardinality)
+                            }
+                            (Change::Retract(is), false) => {
+                                update.dissociate_in(layer, the, of, is)
+                            }
+                            (Change::Retract(is), true) => update.unrecord_in(layer, the, of, is),
                         }
                     }
                 }
@@ -1308,23 +1540,49 @@ impl Statement for Changes {
         }
         // Inverse: asserts become retracts; existing retracts become
         // appends. Symmetric so `c.assert(t); c.retract(t);` round-trips
-        // when `t` is a fresh target.
-        for (layer, share) in self.take_shares() {
-            for instruction in share.into_instructions() {
-                match instruction {
-                    Instruction::Assert(a, _) => {
-                        update.dissociate_in(layer.clone(), a.the, a.of, a.is)
+        // when `t` is a fresh target. A cell the engine alone wrote is
+        // inverted as the engine's.
+        for (layer, mut share) in self.take_shares() {
+            let engine = share.take_machinery();
+            for (instruction, recorded) in share
+                .into_instructions()
+                .into_iter()
+                .map(|instruction| (instruction, false))
+                .chain(engine.into_instructions().into_iter().map(|i| (i, true)))
+            {
+                let layer = layer.clone();
+                match (instruction, recorded) {
+                    (Instruction::Assert(a, _), false) => {
+                        update.dissociate_in(layer, a.the, a.of, a.is)
                     }
-                    Instruction::Retract(a) => {
-                        update.associate_in(layer.clone(), a.the, a.of, a.is, Cardinality::Many)
+                    (Instruction::Assert(a, _), true) => {
+                        update.unrecord_in(layer, a.the, a.of, a.is)
+                    }
+                    (Instruction::Retract(a), false) => {
+                        update.associate_in(layer, a.the, a.of, a.is, Cardinality::Many)
+                    }
+                    (Instruction::Retract(a), true) => {
+                        update.record_in(layer, a.the, a.of, a.is, Cardinality::Many)
                     }
                 }
             }
         }
-        for instruction in self.into_instructions() {
-            match instruction {
-                Instruction::Assert(a, _) => update.dissociate(a.the, a.of, a.is),
-                Instruction::Retract(a) => update.associate(a.the, a.of, a.is, Cardinality::Many),
+        let engine = self.take_machinery();
+        for (instruction, recorded) in self
+            .into_instructions()
+            .into_iter()
+            .map(|instruction| (instruction, false))
+            .chain(engine.into_instructions().into_iter().map(|i| (i, true)))
+        {
+            match (instruction, recorded) {
+                (Instruction::Assert(a, _), false) => update.dissociate(a.the, a.of, a.is),
+                (Instruction::Assert(a, _), true) => update.unrecord(a.the, a.of, a.is),
+                (Instruction::Retract(a), false) => {
+                    update.associate(a.the, a.of, a.is, Cardinality::Many)
+                }
+                (Instruction::Retract(a), true) => {
+                    update.record(a.the, a.of, a.is, Cardinality::Many)
+                }
             }
         }
     }
@@ -2022,5 +2280,89 @@ mod tests {
         let instructions: Vec<_> = target.into_instructions();
         assert_eq!(instructions.len(), 1);
         assert!(matches!(instructions[0], Instruction::Retract(_)));
+    }
+
+    /// A cell the engine alone wrote is taken as machinery; one an
+    /// application also wrote in the batch, before or after, stays the
+    /// application's, in the primary and in a layer, through a merge, a
+    /// replay, a move into a layer and a share taken out; a batch read
+    /// back from its serialized form is the application's.
+    #[dialog_common::test]
+    fn it_keeps_a_cell_the_engine_alone_wrote_apart() -> anyhow::Result<()> {
+        use crate::{Cardinality, Update as _};
+        let rule: Entity = "rule:1".parse()?;
+        let source: Relation = "dialog.rule/source".parse()?;
+        let other: Relation = "dialog.rule/reads".parse()?;
+        let layer: Entity = "session:".parse()?;
+        let value = || Value::String("v".into());
+        let taken = |mut changes: Changes| {
+            let machinery = changes.take_machinery();
+            (
+                machinery.into_instructions().len(),
+                changes.into_instructions().len(),
+            )
+        };
+
+        let mut engine = Changes::new();
+        engine.record(source.clone(), rule.clone(), value(), Cardinality::Many);
+        engine.record(other.clone(), rule.clone(), value(), Cardinality::Many);
+        assert!(engine.records(None, &source, &rule));
+        assert_eq!(taken(engine.clone()), (2, 0));
+
+        // The application writes one of the two cells, after or before.
+        let mut after = engine.clone();
+        after.associate(source.clone(), rule.clone(), value(), Cardinality::Many);
+        assert!(!after.records(None, &source, &rule));
+        assert_eq!(taken(after), (1, 2));
+        let mut before = Changes::new();
+        before.associate(source.clone(), rule.clone(), value(), Cardinality::Many);
+        before.record(source.clone(), rule.clone(), value(), Cardinality::Many);
+        assert!(!before.records(None, &source, &rule));
+
+        // A merge and a replay keep the engine's cells, and an
+        // application's cell merged onto one makes it the application's.
+        let mut merged = Changes::new();
+        merged.merge(engine.clone());
+        assert_eq!(taken(merged.clone()), (2, 0));
+        let mut application = Changes::new();
+        application.associate(other.clone(), rule.clone(), value(), Cardinality::Many);
+        merged.merge(application);
+        assert_eq!(taken(merged), (1, 2));
+        let mut replayed = Changes::new();
+        engine.clone().assert(&mut replayed);
+        assert_eq!(taken(replayed), (2, 0));
+
+        // Moved into a layer and taken out as its share, the cells stay
+        // the engine's; written into the layer by the application, not.
+        let mut shared = engine.clone().into_layer(layer.clone());
+        assert!(shared.records(Some(&layer), &source, &rule));
+        let shares = shared.take_shares();
+        assert_eq!(taken(shares[0].1.clone()), (2, 0));
+        let mut mixed = engine.clone().into_layer(layer.clone());
+        mixed.associate_in(
+            layer.clone(),
+            source.clone(),
+            rule.clone(),
+            value(),
+            Cardinality::Many,
+        );
+        let shares = mixed.take_shares();
+        assert_eq!(taken(shares[0].1.clone()), (1, 2));
+
+        // A merge noted and undone puts the marks back as they were.
+        let mut noted = engine.clone();
+        let mut undo = Undo::default();
+        let mut application = Changes::new();
+        application.associate(source.clone(), rule.clone(), value(), Cardinality::Many);
+        noted.merge_noting(application, &mut undo);
+        assert!(!noted.records(None, &source, &rule));
+        noted.undo(undo);
+        assert!(noted.records(None, &source, &rule));
+
+        // Read back from its serialized form, a batch is the application's.
+        let bytes = serde_ipld_dagcbor::to_vec(&engine)?;
+        let decoded: Changes = serde_ipld_dagcbor::from_slice(&bytes)?;
+        assert_eq!(taken(decoded), (0, 2));
+        Ok(())
     }
 }

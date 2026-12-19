@@ -177,8 +177,8 @@ fn seen(cmd: &str, target: &str) -> String {
 /// rule beside it derives, the reserved fact is in no tree, the branch's
 /// `session:` says why under `dialog.rule/set-aside`, and the unrelated
 /// read answers as before. The same rule into a durable layer, through a
-/// stack, is set aside alike. Into `session:` it lands, as a commit's own
-/// write there does: a session store refuses no reserved attribute.
+/// stack, is set aside alike, and so is the same rule into `session:`:
+/// no layer takes a reserved attribute from a rule (R39).
 async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let primary = copying("assert!", "dialog.asset/size", None)?;
     let durable = copying("assert!", "dialog.asset/size", Some(json!("memory:notes")))?;
@@ -186,7 +186,7 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     let mut rules = Changes::new();
     primary.clone().assert(&mut rules);
     durable.clone().assert(&mut rules);
-    own_layer.assert(&mut rules);
+    own_layer.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
     let unrelated = stored(&branch, session, "doc/note").await?;
 
@@ -220,8 +220,13 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     assert_eq!(reasons(branch.overlay(), &durable.this()).len(), 1);
     assert_eq!(
         held(branch.overlay(), "dialog.asset/size"),
-        vec![seen("cmd:1", "doc:a")],
-        "into session: the reserved attribute lands"
+        Vec::<String>::new(),
+        "into session: the reserved attribute is set aside"
+    );
+    let said = reasons(branch.overlay(), &own_layer.this());
+    assert!(
+        matches!(said.as_slice(), [reason] if reason.contains("dialog.asset/size")),
+        "{said:?}"
     );
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
 
@@ -258,12 +263,10 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 /// the primary or a constant durable layer, asserting or retracting, is
 /// refused at the commit that writes it, with the error a commit writing
 /// the fact itself meets, `ReservedRelation`, and nothing of the commit is
-/// written. A head into a session layer, or into a layer the body binds,
-/// is installed: the first takes the attribute as a commit's write there
-/// does, the second is judged as it fires. Under `dialog.rule/` only what
-/// a rule is stored as is carved out, so `dialog.rule/note` is refused as
-/// any reserved attribute is; a carved-out prefix, `dialog.concept/`, is
-/// installed.
+/// written. So is a head into a constant session layer, and one writing
+/// under `dialog.rule/` or `dialog.concept/` (R39). A head into a channel
+/// is installed, the channel taking what it writes as a dispatch, and one
+/// into a layer the body binds is installed, and judged as it fires.
 async fn refuses_reserved_install_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -276,6 +279,8 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
         copying("assert!", "dialog.meta/x", Some(json!("memory:")))?,
         copying("assert!", "dialog.asset/size", Some(json!("memory:notes")))?,
         copying("assert!", "dialog.rule/note", None)?,
+        copying("assert!", "dialog.asset/size", Some(json!("session:")))?,
+        copying("assert!", "dialog.concept/note", None)?,
     ] {
         let installed = rule.this();
         let committed = branch
@@ -302,10 +307,8 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
         assert!(bodies.is_empty(), "{bodies:?}");
     }
     for rule in [
-        copying("assert!", "dialog.asset/size", Some(json!("session:")))?,
         copying("assert!", "dialog.asset/size", Some(json!("channel:")))?,
         copying("assert!", "dialog.asset/size", Some(var("seen")))?,
-        copying("assert!", "dialog.concept/note", None)?,
     ] {
         branch
             .transaction()

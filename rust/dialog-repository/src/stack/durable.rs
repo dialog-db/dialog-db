@@ -1658,11 +1658,15 @@ impl DurableLayer {
         env: &Env,
     ) -> Result<Option<Revision>, CommitError> {
         let lineage = lineage.clone();
+        let mut changes = changes;
+        // What the engine alone wrote into the layer is machinery
+        // (`Update::record`); the rest is the application's.
+        let machinery = changes.take_machinery().into_instructions();
         let outcome = Mint {
             view: self.view_at(base),
             changes: changes.into_stream(),
             entries: Vec::new(),
-            machinery: Vec::new(),
+            machinery,
             scope: WriteScope::Application,
             allow_empty: false,
             canonicalize: false,

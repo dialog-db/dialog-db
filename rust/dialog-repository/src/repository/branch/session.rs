@@ -5278,6 +5278,9 @@ mod rule_tests {
         rule_with_person_attr("org/contractor-name").assert(&mut changes);
         branch
             .commit(stream::iter(changes.into_instructions()))
+            // Landed as a replica wrote it: no application writes a rule's
+            // storage (R39).
+            .machinery()
             .perform(&operator)
             .await?;
         let employees = query_employees(&branch, &operator).await?;

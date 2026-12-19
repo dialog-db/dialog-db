@@ -397,11 +397,11 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                     return Err(ApplyError::Generated(rule.clone()));
                 }
                 for claim in facts {
-                    transaction = transaction.retract(dialog_query::AttributeStatement {
-                        the: claim.the.clone(),
+                    // The rule's storage, withdrawn as the engine's own.
+                    transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                        the: claim.the.clone().into(),
                         of: claim.of.clone(),
                         is: claim.is.clone(),
-                        cardinality: Some(dialog_query::Cardinality::Many),
                     });
                 }
                 did.push(Did::Uninstalled(rule.clone()));

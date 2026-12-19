@@ -15,7 +15,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::helpers::test_repo;
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -272,14 +272,25 @@ async fn it_refuses_a_rule_body_in_a_newer_format() -> Result<()> {
     Ok(())
 }
 
-/// A rule's own body under its own entity is written as a plain fact.
+/// A rule's own body under its own entity, written as an application's
+/// plain fact, is refused all the same: a rule's storage is the engine's
+/// to write, when a rule is installed through its API (R39). Nothing of
+/// the commit is written.
 #[dialog_common::test]
-async fn it_writes_a_rule_body_stored_under_its_identity() -> Result<()> {
+async fn it_refuses_a_rule_body_an_application_writes_as_a_fact() -> Result<()> {
     let (operator, branch) = branch().await?;
     let bytes = body()?;
     let rule = dialog_query::DeductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?;
-    write(&branch, &operator, &rule.this(), bytes).await?;
-    assert_eq!(written(&branch, &operator).await?, (1, true));
+    let refused = write(&branch, &operator, &rule.this(), bytes).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                if said == "dialog.rule/source"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(written(&branch, &operator).await?, (0, false));
     Ok(())
 }
 
@@ -353,13 +364,12 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
     Ok(())
 }
 
-/// What the rules a commit fires write is judged as what it stages is,
-/// and set aside rather than refused: an inductive rule copying a payload
-/// into `dialog.rule/source`, fired by a transaction that stages only the
-/// payload, would otherwise plant a body that is no rule. Whether the
-/// body is a rule is the payload's, not the rule's, so the commit lands
-/// with what it staged, the firing is set aside whole, no body is
-/// written, and the branch's `session:` says why under
+/// An inductive rule copying a payload into `dialog.rule/source` is
+/// refused where this replica installs it, `ReservedRelation`, and
+/// nothing is written: no rule writes a rule's storage (R39). A peer's,
+/// arriving already written, fires on a transaction that stages only the
+/// payload: the commit lands with what it staged, the firing is set aside
+/// whole, no body is written, and the branch's `session:` says why under
 /// `dialog.rule/set-aside` of the rule.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
@@ -374,13 +384,25 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         }]
     }))?;
     let rule = planter.this();
-    branch
+    let refused = branch
         .transaction()
-        .assert(planter)
+        .assert(&planter)
         .commit()
         .publish()
         .perform(&operator)
-        .await?;
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                if said.contains("dialog.rule/source")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(written(&branch, &operator).await?, (0, false));
+    let mut peer = Changes::new();
+    planter.assert(&mut peer);
+    crate::helpers::arrive(&branch, &operator, peer).await?;
     assert_eq!(written(&branch, &operator).await?, (1, false));
 
     let planted: Entity = "rule:planted".parse()?;

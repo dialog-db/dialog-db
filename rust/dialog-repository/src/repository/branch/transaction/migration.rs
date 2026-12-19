@@ -718,18 +718,17 @@ async fn a_body_in_an_earlier_format_is_rewritten() -> Result<()> {
         .perform(&operator)
         .await?;
     branch.refresh(&operator).await?;
+    // The body rewritten in format 2, as the earlier release's engine
+    // wrote it: no application writes a rule's storage (R39).
+    let body = |is: Value| dialog_query::rule::statement::RuleFact {
+        the: "dialog.rule/source".parse().expect("an attribute"),
+        of: identity.clone(),
+        is,
+    };
     branch
         .transaction()
-        .retract(statement(
-            "dialog.rule/source",
-            &identity,
-            Value::Bytes(rule.encode()),
-        ))
-        .assert(statement(
-            "dialog.rule/source",
-            &identity,
-            Value::Bytes(format2.clone()),
-        ))
+        .retract(body(Value::Bytes(rule.encode())))
+        .assert(body(Value::Bytes(format2.clone())))
         .commit()
         .publish()
         .perform(&operator)

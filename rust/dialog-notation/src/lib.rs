@@ -487,9 +487,8 @@ fn dialog_owned(attribute: &str) -> String {
     }
     format!(
         "`{attribute}` is Dialog-DB's own: an attribute under `dialog.` is the database's to \
-         write, but for the facts it stores of rules, concepts, layers, commands, providers \
-         and a page's parameters and a branch's revision and tree; read it, and write your \
-         own domain, `xyz.…`"
+         write, but for a layer's declaration, a command's status and a page's parameters; \
+         read it, and write your own domain, `xyz.…`"
     )
 }
 

@@ -989,6 +989,9 @@ async fn install_as<S: PeerSpace>(
         .collect();
     branch
         .commit(stream::iter(instructions))
+        // Landed as a replica wrote it: no application writes a rule's
+        // storage (R39).
+        .machinery()
         .perform(session)
         .await?;
     Ok(())

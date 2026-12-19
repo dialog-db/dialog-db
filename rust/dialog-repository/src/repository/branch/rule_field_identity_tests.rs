@@ -16,6 +16,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
+use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Relation, Term,
@@ -47,6 +48,49 @@ const FIRST: &str = "rule:11111111111111111111111111111111";
 
 /// Sorts after it.
 const LAST: &str = "rule:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+
+/// A fact a test writes: a rule's storage as the engine writes it
+/// (`RuleFact`), which an application cannot (R39); any other as the
+/// application's.
+#[derive(Debug, Clone)]
+pub(super) enum Written {
+    Fact(AttributeStatement),
+    Rule(RuleFact),
+}
+
+impl dialog_corpus::Statement for Written {
+    fn assert(self, update: &mut impl dialog_corpus::Update) {
+        match self {
+            Written::Fact(fact) => fact.assert(update),
+            Written::Rule(fact) => fact.assert(update),
+        }
+    }
+
+    fn retract(self, update: &mut impl dialog_corpus::Update) {
+        match self {
+            Written::Fact(fact) => fact.retract(update),
+            Written::Rule(fact) => fact.retract(update),
+        }
+    }
+}
+
+/// `the` of `of` as `is`, under cardinality many, as [`Written`] writes it.
+pub(super) fn as_written(the: &str, of: &Entity, is: Value) -> Result<Written> {
+    Ok(if dialog_corpus::tree::is_rule_storage(the) {
+        Written::Rule(RuleFact {
+            the: the.parse()?,
+            of: of.clone(),
+            is,
+        })
+    } else {
+        Written::Fact(AttributeStatement {
+            the: relation(the)?,
+            of: of.clone(),
+            is,
+            cardinality: Some(Cardinality::Many),
+        })
+    })
+}
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -1102,60 +1146,17 @@ async fn it_withdraws_a_moved_rule_retracted_before_the_upgrade_on_a_filesystem_
     Ok(())
 }
 
-/// How one body of [`alike`] is retracted, the entity holding two.
-#[derive(Debug, Clone, Copy)]
-enum Withdrawal {
-    /// A statement retracts the body `main` wrote.
-    Statement,
-    /// A `retract!` rule retracts the body this release writes.
-    Firing,
-    /// A `retract!` rule retracts every body stored under the entity.
-    FiringOnEvery,
-}
-
-/// A `retract!` rule withdrawing `dialog.rule/source` of the entity a
-/// command names: the bytes the command names too, or, when `every`,
-/// every body stored there.
-fn retracting_bodies(every: bool) -> Result<InductiveRule> {
-    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
-    let body = serde_json::json!({
-        "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
-    });
-    let when = if every {
-        serde_json::json!([{
-            "assert": { "with": { "target": { "the": "kill/target" } } },
-            "where": { "this": var("cmd"), "target": var("this") }
-        }, {
-            "assert": { "with": { "body": body } },
-            "where": { "this": var("this"), "body": var("body") }
-        }])
-    } else {
-        serde_json::json!([{
-            "assert": { "with": {
-                "target": { "the": "kill/target" },
-                "bytes": { "the": "kill/bytes", "as": "bytes:" }
-            } },
-            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
-        }])
-    };
-    let rule: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-        "retract!": { "with": { "body": body } },
-        "when": when
-    }))?;
-    Ok(rule.compile()?)
-}
-
 /// The entity this release gives [`alike`] holds two of its bodies,
 /// `main`'s and this release's, with its indexes, and the rule fires.
-/// One body is retracted by a statement or by a rule's firing: each body
-/// stored for the rule is withdrawn, and with the last one every index
-/// under the entity. Nothing is left, the rule derives nothing, and
+/// One body is retracted by a statement: each body stored for the rule
+/// is withdrawn, and with the last one every index under the entity. (A
+/// rule's firing retracts none: no rule writes a rule's storage, R39,
+/// `reserved_names_tests`.) Nothing is left, the rule derives nothing, and
 /// `upgrade_rules` finds nothing to install again.
 async fn withdrawn_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     inductive: bool,
-    withdrawal: Withdrawal,
 ) -> Result<()> {
     let rule = Alike::new(inductive)?;
     let entity = rule.this();
@@ -1175,55 +1176,18 @@ async fn withdrawn_scenario<S: PeerSpace>(
     assert_eq!(sources(&repo, session, &entity).await?.len(), 2);
     assert!(rule.fires(&repo, &branch, session).await?);
 
-    let retracting = match withdrawal {
-        Withdrawal::Statement => None,
-        Withdrawal::Firing => Some(retracting_bodies(false)?),
-        Withdrawal::FiringOnEvery => Some(retracting_bodies(true)?),
-    };
-    if let Some(retracting) = &retracting {
-        branch
-            .transaction()
-            .assert(retracting)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
-    }
-    let command: Entity = "cmd:withdraw".parse()?;
-    let statement = |the: &str, of: &Entity, is: Value| -> Result<AttributeStatement> {
-        Ok(AttributeStatement {
-            the: relation(the)?,
-            of: of.clone(),
-            is,
-            cardinality: Some(Cardinality::Many),
-        })
-    };
-    let transaction = match withdrawal {
-        Withdrawal::Statement => branch.transaction().retract(statement(
-            source_attr().as_str(),
-            &entity,
-            Value::Bytes(rule.before()),
-        )?),
-        Withdrawal::Firing | Withdrawal::FiringOnEvery => branch
-            .transaction()
-            .assert(statement(
-                "kill/target",
-                &command,
-                Value::Entity(entity.clone()),
-            )?)
-            .assert(statement(
-                "kill/bytes",
-                &command,
-                Value::Bytes(rule.encode()),
-            )?),
-    };
+    let transaction = branch.transaction().retract(as_written(
+        source_attr().as_str(),
+        &entity,
+        Value::Bytes(rule.before()),
+    )?);
     transaction.commit().publish().perform(session).await?;
 
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &entity).await?,
         Vec::<(String, Value)>::new(),
-        "{withdrawal:?} withdraws every body of the rule and its indexes"
+        "a statement withdraws every body of the rule and its indexes"
     );
     assert!(
         !rule.fires(&repo, &branch, session).await?,
@@ -1241,14 +1205,8 @@ async fn withdrawn_scenario<S: PeerSpace>(
 async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_volatile_branch() -> Result<()>
 {
     for inductive in [false, true] {
-        for withdrawal in [
-            Withdrawal::Statement,
-            Withdrawal::Firing,
-            Withdrawal::FiringOnEvery,
-        ] {
-            let (session, peer) = test_session_with_peer().await;
-            withdrawn_scenario(&session, &peer, inductive, withdrawal).await?;
-        }
+        let (session, peer) = test_session_with_peer().await;
+        withdrawn_scenario(&session, &peer, inductive).await?;
     }
     Ok(())
 }
@@ -1261,155 +1219,9 @@ async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_volatile_br
 async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_filesystem_branch()
 -> Result<()> {
     for inductive in [false, true] {
-        for withdrawal in [
-            Withdrawal::Statement,
-            Withdrawal::Firing,
-            Withdrawal::FiringOnEvery,
-        ] {
-            let root = tempfile::tempdir()?;
-            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-            withdrawn_scenario(&session, &peer, inductive, withdrawal).await?;
-        }
-    }
-    Ok(())
-}
-
-/// What else a commit writes under [`alike`]'s entity beside the command
-/// a `retract!` rule withdraws this release's body of [`alike`] on.
-#[derive(Debug, Clone, Copy)]
-enum Beside {
-    /// A statement retracts bytes that are no rule.
-    Junk,
-    /// A statement retracts `main`'s body of the rule reading `c` in
-    /// `channel:`, which `main` stored under the same entity.
-    Sibling,
-    /// The commit retracts [`alike`] and installs it again.
-    Reinstalled,
-}
-
-/// The entity this release gives [`alike`] holds `main`'s body of it and
-/// this release's, with its indexes, and, for [`Beside::Sibling`],
-/// `main`'s body of the rule reading `c` in `channel:`. One commit, on the
-/// branch or through a stack when `stacked`, writes `beside` there and a
-/// command on which a `retract!` rule retracts this release's body of
-/// [`alike`]. The commit's own writes withdraw no rule there, so the
-/// firing's retraction is what withdraws [`alike`]: every body of it and
-/// every index go, the rule derives nothing, and `upgrade_rules` finds
-/// nothing to install again.
-async fn withdrawn_beside_a_firing_scenario<S: PeerSpace>(
-    session: &Peer<S, Session>,
-    peer: &Peer<S>,
-    inductive: bool,
-    beside: Beside,
-    stacked: bool,
-) -> Result<()> {
-    let rule = Alike::new(inductive)?;
-    let sibling = Alike::reading(inductive, Some("channel:"))?;
-    let entity = rule.this();
-    let source = source_attr().as_str().to_string();
-    let repo = test_repo(session, peer).await;
-    let branch = repo.branch("main").open().perform(session).await?;
-    let mut bodies = vec![(source.clone(), Value::Bytes(rule.before()))];
-    if let Beside::Sibling = beside {
-        bodies.push((source.clone(), Value::Bytes(sibling.before_in_channel())));
-    }
-    landed(&branch, session, &entity, bodies).await?;
-    rule.write(&branch, session, false).await?;
-    assert!(rule.fires(&repo, &branch, session).await?);
-    let retracting = retracting_bodies(false)?;
-    branch
-        .transaction()
-        .assert(&retracting)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
-
-    let command: Entity = "cmd:withdraw".parse()?;
-    let statement = |the: &str, of: &Entity, is: Value| -> Result<AttributeStatement> {
-        Ok(AttributeStatement {
-            the: relation(the)?,
-            of: of.clone(),
-            is,
-            cardinality: Some(Cardinality::Many),
-        })
-    };
-    let target = statement("kill/target", &command, Value::Entity(entity.clone()))?;
-    let bytes = statement("kill/bytes", &command, Value::Bytes(rule.encode()))?;
-    let junk = statement(&source, &entity, Value::Bytes(vec![1, 2, 3]))?;
-    let sibling_body = statement(&source, &entity, Value::Bytes(sibling.before_in_channel()))?;
-    // One commit's writes, on a branch's transaction or a stack's.
-    macro_rules! commit {
-        ($transaction:expr) => {{
-            let transaction = $transaction.assert(target).assert(bytes);
-            let transaction = match beside {
-                Beside::Junk => transaction.retract(junk),
-                Beside::Sibling => transaction.retract(sibling_body),
-                Beside::Reinstalled => match &rule {
-                    Alike::Deductive(rule) => transaction.retract(rule).assert(rule),
-                    Alike::Inductive(rule) => transaction.retract(rule).assert(rule),
-                },
-            };
-            transaction.commit().publish().perform(session).await?;
-        }};
-    }
-    if stacked {
-        let stack = branch.stack().perform(session).await?;
-        commit!(stack.transaction());
-    } else {
-        commit!(branch.transaction());
-    }
-
-    let branch = repo.branch("main").load().perform(session).await?;
-    assert_eq!(
-        rule_facts(&branch, session, &entity).await?,
-        Vec::<(String, Value)>::new(),
-        "{beside:?}, stacked {stacked}: the firing withdraws every body of the rule and its indexes"
-    );
-    assert!(
-        !rule.fires(&repo, &branch, session).await?,
-        "{beside:?}, stacked {stacked}: the rule derives nothing"
-    );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
-    assert_eq!(
-        upgraded.revision, None,
-        "{beside:?}, stacked {stacked}: the upgrade finds nothing: {upgraded:?}"
-    );
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn it_withdraws_a_rule_a_firing_retracts_beside_other_writes_to_its_entity_on_a_volatile_branch()
--> Result<()> {
-    for inductive in [false, true] {
-        for beside in [Beside::Junk, Beside::Sibling, Beside::Reinstalled] {
-            for stacked in [false, true] {
-                let (session, peer) = test_session_with_peer().await;
-                withdrawn_beside_a_firing_scenario(&session, &peer, inductive, beside, stacked)
-                    .await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Native only: the filesystem provider is the native one. The web run
-/// of `it_withdraws_a_rule_a_firing_retracts_beside_other_writes_to_its_entity_on_a_volatile_branch`
-/// pins the same scenario there.
-#[cfg(not(target_arch = "wasm32"))]
-#[dialog_common::test]
-async fn it_withdraws_a_rule_a_firing_retracts_beside_other_writes_to_its_entity_on_a_filesystem_branch()
--> Result<()> {
-    for inductive in [false, true] {
-        for beside in [Beside::Junk, Beside::Sibling, Beside::Reinstalled] {
-            for stacked in [false, true] {
-                let root = tempfile::tempdir()?;
-                let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-                withdrawn_beside_a_firing_scenario(&session, &peer, inductive, beside, stacked)
-                    .await?;
-            }
-        }
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        withdrawn_scenario(&session, &peer, inductive).await?;
     }
     Ok(())
 }
@@ -1418,18 +1230,15 @@ async fn it_withdraws_a_rule_a_firing_retracts_beside_other_writes_to_its_entity
 /// `main`'s body of the rule reading `c` in `channel:`, with the indexes
 /// the two share. One commit, on the branch or through a stack when
 /// `stacked`, retracts [`alike`], asserts a note on the entity, and
-/// retracts the `channel:` reader's body: by a statement, or, when
-/// `by_firing`, by a command on which a `retract!` rule retracts it. The
-/// retraction of [`alike`] keeps the indexes the `channel:` reader's body
-/// still writes, and that body's retraction then withdraws them, by a
-/// statement or by the firing alike: nothing of either rule is left under
-/// the entity, the note and the command stay, neither rule derives
-/// anything, and `upgrade_rules` finds nothing to install again.
+/// retracts the `channel:` reader's body by a statement. The retraction
+/// of [`alike`] keeps the indexes the `channel:` reader's body still
+/// writes, and that body's retraction then withdraws them: nothing of
+/// either rule is left under the entity, the note stays, neither rule
+/// derives anything, and `upgrade_rules` finds nothing to install again.
 async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     inductive: bool,
-    by_firing: bool,
     stacked: bool,
 ) -> Result<()> {
     let rule = Alike::new(inductive)?;
@@ -1447,32 +1256,11 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
     facts.push((source.clone(), Value::Bytes(rule.before())));
     facts.push((source.clone(), Value::Bytes(rule.before_in_channel())));
     landed(&branch, session, &entity, facts).await?;
-    let retracting = retracting_bodies(false)?;
-    branch
-        .transaction()
-        .assert(&retracting)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
-
-    let command: Entity = "cmd:withdraw".parse()?;
-    let statement = |the: &str, of: &Entity, is: Value| -> Result<AttributeStatement> {
-        Ok(AttributeStatement {
-            the: relation(the)?,
-            of: of.clone(),
-            is,
-            cardinality: Some(Cardinality::Many),
-        })
-    };
+    let statement = as_written;
     let note = Value::String("kept".into());
-    let target = Value::Entity(entity.clone());
     let killed = Value::Bytes(rule.before_in_channel());
     let noted = statement("note/label", &entity, note.clone())?;
-    let by_target = statement("kill/target", &command, target.clone())?;
-    let by_bytes = statement("kill/bytes", &command, killed.clone())?;
-    let sibling_body = statement(&source, &entity, killed.clone())?;
+    let sibling_body = statement(&source, &entity, killed)?;
     // One commit's writes, on a branch's transaction or a stack's.
     macro_rules! commit {
         ($transaction:expr) => {{
@@ -1480,12 +1268,7 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
                 Alike::Deductive(rule) => $transaction.retract(rule),
                 Alike::Inductive(rule) => $transaction.retract(rule),
             };
-            let transaction = transaction.assert(noted);
-            let transaction = if by_firing {
-                transaction.assert(by_target).assert(by_bytes)
-            } else {
-                transaction.retract(sibling_body)
-            };
+            let transaction = transaction.assert(noted).retract(sibling_body);
             transaction.commit().publish().perform(session).await?;
         }};
     }
@@ -1517,21 +1300,11 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
             anyhow::Ok(facts)
         }
     };
-    let case = format!("by firing {by_firing}, stacked {stacked}");
+    let case = format!("stacked {stacked}");
     assert_eq!(
         held(&entity).await?,
         vec![("note/label".to_string(), note)],
         "{case}: no body and no index is left under the entity, and the note stays"
-    );
-    let mut written = vec![
-        ("kill/bytes".to_string(), killed),
-        ("kill/target".to_string(), target),
-    ];
-    written.sort_by_key(|fact| format!("{fact:?}"));
-    assert_eq!(
-        held(&command).await?,
-        if by_firing { written } else { Vec::new() },
-        "{case}: the command stays"
     );
     assert!(
         !rule.fires(&repo, &branch, session).await?,
@@ -1553,14 +1326,9 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
 async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_too_on_a_volatile_branch()
 -> Result<()> {
     for inductive in [false, true] {
-        for by_firing in [false, true] {
-            for stacked in [false, true] {
-                let (session, peer) = test_session_with_peer().await;
-                sibling_withdrawn_after_the_rule_scenario(
-                    &session, &peer, inductive, by_firing, stacked,
-                )
-                .await?;
-            }
+        for stacked in [false, true] {
+            let (session, peer) = test_session_with_peer().await;
+            sibling_withdrawn_after_the_rule_scenario(&session, &peer, inductive, stacked).await?;
         }
     }
     Ok(())
@@ -1574,15 +1342,10 @@ async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_
 async fn it_withdraws_the_indexes_a_sibling_body_kept_once_a_commit_retracts_it_too_on_a_filesystem_branch()
 -> Result<()> {
     for inductive in [false, true] {
-        for by_firing in [false, true] {
-            for stacked in [false, true] {
-                let root = tempfile::tempdir()?;
-                let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-                sibling_withdrawn_after_the_rule_scenario(
-                    &session, &peer, inductive, by_firing, stacked,
-                )
-                .await?;
-            }
+        for stacked in [false, true] {
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            sibling_withdrawn_after_the_rule_scenario(&session, &peer, inductive, stacked).await?;
         }
     }
     Ok(())
@@ -1715,8 +1478,10 @@ async fn layer_scenario<S: PeerSpace>(
     named(&branch, session).await?;
     let stack = branch.stack().perform(session).await?;
     let mut changes = Changes::new();
+    // As the engine wrote them: an application writes no rule's
+    // storage (R39).
     for (the, is) in facts {
-        changes.associate_in(
+        changes.record_in(
             session_layer(),
             relation(&the)?.into(),
             entity.clone(),

@@ -88,6 +88,10 @@ struct State {
     /// The layer this store's own facts are read as (`in:`), when it
     /// holds one layer's share; the primary's writes have none.
     layer: Option<Entity>,
+    /// The cells of the log the engine alone wrote
+    /// ([`Update::record`](dialog_corpus::Update::record)): what the
+    /// commit writes as machinery. The shares keep theirs themselves.
+    engine: HashSet<(Relation, Entity)>,
 }
 
 /// A settlement of a store's writes under one observation of the lines.
@@ -265,14 +269,34 @@ impl Staged {
         writes.sort_by(|(of, the, _), (other_of, other_the, _)| {
             (*of, *the).cmp(&(*other_of, *other_the))
         });
+        // A cell is the engine's while every write of it is: one the
+        // batch's engine wrote stays so where nothing else wrote it
+        // before; any other write of it makes it the application's.
+        let mut previous: Option<(&Entity, &Relation)> = None;
         for (entity, attribute, change) in writes {
+            if previous != Some((entity, attribute)) {
+                previous = Some((entity, attribute));
+                let cell = (attribute.clone(), entity.clone());
+                let recorded = changes.records(None, attribute, entity);
+                let fresh = !state.by_cell.contains_key(&cell);
+                if recorded && (fresh || state.engine.contains(&cell)) {
+                    state.engine.insert(cell);
+                } else if !state.engine.is_empty() {
+                    state.engine.remove(&cell);
+                }
+            }
             state.apply_change(attribute, entity, change);
         }
     }
 
-    /// Apply one write, as [`apply`](Self::apply) does for a batch.
+    /// Apply one write, as [`apply`](Self::apply) does for a batch: the
+    /// application's.
     pub(crate) fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
-        Arc::make_mut(&mut self.0).apply_change(the, of, change);
+        let state = Arc::make_mut(&mut self.0);
+        if !state.engine.is_empty() {
+            state.engine.remove(&(the.clone(), of.clone()));
+        }
+        state.apply_change(the, of, change);
     }
 
     /// The hash of the rule facts this store holds and retracts, or
@@ -350,6 +374,9 @@ impl Staged {
         }
         for key in cells {
             let cell = writes.remove(&key).unwrap_or_default();
+            if self.0.engine.contains(&key) {
+                changes.mark_recorded(None, &key.0, &key.1);
+            }
             let (the, of) = key;
             changes.put_cell(the, of, squash(cell, &|_| true));
         }
