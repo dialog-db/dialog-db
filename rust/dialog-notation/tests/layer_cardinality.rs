@@ -96,22 +96,196 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
     Ok(())
 }
 
-/// `:in _` elects one value across every layer: an unstarred concept of
-/// it answers one record.
+/// `:in _` elects one value across every layer, the newest write: an
+/// unstarred concept of it answers one record, the session's title.
 #[dialog_common::test]
 async fn it_elects_one_value_across_every_layer() -> Result<()> {
-    let rows = answered(
-        "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))
-         (select (?t :todo/any-title {:title ?x}))",
-    )
-    .await?;
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        answered(
+            "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))
+             (select (?t :todo/any-title {:title ?x}))",
+        )
+        .await?,
+        [r#"(todo:1 :todo/any-title {:title "session"})"#]
+    );
+    Ok(())
+}
+
+/// A write names one layer: `:in _` on an assert or a retract is refused,
+/// `Error::Unplaced`, at the check and when submitted, and nothing of the
+/// document is written.
+#[dialog_common::test]
+async fn it_refuses_a_write_into_every_layer() -> Result<()> {
+    for write in [
+        r#"(assert (todo:2 :todo/title "x" :in _))"#,
+        r#"(retract (todo:1 :todo/title "memory" :in _))"#,
+    ] {
+        let document = format!(
+            r#"(claim (:todo/title text) :app.todo/title) {write} (assert (todo:3 :todo/title "beside"))"#
+        );
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &document,
+        );
+        assert!(
+            checked
+                .refusals()
+                .any(|refused| matches!(&refused.refusal, Some(Error::Unplaced(_)))),
+            "{write}: {:?}",
+            checked.diagnostics()
+        );
+        let mut notebook = titled().await?;
+        let refused = notebook
+            .submit(&document)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::Unplaced(_)))),
+            "{write}: {refused:?}"
+        );
+        let mut rows = notebook
+            .submit("(claim (:todo/title text) :app.todo/title) (select (?t :todo/title ?x :in ?layer))")
+            .await?
+            .0;
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                r#"(todo:1 :todo/title "memory")"#,
+                r#"(todo:1 :todo/title "session")"#
+            ],
+            "{write}: nothing is written"
+        );
+    }
+    Ok(())
+}
+
+/// A read electing its value, `(max ?l)`, in a free layer elects in each
+/// layer: a starred concept of it answers a record a layer, as a select of
+/// the same read answers a row a layer. Before R45 the concept elected
+/// across every layer (one record, `"c"`) while the select answered per
+/// layer.
+#[dialog_common::test]
+async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let claims = "(claim (:todo/label* text) :app.todo/label)";
+    notebook
+        .submit(&format!(
+            r#"{claims} (assert (todo:1 :todo/label* "a")) (assert (todo:1 :todo/label* "b"))
+               (assert (todo:1 :todo/label* "c" :in :session))"#
+        ))
+        .await?;
+    let mut rows = notebook
+        .submit(&format!(
+            "{claims} (concept (?t :todo/top* {{:label ?l}}) (?t :todo/label* (max ?l) :in ?layer))
+             (select (?t :todo/top* {{:label ?l}}))"
+        ))
+        .await?
+        .0;
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            r#"(todo:1 :todo/top* {:label "b"})"#,
+            r#"(todo:1 :todo/top* {:label "c"})"#
+        ]
+    );
+    let mut rows = notebook
+        .submit(&format!(
+            "{claims} (select (?t :todo/label* (max ?l) :in ?layer))"
+        ))
+        .await?
+        .0;
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            r#"(todo:1 :todo/label* "b")"#,
+            r#"(todo:1 :todo/label* "c")"#
+        ]
+    );
+    Ok(())
+}
+
+/// An optional read in a free layer is not built: refused at the check with
+/// `Error::Unsupported`, so no accepted document reads one, and a rule and a
+/// select cannot answer it differently.
+#[dialog_common::test]
+fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
+    let text = "(select (?t :todo/title (option ?x) :in ?layer))";
+    let checked = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?,
+        &format!("(claim (:todo/title text) :app.todo/title) {text}"),
+    );
+    assert!(
+        checked
+            .refusals()
+            .any(|refused| matches!(&refused.refusal, Some(Error::Unsupported(_)))),
+        "{text}: {:?}",
+        checked.diagnostics()
+    );
+    Ok(())
+}
+
+/// A view's set fed by a read in a free layer holds an element a layer.
+#[dialog_common::test]
+async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let claims = "(claim (:board/name text) :app.board/name)
+                  (claim (:board/todo* entity) :app.board/todo)
+                  (claim (:todo/title text) :app.todo/title)
+                  (claim (:board/view any) :app.board/view)";
+    notebook
+        .submit(&format!(
+            r#"{claims} (assert (b:1 :board/name "Home" :board/todo* todo:1)) (assert (todo:1 :todo/title "memory"))
+               (assert (todo:1 :todo/title "session" :in :session))"#
+        ))
+        .await?;
+    let rows = notebook
+        .submit(&format!(
+            "{claims} (deduce (?b :board/view {{:titles [... #{{{{:title ?x}}}}]}})
+               (?b :board/name _) (?b :board/todo* ?t) (?t :todo/title ?x :in ?layer))
+             (select (?b :board/view ?v))"
+        ))
+        .await?
+        .0;
+    assert!(
+        matches!(rows.as_slice(), [row] if row.contains(r#""memory""#) && row.contains(r#""session""#)),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+/// `:in ?layer` used nowhere else and `:in _` are two rules of two
+/// identities: one binds each layer's value, the other elects across them.
+#[dialog_common::test]
+fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
+    let identity = |text: &str| -> Result<String> {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("(claim (:todo/title text) :app.todo/title) {text}"),
+        );
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                dialog_notation::Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("{text}: no rule: {:?}", checked.diagnostics()))
+    };
+    assert_ne!(
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+    );
     Ok(())
 }
 
 /// A single-valued place fed by the read with its layer free, an
 /// unstarred concept's field or a markup slot, is refused at the check,
-/// `ShapeError::Undetermined`, and nothing is written.
+/// `ShapeError::Undetermined`, and nothing of the document is written,
+/// the write beside it included. An election is no remedy, since it
+/// elects in each layer, so `(max ?x)` is refused alike.
 #[dialog_common::test]
 async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
     for (text, hole) in [
@@ -124,8 +298,14 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
              (deduce (?t :todo/view {:html [:p ?x]}) (?t :todo/title ?x :in ?layer))",
             "x",
         ),
+        (
+            "(concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+            "x",
+        ),
     ] {
-        let document = format!("(claim (:todo/title text) :app.todo/title) {text}");
+        let document = format!(
+            r#"(claim (:todo/title text) :app.todo/title) {text} (assert (todo:3 :todo/title "beside"))"#
+        );
         let checked = dialog_notation::check(
             &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
@@ -147,6 +327,44 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             matches!(&refused, Err(Ok(Error::Shape(ShapeError::Undetermined(said)))) if said == hole),
             "{text}: {refused:?}"
         );
+        let rows = notebook
+            .submit(
+                r#"(claim (:todo/title text) :app.todo/title) (select (todo:3 :todo/title ?x))"#,
+            )
+            .await?
+            .0;
+        assert!(rows.is_empty(), "{text}: nothing is written: {rows:?}");
+    }
+    Ok(())
+}
+
+/// The refusal of a single place fed by a read in a free layer names the
+/// remedies a layer has, binding it or `:in _`, beside an election, which
+/// elects in each layer and so does not remedy it; and each named remedy
+/// is accepted and answers one record.
+#[dialog_common::test]
+async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
+    let refused = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?,
+        "(claim (:todo/title text) :app.todo/title)
+         (concept (?t :todo/top {:title ?x}) (?t :todo/title (max ?x) :in ?layer))",
+    );
+    let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
+    assert!(
+        matches!(said.as_slice(), [said]
+            if said.contains("bind the layer by another premise") && said.contains("`:in _`")),
+        "{said:?}"
+    );
+    for body in [
+        "(?t :todo/title (max ?x) :in _)",
+        "(?t :todo/title ?x :in _)",
+        "(?t :todo/title ?x :in :session)",
+    ] {
+        let rows = answered(&format!(
+            "(concept (?t :todo/top {{:title ?x}}) {body}) (select (?t :todo/top {{:title ?x}}))"
+        ))
+        .await?;
+        assert_eq!(rows.len(), 1, "{body}: {rows:?}");
     }
     Ok(())
 }

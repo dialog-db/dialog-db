@@ -148,7 +148,9 @@ pub enum ShapeError {
     /// or what the values gather into one, how many there are, `(count
     /// ?x)`, and outside markup their set, `(distinct ?x)` (the
     /// maintainer, 2026-12-13: "use either something like (max ?s) or
-    /// (distinct ?s) … so you conform to singular relation").
+    /// (distinct ?s) … so you conform to singular relation"). A read `:in`
+    /// a free layer is many however it elects (R45): the layer is bound,
+    /// or read `:in _`.
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
          elect the greatest or the least where ?{0} is read, `(max ?{0})` or `(min ?{0})` in \
@@ -156,7 +158,10 @@ pub enum ShapeError {
          that holds one value a subject; show each as a row of a spread, in markup an \
          element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
-         their set, `(distinct ?{0})`"
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
+         it is read in every layer, one value a layer, elected or not: bind the layer by \
+         another premise to read that layer's, or read it `:in _` for one value elected \
+         across every layer"
     )]
     Undetermined(String),
     /// A spread in a view's markup whose row is no element, the spread

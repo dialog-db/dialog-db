@@ -38,11 +38,29 @@ What this changes for you:
   `ShapeError::Undetermined` where one value is expected.
 - `:in _` is accepted on a read; it was refused as "needs a layer
   compatible with its declaration".
-- A stored rule reading a one-valued relation in a layer variable it uses
-  nowhere else now binds each layer's value; before, the variable was
-  spelled as a blank and the read elected one value across layers. Such a
-  rule's identity changes (no document could store one: the check refused
-  it).
+- A rule electing a value `(max ?l)` or `(min ?l)` in a layer variable it
+  uses nowhere else, `(concept (?t :todo/top* {:label ?l}) (?t
+  :todo/label* (max ?l) :in ?layer))`, now compiles to a rule that elects
+  in each layer: a record a layer where it answered one record, the value
+  elected across every layer. A select of the same read already answered
+  a row a layer; the rule and the select now agree. The rule it compiled
+  to before is the one `:in _` spells now.
+- Any other rule reading a one-valued relation in a once-used layer
+  variable keeps the variable where it was spelled as a blank. The check
+  refused such rules before (`Error::EveryLayer`), so only a rule built
+  another way (the Rust API) can hold one.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no stored rule changes what it
+  answers. A rule body holds the rule's canonical spelling, in which a
+  once-used layer variable was a blank, so a rule stored from `(max ?l)
+  :in ?layer` decodes as the rule `(max ?l) :in _` compiles to now, under
+  the same identity, and goes on electing across every layer. It needs
+  no `Branch::upgrade_rules`. Submitting the document again compiles the
+  per-layer rule, under a new identity, beside the stored one until that
+  one is withdrawn. An older release reads what this one stores; it
+  refuses a document spelling `:in _`, which it does not know.
 
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not

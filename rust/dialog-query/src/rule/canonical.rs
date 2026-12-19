@@ -1881,10 +1881,16 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
 /// row a layer, where a blank in its place elects one value across every
 /// layer (R45, `:in ?layer` against `:in _`), so the variable is not
 /// spelled as a blank though used once.
+///
+/// Only a premise that must hold binds: under `unless` a variable used
+/// once binds nothing whatever it stands in, and is spelled as a blank.
 fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
     premises.iter().any(|premise| match premise {
-        Premise::Assert(Proposition::Attribute(query))
-        | Premise::Unless(Negation(Proposition::Attribute(query))) => {
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
+        }
+        Premise::Assert(Proposition::OptionalAttribute(query)) => {
+            let query = query.query();
             query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
         }
         _ => false,
