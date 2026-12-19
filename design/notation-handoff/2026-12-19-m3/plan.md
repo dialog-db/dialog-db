@@ -9,8 +9,10 @@ named under it change, and this file is updated with the answer.
 Sizes: S is under 300 lines changed, M is 300 to 1,000, and L is over
 1,000. Tests are counted.
 
-Integration branch: `feat/m3`, from `origin/feat/layered-todo-m1` once
-milestone 1's close has landed. Each PR comes from a `wip/m3-<topic>`
+Integration branch: `feat/m3`, from `origin/feat/layered-todo-m1`, cut
+now (2026-12-19, on the M1 supervisor's word that milestone 1's close
+does not touch `concept/query.rs`), and merged forward when the close
+lands. Each PR comes from a `wip/m3-<topic>`
 branch (`common.md`, "Code"). The branch is not created by this track:
 this track writes no production code.
 
@@ -19,11 +21,11 @@ this track writes no production code.
 ```
 PR 1 run-time key bound ──┬── PR 2 chat at 10,000 (criteria 1, 5) ── PR 4 window rules, threads (2, 4)
                           │                                              │
-PR 3 count-limited read ──┘ (Q1 = B)                                     PR 5 renderer + trace (3) ── PR 6 demo
+PR 3 counter-keyed log ───┘ (Q1 = E)                                     PR 5 renderer + trace (3) ── PR 6 demo
 ```
 
 PR 1 and PR 3 are independent engine work and can run in parallel.
-PR 2 needs PR 1. PR 4 needs PR 2, and PR 3 if Q1 is B. PR 5 needs PR 4.
+PR 2 needs PR 1. PR 4 needs PR 2 and PR 3. PR 5 needs PR 4.
 
 ## PR 1. A window held as facts narrows its keyed scan
 
@@ -96,31 +98,35 @@ through `HtmlMount`.
 
 **Size:** M.
 
-## PR 3. A count-limited ordered read in a query (if Q1 is B)
+## PR 3. A log keyed by its post counter (Q1, option E)
 
-**Meets:** criterion 2's "scroll either way" past the drawn rows, and
-criterion 5 for a window said as an anchor and a count.
+Replaced 2026-12-19: Q1 is now option E (`questions.md`). The
+count-limited premise of option B is the fallback, and is not planned.
+
+**Meets:** criterion 2, "scroll either way" past the drawn rows, all in
+the data model.
 
 **What.**
 
-- A premise that reads at most N entries of a keyed collection from an
-  anchor, toward lower or higher keys, or from either end. It is
-  accepted only in a query, and refused in a rule with a specific
-  variant at the check (R1: what is accepted runs).
-- The forward direction of `QueryLayer::keys`, which reads backward
-  only today.
-- Kept live: an entry inserted inside the taken range changes which N
-  rows are answered, and the delta says so.
-- The notation spelling the maintainer picks.
+- A formula that writes a natural as a fixed-width text key, so text
+  order is number order.
+- The post rule keys a message by `:channel/head` and a suffix that
+  keeps two replicas' posts at one number apart.
+- The window holds `top` and `size` in `session:`. A rule derives the
+  two key bounds with arithmetic, and the visible-entries concept
+  compares the keys with them, which PR 1 narrows at run time.
+- Tests:
+  - a window past the drawn rows reads its own rows only, at both
+    sizes;
+  - two replicas posting at one number both show;
+  - a key the formula cannot write is refused at the check, with its
+    variant.
 
-**Files:** `rust/dialog-query/src/` (a new premise, its planner cost and
-evaluation), `rust/dialog-repository/src/repository/branch/session/keys.rs`
-(forward), `rust/dialog-notation/src/syntax.rs`, `compile.rs` and
-`phase/compile.rs` (the spelling), tests in both crates, and
+**Files:** `rust/dialog-query/src/formula/` (the formula),
+`rust/dialog-notation/tests/fixtures/chat.clj`, `chat.rs`, and
 `CHANGELOG.md`.
 
-**Size:** L. This is the largest unknown in the milestone. Keeping it
-live is the part to spike first, before the spelling.
+**Size:** S to M.
 
 ## PR 4. Window rules and threads
 

@@ -137,6 +137,30 @@ risk, because an insert inside the range changes which N rows are taken.
 Q0 is still worth building. A and C need it, and so does every window
 over a range rather than a count, such as the threads of Q2.
 
+**Revised 2026-12-19, on the maintainer's direction relayed by the M1
+supervisor** ("the whole point … was that we would be able to represent
+sapling style chat you can scroll and load on demand all in data model
+just piping scroll events"). The window follows the prototype of
+2026-11-26 (`design/macros/paged-views-spike.md`, the window in the
+query): facts in `session:`, scroll events piped in as commands, rules
+that move the window, and nothing owned by the renderer. **Why two keys
+the page supplies cannot load on demand:** a page knows only the keys
+of rows it drew, and a rule cannot find "the 50 keys before k", because
+that is a count limit, which is not monotone, and a log's keys are
+fractional positions with no arithmetic. **Option E, taken instead of
+B:** the post rule keys each message by the channel's post counter
+(`:channel/head`, which the chat already keeps), written as a fixed-width
+number so text order is number order, plus a suffix that keeps two
+replicas' posts at one number apart. The window then holds numbers
+(`top`, `size`), a rule turns them into the two key bounds with
+arithmetic, and the run-time key bound (Q0) narrows the scan. Grow is
+`size + 50` up to a cap, slide is `top − 50`, and rows above the window
+are `top`, which also sizes the spacer of Q3. It needs no count-limited
+premise, only a formula that writes a natural as a fixed-width key. What
+it costs: it fits an append-only log, not a list that inserts between
+keys, and posts that collide across replicas make a window hold a few
+more than 50. B stays the fallback if the counter-keyed log is refused.
+
 **Question for the maintainer.** "Should a window be an anchor key, a
 count and a direction, read in the visible-entries query by a
 count-limited premise (option B), rather than two keys the page
@@ -240,7 +264,7 @@ should not record them as decided until he gives it.
 | Q | Taken, to confirm | Alternatives left open | Date |
 |---|---|---|---|
 | Q0 | B: the run-time key bound is milestone 3's first PR, after milestone 1's close lands, gated by the paging pins | A, an engine PR outside the milestone; C, constant bounds through a new ask per scroll | taken by the M3 session 2026-12-19, to confirm |
-| Q1 | B: the window is an anchor, a count and a direction, read by a count-limited premise in the visible-entries query | A, two keys from the page; C, two keys with the far one found by a host call to `QueryLayer::keys` | taken by the M3 session 2026-12-19, to confirm |
+| Q1 | E (revised the same day, see Q1): the window is numbers in `session:`, a rule turns them into two key bounds over a log keyed by the post counter, and scroll commands move it | B, anchor, count and direction by a count-limited premise (the fallback); A, two keys from the page; C, a host call to `QueryLayer::keys` | taken by the M3 session 2026-12-19, to confirm |
 | Q2 | A: a thread is a channel whose root is a message, in a second pane with its own window | B, a keyed collection of the root; C, a reply-to field and a derived thread (fails criterion 5) | taken by the M3 session 2026-12-19, to confirm |
 | Q3 | C: spacers the view writes, sized from a counter and the mean drawn height, with a window that grows to 150 rows before it slides, confirmed by the scroll-trace comparison | A, sapling's renderer-owned spacers; B, view spacers with no grow | taken by the M3 session 2026-12-19, to confirm |
 
