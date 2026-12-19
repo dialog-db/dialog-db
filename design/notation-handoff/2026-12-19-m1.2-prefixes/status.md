@@ -127,3 +127,30 @@ Plan, in pull requests of its own each where they stand alone:
 3. An unmarked read means `:in :memory` (R45); the fixtures' bare reads of
    session facts (`:layer/hidden`, `:sidebar/*`) write `:in :session`, and
    cross-layer election tests write `:in _`.
+
+## C1 part 1: #1109 (R45), review fixes (2026-12-19)
+
+Taken by the M1.2 session, to confirm:
+
+- `:in _` is refused on a write and a retraction (`Error::Unplaced`): a
+  write needs one layer, and `_` names every one.
+- An optional read in a free layer stays refused (`Error::Unsupported`),
+  as before; nothing accepted reads one, so a rule and a select cannot
+  answer it two ways.
+- The `ShapeError::Undetermined` message now also names binding the layer
+  and `:in _`: for a read in a free layer, `(max ?x)` elects in each layer
+  and is no remedy, and the message named only it.
+
+Found, compatibility: a stored rule body holds the canonical spelling, in
+which a once-used layer variable was a blank. So a rule stored from
+`(max ?l) :in ?layer` (accepted before, for a starred relation) decodes as
+the rule `(max ?l) :in _` compiles to now, under the same identity
+(checked: `rule:GZay…` from e541ba4's `?layer` and from #1109's `_`), and
+goes on electing across every layer. Submitting the document again
+compiles the per-layer rule beside it. The reviewer's "inert until
+`upgrade_rules`, then per layer" does not hold; the CHANGELOG says this.
+
+Open, for the maintainer: a concept read `:in ?layer` with the layer free
+elects across layers (one row), where a relation read so answers a row a
+layer. It predates C1; R45 does not say whether it covers concept reads.
+Not changed in #1109.
