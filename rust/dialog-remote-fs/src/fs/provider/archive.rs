@@ -51,16 +51,16 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     _ => 0,
                 };
                 let ledger = digest.to_string();
+                // A test's hold on the block, where one is set: the GET has
+                // read and not answered.
+                simulation::held(&ledger).await;
                 simulation::record_get(
-                    ledger.clone(),
+                    ledger,
                     match &result {
                         Ok(Some(_)) => Some(bytes),
                         _ => None,
                     },
                 );
-                // A test's hold on the block, where one is set: the GET has
-                // read and not answered.
-                simulation::held(&ledger).await;
                 flight.complete(bytes).await;
                 match result {
                     Ok(block) => Ok(block.map(Arc::new)),

@@ -245,7 +245,13 @@ impl Drop for Hold {
     fn drop(&mut self) {
         let mut holds = HOLDS.lock().expect("holds lock poisoned");
         let holds = holds.get_or_insert_default();
-        holds.remove(&self.key);
+        // A second hold of the block replaced this one: leave it held.
+        if holds
+            .get(&self.key)
+            .is_some_and(|gate| std::sync::Arc::ptr_eq(&gate.reached, &self.reached))
+        {
+            holds.remove(&self.key);
+        }
         HELD.store(!holds.is_empty(), Ordering::Release);
         let _ = self.open.send(true);
     }
