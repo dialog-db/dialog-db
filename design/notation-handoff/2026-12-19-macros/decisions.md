@@ -87,6 +87,14 @@ author wrote. C lets a peer turn a working document into a refused one.
 clauses in written order, with several definitions of one word elected
 like any unstarred definition, so that no order between macros exists?
 
+**A principle on record that bears on D1, found after the recommendation was written.** For name resolution from the database, the maintainer decided (2026-12-14, [`target-notation.md`](https://github.com/dialog-db/dialog-db/blob/design/target-notation/design/updates/target-notation.md), line 259): "if there is an ambiguity compiler rejects and list out options to choose from and compiled version inlines unambiguously so other forms added have no impact."
+
+That is option C applied to names. It also removes C's cost as stated above. If what a document compiled to is stored inlined, a peer's second `view/svg` cannot change or break it. It can only make the next check of a document that uses the word ask its author to choose. A against C is therefore the maintainer's call between two stances:
+- **A:** a layer overrides a macro silently.
+- **C:** ambiguity is refused and listed, consistent with how names resolve.
+
+C needs the compiled output stored, which C5 provides. Until confirmed, A stays the one taken.
+
 **Answer.** Not answered. Option A (one definition per word, elected; clauses in written order) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D2. Whether un-namespaced macro words are built-ins only (R40's second half)
@@ -119,6 +127,8 @@ define query macro", pinned by `a_document_may_define_a_macro_named_query`
 name that any peer can claim. That is the case R40 reserves for the core.
 C contradicts R33, and B leaves future core words colliding with peers'
 data.
+
+Also answered on 2026-12-16 as OQ6 on draft PR #1066: "Non core macros require namespace".
 
 **Question.** Shall every macro a document or a peer defines be refused
 at the check unless its word is namespaced (`app/query`, `view/svg`), with
@@ -271,7 +281,7 @@ What covers R1 for a display that omits the check: a fired payload is checked on
 - This backstop is the host's check, not the commit's. A host that stages a posted command without the analyzer has none, and I found nothing at the commit that checks a value against a notation claim.
 - No test pins it for a fired payload. The `Mistyped` tests (`tests/numbers.rs`) cover sends whose terms premises bind, at the check. No test posts a fired datum of the wrong type, such as text read into a `natural` field, and asserts the variant with nothing written. Plan pull request 6 adds one.
 - Whether the backstop must also hold at the commit, for a host that skips the analyzer: **yes, taken by the macros session 2026-12-19, to confirm** (on the M1 supervisor session's instruction). Reason: `design-principles.md` says "A local writer is refused at the commit". This does not contradict D4. The check is against the notation's claim, which is core; `view/html` keeps its own invariants, and the core still knows nothing of it.
-- **It depends on open decision 11.** A claim is notation-level and is not stored today (open decision 11, "Whether claims are stored and synced"). So the commit has no claim to check a value against, unless the claims a posted command needs reach the commit. Either claims are stored (decision 11), or the stack is given the claims of what it installed. Plan pull request 6b names this.
+- **It depends on change C5 of [`target-notation.md`](https://github.com/dialog-db/dialog-db/blob/design/target-notation/design/updates/target-notation.md) (draft PR #1066), which is decided.** The commit needs the claim a posted command must fit. Claims stored on the branch and resolved from the database were decided by the maintainer on 2026-12-16 (OQ5: "Either way 0.6 is breaking change so I want 0.6 to do what's best not compromise and require another breaking change"; OQ9, cardinality is part of the attribute). That file records it as C5. So 6b needs no decision of its own: it waits on C5 being built. Open decision 11 of `notation-requirements.md` is settled by it.
 
 ## D5. What a stored macro is (the stored form, delivers (a))
 
