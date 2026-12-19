@@ -259,6 +259,57 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     Ok(())
 }
 
+/// A macro's refusal with a code is said with that code, the one its
+/// author chose, where the analyzer gives a document's refusals as rows:
+/// a query over them tells one refusal of a macro from another.
+#[dialog_common::test]
+async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    supply(&operator, &Analyzer::new()?);
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let document = r#"(deduce {:when   #{(expand (app/greet ?who)) (:keyword ?who)}
+                               :assert #{(refusal ?who "is a keyword" :app/keyword-greeted)}
+                               :name   :app/greet})
+                      (app/greet :someone)"#;
+    let forms = parse(document)?
+        .iter()
+        .map(|tree| tree.value())
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut terms = Parameters::new();
+    terms.insert(
+        "forms".into(),
+        Term::Constant(Value::Composite(Composite::list(forms)?)),
+    );
+    for cell in ["at", "severity", "code", "message", "path"] {
+        terms.insert(cell.into(), Term::var(cell));
+    }
+    let premise = Premise::Assert(Proposition::Resolver(Box::new(
+        ResolverQuery::SyntaxAnalyze(SyntaxAnalyzeQuery::new(terms)?),
+    )));
+    let query = PremiseQuery::new(vec![premise], ["at", "severity", "code", "message"])?;
+    let rows: Vec<PremiseRow> = branch
+        .query()
+        .select(query)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    let said: Vec<(u128, Option<&Value>, Option<&Value>)> = rows
+        .iter()
+        .map(|row| (natural(row, "at"), row.get("severity"), row.get("code")))
+        .collect();
+    assert_eq!(
+        said,
+        vec![(
+            1,
+            Some(&Value::String("error".into())),
+            Some(&Value::String("app/keyword-greeted".into()))
+        )],
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 /// A text's every form is a row, at its place among the forms, with the
 /// range it takes; a form on its second line starts on line 1.
 #[dialog_common::test]
