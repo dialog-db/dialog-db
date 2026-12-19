@@ -269,3 +269,16 @@ should not record them as decided until he gives it.
 | Q3 | C: spacers the view writes, sized from a counter and the mean drawn height, with a window that grows to 150 rows before it slides, confirmed by the scroll-trace comparison | A, sapling's renderer-owned spacers; B, view spacers with no grow | taken by the M3 session 2026-12-19, to confirm |
 
 The maintainer's answers, when he gives them, go here, quoted and dated.
+
+## Process decisions on 2026-12-19
+
+Taken with the M1 coordinator's agreement (its message of 2026-12-19),
+to confirm with the maintainer:
+
+- `feat/m3` follows milestone 1 by merge, never by rebase. Its first
+  move to milestone 1's head (`e541ba47f`) was a fast-forward, since
+  `feat/m3` held nothing else. A PR branch takes milestone 1 by a merge
+  commit, after `feat/m3` has it, so a PR's diff never carries milestone
+  1's `perf/baseline/` changes into the Baseline guard.
+- PR 1b (each window of a view by its own bounds) comes before PR 2,
+  on its own branch off `wip/m3-key-bound`.
