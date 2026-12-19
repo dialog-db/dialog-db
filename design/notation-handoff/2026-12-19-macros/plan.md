@@ -54,7 +54,10 @@ is proposed).
   - A specific variant would be a user-observable change of its own, proposed as a follow-up: `Error::Unfit`, or reuse `Error::Unfitting`, which already covers the case of several claims.
 
 - **1:** PR #1105 (`wip/macros-refusal-codes`), stacked on #1098; it moves to `feat/macros` once #1098 merges. It adds `Error::Coded`, the code in the analyzer's rows, and refuses a code without a namespace at read (D9). Its independent review read READY; the findings it raised are pushed, including the title marked breaking (`feat(notation)!:`, since `Error` is not `#[non_exhaustive]`). Every check is green on `16c11e8c` except native debug, which is still running at 15:53Z.
-- **Beside the plan:** #1103, a flaky `dialog-remote-fs` test, filed. Its fix is PR #1104 into `feat/notation-integration`: `simulation::hold_gets`, a deterministic hold. Its independent review read READY; the two should-fixes it raised are fixed. Every check is green on `beb447c8` (2026-12-19, 15:53Z); the merge waits on someone allowed to merge.
+- **2:** PR #1108 (`wip/macros-match-bound`), stacked on #1105. Its review read NOT READY: the bound counted tries, not work, and a fresh budget per rule application let a peer's document run for minutes. Being fixed: work is charged by the parts tried and copied, and one budget covers a form's whole expansion.
+- **8:** PR #1112 (`wip/macros-svg-namespace`), stacked on #1108. The namespace now runs from the template through the wire (version 5) to the applier (D10). The safety floor every display keeps moves to item 10, where `view/svg` first admits SVG. Under review.
+- **6** merged into `feat/macros` as `eea09f7dd` (#1098).
+- **Beside the plan:** #1103, a flaky `dialog-remote-fs` test, filed. Its fix is PR #1104 into `feat/notation-integration`: `simulation::hold_gets`, a deterministic hold. Its independent review read READY; the two should-fixes it raised are fixed. Merged into `feat/notation-integration` as `5a900be05`. #1103 stays open until that reaches `main`.
 
 ## Running beside milestones 1.1 and 1.2
 

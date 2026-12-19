@@ -439,3 +439,17 @@ Taken by the macros session on 2026-12-19, to confirm, while building plan pull 
 
 - The code must be a namespaced keyword, as D2 decided for macro words. One that is not is refused where the rule is read, so nothing accepted fails later.
 - It is carried as `Error::Coded(code, message)`, the code written without its leading colon.
+
+## D10. Where an element's namespace comes from (amends D7's reasoning)
+
+Taken by the macros session on 2026-12-19, to confirm, while building plan pull request 8 (#1112).
+
+**Found while building it.** D7 took "the driver chooses the namespace by ancestry". But a row drawn inside an `[:svg …]`, the bars of a chart from another view spread into it, has its template read on its own. Ancestry within one template cannot know that row is SVG's. The applier cannot use the page's ancestry either: `Create` makes a detached node before `Place` puts it anywhere.
+
+**Options.**
+
+- **A. Ancestry within a template, plus a root's `:xmlns`.** `[:svg …]` starts SVG's namespace. A template's root may name its namespace with `:xmlns`, which `view/svg`'s macro adds to every root it expands. The namespace crosses the wire on each element.
+- **B. The display's.** Every element of a `view/svg` view is SVG's, carried from the macro through the view's record. This needs the record or the claim to carry the display, which is open decision 1, and a display with mixed content (HTML inside SVG's `foreignObject`, which the floor refuses anyway) cannot be said.
+- **C. The page's ancestry at `Place`.** The applier would have to make elements again when placed, losing what a person did in them.
+
+**Taken: A.** It is how XML says namespaces, it needs no decision on open decision 1, and a macro states it in data. Only HTML's and SVG's namespaces are accepted.
