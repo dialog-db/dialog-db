@@ -20,6 +20,7 @@ use crate::schema::{RANGE_SCAN_COST, Requirement};
 use crate::type_system::Type as Kind;
 use crate::{Environment, Premise};
 use core::mem;
+use core::ptr;
 use std::sync::Arc;
 
 /// Greedily orders a rule's premises into an execution plan.
@@ -541,7 +542,7 @@ fn ranging_cost(
     // range waits on: only then can waiting give the read its range.
     let bound_by_another = |query: &crate::ConceptQuery| {
         remaining.iter().any(|other| {
-            !std::ptr::eq(other, premise)
+            !ptr::eq(other, premise)
                 && other.feasible(bound).is_ok_and(|binds| {
                     relative.iter().any(|range| {
                         binds.contains(&range.other)
@@ -558,7 +559,7 @@ fn ranging_cost(
         return cost.saturating_add(AWAITED_RANGE_COST);
     }
     let supplies = remaining.iter().any(|other| {
-        !std::ptr::eq(other, premise)
+        !ptr::eq(other, premise)
             && matches!(other, Premise::Assert(Proposition::Concept(query))
             if query.awaits_relative_bound(bound, relative)
                 && relative.iter().any(|range| {
