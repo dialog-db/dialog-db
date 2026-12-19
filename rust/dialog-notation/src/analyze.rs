@@ -567,11 +567,6 @@ impl Analyzer {
         analysis
     }
 
-    /// Forget what the forms `refused` of the document last analyzed
-    /// form by form were recorded as using: a form refused after
-    /// analysis, when it was compiled, installed nothing.
-    pub(crate) fn forget(&mut self, _refused: &BTreeSet<usize>) {}
-
     /// Analyze `trees` form by form. A form that is refused gives no
     /// analyzed tree, and every other form gives its own; each refusal
     /// says the way to the form it is about. What the forms define is

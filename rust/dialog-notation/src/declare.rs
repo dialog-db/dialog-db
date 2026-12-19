@@ -143,8 +143,8 @@ pub struct Line {
     pub key: Option<Key>,
     /// What the comment right above the line says.
     pub description: Option<String>,
-    /// The parameter name the concept's head gives the line's value, `title` for
-    /// `(todo ?t title: ?x)` over `(xyz.todo/title of: ?t is: ?x)`: the
+    /// The field the concept's head gives the line's value, `title` for
+    /// `(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))`: the
     /// name a field goes by. None where the value is no head field.
     pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads

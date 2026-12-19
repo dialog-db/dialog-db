@@ -307,7 +307,6 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
-            Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -348,7 +347,6 @@ impl Error {
             Error::Clash(a, b, c) => Error::Clash(say(&a), say(&b), say(&c)),
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
             Error::Unchecked(a) => Error::Unchecked(a),
-            Error::Twice(a, b, c) => Error::Twice(say(&a), say(&b), say(&c)),
             Error::Several(a, heads, c) => Error::Several(
                 say(&a),
                 heads.iter().map(|head| say(head)).collect(),
@@ -543,9 +541,6 @@ pub enum Error {
          `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
-    /// Two rules say different things about a form.
-    #[error("{0} is ambiguous: {1}")]
-    Ambiguous(String, String),
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
@@ -653,10 +648,6 @@ pub enum Error {
          for `{0}`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`"
     )]
     Unchecked(String),
-    /// One document defines one name twice, by the two forms given: what
-    /// it means would depend on the order they are written in.
-    #[error("{0} is defined twice in one document, by {1} and by {2}")]
-    Twice(String, String, String),
     /// A call fits several definitions of one name, the heads given,
     /// because it leaves what tells them apart open: the call, the
     /// heads, and what to write in the call to choose one. A query has

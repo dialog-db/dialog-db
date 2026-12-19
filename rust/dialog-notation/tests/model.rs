@@ -280,15 +280,21 @@ struct Differs {
     branch: BTreeSet<String>,
 }
 
-/// Each sequence of `alphabet` up to `length` applied both ways on one
+/// Each sequence of `alphabet` up to `length` whose place in the
+/// enumeration is `shard` modulo `shards`, applied both ways on one
 /// branch, each on entities of its own, and held to the model, saying
 /// the shortest that differs; and how many sequences the command rule
 /// makes leave one thing as a document each and another as one
 /// document.
-async fn hold(alphabet: &[Op], length: usize) -> Result<()> {
+async fn hold(alphabet: &[Op], length: usize, shard: usize, shards: usize) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CONCEPT).await?;
-    let all = sequences(alphabet, length);
+    let all: Vec<_> = sequences(alphabet, length)
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| at % shards == shard)
+        .map(|(_, sequence)| sequence)
+        .collect();
     let entities = |at: usize, way: u32| {
         let base = (at as u32) * 4 + way * 2 + 1;
         [base, base + 1]
@@ -361,19 +367,48 @@ async fn hold(alphabet: &[Op], length: usize) -> Result<()> {
     Ok(())
 }
 
-/// Every sequence of a few writes, at the top level and through the
-/// commands' rules.
+/// The sequences of a few writes, at the top level and through the
+/// commands' rules, whose place is `shard` modulo [`SHARDS`]: the four
+/// shards together are every sequence. Each shard is a test of its own,
+/// so none runs past a browser test's time limit: the rules the commands
+/// fire, one for each relation, make a sequence dearer than writes alone.
+async fn hold_with_commands(shard: usize) -> Result<()> {
+    let alphabet: Vec<Op> = WRITES.iter().chain(COMMANDS.iter()).copied().collect();
+    hold(&alphabet, LENGTH_WITH_COMMANDS, shard, SHARDS).await
+}
+
+/// [`hold_with_commands`], the first shard.
 #[dialog_common::test]
 async fn it_leaves_what_the_model_of_writes_and_commands_leaves() -> Result<()> {
-    let alphabet: Vec<Op> = WRITES.iter().chain(COMMANDS.iter()).copied().collect();
-    hold(&alphabet, LENGTH_WITH_COMMANDS).await
+    hold_with_commands(0).await
+}
+
+/// [`hold_with_commands`], the second shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_second() -> Result<()> {
+    hold_with_commands(1).await
+}
+
+/// [`hold_with_commands`], the third shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_third() -> Result<()> {
+    hold_with_commands(2).await
+}
+
+/// [`hold_with_commands`], the fourth shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_fourth() -> Result<()> {
+    hold_with_commands(3).await
 }
 
 /// Every sequence of a few more writes at the top level.
 #[dialog_common::test]
 async fn it_leaves_what_the_model_of_writes_leaves() -> Result<()> {
-    hold(&WRITES, LENGTH).await
+    hold(&WRITES, LENGTH, 0, 1).await
 }
+
+/// The shards the sequences with commands are held in.
+const SHARDS: usize = 4;
 
 const LENGTH_WITH_COMMANDS: usize = 3;
 const LENGTH: usize = 3;

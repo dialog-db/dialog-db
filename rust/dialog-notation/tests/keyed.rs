@@ -365,3 +365,36 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
     );
     Ok(())
 }
+
+/// A concept reading two collections at two key variables reads every
+/// pair of their entries, one row each.
+#[dialog_common::test]
+async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:two/source {text text}) :xyz.two.source)
+               (claim (:two/block* {position entity}) :xyz.two.block)
+               (claim (:two/pair* {:name text :source text :at text :block entity})
+                 :xyz.two/pair)
+               (concept (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
+                 (?e :two/source {?n ?s})
+                 (?e :two/block* {?p ?b}))
+               (assert (e:1 :two/source {"a" "x"}))
+               (assert (e:1 :two/source {"b" "y"}))
+               (assert (e:1 :two/block* {"N1" block:a}))
+               (assert (e:1 :two/block* {"N2" block:b}))"#,
+        )
+        .await?;
+    let rows = report(&mut notebook, "(select (?e :two/pair* {:name ?n :at ?p}))").await?;
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (name, at) in [("a", "N1"), ("a", "N2"), ("b", "N1"), ("b", "N2")] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(&format!(":name \"{name}\""))
+                    && row.contains(&format!(":at \"{at}\""))),
+            "{name} {at}: {rows:?}"
+        );
+    }
+    Ok(())
+}

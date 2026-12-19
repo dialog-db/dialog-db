@@ -1481,11 +1481,12 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// a listed type, `min` and `max` rank by the listing, written least
 /// first: `min` is the one listed first, `max` the one listed last. A
 /// starred claim adds a claim with each write and displaces none, so the
-/// read gives the least or the greatest of what is held. The same
-/// elector written on the value of the concept's premise elects alike. A
-/// concept with no elector chooses nothing: the read gives every claim.
+/// read gives the least or the greatest of what is held. A concept with
+/// no elector chooses nothing: the read gives every claim. The elector
+/// written on a premise's value is
+/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing (A2, ranked order), and a concept whose premise elects with `(min ?s)` over a listed type is refused as `Error::Mistyped` (its head inferred `entity`)"]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1493,7 +1494,6 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
              (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
              (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))
              (concept (?a :account/statuses* {:status ?s}) (?a :account/status* ?s))",
         )
@@ -1511,14 +1511,6 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
         vec!["(acct:1 :account/least {:status :suspended})"]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?a :account/standing {:status ?s}))"
-        )
-        .await?,
-        vec!["(acct:1 :account/standing {:status :suspended})"]
-    );
-    assert_eq!(
         report(&mut notebook, "(select (?a :account/latest {:status ?s}))").await?,
         vec!["(acct:1 :account/latest {:status :archived})"]
     );
@@ -1534,6 +1526,36 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
             "(acct:1 :account/statuses* {:status :registered})",
             "(acct:1 :account/statuses* {:status :suspended})",
         ]
+    );
+    Ok(())
+}
+
+/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
+/// written on the value of the concept's premise elects alike.
+#[dialog_common::test]
+#[ignore = "finding: refused as `Error::Mistyped`, the head's field inferred `entity` where the premise reads the listed type; and it waits for A2 (ranked order)"]
+async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:account/status* [:suspended :active :registered :archived])
+               :xyz.account/status)
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for status in [":active", ":suspended", ":archived", ":registered"] {
+        notebook
+            .submit(&format!("(assert (acct:1 :account/status* {status}))"))
+            .await?;
+    }
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (?a :account/standing {:status ?s}))"
+        )
+        .await?,
+        vec!["(acct:1 :account/standing {:status :suspended})"]
     );
     Ok(())
 }

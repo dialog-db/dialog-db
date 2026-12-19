@@ -61,8 +61,9 @@ What this changes for you:
   (?t :todo/done true) once: true (?t :todo/list _))`, is refused
   (`Error::Refused`, "is a named part, and nothing here takes one").
   Before, the label was dropped and the rest of the form accepted.
-- Rust API: `dialog_notation::definition` (`Definition`, `Kind`) and
-  `dialog_notation::Signature` are removed.
+- Rust API: `dialog_notation::definition` (`Definition`, `Kind`),
+  `dialog_notation::Signature`, and `Error::Twice` and `Error::Ambiguous`
+  (which only the older pipeline raised) are removed.
 - `(retract rule:…)` is unchanged until a spelling for retracting a
   stored rule is agreed.
 
@@ -81,8 +82,15 @@ relation form, any other at most a prelude macro.
   there as ordinary facts; nothing reads them now.
 - A document's text in an older spelling is refused when it is checked
   again: rewrite it in the agreed spelling (the migration map in
-  `design/updates/target-notation.md`, Part 2). An analyzed tree an
-  embedder kept from an earlier release still compiles with `compile`.
+  `design/updates/target-notation.md`, Part 2).
+- A rule a branch holds from a document in the older spelling keeps
+  running. Checking and applying its port installs the port's rule
+  beside it, under its own identity where the two differ (a derived
+  attribute, `dialog.n.c.<hash>`, always does), so both answer. Retract
+  the old one by its entity, `(retract rule:…)`.
+- An analyzed tree an embedder kept from an earlier release compiles with
+  `compile` unless it holds an operator formula (`+ - * /`), `!=`, `id`
+  or the labelled `position`: those are refused as no formula.
 
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 

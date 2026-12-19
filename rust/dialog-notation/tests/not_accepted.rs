@@ -11,6 +11,7 @@
 //! is submitted beside a write, and neither is on the branch afterwards.
 
 use anyhow::{Result, anyhow};
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, check};
 
 #[path = "support/session.rs"]
@@ -422,6 +423,19 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
         assert!(
             matches!(&refusal, Error::Refused(why)
                 if why.starts_with(&format!("({word} ?x) where a value stands"))),
+            "{case}: {refusal:?}"
+        );
+    }
+    // A repeat written as a call, `(... ROW)`, is refused by the rule a
+    // head breaks that takes several values of a subject where one
+    // stands, as the same head with no repeat at all is.
+    for markup in ["[:ul (... [:li ?x])]", "[:ul [:li ?x]]"] {
+        let case = format!(
+            "(deduce (?l :todo/rows {{:html {markup}}}) (?t :todo/list ?l) (?t :todo/title ?x))"
+        );
+        let refusal = refused(&case, "(select (?l :todo/rows ?h))").await?;
+        assert!(
+            matches!(&refusal, Error::Shape(ShapeError::Undetermined(hole)) if hole == "x"),
             "{case}: {refusal:?}"
         );
     }

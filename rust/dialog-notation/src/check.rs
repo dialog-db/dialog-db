@@ -841,7 +841,6 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         .filter(|(at, earlier)| !refused.contains(at) && !refused.contains(earlier))
         .copied()
         .collect();
-    analyzer.forget(&refused);
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -1247,7 +1246,6 @@ mod tests {
             Error::Concluded(_) => "concluded",
             Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
-            Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
             Error::Unplaced(_) => "unplaced",
             Error::UnknownLayer(..) => "unknown-layer",
@@ -1258,7 +1256,6 @@ mod tests {
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",
-            Error::Twice(..) => "twice",
             Error::Several(..) => "several",
             Error::Unsafe(_) => "unsafe",
             Error::Unchecked(_) => "unchecked",

@@ -1772,3 +1772,39 @@ fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
     );
     Ok(())
 }
+
+/// A document's rule about syntax applies to a whole form: a premise
+/// under `unless` it would expand is refused as any unknown premise is,
+/// not a panic; and the same rule's expansion of a whole form to what is
+/// no core form is refused. Nothing of either document is kept.
+#[dialog_common::test]
+fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
+    let rule = "(claim (:todo/title text) :xyz.todo/title)
+        (deduce {:when   #{(expand (nothing ?x))}
+                 :assert #{(syntax (frobnicate ?x))}
+                 :name   :nothing})";
+    let refusals = |text: &str| -> Result<(Vec<Error>, usize)> {
+        let checked = check(&mut Analyzer::new()?, &format!("{rule}\n{text}"));
+        Ok((
+            checked
+                .refusals()
+                .filter_map(|diagnostic| diagnostic.refusal.clone())
+                .collect(),
+            checked.steps().len(),
+        ))
+    };
+    let (refused, steps) = refusals("(select (?t :todo/title ?x) (unless (nothing ?x)))")?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(nothing ?x)"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0);
+    let (refused, steps) = refusals("(nothing todo:1)")?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.starts_with("(nothing todo:1) expands to (frobnicate todo:1), which is no core form")),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0);
+    Ok(())
+}
