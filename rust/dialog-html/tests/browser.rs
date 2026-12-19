@@ -1443,8 +1443,11 @@ fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Res
     assert_eq!(page.html(), "<p>kept</p>");
 
     // Version 3, before a binding said whether it posts, is refused: an
-    // applier of it would send back every event, `dragover` too.
-    for version in [3, 5] {
+    // applier of it would send back every event, `dragover` too. Version
+    // 4, before an element said its namespace, is refused: an applier of
+    // it would make an SVG element as an HTML one. A later version is
+    // refused as well.
+    for version in [3, 4, 6] {
         let refused = page.apply(serde_json::json!([
             { "Begin": { "version": version } },
             { "Create": { "id": 5, "node": { "Text": "new" } } },
