@@ -45,6 +45,10 @@ pub struct Planner {
     /// filters. Set when the premises are narrowed, and `None` for a rule
     /// that compares nothing with a constant.
     proved: Option<Environment>,
+    /// The comparisons of two variables among these premises, each from
+    /// the side of either variable. Set when the premises are narrowed,
+    /// and `None` for a rule that compares no two variables.
+    relative: Option<Arc<[RelativeBound]>>,
     /// The variables the rule reads through a sized number type, never absent,
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
@@ -63,6 +67,7 @@ impl Planner {
             types: Some(types),
             ranged: None,
             proved: None,
+            relative: None,
             floated: Vec::new(),
         }
     }
@@ -110,8 +115,8 @@ impl Planner {
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
-                let cost = self
-                    .ranged_cost(premise, &bound)
+                let cost = relative_cost(premise, &bound, self.relative.as_deref())
+                    .or_else(|| self.ranged_cost(premise, &bound))
                     .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
@@ -157,6 +162,7 @@ impl Planner {
                     binds,
                     env: step_env,
                     proved: shared.clone(),
+                    relative: self.relative.clone(),
                     viewed,
                     narrowing,
                 },
@@ -269,6 +275,7 @@ impl Planner {
         }
         self.premises = premises;
         self.proved = proved;
+        self.relative = relative_ranges(&self.premises);
         if formulas {
             self.floated = outputs
                 .as_ref()
@@ -422,6 +429,65 @@ fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
     proved
 }
 
+/// The comparisons of two variables among `premises`, each read from the
+/// side of either variable, or `None` when there are none. A comparison
+/// under `unless` bounds nothing, so it does not count.
+fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
+    let mut relative = Vec::new();
+    for premise in premises {
+        let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
+            continue;
+        };
+        // `of` against `with`: whether `with` is a lower bound of `of`, and
+        // whether the two may be equal.
+        let (of, with, lower, inclusive) = match constraint {
+            Constraint::LessThan(compare) => (&compare.of, &compare.with, false, false),
+            Constraint::AtMost(compare) => (&compare.of, &compare.with, false, true),
+            Constraint::GreaterThan(compare) => (&compare.of, &compare.with, true, false),
+            Constraint::AtLeast(compare) => (&compare.of, &compare.with, true, true),
+            _ => continue,
+        };
+        let (Some(of), Some(with)) = (of.name(), with.name()) else {
+            continue;
+        };
+        if of == with {
+            continue;
+        }
+        relative.push(RelativeBound {
+            key: of.to_string(),
+            other: with.to_string(),
+            lower,
+            inclusive,
+        });
+        relative.push(RelativeBound {
+            key: with.to_string(),
+            other: of.to_string(),
+            lower: !lower,
+            inclusive,
+        });
+    }
+    (!relative.is_empty()).then(|| relative.into())
+}
+
+/// The cost of a concept read that takes its key range from a variable
+/// bound before it ([`RelativeBound`]): a scan of a range, as a concept narrowed
+/// by a constant is costed. Without it, the read costs as a scan of its
+/// whole collection, and a read of each member's other fields that costs
+/// the same can be planned first, which reads every member.
+fn relative_cost(
+    premise: &Premise,
+    bound: &Environment,
+    relative: Option<&[RelativeBound]>,
+) -> Option<usize> {
+    let relative = relative?;
+    let Premise::Assert(Proposition::Concept(query)) = premise else {
+        return None;
+    };
+    query
+        .takes_relative_bound(bound, relative)
+        .then_some(RANGE_SCAN_COST)
+}
+
 /// The variables whose scan states an interval of its own in its term. That interval
 /// meets a comparison's in inference, and it filters nothing by itself, so a range
 /// built from the two would hold fewer rows than the comparison keeps.
@@ -504,6 +570,7 @@ impl From<Vec<Premise>> for Planner {
             types: None,
             ranged: None,
             proved: None,
+            relative: None,
             floated: Vec::new(),
         }
     }
