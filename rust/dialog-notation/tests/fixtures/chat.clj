@@ -229,8 +229,7 @@
                       [:span {:class "chat-text"} ?x]]}]]))
 
 ; CHANGED: the old fixture's second way to page, sapling's, asked one
-; query once for each segment with that segment's keys as constants,
-; `(select (chat/span channel:general from: "…" to: "…" is: ?s))`, so a
+; query once for each segment with that segment's keys as constants, so a
 ; scroll wrote nothing. Bounds the asker supplies, which no premise
 ; binds, went with `query` (2026-12-13): a concept's premises bind every
 ; member of its record. The window above is how a page is paged.

@@ -3753,6 +3753,20 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
                 read.written.as_deref().unwrap_or(&read.domain)
             ))
         }
+        // A head variable only an optional premise binds, `(option ?r)`:
+        // named as written, not by the rule's identity.
+        dialog_query::error::TypeError::RequiredHeadFromOptional { variable, .. } => {
+            let name = variable.trim_start_matches('?');
+            let written = match crate::syntax::unwritten(name) {
+                true => "a value its head concludes".to_string(),
+                false => format!("?{name}"),
+            };
+            Error::Refused(format!(
+                "the rule's head says {written}, which only an optional premise binds: where \
+                 the value is absent the rule would conclude nothing; bind it from a premise \
+                 that holds a value, or read it through a concept, which keeps the answer"
+            ))
+        }
         error => refused("the rule", error),
     }
 }

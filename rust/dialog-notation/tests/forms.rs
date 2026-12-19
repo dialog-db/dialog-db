@@ -181,7 +181,7 @@ fn it_refuses_starred_heads_not_in_a_list() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("in a list")),
         "{refused:?}"
     );
-    let refused = refusals("(assert* [(xyz.a/b of: ?i is: 1)] (?i :grocery/name \"x\"))")?;
+    let refused = refusals("(assert* [(?i :grocery/done)] (?i :grocery/name \"x\"))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("is no fact")),
         "{refused:?}"

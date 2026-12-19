@@ -36,20 +36,15 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
     }
 }
 
-/// "Buy milk" is tagged `errand` and `home`. "Call mum" has no tag. The
-/// claims read the attributes the concepts write.
+/// "Buy milk" is tagged `errand` and `home`. "Call mum" has no tag.
 const TODOS: &str = r#"
-    (concept (todo ?t title: ?title)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (todo/tag ?t tag: ?g)
-      (xyz.todo/tag of: ?t is: ?g as: :text cardinality: :many))
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/tag* text) :xyz.todo/tag)
 
-    (assert (todo todo:1 title: "Buy milk"))
-    (assert (todo/tag todo:1 tag: "errand"))
-    (assert (todo/tag todo:1 tag: "home"))
-    (assert (todo todo:2 title: "Call mum"))
+    (assert (todo:1 :todo/title "Buy milk"))
+    (assert (todo:1 :todo/tag* "errand"))
+    (assert (todo:1 :todo/tag* "home"))
+    (assert (todo:2 :todo/title "Call mum"))
 "#;
 
 /// The cards of the to-dos, each with the whole of its tags.
@@ -117,17 +112,22 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
 async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(r#"(assert (xyz.s/v of: s:1 is: #{5 1}))"#)
+        .submit(
+            r#"(claim (:s/v any) :xyz.s/v)
+               (claim (:s/w any) :xyz.s/w)
+               (assert (s:1 :s/v #{5 1}))"#,
+        )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (xyz.s/v of: ?e is: #{1 5}))").await?,
-        vec!["(xyz.s s:1 v: #{1 5})"]
+        report(&mut notebook, "(select (?e :s/v #{1 5}))").await?,
+        vec!["(s:1 :s/v #{1 5})"]
     );
     for text in [
-        "(select (xyz.s/v of: ?e is: #{?a 5}))",
-        "(select (xyz.s/v of: ?e is: #{5 ?a}))",
-        "(rule (assert (xyz.s/w of: ?e is: ?a)) (xyz.s/v of: ?e is: #{?a 5}))",
-        "(rule (assert (xyz.s/w of: ?e is: #{?a 5})) (xyz.s/v of: ?e is: [?a 5]))",
+        "(select (?e :s/v #{?a 5}))",
+        "(select (?e :s/v #{5 ?a}))",
+        "(assert (?e :s/w ?a) (?e :s/v #{?a 5}))",
+        "(assert (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        "(deduce (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
     ] {
         assert!(
             matches!(refused(&mut notebook, text).await, Error::Unsupported(why) if why.contains("not a constant")),
@@ -136,7 +136,7 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     }
     // Nothing was written by the refusals.
     assert_eq!(
-        report(&mut notebook, "(select (xyz.s/w of: ?e is: ?w))").await?,
+        report(&mut notebook, "(select (?e :s/w ?w))").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -240,9 +240,9 @@ async fn it_keeps_a_collected_read_folded_under_a_subscription() -> Result<()> {
     )?;
     for write in [
         None,
-        Some(r#"(assert (todo/tag todo:2 tag: "call"))"#),
-        Some(r#"(retract (todo/tag todo:1 tag: "home"))"#),
-        Some(r#"(assert (todo todo:3 title: "Water plants"))"#),
+        Some(r#"(assert (todo:2 :todo/tag* "call"))"#),
+        Some(r#"(retract (todo:1 :todo/tag* "home"))"#),
+        Some(r#"(assert (todo:3 :todo/title "Water plants"))"#),
     ] {
         if let Some(write) = write {
             let (_, diagnostics) = notebook.submit(write).await?;
@@ -278,10 +278,10 @@ async fn it_keeps_a_selection_standing_through_the_driver() -> Result<()> {
     );
     let evaluated = watched.recomputes();
     for change in [
-        r#"(assert (todo/tag todo:2 tag: "call"))"#,
-        r#"(retract (todo/tag todo:1 tag: "home"))"#,
-        r#"(retract (todo/tag todo:2 tag: "call"))"#,
-        r#"(assert (todo todo:3 title: "Water plants"))"#,
+        r#"(assert (todo:2 :todo/tag* "call"))"#,
+        r#"(retract (todo:1 :todo/tag* "home"))"#,
+        r#"(retract (todo:2 :todo/tag* "call"))"#,
+        r#"(assert (todo:3 :todo/title "Water plants"))"#,
     ] {
         notebook.submit(change).await?;
         watched.poll(&notebook, &notebook.operator).await?;
@@ -334,27 +334,20 @@ async fn it_counts_what_was_collected() -> Result<()> {
     Ok(())
 }
 
-/// A notebook, its title and its blocks, each block's source. "Untitled"
-/// has no block, and block `c` has no source. The claims read the
-/// attributes the concepts write.
+/// A notebook, its title and its blocks, each at its position, and each
+/// block's source. "Untitled" has no block, and block `c` has no source.
 const NOTEBOOK: &str = r##"
-    (concept (notebook/named ?n title: ?title)
-      (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one))
-    (concept (notebook/blocks ?n key: ?k block: ?b)
-      (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
-    (concept (notebook/block ?b source: ?s)
-      (xyz.example.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
     (claim (:notebook/title text) :xyz.example.notebook/title)
     (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
     (claim (:notebook/source text) :xyz.example.notebook.block/source)
 
-    (assert (notebook/named notebook:1 title: "Field notes"))
-    (assert (notebook/blocks notebook:1 key: "N1" block: block:a))
-    (assert (notebook/blocks notebook:1 key: "N2" block: block:b))
-    (assert (notebook/blocks notebook:1 key: "N3" block: block:c))
-    (assert (notebook/block block:a source: "# Monday"))
-    (assert (notebook/block block:b source: "Rained."))
-    (assert (notebook/named notebook:2 title: "Untitled"))
+    (assert (notebook:1 :notebook/title "Field notes"))
+    (assert (notebook:1 :notebook/blocks* {"N1" block:a}))
+    (assert (notebook:1 :notebook/blocks* {"N2" block:b}))
+    (assert (notebook:1 :notebook/blocks* {"N3" block:c}))
+    (assert (block:a :notebook/source "# Monday"))
+    (assert (block:b :notebook/source "Rained."))
+    (assert (notebook:2 :notebook/title "Untitled"))
 "##;
 
 async fn notebooks() -> Result<Notebook> {
@@ -486,63 +479,39 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
     Ok(())
 }
 
-/// `distinct` gathers in a concept's field and nowhere else: not in a
-/// rule's premise, not in a concept's attribute, and the whole of a
-/// field is never written.
+/// The whole of a field is never written: an assert of `(distinct ?x)`
+/// is refused, with no premise and with one, and nothing is written. A
+/// fold read in a premise is accepted, `tests/premise_folds.rs`.
 #[dialog_common::test]
-async fn it_refuses_collect_outside_a_concepts_field() -> Result<()> {
-    let mut notebook = notebooks().await?;
-    let in_rule = refused(
-        &mut notebook,
-        "(rule (xyz.tagged ?t tags: ?tags)
-           (todo/tag ?t tag: (distinct ?tags)))",
-    )
-    .await;
-    assert!(
-        matches!(&in_rule, Error::Refused(why)
-            if why.contains("stands in a rule") && why.contains("could feed itself")),
-        "{in_rule:?}"
-    );
-    let in_concept = refused(
-        &mut notebook,
-        "(concept (todo/tags ?t tags: ?tags)
-           (xyz.todo/tag of: ?t is: (distinct ?tags) as: :text cardinality: :many))",
-    )
-    .await;
-    assert!(
-        matches!(&in_concept, Error::Refused(why)
-            if why.contains("stands in a concept") && why.contains("where nothing gathers it")),
-        "{in_concept:?}"
-    );
+async fn it_refuses_a_write_of_the_whole_of_a_field() -> Result<()> {
+    let mut notebook = todos().await?;
     let whole = refused(
         &mut notebook,
-        "(assert (notebook/blocks notebook:1 block: (distinct ?blocks)))",
+        "(assert (todo:1 :todo/tag* (distinct ?tags)))",
     )
     .await;
     assert!(
-        matches!(&whole, Error::Refused(why)
-            if why.contains("writes the whole of a field") && why.contains("one entry")),
+        matches!(&whole, Error::Refused(why) if why.contains("needs a value for xyz.todo/tag")),
         "{whole:?}"
     );
     let in_head = refused(
         &mut notebook,
-        "(rule (assert (notebook/blocks ?n block: (distinct ?blocks)))
-           (notebook/named ?n title: \"x\"))",
+        "(assert (?t :todo/tag* (distinct ?tags))
+           (?t :todo/title \"Buy milk\"))",
     )
     .await;
     assert!(
-        matches!(&in_head, Error::Refused(why) if why.contains("writes the whole of a field")),
+        matches!(&in_head, Error::Refused(why)
+            if why.contains("xyz.todo/tag folds its value, in a rule that writes")),
         "{in_head:?}"
     );
     // Nothing of a refused document is written.
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (notebook/blocks notebook:1 key: ?k block: ?b))"
-        )
-        .await?
-        .len(),
-        3
+        report(&mut notebook, "(select (?t :todo/tag* ?g))").await?,
+        vec![
+            r#"(todo:1 :todo/tag* "errand")"#,
+            r#"(todo:1 :todo/tag* "home")"#,
+        ]
     );
     Ok(())
 }
@@ -572,19 +541,19 @@ async fn it_refuses_a_concept_that_gathers_from_itself() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     let mut notebook = notebooks().await?;
-    let blocks = "(select (notebook/blocks notebook:1 key: ?k block: ?b))";
+    let blocks = "(select (notebook:1 :notebook/blocks* {?k ?b}))";
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
-            "(xyz.example.notebook notebook:1 N1: block:a)",
-            "(xyz.example.notebook notebook:1 N2: block:b)",
-            "(xyz.example.notebook notebook:1 N3: block:c)",
+            r#"(notebook:1 :notebook/blocks* {"N1" block:a})"#,
+            r#"(notebook:1 :notebook/blocks* {"N2" block:b})"#,
+            r#"(notebook:1 :notebook/blocks* {"N3" block:c})"#,
         ]
     );
     assert!(
         report(
             &mut notebook,
-            "(select (notebook/blocks notebook:2 key: ?k block: ?b))"
+            "(select (notebook:2 :notebook/blocks* {?k ?b}))"
         )
         .await?
         .is_empty()
@@ -593,30 +562,30 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (notebook/blocks notebook:1 key: "N2" block: ?b))"#
+            r#"(select (notebook:1 :notebook/blocks* {"N2" ?b}))"#
         )
         .await?,
-        vec!["(xyz.example.notebook notebook:1 N2: block:b)"]
+        vec![r#"(notebook:1 :notebook/blocks* {"N2" block:b})"#]
     );
     notebook
-        .submit(r#"(assert (notebook/blocks notebook:2 key: "N1" block: block:d))"#)
+        .submit(r#"(assert (notebook:2 :notebook/blocks* {"N1" block:d}))"#)
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook/blocks notebook:2 key: ?k block: ?b))"
+            "(select (notebook:2 :notebook/blocks* {?k ?b}))"
         )
         .await?,
-        vec!["(xyz.example.notebook notebook:2 N1: block:d)"]
+        vec![r#"(notebook:2 :notebook/blocks* {"N1" block:d})"#]
     );
     notebook
-        .submit(r#"(retract (notebook/blocks notebook:1 key: "N2" block: block:b))"#)
+        .submit(r#"(retract (notebook:1 :notebook/blocks* {"N2" block:b}))"#)
         .await?;
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
-            "(xyz.example.notebook notebook:1 N1: block:a)",
-            "(xyz.example.notebook notebook:1 N3: block:c)",
+            r#"(notebook:1 :notebook/blocks* {"N1" block:a})"#,
+            r#"(notebook:1 :notebook/blocks* {"N3" block:c})"#,
         ]
     );
     Ok(())
@@ -628,11 +597,14 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
 async fn it_stores_a_set_in_a_record_as_a_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(r#"(assert (xyz.thing thing:1 about: {:tags #{"home" "errand" "home"}}))"#)
+        .submit(
+            r#"(claim (:thing/about any) :xyz.thing/about)
+               (assert (thing:1 :thing/about {:tags #{"home" "errand" "home"}}))"#,
+        )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (xyz.thing ?x about: ?about))").await?,
-        vec![r#"(xyz.thing thing:1 about: {:tags #{"errand" "home"}})"#]
+        report(&mut notebook, "(select (?x :thing/about ?about))").await?,
+        vec![r#"(thing:1 :thing/about {:tags #{"errand" "home"}})"#]
     );
     Ok(())
 }
@@ -644,18 +616,20 @@ async fn it_stores_and_finds_the_empty_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(assert (xyz.thing thing:1 about: {:tags #{}}))
-               (assert (xyz.s/v of: s:1 is: #{}))
-               (assert (xyz.s/v of: s:2 is: #{1}))"#,
+            r#"(claim (:thing/about any) :xyz.thing/about)
+               (claim (:s/v any) :xyz.s/v)
+               (assert (thing:1 :thing/about {:tags #{}}))
+               (assert (s:1 :s/v #{}))
+               (assert (s:2 :s/v #{1}))"#,
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (xyz.thing ?x about: ?about))").await?,
-        vec![r#"(xyz.thing thing:1 about: {:tags #{}})"#]
+        report(&mut notebook, "(select (?x :thing/about ?about))").await?,
+        vec![r#"(thing:1 :thing/about {:tags #{}})"#]
     );
     assert_eq!(
-        report(&mut notebook, "(select (xyz.s/v of: ?e is: #{}))").await?,
-        vec!["(xyz.s s:1 v: #{})"]
+        report(&mut notebook, "(select (?e :s/v #{}))").await?,
+        vec!["(s:1 :s/v #{})"]
     );
     Ok(())
 }
@@ -723,7 +697,7 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
 
 /// What a read gathers is marked `(distinct ?x)`, Datomic's word for the
 /// set of a variable's distinct values; `(collect ?x)`, the word before
-/// it, is refused saying so, wherever it stands.
+/// it, is refused in a concept's field as no fold a field takes.
 #[dialog_common::test]
 async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
     let mut notebook = todos().await?;
@@ -736,12 +710,6 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
     assert!(
         matches!(&in_field, Error::Unfolded(said) if said == "(collect ?all)"),
         "{in_field:?}"
-    );
-    let text = "(select (todo ?t title: (collect ?all)))";
-    let said = refused(&mut notebook, text).await;
-    assert!(
-        matches!(&said, Error::Refused(why) if why.contains("`collect` is written `distinct`")),
-        "{text}: {said:?}"
     );
     notebook
         .submit("(concept (todo:all :todo/titles {:all (distinct ?all)}) (?t :todo/title ?all))")
@@ -762,34 +730,10 @@ const ENTRIES: &str = r#"
     (assert (l:1 :list/entry* {:todo t:1 :title "A"}))
     (assert (l:1 :list/entry* {:todo t:2 :title "B"}))"#;
 
-/// Markup in a concept's value that repeats as the retired repeat did,
-/// `[:ul (... [:li ?title])]`, bound by an equality or by `is`, is
-/// refused at the check, `ShapeError::Malformed`, naming the spread that
-/// draws a row an entry; a view whose rows are a spread is accepted and
-/// draws a row an entry.
+/// A view whose rows are a spread, `[:ul ... #{[:li ?title]}]`, is
+/// accepted and draws a row an entry.
 #[dialog_common::test]
-async fn it_refuses_the_retired_repeat_in_a_concept_naming_a_spread() -> Result<()> {
-    for markup in [
-        "(?view = [:ul (... [:li ?title])])",
-        "(is ?view [:ul (... [:li ?title])])",
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(ENTRIES).await?;
-        let concept = format!(
-            "(concept (?l :list/card {{:view ?view}}) (?l :list/entry* {{:title ?title}}) {markup})"
-        );
-        let refused = refused(&mut notebook, &concept).await;
-        assert!(
-            matches!(&refused, Error::Shape(ShapeError::Malformed(said))
-                if said == "(... [:li ?title])"),
-            "{markup}: {refused:?}"
-        );
-        let (rows, diagnostics) = notebook
-            .submit("(select (l:1 :list/card {:view ?v}))")
-            .await
-            .unwrap_or_default();
-        assert!(rows.is_empty() && diagnostics.is_empty(), "nothing kept");
-    }
+async fn it_draws_a_row_an_entry_through_a_views_spread() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(ENTRIES).await?;
     let (_, diagnostics) = notebook

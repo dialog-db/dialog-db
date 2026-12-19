@@ -1,11 +1,11 @@
-//! The closure of a definition's equalities (the maintainer, 2026-12-02:
-//! "query / rule where body has `(= ?display :tui)` or `(= :tui
-//! ?display)` should lift `:tui` into a head so different spelling does
-//! not affect identity or cause override", and "We should handle
-//! multiple assignment steps also, e.g. `(= ?d1 :tui) (= ?d2 ?d1)
-//! (= ?display ?d2)`"). A head parameter that a chain of the body's
+//! The closure of a definition's equalities (the maintainer, 2026-12-02,
+//! of a body that equates a head's variable to a constant, either way
+//! round, `(?display = :tui)` or `(:tui = ?display)`: lift `:tui` into
+//! the head "so different spelling does not affect identity or cause
+//! override", and handle "multiple assignment steps also", `(?d1 = :tui)
+//! (?d2 = ?d1) (?display = ?d2)`). A head parameter that a chain of the body's
 //! equalities ties to a constant is that head constant: every spelling
-//! is one rule, of one identity. Only a positive `==` of the body's own
+//! is one rule, of one identity. Only a positive `=` of the body's own
 //! conjunction ties; a formula, a comparison and a negation do not.
 
 #![allow(deprecated)]

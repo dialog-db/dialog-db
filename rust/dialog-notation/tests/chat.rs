@@ -958,9 +958,9 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     Ok(())
 }
 
-/// An inequality of what a concept it reads binds, `(?k != "b")` where
-/// `?k` is a member of `:chat/entry*`'s answer, is checked of each row the
-/// read joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// An inequality of what a concept it reads binds, `(unless (?k = "b"))`
+/// where `?k` is a member of `:chat/entry*`'s answer, is checked of each
+/// row the read joins, as Dialog-DB decides an equality under `unless`. An equality is not moved, and
 /// needs no moving: the analysis joins the read on the value or the
 /// variable it equates.
 #[dialog_common::test]

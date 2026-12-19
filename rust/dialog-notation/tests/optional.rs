@@ -1,15 +1,15 @@
-//! A concept's optional field, `optional: true` on its line, as the
-//! engine has it since #932 (the maintainer, 2026-12-01): binding an
-//! optional field to a variable means present or absent. An entity
-//! without the field is read, its variable absent; a write may leave
-//! the field out; a read may leave it out without `...`, and is then
-//! the read that does not say it.
+//! An optional field, a premise `(?a :account/retired-at (option ?r))`,
+//! as the engine has it since #932 (the maintainer, 2026-12-01): binding
+//! an optional field to a variable means present or absent. An entity
+//! without the field is read, its variable absent; an entity may be
+//! written without the field; a read of a concept's record may leave the
+//! field out, and is then the read that does not say it.
 //!
 //! What an absent variable does where it is read again is the engine's,
 //! pinned here as the notation reaches it: it equals only another
 //! absent, so a second optional field read into it holds where both are
 //! absent or both equal; a required field read into it, or `(?r = v)`,
-//! never holds; `(?r != v)`, the absence of `=`, always holds.
+//! never holds; `(unless (?r = v))`, the absence of `=`, always holds.
 //!
 //! A variable bound by an optional field and read nowhere else tests
 //! nothing, present and absent alike, and the engine drops it: the
@@ -22,39 +22,43 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::view::mount::Edit;
-use dialog_notation::{Analyzer, Declaration, check};
-use dialog_query::ConceptDescriptor;
+use dialog_notation::{Analyzer, check};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
 
-/// An account: a required name, an optional `retired-at`, an optional
-/// `noted-at`, and a required label. Alice retired in 2026 and is
-/// labelled 2026; bob has not retired and is labelled x.
-const ACCOUNTS: &str = r#"
-    (concept (account ?a name: ?n retired-at: ?r noted-at: ?t label: ?l)
-      (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)
-      (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true)
-      (xyz.account/noted-at of: ?a is: ?t as: :text cardinality: :one optional: true)
-      (xyz.account/label of: ?a is: ?l as: :text cardinality: :one))
-    (assert (account account:alice name: "alice" retired-at: "2026" label: "2026"))
-    (assert (account account:bob name: "bob" label: "x"))
-"#;
-
-/// The claims of the accounts' fields, of the attributes `ACCOUNTS`
-/// declares, that a concept's premises read.
+/// The claims of the accounts' fields: a required name, an optional
+/// `retired-at`, an optional `noted-at`, and a required label, as the
+/// concept `RECORD` reads them.
 const FIELDS: &str = r#"
     (claim (:account/name text) :xyz.account/name)
     (claim (:account/retired-at text) :xyz.account/retired-at)
     (claim (:account/noted-at text) :xyz.account/noted-at)
     (claim (:account/label text) :xyz.account/label)"#;
 
-/// A notebook holding `ACCOUNTS` and their `FIELDS`.
+/// Two accounts of `FIELDS`. Alice retired in 2026 and is labelled 2026;
+/// bob has not retired, is written without the field, and is labelled x.
+const ACCOUNTS: &str = r#"
+    (assert (account:alice :account/name "alice" :account/retired-at "2026" :account/label "2026"))
+    (assert (account:bob :account/name "bob" :account/label "x"))
+"#;
+
+/// An account's record: its required name and label, and its optional
+/// `retired-at` and `noted-at`.
+const RECORD: &str =
+    "(concept (?a :account/record {:name ?n :retired-at ?r :noted-at ?t :label ?l})
+      (?a :account/name ?n)
+      (?a :account/retired-at (option ?r))
+      (?a :account/noted-at (option ?t))
+      (?a :account/label ?l))";
+
+/// A notebook holding `FIELDS`, `ACCOUNTS` and the `RECORD` of each.
 async fn accounts() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
-    notebook.submit(ACCOUNTS).await?;
     notebook.submit(FIELDS).await?;
+    notebook.submit(ACCOUNTS).await?;
+    notebook.submit(RECORD).await?;
     Ok(notebook)
 }
 
@@ -69,83 +73,34 @@ async fn named(premises: &str) -> Result<Vec<String>> {
         .0)
 }
 
-/// The refusal `text` meets over `ACCOUNTS`.
-async fn refused(text: &str) -> Result<String> {
-    let mut notebook = accounts().await?;
-    match notebook.submit(text).await {
-        Ok(answer) => anyhow::bail!("{text} is answered: {answer:?}"),
-        Err(error) => Ok(format!("{error:#}")),
-    }
-}
-
-#[dialog_common::test]
-fn it_gives_an_optional_field_the_concept_the_engine_gives_its_descriptor() {
-    let text = "(concept (account ?a name: ?n retired-at: ?r)\n  \
-        (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)\n  \
-        (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))\n";
-    let checked = check(&mut Analyzer::new().expect("the prelude"), text);
-    assert!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
-        panic!("a concept: {:?}", checked.declarations());
-    };
-    let engine: ConceptDescriptor = serde_json::from_value(serde_json::json!({
-        "with": {
-            "name": { "the": "xyz.account/name", "as": "text:", "cardinality": "one" },
-            "retired-at": {
-                "the": "xyz.account/retired-at",
-                "as": "text:",
-                "cardinality": "one",
-                "optional": true
-            }
-        }
-    }))
-    .expect("the engine reads the descriptor");
-    assert_eq!(concept.descriptors[0].this(), engine.this());
-    assert!(concept.lines[1].optional);
-    assert!(!concept.lines[0].optional);
-}
-
 #[dialog_common::test]
 async fn it_writes_an_entity_without_its_optional_field_and_reads_it_absent() -> Result<()> {
     let mut notebook = accounts().await?;
     assert_eq!(
-        notebook
-            .submit("(select (account ?a name: ?n retired-at: ?r noted-at: ?t label: ?l))")
-            .await?
-            .0,
+        notebook.submit("(select (?a :account/record ?v))").await?.0,
         vec![
-            r#"(xyz.account account:alice label: "2026" name: "alice" retired-at: "2026")"#,
-            r#"(xyz.account account:bob label: "x" name: "bob")"#,
+            r#"(account:alice :account/record {:label "2026" :name "alice" :retired-at "2026"})"#,
+            r#"(account:bob :account/record {:label "x" :name "bob"})"#,
         ]
     );
     Ok(())
 }
 
+/// A read of the record that says only its required fields answers
+/// every account, the record whole, optional fields and all.
 #[dialog_common::test]
 async fn it_reads_a_concept_leaving_its_optional_fields_out() -> Result<()> {
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit("(select (account ?a name: ?n label: ?l))")
+            .submit("(select (?a :account/record {:name ?n :label ?l}))")
             .await?
             .0,
         vec![
-            r#"(xyz.account account:alice label: "2026" name: "alice")"#,
-            r#"(xyz.account account:bob label: "x" name: "bob")"#,
+            r#"(account:alice :account/record {:label "2026" :name "alice" :retired-at "2026"})"#,
+            r#"(account:bob :account/record {:label "x" :name "bob"})"#,
         ]
     );
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn it_still_refuses_a_write_leaving_out_a_required_field() -> Result<()> {
-    let refusal = refused(r#"(assert (account account:carol name: "carol"))"#).await?;
-    assert!(refusal.contains("xyz.account/label"), "{refusal}");
-    assert!(!refusal.contains("retired-at"), "{refusal}");
     Ok(())
 }
 
@@ -161,67 +116,60 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
         named("(?a :account/retired-at (option ?r)) (?a :account/label ?r)").await?,
         vec![r#"(account:alice :account/named "alice")"#]
     );
-    // `=` never holds of an absent value, and `!=` always does.
+    // `=` never holds of an absent value, and its absence always does.
     assert_eq!(
         named(r#"(?a :account/retired-at (option ?r)) (?r = "2026")"#).await?,
         vec![r#"(account:alice :account/named "alice")"#]
     );
     assert_eq!(
-        named(r#"(?a :account/retired-at (option ?r)) (?r != "2026")"#).await?,
+        named(r#"(?a :account/retired-at (option ?r)) (unless (?r = "2026"))"#).await?,
         vec![r#"(account:bob :account/named "bob")"#]
     );
     Ok(())
 }
 
-#[dialog_common::test]
-async fn it_refuses_optional_other_than_true() -> Result<()> {
-    let text = "(concept (account ?a name: ?n retired-at: ?r)\n  \
-        (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)\n  \
-        (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: :yes))\n";
-    let checked = check(&mut Analyzer::new()?, text);
-    let refused = checked
-        .refusals()
-        .map(|refusal| refusal.message.clone())
-        .collect::<Vec<_>>();
-    assert!(
-        refused
-            .iter()
-            .any(|message| message.contains("optional: true")),
-        "{refused:?}"
-    );
-    Ok(())
-}
+/// A `deduce` whose head says `?r`, which only an optional premise binds.
+const RETIRED_RULE: &str = "(claim (:account/retired text) :xyz.account/retired)
+     (deduce (?a :account/retired ?r)
+       (?a :account/name _)
+       (?a :account/retired-at (option ?r)))";
 
 /// A stored rule's head that says a variable only optional fields bind
 /// would conclude nothing where the field is absent, and Dialog-DB
-/// refuses such a rule (`RequiredHeadFromOptional`): it is refused in
-/// the author's terms. A concept so written keeps the answer instead
-/// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`). A select
-/// reports the field where there is one.
+/// refuses such a rule (`RequiredHeadFromOptional`): it is refused when
+/// the document is checked, naming the variable, and nothing is kept. A
+/// concept so written keeps the answer instead
+/// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`).
 #[dialog_common::test]
-async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
-    for form in ["rule"] {
-        let refusal = refused(&format!(
-            "({form} (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
-             (select (account/retired ?a is: ?r))"
-        ))
-        .await?;
-        assert!(
-            refusal.contains("?r") && refusal.contains("only the optional `retired-at:`"),
-            "{form}: {refusal}"
-        );
-    }
-    let mut notebook = accounts().await?;
-    assert_eq!(
-        notebook
-            .submit("(select (account ?a retired-at: ?r ...))")
-            .await?
-            .0,
-        vec![
-            r#"(xyz.account account:alice retired-at: "2026")"#,
-            "(xyz.account account:bob)",
-        ]
+fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
+    let checked = check(&mut Analyzer::new()?, &format!("{FIELDS}\n{RETIRED_RULE}"));
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refused.as_slice(), [refusal]
+            if matches!(refusal.refusal, Some(dialog_notation::Error::Refused(_)))
+                && refusal.message.contains("?r")
+                && refusal.message.contains("optional")),
+        "{refused:?}"
     );
+    assert!(checked.steps().is_empty(), "nothing is kept");
+    Ok(())
+}
+
+/// The refusal of `it_refuses_a_head_saying_what_only_an_optional_field_binds`
+/// in the author's terms: it names nothing the author did not write.
+#[dialog_common::test]
+fn it_refuses_a_head_saying_what_only_an_optional_field_binds_in_the_authors_terms() -> Result<()> {
+    let text = format!("{FIELDS}\n{RETIRED_RULE}");
+    let checked = check(&mut Analyzer::new()?, &text);
+    let refused: Vec<String> = checked
+        .refusals()
+        .map(|refusal| refusal.message.clone())
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    for message in &refused {
+        session::spoken(&text, message);
+        assert!(!message.contains("concept:"), "{message}");
+    }
     Ok(())
 }
 
@@ -231,7 +179,7 @@ async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<
 #[dialog_common::test]
 fn it_counts_what_a_view_template_says_as_read() {
     let text = format!(
-        "{ACCOUNTS}{FIELDS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
+        "{FIELDS}{ACCOUNTS}\n(claim (:account/row {{:html any}}) :xyz.account/row)\n\
          (view/html (?a :account/row ?row)\n  \
          (?a :account/name ?n)\n  \
          (?a :account/retired-at (option ?r))\n  \

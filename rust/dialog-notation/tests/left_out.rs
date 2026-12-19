@@ -195,7 +195,7 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
 async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
     let (session, branch, _) = seeded().await?;
     let text = format!(
-        "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (nowhere ?x))"
+        "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
     );
     let checked = check(
         &mut Analyzer::new()?.with_policies(dialog_html::policies()),

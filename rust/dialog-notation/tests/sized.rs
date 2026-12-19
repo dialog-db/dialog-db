@@ -1,5 +1,5 @@
 //! A sized type word, `:float64`, `:natural8`, `:integer128`, names
-//! the engine's sized type: an attribute declared `as: :float64` is
+//! the engine's sized type: an attribute claimed `float64` is
 //! the attribute the engine reads from the descriptor
 //! `{"as": "float:64"}`, with the same identity. The unsized words,
 //! `:float`, `:natural`, `:integer`, stay the engine's unsized types.

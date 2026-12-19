@@ -381,7 +381,7 @@ async fn it_negates_an_infix_quotient_by_unequal_as_its_complement() -> Result<(
                 let expected: BTreeSet<String> = ["e:3x7".to_string()].into();
                 if found.map(|(rows, _)| subjects(rows)) != Some(expected) {
                     wrong.push(format!(
-                        "{premises} = (/ ?x : ?y): {:?}",
+                        "{premises} ({{:of ?x :by ?y}} math/quotient ?r): {:?}",
                         equal
                             .as_ref()
                             .map(|(rows, _)| rows)

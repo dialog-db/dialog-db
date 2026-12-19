@@ -516,7 +516,6 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
         format!("(assert {fact} (NAME {other}))"),
         format!("(select (NAME {read} {read}))"),
         format!("(select {read} (NAME {read}))"),
-        format!("(rule (NAME {fact} {other}) {read})"),
     ] {
         let all = diagnosed(&written.replace("NAME", "all"))?;
         let unknown = diagnosed(&written.replace("NAME", "zap"))?;
