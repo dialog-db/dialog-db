@@ -789,8 +789,21 @@ State: built on `feat/layered-todo-m1` (NI §3 table;
 Its bare read across layers is milestone 1's behaviour, which milestone
 1.2 replaces (R45, criterion 19): from then a bare read is `:in
 :memory`, and the election across layers R28 describes is what `:in _`
-does. Whether R28's "last" across layers is what milestone 2's policy
-defines is open decision 12.
+does.
+Amended 2026-12-19 (milestone 2, his words typed in the coordinator's
+session): on "Base holds Coffee; hide Base and rename to Juice in Draft;
+show Base again; which wins?", "Layer that is on the top in the view", then "I think you're over
+obsessing on a variant that is going away, again omitted :in means
+:memory so layer is always some no tall". So R28's "across layers by last" is
+superseded by R45 and by this answer: what a view shows across layers is
+the top shown layer's value, which the view chooses itself (`(max
+?rank)` in the notebook); nothing is elected across layers by time or
+by observation. Closes open decision 12.
+To confirm (the M2 session's wording, `2026-12-19-m2/criteria.md` and
+`decisions.md`, "Left over"): `:in _` orders by each layer's own
+edition, then the tie-break. That is deterministic and converges, but
+it is not "last" in time, since editions of different layers are
+unrelated (NI L14).
 
 **R45.** A fact with neither `:in` nor `!`, `(e :r ?v)`, is short for
 `(e :r ?v :in :memory)`, on reads and on writes alike. A read across
@@ -1584,17 +1597,14 @@ item; a closed item names the R entry that closed it.
     it as settled by OQ5 and OQ9 (R53, R54), recorded in the target spec
     as change C5, 2026-12-19, `2026-12-19-macros/decisions.md` D4; his
     words do not say "stored", so it stays open until he confirms].
-12. Milestone 2's conflict policy, NI L14 [policy E, observation then
-    last, recommended in `design/notation-handoff/2026-12-19-m2/policy.md`;
-    all five questions of `2026-12-19-m2/decisions.md` unanswered]. What
-    is on record from him: R28, "winner there will be decided across
-    layers by last and then tie break like regular facts are"
-    (2026-12-12), and R26, layers converge. On 2026-12-19 he asked the
-    coordinator: "don't we already have tiebreak for concurrent edits is
-    that not enough ?". Ambiguous, to confirm: whether R28's last-then-
-    tie-break is the whole policy (milestone 2's NI text says ordinary
-    tie-breaking "cannot promise that 'Coffee' wins for every pair of
-    values", which is the case the milestone is defined by).
+12. Closed 2026-12-19: milestone 2's policy is the top shown layer,
+    "Layer that is on the top in the view", then "I think you're over
+    obsessing on a variant that is going away, again omitted :in means
+    :memory so layer is always some no tall" (R28, milestone 2). His earlier
+    question the same day, "don't we already have tiebreak for concurrent
+    edits is that not enough ?", is answered by it: within one layer the
+    tie-break settles concurrent edits; across layers the top shown layer
+    wins. Policy E (`2026-12-19-m2/policy.md`) is withdrawn.
 13. Closed: the spread forms are `... {?key ROW}` and `... (distinct
     ROW)`; `... #{ROW}` is rejected, R65.
 14. Effects and actions, `design/updates.md` on branch `design/updates`,
@@ -1680,7 +1690,7 @@ until he says so; each names who took it and where. Scan and overrule.
 | macros session, 2026-12-19 | D1: first A (one stored macro definition per word, elected), then, the same day, C: a word with two or more definitions in force is refused at the check with each listed, and the compiled form is stored inlined (C5); taken from his name-resolution words of 2026-12-14 (R54), so ambiguous between "a layer overrides a macro silently" and "ambiguity is refused"; D4's backstop: a fired payload is also checked against the claim at the commit, for a host that skips the analyzer (plan 6b, waits on C5); D3: a macro resolves through check clauses after declaration, inferred types as obligations; D5: a macro stored as its source bytes under `dialog.syntax/*`, expanded in Rust; D6: a peer's macro that cannot be read is set aside, one that loops refuses each use (he asked what D6 means, 2026-12-19); D7: `view/svg` under the same `:html` key, namespace by ancestry, a Rust safety floor; D8: 1.5, then macros as data, then 2. (D2 and D4 he decided: R40, R43.) | `design/notation-handoff/2026-12-19-macros/decisions.md` |
 | M3 session, 2026-12-19 | Q0: the run-time key bound is milestone 3's first PR; Q1: option E (revised from B the same day), a chat log keyed by the post counter as a fixed-width number, the window as numbers in `session:` that a rule turns into two key bounds, scroll commands move it, B the fallback; Q2: a thread is a channel rooted at a message, in a second pane; Q3: view-written spacers, a window that grows to 150 rows before it slides | `design/notation-handoff/2026-12-19-m3/questions.md` |
 | decimals worker, 2026-12-15 to 16 | `decimal:` is any finite number and `decimal:n` sets the number of places; the type gives the precision and the operation gives the rounding; rounding modes floor, nearest and truncate, nearest rounding ties away from zero; exactness inference, a+b at the larger scale, a×b at the sum of scales (R69) | BB thread `thr_whr58j8rax`; PR #1050, `design/decimal-arithmetic*` on `feat/decimal-arithmetic` |
-| milestone 2 track, 2026-12-19 | Policy E, every eligible candidate observed, E as the engine's "last", `:in (last ?layer)` and `:seen ?seen`, session candidates by version: recommendations only, not taken | `design/notation-handoff/2026-12-19-m2/policy.md`, `decisions.md` |
+| milestone 2 track, 2026-12-19 | Policy E, every eligible candidate observed, E as the engine's "last", `:in (last ?layer)` and `:seen ?seen`, session candidates by version: withdrawn after his answer (R28, top shown layer); left: `:in _` orders by each layer's edition, then the tie-break (R28, to confirm) | `design/notation-handoff/2026-12-19-m2/policy.md`, `decisions.md` |
 | coordinator (updates topic), 2026-12-13 to 14 | Approach E's storage first; a name holds a set of effects (Q8, "adds"); removal is `(retract FACT)`, `void` withdrawn (Q12); a concept reading an instant is just a concept (Q15); `:in channel:<name>` addresses an outside consumer (Q19); `effect/on` as the trigger's relation (Q26, now R61's "resolved attribute"); a declared subject checked against sends left open (Q2) | `design/updates/questions.md`, `journal.md` on `design/updates` |
 | coordinator, 2026-12-14 | The election made visible through a starred read of the candidates; an attribute does not imply cardinality (overruled by his OQ9, R53); refuse two types of one identifier in one document (replaced by his R54) | `design/updates/journal.md` lines 790 to 799, 693 to 697 |
 | supervisor (M1), 2026-12-15 | An unmarked write goes to `:memory` "as today" (now his, R45); a claim names no layer and `command` is dropped (now his, R47, R48); realignment right after milestone 1, before tonk switches | `design/updates/journal.md` lines 859 to 895 |
@@ -1748,7 +1758,7 @@ data"). `command` as the prelude macro over a claim in the channel
 
 **Out.** `effect`, `(assert …)` and `(retract …)` inside it, and the
 change to `!` (effects topic, status Deciding). Macros as stored data.
-`view/svg`. Milestone 2's election by observation. Merging #1022 to
+`view/svg`. Milestone 2 (the top shown layer; election by observation is withdrawn). Merging #1022 to
 `main`.
 
 **Acceptance criteria.** Paths are under `rust/dialog-notation/` unless
@@ -2105,30 +2115,45 @@ macro checks its own handlers' payloads, the core knowing nothing of
    macro; B still opens, step 4 still draws, and the malformed macro is
    listed as set aside with its reason.
 
-### Milestone 2: edits across visible layers succeed by observation
+### Milestone 2: across shown layers, the top shown layer wins
 
-Defined in NI ("Milestone 2"). His words for its content were not found
-in the sources read; this session refers to it only by name
-(2026-12-13T01:01Z, "If you do maybe get started with milestone 2.").
+Defined in NI ("Milestone 2"), and redefined by his answer of 2026-12-19
+(R28): on "Base holds Coffee; hide Base and rename to Juice in Draft;
+show Base again; which wins?", "Layer that is on the top in the view", then "I think you're over
+obsessing on a variant that is going away, again omitted :in means
+:memory so layer is always some no tall". Criteria from the M2 session's
+`design/notation-handoff/2026-12-19-m2/criteria.md` (da94b6c), checked
+against those words. The earlier deliverable, "the title shown is the
+one written last by a person who could see the others", is withdrawn
+with policy E.
 
-**Deliverable.** The same notebook, layers and views, in which the title
-shown is the one written last by a person who could see the others, not
-the one in the highest layer.
+**Deliverable.** The same notebook. Each field of a todo shows the
+value of the top shown layer that has one. An edit lands only in the
+layer edits go to. Nothing is elected across layers by time or by
+observation; a read without `:in` reads `:memory` (R45).
 
-**Not ready to build.** Before a storage design: the conflict policy
-(open decision 12, NI L14), and whether an edit observes every eligible
-candidate or only the winner drawn. Its criteria are fixed once those
-are decided; what NI already requires of them:
+**Acceptance criteria.**
 
-| # | Criterion | Check |
-|---|---|---|
-| 1 | Review shows "Tea"; with Review visible, edit Base to "Coffee": the list says "Coffee" from Base, and Review alone still reads "Tea" | milestone 1's test script with this row |
-| 2 | Hide Base, edit Review to "Juice", show Base: the list says "Coffee"; "Juice" stays in Review | the same script |
-| 3 | The outcome of 1 and 2 is the same when a second replica receives the writes in the reverse order, and after a cold reopen | a two-replica test, both providers |
-| 4 | An edit made with both candidates in view resolves them | a test |
-| 5 | A stale page or a concurrent remote edit is never counted as observed | a test naming what the edit recorded as seen |
+| # | Criterion | Check | State, `feat/layered-todo-m1` at `d9745ca` |
+|---|---|---|---|
+| 1 | Review shows "Tea". With Review shown, edit Base to "Coffee": the list still says "Tea" from Review; Base alone reads "Coffee" | row e of milestone 1's interaction table | met: `layered_todo.rs` `it_runs_the_interaction_table_on_a_volatile_stack`, `it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack` |
+| 2 | Hide Base, edit Review to "Juice", show Base: the list says "Juice", the top shown layer's; Base still reads "Coffee" | the same script with this row | not pinned: no test writes into the top layer while a lower one is hidden and then shows it |
+| 3 | 1 and 2 give the same list on a second replica that receives the writes in the reverse order, and after a cold reopen, on both providers | a two-replica test | partly: `it_converges_todos_two_replicas_change_at_once_on_a_filesystem_stack` covers concurrent edits; reverse delivery of these two rows is not pinned |
+| 4 | Within one layer, two replicas' concurrent edits of one title show one value on both | a two-replica test | met by the same convergence test, and `dialog-repository` `stack/convergence_tests.rs` |
 
-**Demo.** Steps 1 and 2 in the running notebook, then the same on a
+The old criteria "an edit with both in view resolves them" and "a stale
+page or concurrent edit is never counted as observed" are dropped:
+nothing is observed. The host still refuses an event from a page that
+is behind (`it_refuses_an_event_from_a_page_that_is_behind`).
+
+**What is left: tests only.** Criterion 2's row in the interaction
+table, plus a two-replica test with reverse-order delivery and a cold
+reopen on both providers (criterion 3), in
+`rust/dialog-notation/tests/layered_todo.rs`. No engine, notation or
+storage change, and no CHANGELOG entry. They ride on `feat/m1.2` and
+need no integration branch of their own.
+
+**Demo.** Steps 1 and 2 in the running notebook; then the same on a
 second replica synced in the other order.
 
 ### Milestone 3: Sapling-style chat
