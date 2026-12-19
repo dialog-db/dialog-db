@@ -2193,6 +2193,51 @@ fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
     Ok(())
 }
 
+/// A NaN a peer wrote among the values a concept's head gathers, past
+/// the checked claim, is left out of the set: the set holds every other
+/// value, never no set at all, and the count beside it counts every
+/// value read.
+#[dialog_common::test]
+async fn it_gathers_every_other_value_beside_a_peers_nan() -> Result<()> {
+    let replica = Replica::open(
+        "(claim (:board/name text) :app.board/name)
+(claim (:board/ratio* float) :app.board/ratio)
+(claim (:board/ratios {:all any :n any}) :app.board/ratios)
+(assert (b:1 :board/name \"Home\"))
+(assert (b:1 :board/ratio* 0.5))
+(assert (b:1 :board/ratio* 1.5))
+(concept (?b :board/ratios {:all (distinct ?x) :n (count ?x)})
+  (?b :board/name _) (?b :board/ratio* ?x))",
+    )
+    .await?;
+    let select = "(select (?b :board/ratios ?v))";
+    assert_eq!(
+        replica.rows(select).await?,
+        ["(b:1 :board/ratios {:all #{0.5 1.5} :n 2})"]
+    );
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "app.board/ratio".to_string(),
+        )?),
+        of: "b:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::Float(f64::NAN),
+        cardinality: Some(dialog_query::Cardinality::Many),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&replica.branch, &replica.operator, changes).await?;
+    replica.branch.refresh(&replica.operator).await?;
+    let rows = replica.rows(select).await?;
+    assert!(
+        matches!(rows.as_slice(), [row] if row.starts_with("(b:1 :board/ratios {:all #{0.5 1.5} :n ")),
+        "the set keeps every other value: {rows:?}"
+    );
+    Ok(())
+}
+
 /// Two definitions of one concept whose heads give one member two types,
 /// `{:v integer}` read of `:doc/n` and `{:v text}` read of `:doc/s`, are
 /// refused at the check, `Error::Unlike`, in one document and in a later

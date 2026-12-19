@@ -2346,13 +2346,15 @@ fn constant_kind(value: &Syntax) -> &'static str {
 }
 
 /// What the page reads at the event path `steps`: `.checked` a boolean,
-/// `.timeStamp` a number, a custom element's `.detail…` whatever JSON
-/// scalar it holds, and every other read text.
+/// `.timeStamp` a float (a browser's is fractional, so a natural or an
+/// integer field would refuse it when the event fires), a custom
+/// element's `.detail…` whatever JSON scalar it holds, and every other
+/// read text.
 fn event_read_type(steps: &[String]) -> &'static str {
     let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
     match steps.as_slice() {
         [_, "checked"] => "a boolean",
-        ["timeStamp"] => "a number",
+        ["timeStamp"] => "a float",
         ["detail", ..] => "text, a number or a boolean",
         _ => "text",
     }
@@ -2371,7 +2373,7 @@ fn read_fits(read: &str, kind: &Type) -> bool {
     match read {
         "text" => word == "text",
         "a boolean" => word == "boolean",
-        "a number" => number,
+        "a float" => word == "float",
         _ => word == "text" || word == "boolean" || number,
     }
 }
