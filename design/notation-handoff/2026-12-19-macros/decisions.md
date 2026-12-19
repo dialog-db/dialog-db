@@ -351,7 +351,7 @@ query as quarantined rules.
 read, with one that loops refused at each use naming it, and criterion 3
 reworded so?
 
-**Answer.** Not answered. Option A (set aside only what cannot be read; a loop refuses each use) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
+**Answer.** Not answered. Option A taken by the macros session on 2026-12-19, to confirm, on the M1 supervisor session's instruction while the maintainer was away. Narrowed by the Cinch lessons (`plan.md`): check clauses conclude refusals only and always end, so D6 concerns rewriting clauses alone. A rewriting loop is refused at each use, `Endless`, naming the definition. What cannot be read is set aside at load. Criterion 3 is to be reworded to match.
 
 ## D7. How `view/svg` reaches `dialog-html`, and what stays in its floor (delivers (f))
 

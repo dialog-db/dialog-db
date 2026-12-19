@@ -190,8 +190,9 @@ milestone 1 is met.
      Revisit when information flow control is taken up. The requirements
      list "going deep into information flow control now" as out
      (2026-12-12T02:15Z), so the design should not close that door.
-     **Question:** shall a peer's macro apply to any document using its
-     word, with no grant, for this milestone?
+     **Taken by the macros session 2026-12-19, to confirm** (the M1
+     supervisor session's instruction, the maintainer away): no grant in
+     this milestone.
 7. **Tooling, later, not in this milestone.**
    - *An explain view:* why a form was refused or expanded as it was,
      step by step to the written part. `Expansion` already records each
