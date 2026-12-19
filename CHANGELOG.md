@@ -14,6 +14,76 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
+
+Milestone 1.2, C5-1 (R53 and R54 in `design/notation-requirements.md`;
+decision D2 in `design/notation-handoff/2026-12-19-c5/plan.md`).
+
+An attribute is an identifier, a type and a cardinality. Until now a
+branch stored none of them: the notation held the attributes a document
+declares in memory, so a document declaring nothing could not resolve an
+attribute from the database. A branch now stores each attribute's
+declaration as engine-written facts on the attribute's entity,
+`the:<reference>` (`AttributeDescriptor::reference`), under the reserved
+`dialog.attribute/*` names: `identifier` (the relation, or a collection's
+`domain/[symbol]` or `domain/[position]`), `type` (the type's entity,
+`text:`, when it has one), `cardinality` (`one` or `many`), `among` (the
+values it lists, as a list, when it lists any) and `description` (when it
+says, cardinality one). The engine writes them where a rule is installed,
+for every attribute the rule's head and body name through a concept, and
+where an application declares an attribute. Two attributes over one
+identifier under two types are two entities, and a read lists both.
+
+What this changes for you:
+
+- A transaction installing a deduction or an induction into the primary
+  also writes the declarations of the attributes it names, as the
+  engine's own writes. Installing it again writes the same facts. A
+  retracted rule leaves its declarations: other rules and documents name
+  the same attributes. A premise reading a relation directly names no
+  type and declares nothing; an attribute under `dialog.` is the
+  engine's and is not declared.
+- New: `Transaction::declare(&AttributeDescriptor)` declares an
+  attribute; `Branch::attributes()` reads them back:
+  `.named(&The, env)` lists every attribute of an identifier, all types
+  and cardinalities at once, `.get(&Entity, env)` the one on an entity,
+  and `.all(env)` every declaration the branch holds. Each answers a
+  `Declared { attributes, set_aside }`.
+- New in `dialog_query::attribute`: the `Declaration` statement (its
+  `of`, `read`, `of_deductive` and `of_inductive`), `DeclarationError`,
+  and the `dialog.attribute/*` relations in `attribute::declaration`; in
+  `dialog_corpus::tree`, `ATTRIBUTE_STORAGE` and `is_attribute_storage`.
+- An application's own write of `dialog.attribute/*` is refused,
+  `CommitError::Fact(ReservedRelation)`, and writes nothing, as every
+  `dialog.` name is.
+- A peer's declaration that is no attribute here (a type word naming no
+  type, no cardinality, two types or identifiers, an identifier naming no
+  relation, one that does not hash to the entity it is stored on) is
+  never read as an attribute: it is in `Declared::set_aside`, with the
+  entity and the `DeclarationError`, and every other declaration and fact
+  reads as before.
+
+#### Compatibility and migration
+
+- What a replica stores changes: a commit installing a rule writes
+  `dialog.attribute/*` facts beside the rule's own. Nothing stored is
+  rewritten, no key changes, and no rule's identity moves.
+- An older replica holds no declarations. Opening it with this release
+  reads as before; `Branch::attributes` answers only what was installed
+  or declared since. The declarations of the rules it already holds are
+  written by `Branch::upgrade_rules` once C5-4 lands; until then an
+  embedder can declare them with `Transaction::declare`.
+- An older release reading what this one writes ignores
+  `dialog.attribute/*`: the names are reserved machinery, read by no
+  rule and refused to its applications, so it syncs them as facts and
+  answers nothing different.
+- Embedders: nothing to run for this change.
+
+Why: the notation is to resolve an attribute, and refuse an ambiguous
+one, from what the database declares (R54), and a dormant effect needs
+the attributes a branch holds; neither can read declarations held in one
+process's memory.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the

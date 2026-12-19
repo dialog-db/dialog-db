@@ -30,6 +30,9 @@ use std::sync::{Arc, Mutex, Weak};
 mod asset;
 pub use asset::*;
 
+pub(crate) mod attributes;
+pub use attributes::{BranchAttributes, Declared, SetAsideDeclaration};
+
 mod blob;
 pub use blob::*;
 
@@ -123,6 +126,8 @@ pub use upstream::*;
 ))]
 mod integration_tests;
 
+#[cfg(test)]
+mod attributes_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]

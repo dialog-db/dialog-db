@@ -1,0 +1,303 @@
+//! The attributes a branch declares: each attribute's declaration, stored
+//! as `dialog.attribute/*` facts on the attribute's entity (see
+//! [`dialog_query::attribute::declaration`]), and read back by identifier
+//! or by entity.
+//!
+//! The engine writes a declaration where a rule is installed, for every
+//! attribute the rule names, and where an application declares an
+//! attribute ([`Transaction::declare`]). A read trusts none of what it
+//! finds: what a peer wrote that is no attribute is set aside and
+//! reported ([`Declared::set_aside`]), and every other declaration reads
+//! as before.
+
+use std::collections::BTreeMap;
+
+use dialog_capability::Provider;
+use dialog_common::{ConditionalSync, Holds};
+use dialog_corpus::selector::Constrained;
+use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode};
+use dialog_corpus::{Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Value};
+use dialog_effects::archive::Get;
+use dialog_effects::archive::Load as ArchiveLoad;
+use dialog_effects::blob::Load as BlobLoad;
+use dialog_query::attribute::declaration::{
+    among_attr, cardinality_attr, description_attr, identifier_attr, type_attr,
+};
+use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
+use dialog_search_tree::nodes;
+use futures_util::TryStreamExt as _;
+
+use super::transaction::{Line, Transaction};
+use crate::Branch;
+use crate::rules::error::Hydrated;
+use crate::rules::{RuleCache, source_attr};
+
+/// What a branch declares of some attributes: each attribute its
+/// declarations decode to, and each declaration set aside.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Declared {
+    /// The attributes declared, each once, ordered by entity.
+    pub attributes: Vec<AttributeDescriptor>,
+    /// The declarations that are no attribute here, a peer's or a newer
+    /// release's: each attribute entity and why. None of them is read as
+    /// an attribute, and none fails a read.
+    pub set_aside: Vec<SetAsideDeclaration>,
+}
+
+/// A declaration a branch holds that is no attribute here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideDeclaration {
+    /// The entity the declaration is stored on.
+    pub entity: Entity,
+    /// Why it is no attribute.
+    pub reason: DeclarationError,
+}
+
+/// The attributes a branch declares, read from its committed tree.
+/// Created by [`Branch::attributes`].
+pub struct BranchAttributes<'a> {
+    branch: &'a Branch,
+}
+
+impl Branch {
+    /// The attributes this branch declares: their `dialog.attribute/*`
+    /// declarations, read from the committed tree.
+    ///
+    /// ```no_run
+    /// # use dialog_repository::Branch;
+    /// # use dialog_query::attribute::The;
+    /// # async fn example<Env>(branch: &Branch, env: &Env) -> anyhow::Result<()>
+    /// # where Env: dialog_capability::Provider<dialog_effects::archive::Get>
+    /// #     + dialog_capability::Provider<dialog_effects::archive::Load>
+    /// #     + dialog_capability::Provider<dialog_search_tree::nodes::Read<dialog_corpus::tree::CorpusNode>>
+    /// #     + dialog_capability::Provider<dialog_search_tree::nodes::Preload<dialog_corpus::tree::CorpusNode>>
+    /// #     + dialog_capability::Provider<dialog_search_tree::nodes::Write<dialog_corpus::tree::CorpusNode>>
+    /// #     + dialog_capability::Provider<dialog_effects::blob::Load>
+    /// #     + dialog_common::Holds + dialog_common::ConditionalSync,
+    /// # {
+    /// let identifier: The = "note/title".parse()?;
+    /// let declared = branch.attributes().named(&identifier, env).await?;
+    /// for attribute in &declared.attributes {
+    ///     println!("{:?} {:?}", attribute.content_type(), attribute.cardinality());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn attributes(&self) -> BranchAttributes<'_> {
+        BranchAttributes { branch: self }
+    }
+}
+
+impl BranchAttributes<'_> {
+    /// Every attribute declared under `identifier`, whatever its type and
+    /// cardinality: two attributes over one relation under two types are
+    /// both listed. A declaration under `identifier` that is no attribute
+    /// is in [`Declared::set_aside`].
+    pub async fn named<Env>(
+        &self,
+        identifier: &The,
+        env: &Env,
+    ) -> Result<Declared, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        let named = self
+            .facts(
+                Selector::new()
+                    .the(identifier_attr())
+                    .is(Value::String(identifier.to_string())),
+                env,
+            )
+            .await?;
+        let mut declarations: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
+        for fact in named {
+            declarations.insert(fact.of.clone(), self.of(&fact.of, env).await?);
+        }
+        Ok(read(declarations))
+    }
+
+    /// The attribute declared on `entity`, `the:<reference>`: `None` when
+    /// the branch declares nothing there, and why it is no attribute when
+    /// what it declares there does not decode or hash to `entity`.
+    pub async fn get<Env>(
+        &self,
+        entity: &Entity,
+        env: &Env,
+    ) -> Result<Option<Result<AttributeDescriptor, DeclarationError>>, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        let facts = self.of(entity, env).await?;
+        if facts.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Declaration::read(
+            entity,
+            facts.iter().map(|(the, is)| (the, is)),
+        )))
+    }
+
+    /// Every attribute the branch declares, and every declaration set
+    /// aside, whatever its identifier: one that names none is found here.
+    pub async fn all<Env>(&self, env: &Env) -> Result<Declared, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        let mut declarations: BTreeMap<Entity, Vec<(Relation, Value)>> = BTreeMap::new();
+        for the in storage() {
+            for fact in self.facts(Selector::new().the(the), env).await? {
+                declarations
+                    .entry(fact.of)
+                    .or_default()
+                    .push((fact.the, fact.is));
+            }
+        }
+        Ok(read(declarations))
+    }
+
+    /// The `dialog.attribute/*` facts stored on `entity`.
+    async fn of<Env>(
+        &self,
+        entity: &Entity,
+        env: &Env,
+    ) -> Result<Vec<(Relation, Value)>, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        Ok(self
+            .facts(Selector::new().of(entity.clone()), env)
+            .await?
+            .into_iter()
+            .filter(|fact| ATTRIBUTE_STORAGE.contains(&fact.the.as_str()))
+            .map(|fact| (fact.the, fact.is))
+            .collect())
+    }
+
+    /// The facts `selector` selects on the branch.
+    async fn facts<Env>(
+        &self,
+        selector: Selector<Constrained>,
+        env: &Env,
+    ) -> Result<Vec<Fact>, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        self.branch
+            .claims()
+            .select(selector)
+            .to_owned()
+            .perform(env)
+            .await?
+            .try_collect()
+            .await
+    }
+}
+
+/// The attributes a declaration is stored as
+/// ([`ATTRIBUTE_STORAGE`]).
+fn storage() -> [Relation; 5] {
+    [
+        identifier_attr(),
+        type_attr(),
+        cardinality_attr(),
+        among_attr(),
+        description_attr(),
+    ]
+}
+
+/// What `declarations`, each entity's `dialog.attribute/*` facts, declare.
+fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
+    let mut declared = Declared::default();
+    for (entity, facts) in declarations {
+        match Declaration::read(&entity, facts.iter().map(|(the, is)| (the, is))) {
+            Ok(attribute) => declared.attributes.push(attribute),
+            Err(reason) => declared
+                .set_aside
+                .push(SetAsideDeclaration { entity, reason }),
+        }
+    }
+    declared
+}
+
+/// Declare, beside each rule `changes` installs into the primary, every
+/// attribute the rule names ([`Declaration::of_deductive`],
+/// [`Declaration::of_inductive`]), as the engine's own writes. A rule that
+/// is no rule here declares nothing: a commit refuses it before this.
+/// Declaring an attribute declared before writes the facts it holds.
+pub(crate) fn declare_installed(changes: &mut Changes, cache: &RuleCache) {
+    let source = source_attr();
+    let bodies: Vec<(Entity, Vec<u8>)> = changes
+        .iter()
+        .filter_map(|(of, the, change)| match change {
+            Change::Assert(Value::Bytes(bytes), _) if *the == source => {
+                Some((of.clone(), bytes.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    for (rule, bytes) in bodies {
+        let declarations = match cache.judged(&rule, &bytes) {
+            Ok(Hydrated::Deductive(rule)) => Declaration::of_deductive(&rule),
+            Ok(Hydrated::Inductive(rule)) => Declaration::of_inductive(&rule),
+            Err(_) => continue,
+        };
+        for declaration in declarations {
+            changes.assert(declaration);
+        }
+    }
+}
+
+impl<L: Line> Transaction<L> {
+    /// Declare `attribute` on the branch: its identifier, type,
+    /// cardinality, listed values and description, stored as the engine's
+    /// own `dialog.attribute/*` facts on the attribute's entity
+    /// (`the:<reference>`), which [`Branch::attributes`] reads back.
+    /// Declaring an attribute declared before writes nothing new but its
+    /// description, where it has one, which replaces the one held. The
+    /// attribute's layer
+    /// (`in:`) is no part of it and is not stored.
+    ///
+    /// An application cannot write `dialog.attribute/*` itself: a
+    /// commit refuses it
+    /// ([`DialogCorpusError::ReservedRelation`]).
+    ///
+    /// Fails only for an attribute whose listed values do not make a list.
+    pub fn declare(self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        Ok(self.assert(Declaration::of(attribute)?))
+    }
+}

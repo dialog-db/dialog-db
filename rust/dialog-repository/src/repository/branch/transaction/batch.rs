@@ -32,6 +32,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
+use crate::repository::branch::attributes::declare_installed;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -1692,6 +1693,12 @@ where
             env,
         ))
         .await?;
+    }
+    // Every attribute a rule the link installs names is declared beside
+    // it, as the engine's own writes: a link that records nothing installs
+    // no rule, and looks no further.
+    if changes.has_recorded() {
+        declare_installed(&mut changes, &view.rule_cache());
     }
     // The durable layers' pointers are the stack's to write, as machinery,
     // past the refusal of a `dialog.` relation the link's own writes and

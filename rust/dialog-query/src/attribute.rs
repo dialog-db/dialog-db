@@ -1,3 +1,4 @@
+pub mod declaration;
 mod descriptor;
 /// Typed attribute expressions for single-attribute operations.
 pub mod expression;
@@ -7,6 +8,7 @@ pub mod query;
 pub mod statement;
 mod the;
 
+pub use declaration::{Declaration, DeclarationError};
 pub use descriptor::*;
 pub use expression::*;
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
