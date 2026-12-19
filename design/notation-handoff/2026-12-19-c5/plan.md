@@ -95,6 +95,14 @@ premise reads a child view directly, `(?p :todo/list ?list)`, once the
 check knows the relation is a view: that is C5-5's to add, keeping the
 `{:html ?list}` form working.
 
+**D2 amended 2026-12-19, to confirm.** Declarations are written only by
+`Transaction::declare` (a document's claims go through it, C5-5) and by
+the one-off upgrade (C5-4), not at every rule install. Writing them at
+install grew the Perf gate's rule-install scenario by 67% of its bytes
+(44,139,606 to 73,706,206) and rule-dispatch by 0.22%, and it left
+rules installed into a durable layer or arriving from a peer
+undeclared, and declarations standing after their rule was retracted.
+
 ## Pull requests, in order
 
 | # | What | Criteria | Files | Size |
