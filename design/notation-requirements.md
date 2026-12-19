@@ -401,8 +401,12 @@ State: PR #1050 (`feat/decimal-arithmetic` into `main`, design under
 the dialog-query API (`decimal:` types); the notation has no decimal
 spelling.
 Rounding down is floor, toward negative infinity, as the guide's numbers
-section states for every lens ("A fraction is always rounded down, so
-`-4.3` is observed as `-5`"): `decimal:2` reads -4.369 as -4.37.
+section states for the whole-number lenses ("A fraction is always rounded
+down, so `-4.3` is observed as `-5`"). So `decimal:2` reads -4.369 as
+-4.37. `float:` is the exception: it reads the nearest float. Pinned on
+#1050's branch by `a_decimal_read_rounds_a_negative_value_down`, ad4b3e4d.
+A decimal of any length is read, not dropped (`it_rounds_a_number_of_any_length`);
+refusing a huge number at write time is R78(7).
 The guide gets `decimal:` rows in its type table, in PR #1050 itself:
 "Decimals are in the pr that has not merged yet and we should add them to
 the guide also" (2026-12-19).
@@ -424,7 +428,8 @@ precision is known or said. Concretely:
    rule's input, and when a result cannot be exact (`/`, `sqrt`, `exp`). A
    destination lens that fixes the precision states it.
 4. A plain `decimal:` accepts a result that cannot be exact, kept to 34
-   significant digits and rounded down like every lens.
+   significant digits and rounded down, as the whole-number lenses and
+   `decimal:N` round.
 5. `exp`, `sqrt`, `pow` and the like are correctly rounded decimal
    functions, so every replica derives the same value.
 6. `float:` and the sized lenses stay. Whether `float:32` is kept waits on
@@ -443,7 +448,8 @@ Source: 2026-12-19, his words typed in the coordinator's session:
   sure it aligns with" the guide's numbers section, "if it conflicts lets
   discuss". Two parts of the proposal conflicted, a cap on stored
   precision and a round-half-even default. Both were changed to the
-  guide's: any precision, and rounding down.
+  guide's: any precision, and rounding down as its whole-number lenses
+  do.
 - On numbers growing without a bound: "Is this a right trade ? Maybe we
   force picking precision to address this … we could still maybe error if
   that happens like if we reach key size limit or something".
