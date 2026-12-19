@@ -209,11 +209,12 @@ fn fanning(k: usize, uses: usize) -> String {
     format!("{claims}\n{rule}\n{uses}")
 }
 
-/// What a macro legitimately does is never refused for the work bound,
+/// A macro of many conclusions is never refused for the work bound,
 /// however often a document uses it: a macro of sixteen conclusions used
-/// a hundred times, and one of thirty-one used twenty-five times, each
-/// spend most of their work on the prelude's rules matching each
-/// conclusion in a line, never on a match past its own size.
+/// a hundred times, and one of thirty-one used twenty-five times. The
+/// prelude's rules take a step on each conclusion, matching every rule
+/// at every one, and none of that is a set pattern's tries, which alone
+/// are counted.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
     for (k, uses) in [(16, 100), (31, 25)] {
@@ -231,5 +232,60 @@ fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
         );
         assert!(refused.is_empty(), "{refused:?}");
     }
+    Ok(())
+}
+
+/// A rule's size costs nothing at a form it does not fit: a rule whose
+/// pattern holds a hundred thousand parts past its head leaves hundreds
+/// of forms of other words as they are, refused for no rule expanding
+/// them, never as `Endless`. Counted by the parts of the pattern at each
+/// match, they were all refused for the document's bound.
+#[dialog_common::test]
+fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
+    let zeros = vec!["0"; 100_000].join(" ");
+    let rule = format!(
+        "(deduce {{:when #{{(expand (app/big [{zeros}]))}} \
+         :assert #{{(syntax (assert (app:x :app/big true)))}} :name :app/big}})"
+    );
+    let forms = (0..400)
+        .map(|at| format!("(foo/bar {at})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refused = refusals(&format!("{rule}\n{forms}"))?;
+    assert_eq!(refused.len(), 400);
+    assert!(
+        !refused
+            .iter()
+            .any(|error| matches!(error, Error::Endless(_))),
+        "{:?}",
+        refused.iter().take(2).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// A set pattern that names the member it wants before the members of
+/// any shape finds it at its first try, so a document may use it a
+/// thousand times: `#{[:id ?i] [?k ?v] ... ?r}` against sixty-one
+/// members. Written with the members of any shape first, the first of
+/// them takes the named member and every way to take the others is
+/// tried before it is given back, sixty times as much work a use.
+#[dialog_common::test]
+fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
+    let rule = "(deduce {:when #{(expand (rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
+                :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
+    let fields = (0..60)
+        .map(|at| format!("[:f{at} {at}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let uses = (0..1000)
+        .map(|at| format!("(rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
+    assert!(
+        refused.is_empty(),
+        "{:?}",
+        refused.iter().take(2).collect::<Vec<_>>()
+    );
     Ok(())
 }

@@ -25,33 +25,40 @@ trying them. A pattern of `k` members can try every way to take `k` of a
 set's `n`, and each try copies what is bound so far. A document's or a
 peer's rule about syntax could therefore keep a check running long past
 any time it is given. Now each expansion of a form, every rule and step
-of it, may spend at most 4,194,304 units of work matching patterns. A
-match pays one unit and the parts of the pattern it walks at every place
-it is tried, and a try of a set's member pays too for the parts of the
-member and of the bindings it copies, as does a rest for the members left
-to it and a map pattern for each key it compares. Only what a rule's
-match spends past four times the parts of its pattern and of the form it
-is matched against counts: a match that walks both once spends no more,
-so what is counted is trying again. A form past that is refused as
-`Error::Endless`, naming the rules it went through. The forms of a
-document are bounded together too: a check may spend eight times that
-bound, and 8,192 units more for each walk of a form it makes. So a short
-use of a costly rule repeated through a document spends a little more per
-walk, not a whole bound per use, while a macro of many conclusions used
-many times spends almost nothing (at most 36 units a walk in this crate's
-tests, a macro of 31 conclusions used 25 times included). A form refused
-because the document's work ran out, not its own, says so.
+of it, may spend at most 4,194,304 units of work in its set patterns'
+matches. Inside a set pattern's match, a match pays one unit for each
+part of the pattern it reaches, a try pays for the parts of the bindings
+it copies, a rest for the members left to it, and a copy or a comparison
+for the parts it walks; anywhere, a map pattern pays for each key it
+compares. A match outside a set walks its pattern and the form once and
+is not counted, so a rule costs nothing at a form it does not fit, past
+the head it compares, and the prelude's steps on each conclusion of a
+macro cost nothing. A form past the bound is refused as `Error::Endless`,
+naming the rules it went through. The forms of a document are bounded
+together too: a check may spend eight times that bound, and 8,192 units
+more for each walk of a form it makes. So a short use of a costly rule
+repeated through a document spends a little more per walk, not a whole
+bound per use, while a macro of 31 conclusions used a hundred times
+spends nothing (the most one walk spends in this crate's notebook tests
+is 589 units). A form refused because the document's work ran out, not
+its own, says so.
 
 What this changes for you:
 
 - A form whose expansion would work past the bound is refused at the
-  check as `Endless`, where the check used to run on; so is every form
-  after the point where the document's work runs out.
+  check as `Endless`, where the check used to run on. Once the
+  document's work runs out, every use of a rule whose set pattern spends
+  more than the grant a walk is refused, the first use included, since
+  each form is walked again after the others.
 - Whether a set pattern finds its match within the bound can depend on
   the order the set's members are written in, since they are tried in
   that order. A pattern whose specific members come last against a large
   set may be refused where the same set, written in another order, is
-  matched. Put a set pattern's specific members first.
+  matched. Put a set pattern's specific members first:
+  `#{[:id ?i] [?k ?v] ... ?r}` against sixty members finds `[:id …]` at
+  its first try, a thousand uses in a document included, where
+  `#{[?k ?v] [:id ?i] ... ?r}` tries sixty times as much a use and is
+  refused past some hundreds of uses.
 - A match within the bound is unchanged.
 
 Why: what a check is given must end, whatever rule about syntax a

@@ -88,6 +88,9 @@ pub enum Order {
 
 fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings> {
     match bindings.get(name) {
+        // A variable bound again is compared with what it holds, part by
+        // part.
+        Some(_) if !charge_by(|| heft(&binding)) => None,
         Some(bound) if *bound != binding => None,
         Some(_) => Some(bindings),
         None => {
@@ -191,10 +194,17 @@ fn entries(
             }
         }
     }
+    // The keyed parts are copied into pairs, and the pattern's pair too.
+    if !charge_by(|| 1 + key.extent().1 + value.extent().1) {
+        return None;
+    }
     let mut at = before.len();
     let mut pairs = Vec::new();
     while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
     {
+        if !charge_by(|| given[at].extent().1 + given[at + 1].extent().1) {
+            return None;
+        }
         pairs.push(Syntax::Tuple(vec![
             given[at].clone(),
             given[at + 1].clone(),
@@ -215,6 +225,11 @@ fn repeat(
     mut bindings: Bindings,
     order: Order,
 ) -> Option<Bindings> {
+    // Its variables are read from the whole pattern, and what each item
+    // binds is copied into their columns.
+    if !charge_by(|| 1 + repeated.extent().1) {
+        return None;
+    }
     let mut names = Vec::new();
     repeated.variables(&mut names);
     let mut columns: BTreeMap<&str, Vec<Syntax>> = names
@@ -223,6 +238,9 @@ fn repeat(
         .collect();
     for item in items {
         let one = matches_in(item, repeated, Bindings::new(), order)?;
+        if !charge_by(|| weight(&one)) {
+            return None;
+        }
         for name in &names {
             let Some(Binding::One(taken)) = one.get(name) else {
                 return None;
@@ -319,6 +337,21 @@ thread_local! {
     /// limit, what an outer bound had left: running out is then the outer
     /// bound's, not the match's.
     static CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many set patterns the match under way is inside of.
+    static SETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What `run` gives, its work counted as inside a set pattern's match.
+fn in_set<T>(run: impl FnOnce() -> T) -> T {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            SETS.with(|sets| sets.set(sets.get() - 1));
+        }
+    }
+    SETS.with(|sets| sets.set(sets.get() + 1));
+    let _leave = Leave;
+    run()
 }
 
 /// Whether the bound of the match under way was cut short by an outer
@@ -331,6 +364,17 @@ pub(crate) fn cut() -> bool {
 /// Charge `cost` to the bounded match under way: `false` where it is past
 /// what is left, and the match is then given up, `None` all the way out.
 fn charge(cost: usize) -> bool {
+    // Outside a set pattern a match walks its pattern and the tree once,
+    // part by part, with no try to repeat: only what a set's tries do,
+    // and a map's key comparisons ([`charge_always`]), is counted.
+    if SETS.with(std::cell::Cell::get) == 0 {
+        return true;
+    }
+    charge_always(cost)
+}
+
+/// [`charge`], wherever the match is.
+fn charge_always(cost: usize) -> bool {
     WORK.with(|work| match work.get() {
         None => true,
         Some(left) if left >= cost => {
@@ -349,22 +393,24 @@ fn charge(cost: usize) -> bool {
 /// only where a match is bounded: an unbounded match pays nothing for
 /// the count. `false` where it is past what is left, as [`charge`].
 fn charge_by(cost: impl FnOnce() -> usize) -> bool {
-    if WORK.with(|work| work.get().is_none()) {
+    if WORK.with(|work| work.get().is_none()) || SETS.with(std::cell::Cell::get) == 0 {
         return true;
     }
-    charge(cost())
+    charge_always(cost())
 }
 
 /// The parts of what `bindings` hold: what a try copies of them.
 fn weight(bindings: &Bindings) -> usize {
-    bindings
-        .values()
-        .map(|binding| match binding {
-            Binding::One(tree) => tree.extent().1,
-            Binding::Many(trees) => trees.iter().map(|tree| tree.extent().1).sum(),
-            Binding::Row(row) => row.values().map(|tree| tree.extent().1).sum(),
-        })
-        .sum()
+    bindings.values().map(heft).sum()
+}
+
+/// The parts of what `binding` holds: what copying or comparing it walks.
+fn heft(binding: &Binding) -> usize {
+    match binding {
+        Binding::One(tree) => tree.extent().1,
+        Binding::Many(trees) => trees.iter().map(|tree| tree.extent().1).sum(),
+        Binding::Row(row) => row.values().map(|tree| tree.extent().1).sum(),
+    }
 }
 
 /// Whether the bounded match under way ran out of work: the match that
@@ -374,40 +420,20 @@ pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives, with the work it spends up to `allowance` given
-/// back to the bounded match under way: only what it spends past that
-/// counts against the bound. A rule's match against a site is allowed
-/// what a match walking each part of both once would spend
-/// ([`crate::phase::expand`]), so that what a document's rules do in a
-/// line, however many conclusions they make and however often it uses
-/// them, is never refused, and a match is refused only for the work it
-/// does past its size, trying and copying again what it has walked. A
-/// match that ran out is given nothing back.
-pub(crate) fn allowing<T>(allowance: usize, run: impl FnOnce() -> T) -> T {
-    let before = WORK.with(std::cell::Cell::get);
-    let made = run();
-    if let Some(before) = before
-        && !exhausted()
-    {
-        WORK.with(|work| {
-            if let Some(left) = work.get() {
-                let used = before.saturating_sub(left);
-                work.set(Some(left.saturating_add(used.min(allowance))));
-            }
-        });
-    }
-    made
-}
-
 /// What `run` gives, with at most `limit` work spent by the patterns it
 /// matches, and whether it ran out. A set pattern of `k` members against
 /// a set of `n` may try every way to take `k` of them, `n!/(n-k)!`, a set
 /// within a member multiplies that, and each try walks a member pattern,
-/// copies what is bound so far and matches a member. So a match pays one
-/// and the parts of its pattern ([`matches_in`]), a try the parts of the
-/// member and of the bindings it copies, a rest the parts of the members
-/// left to it, and a map pattern each key it compares: what the work is,
-/// not only how many tries. Out of work, a match gives up as one that
+/// copies what is bound so far and matches a member. So inside a set
+/// pattern's match, a match pays one for each part of the pattern it
+/// reaches ([`matches_in`]), a try the parts of the bindings it copies, a
+/// rest the parts of the members left to it, and a copy or a comparison
+/// the parts it walks; anywhere, a map pattern pays each key it compares:
+/// what the work is, not only how many tries. Outside a set, a match
+/// walks its pattern and the tree once and is not counted, so a rule's
+/// size costs nothing at a form it does not fit, past the head it
+/// compares, and a rule of many conclusions costs nothing for the steps
+/// the prelude takes on each. Out of work, a match gives up as one that
 /// does not apply, and [`exhausted`] says so, so the caller refuses the
 /// form rather than take it as unmatched.
 ///
@@ -490,7 +516,7 @@ fn take(
         if taken[at] {
             continue;
         }
-        if !charge(1 + given[at].extent().1 + weight(&bindings)) {
+        if !charge(1 + weight(&bindings)) {
             return None;
         }
         let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
@@ -510,6 +536,10 @@ fn take(
 /// rest and nothing else, `#{... ?w}` or `[... ?w]`, takes no member,
 /// as it would of the empty one. Anything else has to be there.
 fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings> {
+    // The pattern is walked to see whether it says anything, and copied.
+    if !charge_by(|| 1 + pattern.extent().1) {
+        return None;
+    }
     if unsaid(pattern) {
         return Some(bindings);
     }
@@ -667,10 +697,11 @@ pub fn matches_in(
     bindings: Bindings,
     order: Order,
 ) -> Option<Bindings> {
-    // A bounded match pays for each part of the pattern it walks, at
-    // every place it is tried: what a set pattern's tries multiply is the
-    // pattern as much as the members ([`bounded`]).
-    if !charge_by(|| 1 + pattern.extent().1) {
+    // A bounded match pays one for each part of the pattern it reaches,
+    // at every place it is tried: what a set pattern's tries multiply is
+    // the pattern as much as the members ([`bounded`]). A part it never
+    // reaches, past a head that does not fit, costs nothing.
+    if !charge(1) {
         return None;
     }
     if let Some((wanted, fields)) = struct_call(pattern)
@@ -703,7 +734,11 @@ pub fn matches_in(
             _ => None,
         },
         Syntax::Map(_) if crate::select::is_set(pattern) => {
-            among(&members(tree)?, &members(pattern)?, bindings, order)
+            // Both sets' members are copied out before any is tried.
+            if !charge_by(|| tree.extent().1 + pattern.extent().1) {
+                return None;
+            }
+            in_set(|| among(&members(tree)?, &members(pattern)?, bindings, order))
         }
         // A map is taken apart by key: the pattern's keys are what they
         // are, and each has to be a key of the tree, or match its
@@ -733,11 +768,13 @@ pub fn matches_in(
             // entry among the named keys: a bounded match pays for both
             // scans, which a set pattern's tries would otherwise repeat
             // at a fraction of their price.
-            if !charge_by(|| {
-                let keys: usize = named.iter().map(|(key, _)| key.extent().1).sum();
-                let given: usize = entries.iter().map(|(key, _)| key.extent().1).sum();
-                named.len() * given + entries.len() * keys
-            }) {
+            if WORK.with(|work| work.get().is_some())
+                && !charge_always({
+                    let keys: usize = named.iter().map(|(key, _)| key.extent().1).sum();
+                    let given: usize = entries.iter().map(|(key, _)| key.extent().1).sum();
+                    named.len() * given + entries.len() * keys
+                })
+            {
                 return None;
             }
             let mut bindings = named

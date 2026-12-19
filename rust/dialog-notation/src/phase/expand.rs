@@ -145,10 +145,10 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// ([`crate::pattern::bounded`]), before the form is refused as one whose
 /// expansion does not end. A rule a peer wrote could otherwise keep a
 /// check running past any time it is given, its work growing with its
-/// set and with what its members hold. Only what a match spends past
-/// [`LINEAR`] times its size counts: measured 2026-12-19, no walk of a
-/// form in this crate's tests spends more than 36 past it, a rule
-/// concluding 31 forms at the limit of [`STEPS`] included, while a set
+/// set and with what its members hold. Only the work of a set pattern's
+/// match, and a map pattern's key comparisons, is counted. Measured
+/// 2026-12-19: the most one walk of a form spends in this crate's
+/// `phases`, `deep_chain` and `layered_todo` tests is 17,856; a set
 /// pattern of seven members against twelve spends the whole bound.
 pub(crate) const WORK: usize = 1 << 22;
 
@@ -170,19 +170,13 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// tens of thousands of walks), so the document's bound grows with the
 /// walks it makes: a use of a costly rule repeated through a document
 /// spends a grant a walk past the base, where bounded form by form it
-/// would spend [`WORK`]. What a walk spends within [`LINEAR`] is not
-/// counted, so the grant is for matches that try again a little, a set
-/// pattern of a few members against a few more: measured 2026-12-19, no
-/// walk of the crate's tests spends more than 36 past [`LINEAR`].
+/// would spend [`WORK`]. Measured 2026-12-19: a walk of the layered todo
+/// notebook spends at most 589, of a chain of 200 concepts 108. A use
+/// whose set pattern tries more than this a walk, such as one taking two
+/// members of any shape before one it names out of sixty, spends the
+/// document's base, and past some hundreds of such uses every one of
+/// them is refused: write the member the pattern names first.
 pub(crate) const WALK_GRANT: usize = 1 << 13;
-
-/// How many times the parts of a rule's pattern and of the form it is
-/// matched against a match may spend before what it spends counts
-/// against [`WORK`] ([`crate::pattern::allowing`]). A match that walks
-/// each part once, binding as it goes, spends about the parts of both
-/// and what it copies of its bindings; what it spends past this many
-/// times that is spent trying again.
-pub(crate) const LINEAR: usize = 4;
 
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
@@ -467,7 +461,6 @@ impl Rule {
     fn applies(
         &self,
         form: &Syntax,
-        size: usize,
         fresh: &str,
         bound: &Bound,
     ) -> Result<Option<Bindings>, Box<Refused>> {
@@ -495,12 +488,7 @@ impl Rule {
                 through: vec![self.name.clone()],
             })))
         };
-        // A match is allowed a walk of its pattern and of the form, a few
-        // times over ([`LINEAR`]): only what it does past that counts.
-        let allowance = LINEAR.saturating_mul(self.pattern.extent().1 + size);
-        let matched = crate::pattern::allowing(allowance, || {
-            matches_in(form, &self.pattern, Bindings::new(), Order::Written)
-        });
+        let matched = matches_in(form, &self.pattern, Bindings::new(), Order::Written);
         if crate::pattern::exhausted() {
             return Err(spent());
         }
@@ -1195,9 +1183,8 @@ impl Rules {
                 }));
             }
             let mut applied = None;
-            let size = site.extent().1;
             for rule in &self.rules {
-                if let Some(bindings) = rule.applies(site, size, &tag, bound)? {
+                if let Some(bindings) = rule.applies(site, &tag, bound)? {
                     applied = Some((rule, bindings));
                     break;
                 }
