@@ -187,3 +187,49 @@ fn it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply() -> Result<
     );
     Ok(())
 }
+
+/// A macro of `k` conclusions, each a fact of its own relation, every
+/// relation claimed, used `uses` times on distinct entities.
+fn fanning(k: usize, uses: usize) -> String {
+    let claims = (0..k)
+        .map(|at| format!("(claim (:g/f{at} text) :xyz.g/f{at})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let conclusions = (0..k)
+        .map(|at| format!("(syntax (assert (?e :g/f{at} ?t)))"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rule = format!(
+        "(deduce {{:when #{{(expand (ent ?e ?t))}} :assert #{{{conclusions}}} :name :ent}})"
+    );
+    let uses = (0..uses)
+        .map(|at| format!("(ent g:e{at} \"t\")"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{claims}\n{rule}\n{uses}")
+}
+
+/// What a macro legitimately does is never refused for the work bound,
+/// however often a document uses it: a macro of sixteen conclusions used
+/// a hundred times, and one of thirty-one used twenty-five times, each
+/// spend most of their work on the prelude's rules matching each
+/// conclusion in a line, never on a match past its own size.
+#[dialog_common::test]
+fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
+    for (k, uses) in [(16, 100), (31, 25)] {
+        let refused = refusals(&fanning(k, uses))?;
+        assert!(
+            !refused
+                .iter()
+                .any(|error| matches!(error, Error::Endless(_))),
+            "{k} conclusions used {uses} times: {:?}",
+            refused
+                .iter()
+                .take(2)
+                .map(|error| error.to_string().chars().take(300).collect::<String>())
+                .collect::<Vec<_>>()
+        );
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+    Ok(())
+}

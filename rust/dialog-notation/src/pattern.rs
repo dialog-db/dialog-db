@@ -374,6 +374,31 @@ pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
+/// What `run` gives, with the work it spends up to `allowance` given
+/// back to the bounded match under way: only what it spends past that
+/// counts against the bound. A rule's match against a site is allowed
+/// what a match walking each part of both once would spend
+/// ([`crate::phase::expand`]), so that what a document's rules do in a
+/// line, however many conclusions they make and however often it uses
+/// them, is never refused, and a match is refused only for the work it
+/// does past its size, trying and copying again what it has walked. A
+/// match that ran out is given nothing back.
+pub(crate) fn allowing<T>(allowance: usize, run: impl FnOnce() -> T) -> T {
+    let before = WORK.with(std::cell::Cell::get);
+    let made = run();
+    if let Some(before) = before
+        && !exhausted()
+    {
+        WORK.with(|work| {
+            if let Some(left) = work.get() {
+                let used = before.saturating_sub(left);
+                work.set(Some(left.saturating_add(used.min(allowance))));
+            }
+        });
+    }
+    made
+}
+
 /// What `run` gives, with at most `limit` work spent by the patterns it
 /// matches, and whether it ran out. A set pattern of `k` members against
 /// a set of `n` may try every way to take `k` of them, `n!/(n-k)!`, a set

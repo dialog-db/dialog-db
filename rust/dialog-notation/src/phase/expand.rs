@@ -145,18 +145,19 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// ([`crate::pattern::bounded`]), before the form is refused as one whose
 /// expansion does not end. A rule a peer wrote could otherwise keep a
 /// check running past any time it is given, its work growing with its
-/// set and with what its members hold. Measured 2026-12-19, with the
-/// pattern walks and the members left to a rest charged: the heaviest
-/// form this crate's tests take, a rule concluding 31 forms at the limit
-/// of [`STEPS`], spends between 200,000 and 400,000; every other test
-/// passes with the bound at 200,000. The bound is ten times the heaviest.
+/// set and with what its members hold. Only what a match spends past
+/// [`LINEAR`] times its size counts: measured 2026-12-19, no walk of a
+/// form in this crate's tests spends more than 36 past it, a rule
+/// concluding 31 forms at the limit of [`STEPS`] included, while a set
+/// pattern of seven members against twelve spends the whole bound.
 pub(crate) const WORK: usize = 1 << 22;
 
 /// How many walks of one form a check makes, at most: to declare, to
 /// define, to derive, to trace and to compile it. A document's base work
-/// is [`WORK`] for each ([`DOCUMENT_WORK`]), so that a form spending its
-/// whole bound in every walk is refused for its own bound, not the
-/// document's.
+/// is [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match spends
+/// its whole bound is refused in each walk; the refusal said is the
+/// last walk's, which may be past the document's bound when earlier
+/// walks spent it.
 pub(crate) const WALKS: usize = 8;
 
 /// The work a check of a document may spend on the patterns of its rules
@@ -166,13 +167,22 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// How much work each walk of a form grants the document, beyond
 /// [`DOCUMENT_WORK`]. The checker walks a document's forms more than once
 /// each, and more as the document grows (a chain of 200 concepts takes
-/// 33,905 walks), so the document's bound grows with the walks it makes:
-/// a use of a costly rule repeated through a document spends a grant a
-/// walk past the base, where bounded form by form it would spend
-/// [`WORK`]. Measured 2026-12-19: the most one walk of the crate's tests
-/// spends, the 31-conclusion rule aside, is 4,952, the layered todo
-/// notebook's; a chain of 200 concepts spends at most 1,081.
+/// tens of thousands of walks), so the document's bound grows with the
+/// walks it makes: a use of a costly rule repeated through a document
+/// spends a grant a walk past the base, where bounded form by form it
+/// would spend [`WORK`]. What a walk spends within [`LINEAR`] is not
+/// counted, so the grant is for matches that try again a little, a set
+/// pattern of a few members against a few more: measured 2026-12-19, no
+/// walk of the crate's tests spends more than 36 past [`LINEAR`].
 pub(crate) const WALK_GRANT: usize = 1 << 13;
+
+/// How many times the parts of a rule's pattern and of the form it is
+/// matched against a match may spend before what it spends counts
+/// against [`WORK`] ([`crate::pattern::allowing`]). A match that walks
+/// each part once, binding as it goes, spends about the parts of both
+/// and what it copies of its bindings; what it spends past this many
+/// times that is spent trying again.
+pub(crate) const LINEAR: usize = 4;
 
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
@@ -457,6 +467,7 @@ impl Rule {
     fn applies(
         &self,
         form: &Syntax,
+        size: usize,
         fresh: &str,
         bound: &Bound,
     ) -> Result<Option<Bindings>, Box<Refused>> {
@@ -484,7 +495,12 @@ impl Rule {
                 through: vec![self.name.clone()],
             })))
         };
-        let matched = matches_in(form, &self.pattern, Bindings::new(), Order::Written);
+        // A match is allowed a walk of its pattern and of the form, a few
+        // times over ([`LINEAR`]): only what it does past that counts.
+        let allowance = LINEAR.saturating_mul(self.pattern.extent().1 + size);
+        let matched = crate::pattern::allowing(allowance, || {
+            matches_in(form, &self.pattern, Bindings::new(), Order::Written)
+        });
         if crate::pattern::exhausted() {
             return Err(spent());
         }
@@ -1179,8 +1195,9 @@ impl Rules {
                 }));
             }
             let mut applied = None;
+            let size = site.extent().1;
             for rule in &self.rules {
-                if let Some(bindings) = rule.applies(site, &tag, bound)? {
+                if let Some(bindings) = rule.applies(site, size, &tag, bound)? {
                     applied = Some((rule, bindings));
                     break;
                 }

@@ -29,15 +29,18 @@ of it, may spend at most 4,194,304 units of work matching patterns. A
 match pays one unit and the parts of the pattern it walks at every place
 it is tried, and a try of a set's member pays too for the parts of the
 member and of the bindings it copies, as does a rest for the members left
-to it and a map pattern for each key it compares. A form past that is refused as `Error::Endless`, naming the rules
-it went through. The forms of a document are bounded together too: a
-check may spend eight times that bound, enough for every walk the check
-makes of one form, and 8,192 units more for each walk of a form it makes.
-So a short use of a costly rule repeated through a document spends a
-little more per walk, not a whole bound per use, and a document's
-legitimate forms (at most 4,952 units a walk in this crate's tests) are
-never refused for the document's bound. A form refused because the
-document's work ran out, not its own, says so.
+to it and a map pattern for each key it compares. Only what a rule's
+match spends past four times the parts of its pattern and of the form it
+is matched against counts: a match that walks both once spends no more,
+so what is counted is trying again. A form past that is refused as
+`Error::Endless`, naming the rules it went through. The forms of a
+document are bounded together too: a check may spend eight times that
+bound, and 8,192 units more for each walk of a form it makes. So a short
+use of a costly rule repeated through a document spends a little more per
+walk, not a whole bound per use, while a macro of many conclusions used
+many times spends almost nothing (at most 36 units a walk in this crate's
+tests, a macro of 31 conclusions used 25 times included). A form refused
+because the document's work ran out, not its own, says so.
 
 What this changes for you:
 
