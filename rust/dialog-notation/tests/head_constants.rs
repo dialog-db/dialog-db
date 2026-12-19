@@ -29,10 +29,9 @@ async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (concept (thing ?x size: ?n)
-      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:a is: 3 as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:b is: 30 as: :integer cardinality: :one))
+    (claim (:thing/size integer) :xyz.thing/size)
+    (assert (thing:a :thing/size 3))
+    (assert (thing:b :thing/size 30))
 "#;
 
 /// A notebook holding `SIZES` and `document`.
@@ -43,11 +42,13 @@ async fn holding(document: &str) -> Result<Notebook> {
     Ok(notebook)
 }
 
-/// The rule of (a): a small thing is `:small`.
+/// The rule of (a): a small thing is `:small`, its kind a claim the
+/// rule concludes into.
 const SMALL: &str = r#"
-    (rule (thing/kind ?x is: :small)
-      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-      (< ?n : 10))
+    (claim (:thing/kind entity) :xyz.thing/kind)
+    (deduce (?x :thing/kind :small)
+      (?x :thing/size ?n)
+      (?n < 10))
 "#;
 
 /// (a) A rule whose head has a constant on a field concludes it: a read
@@ -57,45 +58,44 @@ const SMALL: &str = r#"
 async fn it_concludes_the_constant_in_a_rules_head() -> Result<()> {
     let mut notebook = holding(SMALL).await?;
     assert_eq!(
-        report(&mut notebook, "(select (thing/kind ?x is: ?k))").await?,
-        vec!["(thing/kind thing:a is: :small)"]
+        report(&mut notebook, "(select (?x :thing/kind ?k))").await?,
+        vec!["(thing:a :thing/kind :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/kind ?x is: :small))").await?,
-        vec!["(thing/kind thing:a is: :small)"]
+        report(&mut notebook, "(select (?x :thing/kind :small))").await?,
+        vec!["(thing:a :thing/kind :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/kind ?x is: :large))").await?,
+        report(&mut notebook, "(select (?x :thing/kind :large))").await?,
         Vec::<String>::new()
     );
     Ok(())
 }
 
-/// (a), a concept's head: a rule concluding a declared concept with a
-/// constant on one of its fields. A concept's rows are shown under its
-/// domain, `xyz.kind`, as they are with no rule at all.
+/// (a), a record's field: a rule concluding a declared record with a
+/// constant on one of its fields. Its rows are shown as the claim's, as
+/// they are with no rule at all.
 #[dialog_common::test]
 async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (concept (kind ?x class: ?k)
-          (xyz.kind/class of: ?x is: ?k as: :entity cardinality: :one))
-        (rule (kind ?x class: :small)
-          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-          (< ?n : 10))
+        (claim (:kind/of {:class entity}) :xyz.kind/sort)
+        (deduce (?x :kind/of {:class :small})
+          (?x :thing/size ?n)
+          (?n < 10))
         "#,
     )
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (kind ?x class: ?k))").await?,
-        vec!["(xyz.kind thing:a class: :small)"]
+        report(&mut notebook, "(select (?x :kind/of {:class ?k}))").await?,
+        vec!["(thing:a :kind/of {:class :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (kind ?x class: :small))").await?,
-        vec!["(xyz.kind thing:a class: :small)"]
+        report(&mut notebook, "(select (?x :kind/of {:class :small}))").await?,
+        vec!["(thing:a :kind/of {:class :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (kind ?x class: :large))").await?,
+        report(&mut notebook, "(select (?x :kind/of {:class :large}))").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -107,30 +107,28 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
 async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<()> {
     let mut notebook = holding(&format!(
         "{SMALL}
-        (rule (thing/kind ?x is: :large)
-          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-          (>= ?n : 10))"
+        (deduce (?x :thing/kind :large)
+          (?x :thing/size ?n)
+          (?n >= 10))"
     ))
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (thing/kind ?x is: ?k))").await?,
+        report(&mut notebook, "(select (?x :thing/kind ?k))").await?,
         vec![
-            "(thing/kind thing:a is: :small)",
-            "(thing/kind thing:b is: :large)"
+            "(thing:a :thing/kind :small)",
+            "(thing:b :thing/kind :large)"
         ]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/kind ?x is: :large))").await?,
-        vec!["(thing/kind thing:b is: :large)"]
+        report(&mut notebook, "(select (?x :thing/kind :large))").await?,
+        vec!["(thing:b :thing/kind :large)"]
     );
     Ok(())
 }
 
-/// The query of (c): a parameter name for each thing, for the terminal.
-/// The claim of a thing's size, which a concept reads, and the kind of
-/// a small thing, `:small`, as a concept.
+/// The kind of a small thing, `:small`, as a concept reading the claim
+/// of a thing's size.
 const KIND: &str = r#"
-    (claim (:thing/size integer) :xyz.thing/size)
     (concept (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
@@ -249,9 +247,9 @@ async fn it_keeps_two_definitions_of_a_concept_across_documents() -> Result<()> 
 async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (assert (xyz.window/width of: window:1 is: 1 as: :integer cardinality: :one))
-        (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
         (claim (:window/width integer) :xyz.window/width)
+        (assert (window:1 :window/width 1))
+        (assert (window:2 :window/width 2))
         (concept (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
@@ -341,57 +339,6 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     Ok(())
 }
 
-/// Two rules of `thing/label`, written as `word`, both for `thing:a`:
-/// the terminal's parameter name `:small` and the browser's, the size 3.
-fn one_entity(word: &str) -> String {
-    format!(
-        "{SMALL}
-        ({word} (thing/label ?x is: ?l display: :tui)
-          (thing/kind ?x is: ?l))
-        ({word} (thing/label ?x is: ?l display: :gui)
-          (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
-          (< ?l : 10))"
-    )
-}
-
-/// (b), one entity, rules, a plain field: `display:` is an independent
-/// attribute of the entity, so two rules giving `thing:a` two values of
-/// it, and two of `is:`, read back as every pairing of them. That is
-/// the meaning of a plain field, kept by the decision of 2026-12-01
-/// (`design/macros/design-row-identity.md`, rule 5): a variant that
-/// tells rows apart is written as a key, `(display ?i variant: ?d …)`
-/// over `xyz.display/?d`, pinned in `tests/keyed.rs`. Not a defect to
-/// fix here.
-#[dialog_common::test]
-async fn it_reads_a_plain_field_of_two_rules_as_independent_attributes() -> Result<()> {
-    let mut notebook = holding(&one_entity("rule")).await?;
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/label thing:a is: ?l display: :tui))"
-        )
-        .await?,
-        vec![
-            "(thing/label thing:a display: :tui is: 3)",
-            "(thing/label thing:a display: :tui is: :small)"
-        ]
-    );
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (thing/label thing:a is: ?l display: ?d))"
-        )
-        .await?,
-        vec![
-            "(thing/label thing:a display: :gui is: 3)",
-            "(thing/label thing:a display: :gui is: :small)",
-            "(thing/label thing:a display: :tui is: 3)",
-            "(thing/label thing:a display: :tui is: :small)"
-        ]
-    );
-    Ok(())
-}
-
 /// (e) with a view: a view's subject is its head's parameter, and an
 /// ask's constant there selects as it does for a query with no view
 /// (spike finding 4): two windows asked apart answer apart.
@@ -399,9 +346,9 @@ async fn it_reads_a_plain_field_of_two_rules_as_independent_attributes() -> Resu
 async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (assert (xyz.window/width of: window:1 is: 1 as: :integer cardinality: :one))
-        (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
         (claim (:window/width integer) :xyz.window/width)
+        (assert (window:1 :window/width 1))
+        (assert (window:2 :window/width 2))
         (claim (:window/shown {:html any}) :xyz.window/shown)
         (view/html (?w :window/shown ?v)
           (?w :window/width ?n)
@@ -476,8 +423,8 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
 /// A view asked for one subject, `list:1`, spreads the rows of another
 /// view it reads: the page of `list:1` lays out that list's rows alone,
 /// in the order of their todos, never `list:2`'s. (At d778d09bb this
-/// test threaded a `display:` the ask gave through a query view's
-/// collecting read; `display:` went with that view, a worker call the
+/// test threaded a display the ask gave through a query view's
+/// collecting read; that field went with that view, a worker call the
 /// maintainer has not confirmed.)
 #[dialog_common::test]
 async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Result<()> {
@@ -487,11 +434,11 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
             r#"(claim (:todo/title text) :xyz.todo/title)
             (claim (:todo/list entity) :xyz.todo/list)
             (claim (:list/name text) :xyz.list/name)
-            (list:1 :list/name "Groceries")
-            (list:2 :list/name "Chores")
-            (todo:1 :todo/title "Milk" :todo/list list:1)
-            (todo:2 :todo/title "Bread" :todo/list list:1)
-            (todo:3 :todo/title "Sweep" :todo/list list:2)
+            (assert (list:1 :list/name "Groceries"))
+            (assert (list:2 :list/name "Chores"))
+            (assert (todo:1 :todo/title "Milk" :todo/list list:1))
+            (assert (todo:2 :todo/title "Bread" :todo/list list:1))
+            (assert (todo:3 :todo/title "Sweep" :todo/list list:2))
             (claim (:todo/row {:html any}) :xyz.todo/row)
             (view/html (?t :todo/row ?r)
               (?t :todo/title ?title)

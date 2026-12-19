@@ -7,7 +7,7 @@
 ; §2: "say the row's variable"), so the list is of a page, and the page
 ; is its subject.
 ; CHANGED: an item was a view of its own, of the page, and a rule folded
-; the items into a stored list, `(list ?item by: ?name)`; a page's lines
+; the items into a stored list; a page's lines
 ; were folded the same way. The list now spreads its items, and the page
 ; its lines, each kept as the shape of its value.
 

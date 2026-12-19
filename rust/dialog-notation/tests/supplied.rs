@@ -16,7 +16,7 @@ use dialog_notation::live::Live;
 use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, check, compile, parse,
+    Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, check, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -32,21 +32,20 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A cell of a notebook, and the text written in it.
 const CELLS: &str = r#"
-    (concept (cell ?c source: ?s)
-      (xyz.cell/source of: ?c is: ?s as: :text cardinality: :one))"#;
+    (claim (:cell/source text) :xyz.cell/source)"#;
 
 /// The forms `syntax/read` reads of each cell's text.
 const FORMS: &str = r#"
-    (select (cell/form ?c at: ?n line: ?l character: ?h to-line: ?tl to-character: ?th)
-      (cell ?c source: ?s)
-      (syntax/read text: ?s at: ?n start-line: ?l start-character: ?h
-                     end-line: ?tl end-character: ?th))"#;
+    (select (?c :cell/form {:at ?n :line ?l :character ?h :to-line ?tl :to-character ?th})
+      (?c :cell/source ?s)
+      ({:text ?s} syntax/read {:at ?n :start-line ?l :start-character ?h
+                               :end-line ?tl :end-character ?th}))"#;
 
 /// The places of the forms of each cell's text, as a select asks them.
 const PLACES: &str = r#"
-    (select (cell/places ?c is: ?n)
-      (cell ?c source: ?s)
-      (syntax/read text: ?s at: ?n))"#;
+    (select (?c :cell/places ?n)
+      (?c :cell/source ?s)
+      ({:text ?s} syntax/read {:at ?n}))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
 /// applies, holding the notation's code for what the engine declares.
@@ -80,7 +79,7 @@ impl Notebook {
     /// Write `source` as the text of the cell `cell`.
     async fn write(&mut self, cell: &str, source: &str) -> Result<()> {
         let quoted = serde_json::to_string(source)?;
-        self.apply(&format!("(assert (cell {cell} source: {quoted}))"))
+        self.apply(&format!("(assert ({cell} :cell/source {quoted}))"))
             .await?;
         Ok(())
     }
@@ -99,12 +98,12 @@ impl Notebook {
     /// The query `select` compiles to, as the notebook's analyzer reads
     /// it.
     fn query(&mut self, select: &str) -> Result<Query> {
-        let analyzed = self.analyzer.analyze(&parse(select)?);
-        if let Some(refused) = analyzed.refusals().next() {
+        let checked = check(&mut self.analyzer, select);
+        if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
-        match compile(&analyzed.analyzed[0])?.pop() {
-            Some(Step::Query(query)) => Ok(*query),
+        match checked.steps().first() {
+            Some(Step::Query(query)) => Ok((**query).clone()),
             other => anyhow::bail!("not a select: {other:?}"),
         }
     }
@@ -217,9 +216,8 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document =
-        "(concept (t ?x name: ?n) (xyz.t/name of: ?x is: ?n as: :text cardinality: :one))
-                    (select (t ?x name: ?n))
+    let document = "(claim (:t/name text) :xyz.t/name)
+                    (select (?x :t/name ?n))
                     (nothing-here ?x)";
     let forms = parse(document)?
         .iter()
@@ -267,21 +265,21 @@ async fn it_answers_each_form_read_reads() -> Result<()> {
     notebook
         .write(
             "x:1",
-            "(cell x:5 source: \"a\")\n  (cell x:6 source: \"b\")",
+            "(assert (x:5 :cell/source \"a\"))\n  (assert (x:6 :cell/source \"b\"))",
         )
         .await?;
     let forms = notebook.answers(FORMS).await?;
     assert_eq!(forms.len(), 2, "{forms:?}");
     assert!(
-        forms.iter().any(|row| row.contains("at: 0")
-            && row.contains("line: 0 ")
-            && row.contains("character: 0 ")),
+        forms.iter().any(|row| row.contains(":at 0")
+            && row.contains(":line 0")
+            && row.contains(":character 0")),
         "{forms:?}"
     );
     assert!(
-        forms.iter().any(|row| row.contains("at: 1")
-            && row.contains("line: 1 ")
-            && row.contains("character: 2 ")),
+        forms.iter().any(|row| row.contains(":at 1")
+            && row.contains(":line 1")
+            && row.contains(":character 2")),
         "{forms:?}"
     );
     Ok(())
@@ -294,7 +292,7 @@ async fn it_answers_each_form_read_reads() -> Result<()> {
 #[dialog_common::test]
 async fn it_counts_a_character_in_utf16_units() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let text = "(cell x:7 source: \"😀😀\") (nothing-here ?x)";
+    let text = "(assert (x:7 :cell/source \"😀😀\")) (nothing-here ?x)";
     notebook.write("x:1", text).await?;
     let units = utf16_before(text, "(nothing-here");
     let characters = text[..text.find("(nothing-here").unwrap()].chars().count();
@@ -303,7 +301,7 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
     assert!(
         forms
             .iter()
-            .any(|row| row.contains("at: 1") && row.contains(&format!("character: {units} "))),
+            .any(|row| row.contains(":at 1") && row.contains(&format!(":character {units}"))),
         "a form starting at unit {units}: {forms:?}"
     );
     Ok(())
@@ -352,7 +350,7 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     let mut standing = live.standing(notebook.query(PLACES)?)?;
     let first = standing.poll(&notebook.operator).await?.unwrap_or_default();
     let first: Vec<String> = first.iter().map(ToString::to_string).collect();
-    assert_eq!(first, vec!["(cell/places x:1 is: 0)"]);
+    assert_eq!(first, vec!["(x:1 :cell/places 0)"]);
 
     notebook.write("x:1", "(a ?x) (b ?y)").await?;
     let edited = standing
@@ -361,53 +359,31 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
         .expect("the edit moved what is read");
     let mut edited: Vec<String> = edited.iter().map(ToString::to_string).collect();
     edited.sort();
-    assert_eq!(
-        edited,
-        vec!["(cell/places x:1 is: 0)", "(cell/places x:1 is: 1)"]
-    );
+    assert_eq!(edited, vec!["(x:1 :cell/places 0)", "(x:1 :cell/places 1)"]);
     Ok(())
 }
 
 /// `syntax/read` is asked by a `select` alone: a rule is stored and read
 /// back from its body, and Dialog-DB refuses a rule holding a formula
 /// whose code is the notation's, and a write's premises, a concept and a
-/// view are rules. A rule and a write holding it are refused, saying
-/// where it may be asked; a concept or a view holding it is refused
-/// naming the formula, since their premises ask only the engine's
+/// view are rules. Every rule, write, concept, and view holding it is
+/// refused naming the formula, since their premises ask only the engine's
 /// formulas; and nothing of the document is applied.
 #[dialog_common::test]
 async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(rule (cell/bad ?c at: ?n) (cell ?c source: ?s) (syntax/read text: ?s at: ?n))",
-        "(assert (cell x:3 source: \"written\")) \
-         (assert (cell x:3 source: ?k) (cell ?c source: ?s) (syntax/read text: ?s at: ?k))",
-        "(rule (cell/bad ?c said: ?r) (cell ?c source: ?s) (syntax/read text: ?s tree: ?t) \
-           (syntax/expand tree: ?t said: ?r))",
-    ] {
-        let refused = match notebook.apply(text).await {
-            Err(ApplyError::Refused(refused)) => refused,
-            other => panic!(
-                "{text} is refused: {:?}",
-                other.map(|applied| applied.revision)
-            ),
-        };
-        assert!(
-            matches!(&refused.refusal, Some(Error::Refused(why))
-                if why.contains("…) is asked in a `select` alone")),
-            "{text}: {refused:?}"
-        );
-    }
-    // A concept's and a view's premises ask only the engine's formulas,
-    // so a concept or a view holding `syntax/read` is refused naming the
-    // formula.
-    for text in [
-        "(assert (cell x:3 source: \"written\")) \
-         (claim (:cell/source text) :xyz.cell/source) \
+        "(claim (:cell/bad* natural) :xyz.cell/bad) \
+         (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?n}))",
+        "(assert (x:3 :cell/source \"written\")) \
+         (assert (x:3 :cell/source ?k) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?k}))",
+        "(claim (:cell/bad* any) :xyz.cell/bad) \
+         (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
+           ({:text ?s} syntax/read {:tree ?t}) ({:tree ?t} syntax/expand {:said ?r}))",
+        "(assert (x:3 :cell/source \"written\")) \
          (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read ?n)) \
          (select (?c :cell/place* ?n))",
-        "(assert (cell x:3 source: \"written\")) \
-         (claim (:cell/source text) :xyz.cell/source) \
+        "(assert (x:3 :cell/source \"written\")) \
          (claim (:cell/shown {:html any}) :xyz.cell/shown) \
          (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
            (?v = [:p ?n])) \
@@ -426,7 +402,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    let written = notebook.answers("(select (cell x:3 source: ?s))").await?;
+    let written = notebook.answers("(select (x:3 :cell/source ?s))").await?;
     assert_eq!(
         written,
         Vec::<String>::new(),
@@ -445,8 +421,8 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let refused = match notebook
         .apply(
-            "(concept (doc ?d forms: ?f) (xyz.doc/forms of: ?d is: ?f cardinality: :one))
-             (select (doc/said ?d code: ?k) (doc ?d forms: ?f) (syntax/analyze forms: ?f code: ?k))",
+            "(claim (:doc/forms any) :xyz.doc/forms)
+             (select (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax/analyze {:code ?k}))",
         )
         .await
     {
@@ -528,7 +504,7 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 /// expands, to nothing, with nothing said.
 #[dialog_common::test]
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
-    let fact = "(item:1 :grocery/done false)";
+    let fact = "(assert (item:1 :grocery/done false))";
     let concept = "(concept (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
     let select = "(select (?t :todo/title ?x))";
     let text = format!("{fact}\n{concept}\n{select}");
@@ -570,7 +546,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
             if path == &[Segment::Item(0)] && why.contains("in a list")),
         "{phase:?}"
     );
-    let fact = "(item:1 :grocery/done false)";
+    let fact = "(assert (item:1 :grocery/done false))";
     let mut rows = asked(
         vec![read_of(&format!("{refused} {fact}"))?, expand_of(None)?],
         &["at", "expanded", "said"],
@@ -642,7 +618,7 @@ async fn it_fails_a_query_asking_expand_where_nothing_is_supplied() -> Result<()
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let tree = parse("(item:1 :grocery/done false)")?[0].value()?;
+    let tree = parse("(assert (item:1 :grocery/done false))")?[0].value()?;
     let query = PremiseQuery::new(vec![expand_of(Some(tree))?], ["expanded", "said"])?;
     let answered = branch
         .query()
@@ -666,24 +642,24 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
     notebook
         .write(
             "x:1",
-            "(item:1 :grocery/done false) (select (?t :todo/title ?x))",
+            "(assert (item:1 :grocery/done false)) (select (?t :todo/title ?x))",
         )
         .await?;
     let rows = notebook
         .answers(
-            r#"(select (cell/expanded ?c at: ?n is: ?e said: ?r)
-                 (cell ?c source: ?s)
-                 (syntax/read text: ?s at: ?n tree: ?t)
-                 (syntax/expand tree: ?t expanded: ?e said: ?r))"#,
+            r#"(select (?c :cell/expanded {:at ?n :is ?e :said ?r})
+                 (?c :cell/source ?s)
+                 ({:text ?s} syntax/read {:at ?n :tree ?t})
+                 ({:tree ?t} syntax/expand {:expanded ?e :said ?r}))"#,
         )
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
-        rows[0].starts_with("(cell/expanded x:1 at: 0 is: [{")
+        rows[0].starts_with("(x:1 :cell/expanded {:at 0 :is [{")
             && rows[0].contains(":name /induce")
-            && rows[0].ends_with("said: [])"),
-        "the fact expands to its `induce`, with nothing said: {rows:?}"
+            && rows[0].ends_with(":said []})"),
+        "the assert expands to its `induce`, with nothing said: {rows:?}"
     );
-    assert_eq!(rows[1], "(cell/expanded x:1 at: 1 is: [] said: [])");
+    assert_eq!(rows[1], "(x:1 :cell/expanded {:at 1 :is [] :said []})");
     Ok(())
 }

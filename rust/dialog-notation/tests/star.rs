@@ -69,8 +69,6 @@ fn it_reads_a_claims_layer_in_its_head_and_its_attribute_bare() -> Result<()> {
     let shown = "(claim (:todo/title text) {:the :app.todo/title :in :memory})";
     let expected = the_claim(shown, "todo/title")?;
     for written in [
-        // legacy-only: goes with the older pipeline
-        "(claim (entity :todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) :app.todo/title)",
         "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
         "(claim (:todo/title text) {:the :app.todo/title :in :memory})",

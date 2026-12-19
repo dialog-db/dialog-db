@@ -578,7 +578,7 @@
 (retract (?n :notebook/at* {?old ?b})
   (_ :block/place! {:subject ?b :notebook ?n :key ?k})
   (?n :notebook/at* {?old ?b})
-  (?old != ?k))
+  (unless (?old = ?k)))
 
 ; Enter a moved block under its new position.
 (assert (?n :notebook/at* {?k ?b})
@@ -591,7 +591,7 @@
 (retract (?n :notebook/at* {?old ?b})
   (_ :block/move! {:subject ?b :notebook ?n :key ?k})
   (?n :notebook/at* {?old ?b})
-  (?old != ?k))
+  (unless (?old = ?k)))
 
 ; Every entry the block holds, read from the sequence rather than the key the
 ; element names: a stray entry would bring the block back. YAML 937.

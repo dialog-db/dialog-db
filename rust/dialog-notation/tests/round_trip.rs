@@ -615,38 +615,15 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
     Ok(())
 }
 
-/// The one normalisation of a claim written: a head in the older
-/// spelling, `(entity :grocery/done boolean)`, is the head in the new one,
-/// `(:grocery/done boolean)`, read again as the reader reads it (a record
-/// the name is applied to, `(:todo/create {:title text})`, the call of
-/// its fields). A claim written in the new head is as written.
-fn in_new_head(claim: &Syntax) -> Result<Syntax> {
-    // legacy-only: goes with the older pipeline
-    let text = claim
-        .to_string()
-        .replacen("(claim (entity :", "(claim (:", 1);
-    dialog_notation::parse(&text)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("{text} is no form"))
-}
-
 /// Every claim a fixture writes, read and shown back
 /// ([`phase::Claim::form`]), is the form written, compared whole: its
-/// name, type, attribute, cardinality, layer and description, but for
-/// the older head shown in the new one ([`in_new_head`]). The toggle is
-/// read in both heads, so the older stays covered.
+/// name, type, attribute, cardinality, layer and description.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
-    // legacy-only: goes with the older pipeline
-    let older = TOGGLE.replace("(claim (:", "(claim (entity :");
-    ensure!(older != TOGGLE);
     for (name, text, claims) in [
         ("grocery", GROCERY, 5),
         ("haiku-todo", TODO, 11),
         ("toggle", TOGGLE, 2),
-        // legacy-only: goes with the older pipeline
-        ("toggle in the older head", older.as_str(), 2),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),
         ("ping", PING, 3),
@@ -661,9 +638,16 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
             let back = claim.form.to_string();
             ensure!(!back.contains("(entity"), "{name}: {back}");
-            let written = in_new_head(tree)?;
+            let reparsed = |form: &Syntax| -> Result<Syntax> {
+                let text = form.to_string();
+                dialog_notation::parse(&text)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow!("{text} is no form"))
+            };
+            let written = reparsed(tree)?;
             ensure!(
-                !same(&written, &in_new_head(&claim.form)?, Renaming::default()).is_empty(),
+                !same(&written, &reparsed(&claim.form)?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
             shown += 1;

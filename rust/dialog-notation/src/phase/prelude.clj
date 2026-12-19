@@ -71,10 +71,12 @@
          :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) :app.todo/create)`, its name, its payload's type and its attribute")}
          :name   :command})
 
-; A fact on its own is data: it is asserted.
-(deduce {:when   #{(expand ?fact) (:fact ?fact)}
-         :assert #{(syntax (assert ?fact))}
-         :name   :fact})
+; A send on its own, `(:todo/create {:title "Buy milk"})`, is asserted.
+; A bare fact with a subject, `(todo:1 :todo/title "milk")`, is no form:
+; write `(assert (todo:1 :todo/title "milk"))`.
+(deduce {:when   #{(expand ?send) (:send ?send)}
+         :assert #{(syntax (assert ?send))}
+         :name   :send})
 
 ; Asserting a fact when the premises come to hold. What follows the
 ; head is its attributes, then its premises.
@@ -243,30 +245,6 @@
          :assert #{(refusal ?the "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`")}
          :name   :the})
 
-; A rule in the older word: a fact as its head deduces, and `(assert
-; fact)` or `(retract fact)` writes.
-(deduce {:when   #{(expand (rule ?head ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (deduce {:when   #{... ?premise}
-                                    :assert #{?head}
-                                    ... {?key ?value}
-                                    ... ?premise}))}
-         :name   :rule})
-(deduce {:when   #{(expand (rule (assert ?head) ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (induce {:when   #{... ?premise}
-                                    :assert #{?head}
-                                    ... {?key ?value}
-                                    ... ?premise}))}
-         :name   :rule})
-(deduce {:when   #{(expand (rule (retract ?head) ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (induce {:when    #{... ?premise}
-                                    :retract #{?head}
-                                    ... {?key ?value}
-                                    ... ?premise}))}
-         :name   :rule})
-
 ; A send a rule concludes, `(:grocery/toggle {:item ?item})`, its name
 ; and its payload: the fact of the invocation, an entity derived from
 ; the relation and the payload, and that derivation among the premises.
@@ -317,24 +295,3 @@
                                    :unless #{... ?unless ... ?not}
                                    ... ?keys}))}
          :name   :unless})
-
-; The engine has no "not equal": `(?a != ?b)` is `(?a = ?b)` in
-; `:unless`.
-(deduce {:when   #{(expand (?core {:when   #{(?left != ?right) ... ?premise}
-                                   :unless #{... ?unless}
-                                   ... ?keys}))}
-         :assert #{(syntax (?core {:when   #{... ?premise}
-                                   :unless #{... ?unless (?left = ?right)}
-                                   ... ?keys}))}
-         :name   :unequal})
-
-; `(?a != ?b)` inside `(unless …)`, each member of `:unless` a negation
-; of its own, says that `?a` and `?b` are not unequal: `(?a = ?b)` in
-; `:when`.
-(deduce {:when   #{(expand (?core {:unless #{(?left != ?right) ... ?unless}
-                                   :when   #{... ?premise}
-                                   ... ?keys}))}
-         :assert #{(syntax (?core {:when   #{... ?premise (?left = ?right)}
-                                   :unless #{... ?unless}
-                                   ... ?keys}))}
-         :name   :unequal})
