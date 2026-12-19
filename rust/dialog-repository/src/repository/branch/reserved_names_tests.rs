@@ -18,20 +18,26 @@
 //!   aside and reported (`dialog.rule/invalid`, `dialog.rule/error`),
 //!   answers nothing, and every other rule answers as before;
 //! - a peer's fact under it arrives already written: the branch still
-//!   opens and answers what it answered before.
+//!   opens and answers what it answered before;
+//! - a peer's rule retracting another rule's body arrives already
+//!   written: its firing is set aside and reported, and the rule it names
+//!   stays installed and answers.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
 use anyhow::Result;
+use dialog_corpus::tree::is_engine_written;
 use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
+use dialog_query::rule::InductiveRuleDescriptor;
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Parameters, Term,
 };
 use futures_util::TryStreamExt as _;
+use std::fmt::Debug;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -191,8 +197,32 @@ async fn seeded<S: PeerSpace>(
     Ok((repo, branch))
 }
 
+/// A statement an embedder defines that writes `attribute` as the
+/// engine's own (`Update::record`): only a name the engine writes through
+/// a statement is taken so, and any other is the application's.
+struct Recording(&'static str);
+
+impl dialog_corpus::Statement for Recording {
+    fn assert(self, update: &mut impl dialog_corpus::Update) {
+        update.record(
+            self.0.parse().expect("an attribute"),
+            "doc:9".parse().expect("an entity"),
+            Value::String("Z".into()),
+            dialog_corpus::Cardinality::One,
+        );
+    }
+
+    fn retract(self, update: &mut impl dialog_corpus::Update) {
+        update.unrecord(
+            self.0.parse().expect("an attribute"),
+            "doc:9".parse().expect("an entity"),
+            Value::String("Z".into()),
+        );
+    }
+}
+
 /// Whether `result` refused a write naming `attribute`.
-fn reserved<T: std::fmt::Debug>(result: &Result<T, crate::CommitError>, attribute: &str) -> bool {
+fn reserved<T: Debug>(result: &Result<T, crate::CommitError>, attribute: &str) -> bool {
     matches!(
         result,
         Err(crate::CommitError::Fact(
@@ -232,6 +262,28 @@ async fn local_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             held(&branch, session).await?.is_empty(),
             "{attribute}: nothing held"
         );
+
+        // A statement recording it as the engine's carries it no further,
+        // but where the engine writes it through a statement itself.
+        if !is_engine_written(attribute) {
+            let before = branch.revision();
+            let committed = branch
+                .transaction()
+                .assert(Recording(attribute))
+                .commit()
+                .publish()
+                .perform(session)
+                .await;
+            assert!(
+                reserved(&committed, attribute),
+                "{attribute} recorded: {committed:?}"
+            );
+            assert_eq!(
+                branch.revision(),
+                before,
+                "{attribute} recorded: nothing is written"
+            );
+        }
 
         // A deduction concluding it is refused where it is installed.
         let rule = concluding(attribute)?;
@@ -383,6 +435,69 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         answered(&local, session, &unrelated).await?,
         hello,
         "an unrelated rule answers as before"
+    );
+
+    // A peer's rule retracting another rule's body, arriving already
+    // written: its firing is set aside and reported, and the rule it
+    // names stays installed and answers.
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let retracting: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "retract!": { "with": { "body": {
+            "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "target": { "the": "kill/target" },
+                "bytes": { "the": "kill/bytes", "as": "bytes:" }
+            } },
+            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
+        }]
+    }))?;
+    let retracting = retracting.compile()?;
+    let mut changes = Changes::new();
+    (&retracting).assert(&mut changes);
+    arrive(&local, session, changes).await?;
+    local.refresh(session).await?;
+    let command: Entity = "cmd:kill".parse()?;
+    local
+        .transaction()
+        .assert(AttributeStatement {
+            the: "kill/target".parse()?,
+            of: command.clone(),
+            is: Value::Entity(unrelated.this()),
+            cardinality: Some(Cardinality::Many),
+        })
+        .assert(AttributeStatement {
+            the: "kill/bytes".parse()?,
+            of: command,
+            is: Value::Bytes(unrelated.encode()),
+            cardinality: Some(Cardinality::Many),
+        })
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let reasons = local.overlay().scan(
+        &dialog_corpus::Selector::new()
+            .the("dialog.rule/set-aside".parse()?)
+            .of(retracting.this()),
+    );
+    assert!(
+        matches!(reasons.as_slice(), [reason]
+            if matches!(&reason.is, Value::String(why) if why.contains("dialog.rule/source"))),
+        "the firing is set aside and reported: {reasons:?}"
+    );
+    let local = repo.branch("peered").open().perform(session).await?;
+    assert!(
+        !rule_facts(&local, session, &unrelated.this())
+            .await?
+            .is_empty(),
+        "the rule the peer's firing names stays installed"
+    );
+    assert_eq!(
+        answered(&local, session, &unrelated).await?,
+        hello,
+        "and answers"
     );
     Ok(())
 }

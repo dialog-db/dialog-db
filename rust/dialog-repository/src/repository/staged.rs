@@ -272,9 +272,12 @@ impl Staged {
         // A cell is the engine's while every write of it is: one the
         // batch's engine wrote stays so where nothing else wrote it
         // before; any other write of it makes it the application's.
+        // A batch of the application's writes alone, into a store that
+        // holds none of the engine's, marks nothing and pays nothing.
+        let marking = changes.has_recorded() || !state.engine.is_empty();
         let mut previous: Option<(&Entity, &Relation)> = None;
         for (entity, attribute, change) in writes {
-            if previous != Some((entity, attribute)) {
+            if marking && previous != Some((entity, attribute)) {
                 previous = Some((entity, attribute));
                 let cell = (attribute.clone(), entity.clone());
                 let recorded = changes.records(None, attribute, entity);
@@ -374,7 +377,7 @@ impl Staged {
         }
         for key in cells {
             let cell = writes.remove(&key).unwrap_or_default();
-            if self.0.engine.contains(&key) {
+            if !self.0.engine.is_empty() && self.0.engine.contains(&key) {
                 changes.mark_recorded(None, &key.0, &key.1);
             }
             let (the, of) = key;

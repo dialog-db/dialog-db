@@ -10,6 +10,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector, Value};
 use dialog_corpus::{Statement as _, Update as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
@@ -76,7 +77,7 @@ impl dialog_corpus::Statement for Written {
 
 /// `the` of `of` as `is`, under cardinality many, as [`Written`] writes it.
 pub(super) fn as_written(the: &str, of: &Entity, is: Value) -> Result<Written> {
-    Ok(if dialog_corpus::tree::is_rule_storage(the) {
+    Ok(if is_rule_storage(the) {
         Written::Rule(RuleFact {
             the: the.parse()?,
             of: of.clone(),

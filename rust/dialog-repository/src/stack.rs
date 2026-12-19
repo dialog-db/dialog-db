@@ -1887,7 +1887,7 @@ mod tests {
             dialog_corpus::Cardinality::One,
         );
         // As an earlier build stored them: no application writes one now.
-        crate::helpers::arrive(&branch, &operator, declarations).await?;
+        arrive(&branch, &operator, declarations).await?;
         let stack = branch.stack().perform(&operator).await?;
         assert_eq!(stack.layers(), implied_and([]));
         assert!(
@@ -5108,7 +5108,7 @@ mod tests {
         let entity = planter.this();
         let mut peer_rule = Changes::new();
         planter.assert(&mut peer_rule);
-        crate::helpers::arrive(&branch, &operator, peer_rule).await?;
+        arrive(&branch, &operator, peer_rule).await?;
         branch.refresh(&operator).await?;
         let declaring: InductiveRule = serde_json::from_value(serde_json::json!({
             "assert!": {

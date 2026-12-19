@@ -1511,7 +1511,7 @@ mod tests {
     /// the rules it holds (R39). Nothing of a refused batch is written.
     #[dialog_common::test]
     async fn it_admits_nothing_under_dialog_rule_from_an_application() -> Result<()> {
-        use crate::tree::is_reserved;
+        use crate::tree::{RULE_STORAGE, is_reserved, is_rule_storage};
         let store = store();
         let fact = |the: &str| -> Result<crate::Fact> {
             Ok(crate::Fact {
@@ -1549,8 +1549,8 @@ mod tests {
                 .map_err(anyhow::Error::from)
             }
         };
-        for the in crate::tree::RULE_STORAGE {
-            assert!(crate::tree::is_rule_storage(the), "{the}");
+        for the in RULE_STORAGE {
+            assert!(is_rule_storage(the), "{the}");
         }
         for the in [
             "dialog.rule/source",

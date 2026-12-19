@@ -27,6 +27,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -336,7 +337,7 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if dialog_corpus::tree::is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
@@ -344,7 +345,7 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if dialog_corpus::tree::is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);

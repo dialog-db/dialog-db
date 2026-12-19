@@ -1669,6 +1669,34 @@ pub fn is_rule_storage(the: &str) -> bool {
     RULE_STORAGE.contains(&the)
 }
 
+/// The names under `dialog.` outside rule storage that the engine writes
+/// as its own through a statement ([`Update::record`](crate::Update::record)):
+/// a command's marker, a rule's set-aside report, a command's lifecycle
+/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// pointer is none of them: the stack writes it through its machinery
+/// stream alone, and no statement marks it.
+const ENGINE_WRITTEN: [&str; 9] = [
+    "dialog.concept/transient",
+    "dialog.rule/set-aside",
+    "dialog.command/invoked",
+    "dialog.command/answered",
+    "dialog.command/failed",
+    "dialog.command/unhandled",
+    "dialog.command/progress",
+    "dialog.provider/command",
+    "dialog.layer/type",
+];
+
+/// Whether a statement may write `the` as the engine's own
+/// ([`Update::record`](crate::Update::record)): a rule's storage
+/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. A cell of any other
+/// attribute a statement records is the application's, and refused where
+/// its attribute is reserved: a mark does not carry a durable layer's
+/// pointer, or any other name, past the gate.
+pub fn is_engine_written(the: &str) -> bool {
+    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
+}
+
 /// The names under `dialog.` an application still writes, each a
 /// declaration the engine reads rather than machinery it keeps: a
 /// durable memory layer's declaration (`dialog.layer/type`), what a

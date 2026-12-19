@@ -2,6 +2,7 @@ use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
 use crate::layer::LayerId;
+use crate::tree::is_engine_written;
 use crate::{Asset, Entity, Fact, Instruction, Relation, Value};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
@@ -631,8 +632,17 @@ impl Changes {
     /// Whether the engine alone wrote the cell `the` of `of`, bound for
     /// `layer` (none for the primary): see [`Update::record`].
     pub fn records(&self, layer: Option<&Entity>, the: &Relation, of: &Entity) -> bool {
-        self.engine
-            .contains(&(layer.cloned(), of.clone(), the.clone()))
+        !self.engine.is_empty()
+            && self
+                .engine
+                .contains(&(layer.cloned(), of.clone(), the.clone()))
+    }
+
+    /// Whether the engine alone wrote any cell of this batch (see
+    /// [`Update::record`]): a batch of the application's writes alone
+    /// answers at once, and its readers look no further.
+    pub fn has_recorded(&self) -> bool {
+        !self.engine.is_empty()
     }
 
     /// Mark the cell `the` of `of`, bound for `layer` (none for the
@@ -641,6 +651,9 @@ impl Changes {
     /// in a form of its own and hands them back as a batch, before it
     /// puts the cell's writes back ([`put_cell`](Self::put_cell)).
     pub fn mark_recorded(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity) {
+        if !is_engine_written(the.as_str()) {
+            return;
+        }
         let held = match layer {
             None => Some(&self.facts),
             Some(layer) => self.layers.get(layer),
@@ -656,6 +669,12 @@ impl Changes {
     /// Mark the cell an engine write lands in as the engine's, when
     /// nothing else has written it in this batch.
     fn engine_write(&mut self, layer: Option<Entity>, the: &Relation, of: &Entity) {
+        // Only a name the engine writes through a statement is marked:
+        // any other is the application's (see `is_engine_written`).
+        if !is_engine_written(the.as_str()) {
+            self.application_write(layer.as_ref(), the, of);
+            return;
+        }
         let cell = (layer, of.clone(), the.clone());
         let facts = match &cell.0 {
             None => Some(&self.facts),
@@ -670,9 +689,10 @@ impl Changes {
     }
 
     /// The cell an application write lands in is the application's.
-    fn application_write(&mut self, layer: Option<Entity>, the: &Relation, of: &Entity) {
+    fn application_write(&mut self, layer: Option<&Entity>, the: &Relation, of: &Entity) {
         if !self.engine.is_empty() {
-            self.engine.remove(&(layer, of.clone(), the.clone()));
+            self.engine
+                .remove(&(layer.cloned(), of.clone(), the.clone()));
         }
     }
 
@@ -1245,7 +1265,7 @@ impl Update for Changes {
         is: Value,
         cardinality: Cardinality,
     ) {
-        self.application_write(Some(layer.clone()), &the, &of);
+        self.application_write(Some(&layer), &the, &of);
         let cell = self
             .layers
             .entry(layer)
@@ -1258,7 +1278,7 @@ impl Update for Changes {
     }
 
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
-        self.application_write(Some(layer.clone()), &the, &of);
+        self.application_write(Some(&layer), &the, &of);
         self.layers
             .entry(layer)
             .or_default()
@@ -2358,6 +2378,16 @@ mod tests {
         assert!(!noted.records(None, &source, &rule));
         noted.undo(undo);
         assert!(noted.records(None, &source, &rule));
+
+        // A name the engine does not write through a statement, a durable
+        // layer's pointer, is not marked though a statement records it.
+        let pointer: Relation = "dialog.branch/revision".parse()?;
+        let mut recorded = Changes::new();
+        recorded.record(pointer.clone(), rule.clone(), value(), Cardinality::One);
+        assert!(!recorded.records(None, &pointer, &rule));
+        recorded.mark_recorded(None, &pointer, &rule);
+        assert!(!recorded.records(None, &pointer, &rule));
+        assert_eq!(taken(recorded), (0, 1));
 
         // Read back from its serialized form, a batch is the application's.
         let bytes = serde_ipld_dagcbor::to_vec(&engine)?;

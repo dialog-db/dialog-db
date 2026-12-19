@@ -137,15 +137,15 @@ fn it_reads_a_name_the_engine_keeps() -> Result<()> {
 /// to a command, are accepted at the check and by the commit.
 #[dialog_common::test]
 async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
-    for attribute in [
-        "dialog.layer/type",
-        "dialog.command/status",
-        "dialog.site.param/todo",
+    for (attribute, kind, of, value) in [
+        ("dialog.layer/type", "entity", "memory:kept", ":branch"),
+        ("dialog.command/status", "text", "cmd:1", r#""done""#),
+        ("dialog.site.param/todo", "text", "site:1", r#""milk""#),
     ] {
         let mut notebook = Notebook::open().await?;
-        let claim = format!("(claim (:kept/v text) :{attribute})");
+        let claim = format!("(claim (:kept/v {kind}) :{attribute})");
         notebook
-            .submit(&format!(r#"{claim} (assert (x:1 :kept/v "v"))"#))
+            .submit(&format!("{claim} (assert ({of} :kept/v {value}))"))
             .await?;
         assert_eq!(
             notebook

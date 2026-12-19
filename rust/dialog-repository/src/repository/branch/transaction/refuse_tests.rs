@@ -12,7 +12,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
@@ -402,7 +402,7 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
     assert_eq!(written(&branch, &operator).await?, (0, false));
     let mut peer = Changes::new();
     planter.assert(&mut peer);
-    crate::helpers::arrive(&branch, &operator, peer).await?;
+    arrive(&branch, &operator, peer).await?;
     assert_eq!(written(&branch, &operator).await?, (1, false));
 
     let planted: Entity = "rule:planted".parse()?;
