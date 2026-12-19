@@ -511,9 +511,12 @@ fn relative_cost(
 /// `cost`, the estimate of `premise` with `bound` bound, moved for the key
 /// ranges of comparisons of two variables ([`RelativeBound`]):
 ///
-/// - A collection read whose key range waits on a variable not yet bound
-///   costs [`AWAITED_RANGE_COST`] more, so the premise that binds it is
-///   planned first where it can be. Read now, it would scan the whole
+/// - A collection read whose key range waits on a variable not yet bound,
+///   which another premise can bind now, costs [`AWAITED_RANGE_COST`] more,
+///   so that premise is planned first. A read whose key is bound, or whose
+///   awaited variable nothing else can bind yet (a key compared with another
+///   field of the same read, a join of two collections' keys), costs its
+///   estimate. Read now, it would scan the whole
 ///   collection; read after, it scans the range.
 /// - A premise that binds such a variable for a collection read still to
 ///   plan costs no more than a ranged scan, [`RANGE_SCAN_COST`]. A window
@@ -534,8 +537,23 @@ fn ranging_cost(
     let Some(relative) = relative else {
         return cost;
     };
+    // Another premise, feasible now, that binds a variable this read's key
+    // range waits on: only then can waiting give the read its range.
+    let bound_by_another = |query: &crate::ConceptQuery| {
+        remaining.iter().any(|other| {
+            !std::ptr::eq(other, premise)
+                && other.feasible(bound).is_ok_and(|binds| {
+                    relative.iter().any(|range| {
+                        binds.contains(&range.other)
+                            && !bound.contains(&range.other)
+                            && query.compares_key_with(range)
+                    })
+                })
+        })
+    };
     if let Premise::Assert(Proposition::Concept(query)) = premise
         && query.awaits_relative_bound(bound, relative)
+        && bound_by_another(query)
     {
         return cost.saturating_add(AWAITED_RANGE_COST);
     }

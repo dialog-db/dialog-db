@@ -867,7 +867,10 @@ async fn it_reads_each_window_by_its_own_bounds_with_nothing_named() -> Result<(
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
     let (answered, read) = two_windows(Held::FactEachWindow).await?;
     assert_eq!(answered, expected);
-    assert_eq!(read, 412, "two windows of {WIDTH}, nothing named, over 10,000 entries");
+    assert_eq!(
+        read, 412,
+        "two windows of {WIDTH}, nothing named, over 10,000 entries"
+    );
     Ok(())
 }
 

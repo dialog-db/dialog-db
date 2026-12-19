@@ -2116,9 +2116,11 @@ impl ConceptQuery {
         if self.predicate.with().iter().any(|(name, _)| is_bound(name)) {
             return false;
         }
-        relative
-            .iter()
-            .any(|range| !bound.contains(&range.other) && self.compares_key_with(range))
+        relative.iter().any(|range| {
+            !bound.contains(&range.other)
+                && !bound.contains(&range.key)
+                && self.compares_key_with(range)
+        })
     }
 
     /// Whether `range` bounds the key of one of this read's collection
