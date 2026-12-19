@@ -9,20 +9,22 @@ branch: `feat/m1.1`, cut from `feat/layered-todo-m1` at c2e7dc36.
 - #1077, a value read through a fact-level `(option …)` keeps its type:
   PR #1086, squash 68ab6b5 into `feat/m1.1` (2026-12-19). Review READY
   after two rounds; all checks green on d4949bf.
+- Fact-level `option` problem A, a select with a required read beside
+  one that may be missing failed after the check: PR #1095, squash
+  491467a into `feat/m1.1` (2026-12-19). Review READY after three
+  rounds; Lint Rust, Lints and native debug green on dafbf46. Problems
+  B to G filed as #1091–#1094.
 
 ## Open
 
-- Fact-level `option` problem A (a select with a required read beside
-  one that may be missing failed after the check): draft PR #1095,
-  third round. Problems B to G filed as #1091–#1094.
 - #1071, an undeclared value type is a type hole that usage narrows:
-  draft PR #1085. Two reviews NOT READY (tie order, `unless`, concept
-  field, formula results); fixed, third review after the full suite.
-  Previously: draft PR #1085 (`wip/m1.1-1071` into `feat/m1.1`). Check-side change
-  in `dialog-notation`, tests in `tests/type_hole.rs`. The full
-  `dialog-notation` suite and clippy pass locally. Independent review
-  running. Existing expectations flip and need the maintainer's approval
-  (listed below) before it merges.
+  PR #1085 at 132bc10. Six reviews NOT READY, each fixed (tie order,
+  `unless`, concept fields, formula results, integer ties, unsized
+  `float`, member holes decided per read). Seventh review running;
+  full suite and clippy pass locally. Older inconsistencies the reviews
+  found are filed as #1100 (spellings of one number test disagree) and
+  #1101 (misleading refusal messages).
+- Next: #1078, then #1079. #1082–#1084 wait for the supervisor's go.
 
 ## Changed expectations awaiting the maintainer's approval
 
