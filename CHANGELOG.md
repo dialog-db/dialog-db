@@ -39,6 +39,34 @@ Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole th
 
 - Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
+### The layered todo's list lives in the layer edits go to
+
+[#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
+demo, step 3).
+
+The layered todo kept which todos are on its list, and where each stands,
+in Base alone, so removing a todo in any layer took it off the list in
+every layer. Adding, removing and moving a todo now write into the layer
+edits go to, as a title or a tick does. The list shows a todo that any
+shown layer lists, at the position the highest-ranked shown layer that
+places it gives.
+
+What this changes for you:
+
+- `app.todo/item` and `app.todo/position` are claimed with no layer:
+  the notebook writes them `:in` the selected layer, and reads them in
+  each shown layer.
+- Removing a todo takes it off the selected layer. A todo another shown
+  layer lists stays on the list until that layer is hidden; one the
+  selected layer does not list is not touched.
+- A todo is on the list only while a shown layer lists it and a shown
+  layer places it. The notebook always writes the two together, into one
+  layer.
+- A notebook from before this keeps its list in Base, which still shows
+  it.
+
+Why: the selected layer is the target of every change the notebook makes.
+
 ### A view keeps the folds it reads; a page's time fills a float field only; a position that does not parse is open
 
 [#1087](https://github.com/dialog-db/dialog-db/pull/1087) (milestone 1's
