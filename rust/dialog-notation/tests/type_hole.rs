@@ -554,14 +554,14 @@ async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
 }
 
 /// A hole tied to two typed variables takes both their types whatever
-/// order the ties are written in: the rule is refused alike, by the same
-/// variant, in either order, or answers alike. Before the fix the last
-/// tie written won.
+/// order the ties are written in: concluded into a `float32` or an
+/// `integer` field it is `Mistyped` in every order, and into an `any`
+/// field accepted in every order. Before the fix the last tie written
+/// won, so one order was refused and another accepted.
 #[dialog_common::test]
-async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Result<()> {
+fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() {
     let mut wrong = Vec::new();
-    for head in [":r/f32", ":r/i"] {
-        let mut seen: Vec<String> = Vec::new();
+    for head in [":r/f32", ":r/i", ":dst/any"] {
         for ties in [
             "(?v = ?w) (?v = ?u)",
             "(?v = ?u) (?v = ?w)",
@@ -570,47 +570,71 @@ async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Resul
             let rule = format!(
                 "(deduce (?p {head} ?v) (?p :a/any ?v) (?p :a/f32 ?w) (?p :a/i ?u) {ties})"
             );
-            let refused: Vec<String> = refusals(&rule)
-                .iter()
-                .map(|error| match error {
-                    Error::Mistyped(_) => "Mistyped".to_string(),
-                    Error::Unsupported(_) => "Unsupported".to_string(),
-                    Error::Refused(_) => "Refused".to_string(),
-                    other => format!("{other:?}"),
-                })
-                .collect();
-            seen.push(format!("{refused:?}"));
-        }
-        if seen.iter().any(|said| *said != seen[0]) {
-            wrong.push(format!("{head}: {seen:?}"));
+            let refused = refusals(&rule);
+            let fits = match head {
+                ":dst/any" => refused.is_empty(),
+                _ => matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            };
+            if !fits {
+                wrong.push(format!("{rule}: {refused:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A number tied to a hole the check cannot read it through is refused
+/// as before, `Unsupported`: a hole behind a concept's field, and a hole
+/// read under `unless` beside one that must hold. Dialog-DB narrows
+/// neither (a concept's field compares a number written into it exactly,
+/// and #1073 does not narrow what must not hold), so the number would
+/// meet the stored value exactly there and through `float32` elsewhere.
+/// A hole read only under `unless` narrows nothing that must hold, and
+/// is accepted as before.
+#[dialog_common::test]
+async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<()> {
+    let concept = "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))";
+    let mut wrong = Vec::new();
+    for document in [
+        format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f32 ?v) (?v = 0.1))"),
+        format!("{concept} (select (?p :a/f32 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
+        "(select (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
+        "(select (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))".to_string(),
+        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) \
+         (unless (?p :a/any ?v)))"
+            .to_string(),
+    ] {
+        let refused = refusals(&document);
+        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    let mut notebook = floats().await?;
+    let select = "(select (?p :a/f32 ?v) (?v = 0.1) (unless (?p :a/any ?v)))";
+    assert!(refusals(select).is_empty(), "{:?}", refusals(select));
+    answered(&mut notebook, select).await?;
     Ok(())
 }
 
-/// A read of the hole under `unless` reads through the narrowed type as
-/// the reads that must hold do: a fact and its own negation never both
-/// hold. x:2 holds `0.1` in both relations, so nothing answers.
+/// A hole only arithmetic's result reads stays refused, as before:
+/// `(?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w)` is
+/// `Unsupported`, by one variable and through `=`. Dialog-DB reads the
+/// hole through the result's type where the formula must hold, and
+/// compares exactly where it must not (`unless`, `!=`, #1073), so a
+/// fraction stored under `any` would answer both ways.
 #[dialog_common::test]
-async fn it_reads_a_hole_under_unless_through_the_narrowed_type() -> Result<()> {
-    let mut notebook = floats().await?;
+fn it_refuses_a_hole_only_arithmetic_narrows() {
     for select in [
-        "(select (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) (unless (?p :a/any ?v)))",
-        "(select (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))",
+        "(select (?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w))",
+        "(select (?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?v) (?v = ?w))",
     ] {
-        let rows = answered(&mut notebook, select).await?;
-        assert!(rows.is_empty(), "{select}: {rows:?}");
+        let refused = refusals(select);
+        assert!(
+            matches!(refused.as_slice(), [Error::Unsupported(_)]),
+            "{select}: {refused:?}"
+        );
     }
-    answered(
-        &mut notebook,
-        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) \
-         (unless (?p :a/any ?v)))",
-    )
-    .await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
-    assert!(rows.is_empty(), "{rows:?}");
-    Ok(())
 }
 
 /// `0.1` tied to a variable read as `any` and `integer` is no value of

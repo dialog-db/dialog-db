@@ -190,43 +190,17 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     // A read of no declared type whose variable a number written out is
     // tied to is read through the type the variable's other reads give
     // it (#1071), as Dialog-DB reads it where no number is tied.
-    let mut written = forms(&core.when);
-    written.extend(core.unless.iter().map(|member| {
-        Syntax::Application(
-            Box::new(Syntax::Reference("unless".into())),
-            crate::syntax::Parameters {
-                items: vec![member.form.clone()],
-                terms: Default::default(),
-            },
-        )
-    }));
-    let mut read = hole_lenses(&written, relations).into_iter();
-    let when: Vec<Member> = core
+    let lensed: Vec<Member> = core
         .when
         .iter()
-        .zip(read.by_ref())
+        .zip(hole_lenses(&forms(&core.when), relations))
         .map(|(member, form)| Member {
             form,
             ..member.clone()
         })
         .collect();
-    let unless: Vec<Member> = core
-        .unless
-        .iter()
-        .zip(read)
-        .map(|(member, form)| Member {
-            form: match form {
-                Syntax::Application(_, mut operand) if operand.items.len() == 1 => {
-                    operand.items.remove(0)
-                }
-                form => form,
-            },
-            ..member.clone()
-        })
-        .collect();
     let core = &Core {
-        when,
-        unless,
+        when: lensed,
         ..core.clone()
     };
     let when = forms(&core.when);
@@ -291,7 +265,22 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
-    if let Some((tie, error)) = tied_across_number_types(&premises, relations) {
+    // What must not hold is asked too: a hole read under `unless` is one
+    // a tied number cannot be read through (`tied_across_number_types`).
+    let asked: Vec<Syntax> = premises
+        .iter()
+        .cloned()
+        .chain(core.unless.iter().map(|member| {
+            Syntax::Application(
+                Box::new(Syntax::Reference("unless".into())),
+                crate::syntax::Parameters {
+                    items: vec![member.form.clone()],
+                    terms: Default::default(),
+                },
+            )
+        }))
+        .collect();
+    if let Some((tie, error)) = tied_across_number_types(&asked, relations) {
         let at = core
             .when
             .iter()
@@ -1716,8 +1705,7 @@ pub(crate) fn variable_types(
         .collect()
 }
 
-/// `premises`, those under `unless` among them, with each read of a
-/// relation claimed as `any` whose value
+/// `premises` with each read of a relation claimed as `any` whose value
 /// is a variable tied, by positive `=` alone or along a chain of them, to
 /// a number written out, and which the other reads of `premises` read as
 /// one sized float type, written as a read through that type:
@@ -1798,9 +1786,10 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
 }
 
 /// `premise` with a read of a relation claimed as `any` whose variable's
-/// class `lens` names a sized float type written as a read through it,
-/// also inside `unless`, where the read must not hold of the same value
-/// the reads that must hold see ([`hole_lenses`]).
+/// class `lens` names a sized float type written as a read through it
+/// ([`hole_lenses`]). A read under `unless` is left as it is: Dialog-DB
+/// does not narrow what must not hold, so a number tied to such a hole is
+/// refused instead ([`tied_across_number_types`]).
 fn lensed(
     premise: &Syntax,
     lens: &std::collections::BTreeMap<String, Option<String>>,
@@ -1813,15 +1802,6 @@ fn lensed(
             at = up.clone();
         }
         at
-    }
-    if premise.applies() == Some("unless")
-        && let Syntax::Application(operator, operand) = premise
-    {
-        let mut operand = operand.clone();
-        for item in &mut operand.items {
-            *item = lensed(item, lens, root, relations);
-        }
-        return Syntax::Application(operator.clone(), operand);
     }
     let Some((Some(subject), relation, value)) = fact_parts(premise) else {
         return premise.clone();
@@ -1939,6 +1919,53 @@ pub(crate) fn tied_across_number_types(
         .filter(|(_, kind, _)| matches!(kind, Type::Any))
         .map(|(name, _, _)| name)
         .collect();
+    // The holes a tied number can be read through: a fact's value read as
+    // a bare variable, which `hole_lenses` writes through the narrowed
+    // type. One read as a record's member or a concept's field, or read
+    // under `unless`, which Dialog-DB does not narrow, cannot be: a number
+    // tied to it is refused as before (#1071).
+    let hole_value = |premise: &Syntax| -> Option<String> {
+        let (Some(subject), relation, value) = fact_parts(premise)? else {
+            return None;
+        };
+        // A read `hole_lenses` already wrote through its type is one too.
+        let name = match typed(&value) {
+            Some((_, Syntax::Variable(name))) => name.clone(),
+            _ => match &value {
+                Syntax::Variable(name) => name.clone(),
+                _ => return None,
+            },
+        };
+        relation
+            .as_label()
+            .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+            .filter(|claim| matches!(claim.value, Type::Any))
+            .map(|_| name)
+    };
+    let plain: std::collections::BTreeSet<String> =
+        premises.iter().filter_map(&hole_value).collect();
+    let members_of: std::collections::BTreeSet<String> =
+        holes.difference(&plain).cloned().collect();
+    let mut unlensed: std::collections::BTreeSet<String> = Default::default();
+    for premise in premises {
+        if premise.applies() != Some("unless") {
+            continue;
+        }
+        if let Syntax::Application(_, operand) = premise {
+            let inner: Vec<Member> = operand
+                .items
+                .iter()
+                .map(|item| Member::at(item.clone(), Vec::new()))
+                .collect();
+            unlensed.extend(
+                claimed(&inner, relations)
+                    .into_iter()
+                    .filter(|(_, kind, _)| matches!(kind, Type::Any))
+                    .map(|(name, _, _)| name),
+            );
+        }
+    }
+    let any = Type::Any;
     // The classes the equalities of two variables tie, each by a root.
     let mut root: std::collections::BTreeMap<String, String> = Default::default();
     fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
@@ -1976,9 +2003,23 @@ pub(crate) fn tied_across_number_types(
         }
         // A hole tied to a typed read takes that type (#1071), and the
         // number must be one that type holds: `0.1` tied to a variable
-        // `any` and `natural` read is no value of both.
-        if read.len() > 1 {
+        // `any` and `natural` read is no value of both. A hole the number
+        // cannot be read through keeps `any`, and is refused below.
+        let in_class = |set: &std::collections::BTreeSet<String>| {
+            set.iter().any(|name| find(&root, name) == class)
+        };
+        // A hole read as a member, or one read under `unless` beside one
+        // that must hold (which alone would be read through the type).
+        let member_hole = in_class(&members_of);
+        let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed));
+        if read.len() > 1 && lensable {
             read.retain(|kind| !matches!(kind, Type::Any));
+        }
+        if !lensable
+            && !read.iter().any(|kind| matches!(kind, Type::Any))
+            && read.iter().any(|kind| matches!(kind, Type::Word(_)))
+        {
+            read.push(&any);
         }
         if let ([Type::Word(word)], Syntax::Constant(value)) = (read.as_slice(), constant)
             && members.iter().any(|name| holes.contains(name.as_str()))
