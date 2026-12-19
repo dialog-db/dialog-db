@@ -334,6 +334,16 @@ fn charge(cost: usize) -> bool {
     })
 }
 
+/// Charge what `cost` gives to the bounded match under way, computing it
+/// only where a match is bounded: an unbounded match pays nothing for
+/// the count. `false` where it is past what is left, as [`charge`].
+fn charge_by(cost: impl FnOnce() -> usize) -> bool {
+    if WORK.with(|work| work.get().is_none()) {
+        return true;
+    }
+    charge(cost())
+}
+
 /// The parts of what `bindings` hold: what a try copies of them.
 fn weight(bindings: &Bindings) -> usize {
     bindings
@@ -353,12 +363,14 @@ pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives, with at most `limit` work spent by the set patterns
-/// it matches, and whether it ran out. A set pattern of `k` members
-/// against a set of `n` may try every way to take `k` of them,
-/// `n!/(n-k)!`, a set within a member multiplies that, and each try
-/// copies what is bound so far and matches a member: so a try costs one,
-/// and the parts of the member and of the bindings it copies. Out of
+/// What `run` gives, with at most `limit` work spent by the patterns it
+/// matches, and whether it ran out. A set pattern of `k` members against
+/// a set of `n` may try every way to take `k` of them, `n!/(n-k)!`, a set
+/// within a member multiplies that, and each try walks a member pattern,
+/// copies what is bound so far and matches a member. So a match pays one
+/// and the parts of its pattern ([`matches_in`]), a try the parts of the
+/// member and of the bindings it copies, and a rest the parts of the
+/// members left to it: what the work is, not only how many tries. Out of
 /// work, a match gives up as one that does not apply, and [`exhausted`]
 /// says so, so the caller refuses the form rather than take it as
 /// unmatched.
@@ -396,16 +408,25 @@ fn take(
     order: Order,
 ) -> Option<Bindings> {
     let Some((pattern, others)) = own.split_first() else {
-        let left: Vec<Syntax> = given
-            .iter()
-            .zip(taken.iter())
-            .filter(|(_, taken)| !**taken)
-            .map(|(member, _)| (*member).clone())
-            .collect();
-        return match rest {
-            Some(repeated) => repeat(&left, repeated, bindings, order),
-            None => left.is_empty().then_some(bindings),
+        let untaken = || {
+            given
+                .iter()
+                .zip(taken.iter())
+                .filter(|(_, taken)| !**taken)
+                .map(|(member, _)| *member)
         };
+        let Some(repeated) = rest else {
+            // No rest: every member is taken, or the match fails, and
+            // nothing is copied to say which.
+            return untaken().next().is_none().then_some(bindings);
+        };
+        // The members left are copied and each matched by the rest: what
+        // they hold is paid for, as a try pays for its member.
+        if !charge_by(|| untaken().map(|member| 1 + member.extent().1).sum()) {
+            return None;
+        }
+        let left: Vec<Syntax> = untaken().cloned().collect();
+        return repeat(&left, repeated, bindings, order);
     };
     for at in 0..given.len() {
         if taken[at] {
@@ -588,6 +609,12 @@ pub fn matches_in(
     bindings: Bindings,
     order: Order,
 ) -> Option<Bindings> {
+    // A bounded match pays for each part of the pattern it walks, at
+    // every place it is tried: what a set pattern's tries multiply is the
+    // pattern as much as the members ([`bounded`]).
+    if !charge_by(|| 1 + pattern.extent().1) {
+        return None;
+    }
     if let Some((wanted, fields)) = struct_call(pattern)
         && let Syntax::Application(operator, operand) = tree
         && (operand.items.is_empty() || (operand.items.len() == 1 && !operand.terms.is_empty()))

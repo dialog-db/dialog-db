@@ -24,11 +24,14 @@ A set pattern, `#{?a ?b … (:wanted ?x)}`, takes a form's members by
 trying them. A pattern of `k` members can try every way to take `k` of a
 set's `n`, and each try copies what is bound so far. A document's or a
 peer's rule about syntax could therefore keep a check running long past
-any time it is given. Now one form's expansion, every rule and step of
-it, may spend at most 4,194,304 units of work on set patterns. A try
-costs one unit, plus the parts of the member it tries and of the bindings
-it copies. A form past that is refused as `Error::Endless`, naming the
-rules it went through.
+any time it is given. Now each expansion of a form, every rule and step
+of it, may spend at most 4,194,304 units of work matching patterns. A
+match pays one unit and the parts of the pattern it walks at every place
+it is tried, and a try of a set's member pays too for the parts of the
+member and of the bindings it copies, as does a rest for the members left
+to it. A form past that is refused as `Error::Endless`, naming the rules
+it went through. The check expands a form a few times (to declare, to
+derive, to trace), each within the bound.
 
 What this changes for you:
 
