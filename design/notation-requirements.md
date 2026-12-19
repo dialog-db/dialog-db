@@ -844,6 +844,10 @@ in the primary `memory:` (`layer_names_tests.rs`
 `it_lands_what_names_no_layer_in_the_primary`, NI L0). The
 change is milestone 1.2's (criterion 19); milestone 1 ships the bare
 read across layers.
+Cardinality, 2026-12-19, his words typed in the coordinator's session:
+"We should just make sure that relation cardinality correctly handles this because :in ?layer makes relation cardinality many now as opposed to one despite no * in the attribute name". A read `:in ?layer` with the layer variable free has
+cardinality many, one row per layer, whatever the star; with the layer
+bound or named, one. Criterion 20, milestone 1.2.
 
 **R46.** `!` is short for the channel: `(assert (:todo/toggle! {…}))` is
 `(assert (:todo/toggle {…}) :in :channel)`, a read with `!` reads
@@ -1787,6 +1791,7 @@ they name another crate. State as of 2026-12-13.
 | 17 | The repository's gates | `cargo fmt --all --check`; `cargo clippy --all --all-targets --all-features -- -D warnings`; the Perf and Replication gates green with no file under `perf/baseline/` or `soak/baseline/` changed (`git diff --stat origin/feat/notation-integration... -- perf/baseline soak/baseline` prints nothing) | green at `a95944c17` |
 | 18 | The changelog says what changed for an embedder, under `## Unreleased`, with a "Compatibility and migration" bullet for each stored change | read `CHANGELOG.md` against the diff's `!` commits | partly |
 | 19 | A fact with neither `:in` nor `!` means `:in :memory`, read and written (R45): a bare read of a claim held in `memory:` and in `memory:draft` answers only the primary's value; `:in _` elects across every layer, `:channel` included; `:in ?layer` binds each layer's value; a bare write lands in `memory:` | `cargo test -p dialog-notation --test unmarked_layer` passes (to be written: `it_reads_a_bare_fact_from_memory_alone`, `it_elects_across_every_layer_with_in_wildcard`, `it_binds_each_layers_value_with_in_variable`, `it_writes_a_bare_fact_into_memory`); `election.rs` `an_unstarred_claim_read_bare_elects_one_value_across_layers` and `rust/dialog-repository/src/stack.rs` `it_reads_every_layer_as_one_without_in` read with `:in _` | **milestone 1.2 (added 2026-12-19)**; not built: milestone 1 elects a bare read across every layer |
+| 20 | A read `:in ?layer` with the layer variable free has cardinality many, one row per layer, whatever the star; with the layer bound or named, it has cardinality one (R45, his words of 2026-12-19). Cardinality inference covers both in concept fields, in select and view repeats, and in folds | tests to be written by the milestone 1.2 session, beside `unmarked_layer` | **milestone 1.2 (added 2026-12-19)**; not built |
 
 **Milestone 1.1.** The next slice after milestone 1, built on it. The
 maintainer, 2026-12-17, on the type check: "Actually if we can do it as
@@ -1859,6 +1864,9 @@ electors (criteria 5 and 6), keyed read, port A, the two principles
    what a bare read answers wherever a fixture's facts sit in more than
    one layer, so those reads gain `:in _` or `:in ?layer` in the same
    change.
+7. Criterion 20: `:in ?layer` with a free layer variable reads many,
+   one row per layer, whatever the star; cardinality inference follows
+   it in concept fields, select and view repeats, and folds.
 
 **The interaction table** (NI, "Milestone 1"; criterion 3 runs it, demo
 step 2 follows it):
