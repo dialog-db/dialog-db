@@ -53,8 +53,8 @@ is proposed).
   - Finding: a fired value that fits no claim of its relation is refused as the generic `Error::Refused` (`phase/claim.rs`, `Relations::fitting`), not a specific variant. The test matches that variant and its message.
   - A specific variant would be a user-observable change of its own, proposed as a follow-up: `Error::Unfit`, or reuse `Error::Unfitting`, which already covers the case of several claims.
 
-- **1:** PR #1105 (`wip/macros-refusal-codes`), stacked on #1098; it moves to `feat/macros` once #1098 merges. It adds `Error::Coded`, the code in the analyzer's rows, and refuses a code without a namespace at read (D9). Under independent review.
-- **Beside the plan:** #1103, a flaky `dialog-remote-fs` test, filed. Its fix is PR #1104 into `feat/notation-integration`: `simulation::hold_gets`, a deterministic hold. Its independent review read READY; the two should-fixes it raised are fixed.
+- **1:** PR #1105 (`wip/macros-refusal-codes`), stacked on #1098; it moves to `feat/macros` once #1098 merges. It adds `Error::Coded`, the code in the analyzer's rows, and refuses a code without a namespace at read (D9). Its independent review read READY; the findings it raised are pushed, including the title marked breaking (`feat(notation)!:`, since `Error` is not `#[non_exhaustive]`). Every check is green on `16c11e8c` except native debug, which is still running at 15:53Z.
+- **Beside the plan:** #1103, a flaky `dialog-remote-fs` test, filed. Its fix is PR #1104 into `feat/notation-integration`: `simulation::hold_gets`, a deterministic hold. Its independent review read READY; the two should-fixes it raised are fixed. Every check is green on `beb447c8` (2026-12-19, 15:53Z); the merge waits on someone allowed to merge.
 
 ## Running beside milestones 1.1 and 1.2
 
