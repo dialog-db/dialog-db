@@ -81,6 +81,27 @@ pub use string::{StringHost, render};
 #[cfg(feature = "wire")]
 pub mod wire;
 
+/// The namespace a page makes an element in, as a template's reading
+/// gives it ([`dialog_notation::view::Namespace`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum Namespace {
+    /// HTML's.
+    #[default]
+    Html,
+    /// SVG's, `http://www.w3.org/2000/svg`.
+    Svg,
+}
+
+impl From<dialog_notation::view::Namespace> for Namespace {
+    fn from(namespace: dialog_notation::view::Namespace) -> Self {
+        match namespace {
+            dialog_notation::view::Namespace::Html => Namespace::Html,
+            dialog_notation::view::Namespace::Svg => Namespace::Svg,
+        }
+    }
+}
+
 /// The local payload of an HTML node. Children are edited separately.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -91,6 +112,10 @@ pub enum HtmlNode {
     Element {
         /// HTML tag name.
         tag: String,
+        /// The namespace a page makes it in: SVG's for `[:circle …]` in
+        /// an SVG drawing, HTML's otherwise.
+        #[cfg_attr(feature = "wire", serde(default))]
+        namespace: Namespace,
         /// HTML attributes, each by its name: its value, or `None` where
         /// the view says it is not there, a variable written whole being
         /// `false` or having no value.
@@ -314,6 +339,7 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
     };
     Ok(HtmlNode::Element {
         tag: element.tag.clone(),
+        namespace: element.namespace.into(),
         attributes: element
             .attributes
             .iter()

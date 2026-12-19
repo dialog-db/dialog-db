@@ -286,6 +286,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                 id: 0,
                 node: HtmlNode::Element {
                     tag: "li".into(),
+                    namespace: dialog_html::Namespace::Html,
                     attributes: Vec::new(),
                     events: Vec::new(),
                 },
@@ -294,6 +295,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                 id: 1,
                 node: HtmlNode::Element {
                     tag: "input".into(),
+                    namespace: dialog_html::Namespace::Html,
                     attributes: vec![
                         ("type".into(), Some("checkbox".into())),
                         ("checked".into(), None),
@@ -351,6 +353,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
             id: 1,
             node: HtmlNode::Element {
                 tag: "input".into(),
+                namespace: dialog_html::Namespace::Html,
                 attributes: vec![
                     ("type".into(), Some("checkbox".into())),
                     ("checked".into(), Some(String::new())),

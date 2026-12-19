@@ -134,6 +134,7 @@ fn buttons(ops: &[WireOp]) -> Vec<(Option<String>, dialog_html::Binding)> {
                 tag,
                 attributes,
                 events,
+                ..
             } if tag == "button" => {
                 let title = attributes
                     .iter()
