@@ -1470,6 +1470,132 @@ mod plan_ordering {
         ordered
     }
 
+    /// The premises of a window held as facts over a keyed collection: the
+    /// window's upper bound read from a window entity, the log's entries
+    /// with the holder named, and the key compared with the bound. With
+    /// `with_window` false, the window's read is left out of the premises,
+    /// so nothing binds the bound. The rule needs that read to compile,
+    /// since the comparison reads the bound.
+    fn relative_window_premises(with_window: bool) -> Vec<Premise> {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" }
+            }},
+            "when": [
+                {
+                    "assert": { "with": { "log": {
+                        "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                        "as": "entity:",
+                        "pick": "all"
+                    }}},
+                    "where": {
+                        "this": { "entity:": "list:0" },
+                        "log": { "the": { "?": { "name": "key" } }, "is": { "?": { "name": "this" } } }
+                    }
+                },
+                {
+                    "assert": "<",
+                    "where": { "of": { "?": { "name": "key" } }, "with": { "?": { "name": "hi" } } }
+                },
+                {
+                    "assert": { "with": {
+                        "upper": { "the": "test.window/upper", "as": "text:" }
+                    }},
+                    "where": { "this": { "?": { "name": "window" } }, "upper": { "?": { "name": "hi" } } }
+                }
+            ]
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        rule.analysis()
+            .premises()
+            .filter(|premise| with_window || !reads_field(premise, "upper"))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `premise` is a concept read of a field named `field`.
+    fn reads_field(premise: &Premise, field: &str) -> bool {
+        matches!(premise, Premise::Assert(Proposition::Concept(query))
+            if query.predicate.with().iter().any(|(name, _)| name == field))
+    }
+
+    /// The variable a read of the log binds its key to, in the rule's
+    /// canonical spelling.
+    fn log_key(log: &Premise) -> String {
+        use crate::attribute::The;
+        let Premise::Assert(Proposition::Concept(query)) = log else {
+            panic!("the log is a concept read");
+        };
+        query
+            .terms
+            .get(&The::key_operand("log"))
+            .and_then(|term| term.name())
+            .expect("the log's key is a variable")
+            .to_string()
+    }
+
+    /// The read of the log among `premises`.
+    fn log_read(premises: &[Premise]) -> &Premise {
+        premises
+            .iter()
+            .find(|premise| reads_field(premise, "log"))
+            .expect("a log read")
+    }
+
+    /// A read of a collection whose key range waits on a bound another
+    /// premise can bind costs more until that premise is planned, so the
+    /// window is read first. Once the key is bound, the read is a lookup of
+    /// that key, and waiting gives it nothing: it costs its estimate.
+    #[dialog_common::test]
+    fn it_adds_no_wait_to_a_collection_read_whose_key_is_bound() {
+        let premises = relative_window_premises(true);
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let log = log_read(&premises);
+        let nothing = Environment::new();
+        let binds = log
+            .feasible(&nothing)
+            .expect("the log reads with nothing bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            1_200 + AWAITED_RANGE_COST,
+            "with nothing bound, the read waits for the window that binds its bound"
+        );
+        let mut bound = Environment::new();
+        bound.add(log_key(log));
+        let binds = log
+            .feasible(&bound)
+            .expect("the log reads with its key bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &bound, &premises, Some(&relative)),
+            1_200,
+            "with the key bound, the read costs its estimate"
+        );
+    }
+
+    /// A read of a collection whose key range waits on a variable that no
+    /// other premise can bind costs its estimate: waiting would not bind
+    /// the variable, and would put the read after premises it should come
+    /// before.
+    #[dialog_common::test]
+    fn it_adds_no_wait_when_nothing_else_can_bind_the_bound() {
+        let premises = relative_window_premises(false);
+        assert!(
+            !premises.iter().any(|premise| reads_field(premise, "upper")),
+            "nothing reads the window"
+        );
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let log = log_read(&premises);
+        let nothing = Environment::new();
+        let binds = log
+            .feasible(&nothing)
+            .expect("the log reads with nothing bound");
+        assert_eq!(
+            ranging_cost(1_200, log, &binds, &nothing, &premises, Some(&relative)),
+            1_200
+        );
+    }
+
     /// A keyed collection whose key a comparison with a constant narrows is
     /// planned before a concept of the same cost that nothing narrows,
     /// whichever the rule lists first: its scan reads the range of the key,
