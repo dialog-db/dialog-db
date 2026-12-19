@@ -2963,7 +2963,6 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         .rows("(select (?todo :todo/title ?title :in ?layer))")
         .await?;
     held.retain(|row| row.contains(&t));
-    println!("row c: {held:?}");
     ensure!(
         held.len() == 3
             && ["Milk", "Oat milk", "Tea"]
@@ -3113,7 +3112,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     );
     at.on_layer("memory", "visible").await?;
     ensure!(
-        shown(&at, &t).is_err(),
+        !at.todos()?.iter().any(|todo| todo.item == t),
         "step 3: with Base hidden, no shown layer lists T, and T is not shown"
     );
     at.on_layer("memory", "visible").await?;
