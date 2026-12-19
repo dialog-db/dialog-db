@@ -2326,21 +2326,14 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
     Ok(())
 }
 
-/// A write that landed is never answered as refused, whatever fails after
-/// it. Where the view's step fails, the stream is started again and the
-/// page sent it from its `Begin`. Where the start fails too, the host
-/// answers [`HostError::Unkept`], which is no refusal: the write stands.
-/// The stream is then stopped: its nonce moved on, every event is refused
-/// as [`HostError::Stopped`] while a start fails, and none is built from
-/// rows the data may no longer hold. Once a start succeeds, the page is
-/// sent the new stream and its events are taken again.
 /// A fired event whose reads do not fit its command's claim is refused
 /// at the check the host runs on the send it builds, `Error::Refused`
 /// saying which value is no value of its field's type (a constant that
-/// fits no claim of its relation, `Relations::fitting`), and nothing is
-/// written: the add form's time read as text
-/// where `:todo/add!` declares `:at` a float, and its title read as a
-/// number where it declares `:title` text. A page sends what it reads,
+/// fits no claim of its relation, `Relations::fitting`) or which field is
+/// missing (`resolve::written`), and nothing is written: the add form's time read as text where `:todo/add!` declares
+/// `:at` a float, its title read as a number where it declares `:title`
+/// text, and its time read as nothing, which leaves the field out of the
+/// send (`dialog_html::Command::send`). A page sends what it reads,
 /// and a page that is not this host's applier can send anything, so the
 /// check on the posted send, not the display's check of the view, is
 /// what keeps such a payload out of the data.
@@ -2354,7 +2347,17 @@ async fn it_refuses_a_fired_event_whose_reads_do_not_fit_the_claim_and_writes_no
     let revision = at.host.branch().revision();
     let session = at.session().await?;
     let durable = at.durable();
-    let todos = at.todos()?;
+    // What an add writes, read from the data in every layer, `session:`
+    // and memory layers included, not from the page.
+    let written = [
+        "(select (?todo :todo/title ?title :in ?layer))",
+        "(select (cfg:sidebar :todo/item* ?todo :in ?layer))",
+        "(select (?todo :todo/position ?at :in ?layer))",
+    ];
+    let mut held = Vec::new();
+    for read in written {
+        held.push(at.rows(read).await?);
+    }
     let len = at.host.len();
     let add = at.page.binding(at.page.find(None, "add")?)?;
     let fits = at.add_fired("Milk", 1.0)?;
@@ -2369,6 +2372,11 @@ async fn it_refuses_a_fired_event_whose_reads_do_not_fit_the_claim_and_writes_no
             Read::Control("title".into()),
             Datum::Number(7.0),
             "`7` is no text",
+        ),
+        (
+            Read::Time,
+            Datum::Absent,
+            "with no `:at`, and only a member typed `(option …)` may be left out",
         ),
     ] {
         let at_read = add
@@ -2398,11 +2406,24 @@ async fn it_refuses_a_fired_event_whose_reads_do_not_fit_the_claim_and_writes_no
     assert_eq!(at.host.branch().revision(), revision, "nothing committed");
     assert_eq!(at.session().await?, session, "nothing in session:");
     assert_eq!(at.durable(), durable, "no layer written");
-    assert_eq!(at.todos()?, todos, "no todo added");
+    for (read, before) in written.iter().zip(&held) {
+        assert_eq!(&at.rows(read).await?, before, "nothing written: {read}");
+    }
+    // A refused event's control is put back by ops of the stream
+    // (`Host::put_back`); the add form holds nothing the data draws, so
+    // there is nothing to put back and the stream holds no new op.
     assert_eq!(at.host.len(), len, "no op sent");
     Ok(())
 }
 
+/// A write that landed is never answered as refused, whatever fails after
+/// it. Where the view's step fails, the stream is started again and the
+/// page sent it from its `Begin`. Where the start fails too, the host
+/// answers [`HostError::Unkept`], which is no refusal: the write stands.
+/// The stream is then stopped: its nonce moved on, every event is refused
+/// as [`HostError::Stopped`] while a start fails, and none is built from
+/// rows the data may no longer hold. Once a start succeeds, the page is
+/// sent the new stream and its events are taken again.
 #[dialog_common::test]
 async fn it_never_refuses_a_landed_write_and_stops_a_stream_it_cannot_start() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
