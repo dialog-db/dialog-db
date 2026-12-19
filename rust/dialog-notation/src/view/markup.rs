@@ -162,7 +162,7 @@ pub(crate) fn shape(tree: &Syntax) -> Result<Node, Error> {
 }
 
 fn read(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
-    match node(tree, policy, Namespace::Html)? {
+    match node(tree, policy, None)? {
         element @ Node::Element(_) => Ok(element),
         other => Err(refused(format!(
             "{tree} as a template: a view's markup is an element, `[:li …]`, not {other:?}"
@@ -229,16 +229,28 @@ pub fn events(node: &Node) -> Vec<&Event> {
 }
 
 /// The namespace of the element `[:tag {map} …]`, written `tree`, inside
-/// an element of `within`: SVG's for `svg`, the one `:xmlns` names where
-/// the map writes it, and `within` otherwise. An `:xmlns` that is no
-/// constant text, or names a namespace a page makes no element in, is
-/// refused.
+/// an element of `within`, or the template's root where that is `None`:
+/// SVG's for `svg`, the one `:xmlns` names where the root's map writes
+/// it, and `within`'s otherwise, HTML's at the root. An `:xmlns` below the
+/// root, that is no constant text, or that names a namespace a page makes
+/// no element in, is refused. What `foreignObject` holds is SVG's too, as
+/// everything under `svg` is: a display that draws SVG refuses
+/// `foreignObject` (`dialog-html`'s floor), so no HTML is held in SVG.
 fn namespaced(
     tag: &str,
     map: &[(Syntax, Syntax)],
-    within: Namespace,
+    within: Option<Namespace>,
     tree: &Syntax,
 ) -> Result<Namespace, Error> {
+    let written = map
+        .iter()
+        .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "xmlns"));
+    if written && within.is_some() {
+        return Err(refused(format!(
+            "{tree}: `:xmlns` names the namespace of a template's root, and an element \
+             inside one is in its parent's, or SVG's under `[:svg …]`"
+        )));
+    }
     let declared = map
         .iter()
         .find(|(key, _)| matches!(key, Syntax::Reference(name) if name == "xmlns"))
@@ -259,13 +271,18 @@ fn namespaced(
     Ok(match (declared, tag) {
         (Some(namespace), _) => namespace,
         (None, "svg") => Namespace::Svg,
-        (None, _) => within,
+        (None, _) => within.unwrap_or_default(),
     })
 }
 
 /// A part of a template, read under `policy` where there is one, inside
-/// an element of the namespace `within`.
-fn node(tree: &Syntax, policy: Option<&dyn Policy>, within: Namespace) -> Result<Node, Error> {
+/// an element of the namespace `within`, or as the template's root where
+/// that is `None`.
+fn node(
+    tree: &Syntax,
+    policy: Option<&dyn Policy>,
+    within: Option<Namespace>,
+) -> Result<Node, Error> {
     Ok(match tree {
         Syntax::Tuple(items) => {
             let Some((head, rest)) = items.split_first() else {
@@ -300,6 +317,9 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>, within: Namespace) -> Result
                 return Err(crate::view::shape::ShapeError::Malformed(spread).into());
             }
             let namespace = namespaced(&tag, map, within, tree)?;
+            if let Some(policy) = policy {
+                policy.namespace(&tag, namespace, tree)?;
+            }
             let mut element = Element {
                 tag,
                 namespace,
@@ -307,7 +327,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>, within: Namespace) -> Result
                 events: Vec::new(),
                 children: children
                     .iter()
-                    .map(|child| node(child, policy, namespace))
+                    .map(|child| node(child, policy, Some(namespace)))
                     .collect::<Result<_, _>>()?,
             };
             for (key, value) in map {
@@ -655,6 +675,17 @@ mod safety {
             rect.attributes
         );
         Ok(())
+    }
+
+    /// `:xmlns` names a template root's namespace; below the root an
+    /// element is in its parent's, and one written there is refused.
+    #[test]
+    fn it_refuses_an_xmlns_below_a_templates_root() {
+        let refused = read(&format!("[:g [:rect {{:xmlns \"{SVG_NAMESPACE}\"}}]]"));
+        assert!(
+            matches!(&refused, Err(Error::Refused(said)) if said.contains("a template's root")),
+            "{refused:?}"
+        );
     }
 
     /// An `:xmlns` that names a namespace a page makes no element in, or is

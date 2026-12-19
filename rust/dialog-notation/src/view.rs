@@ -64,11 +64,13 @@ pub(crate) use markup::shape;
 /// the `repository` feature.
 #[cfg(feature = "markup")]
 pub use markup::{
-    Attribute, Element, Event, HTML_NAMESPACE, Input, Namespace, Node, Piece, SVG_NAMESPACE,
-    attribute, events, template, variables,
+    Attribute, Element, Event, Input, Node, Piece, attribute, events, template, variables,
 };
 #[cfg(not(feature = "markup"))]
 pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template};
+/// The namespace a template's element is made in, which a display's
+/// [`policy::Policy`] accepts or refuses.
+pub use markup::{HTML_NAMESPACE, Namespace, SVG_NAMESPACE};
 
 use dialog_corpus::Value;
 

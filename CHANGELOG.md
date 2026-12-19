@@ -39,16 +39,35 @@ What this changes for you:
   version 5 stream whole, as it refuses any other version, so the page's
   `applier.js` and the host move together. An element read with no
   `namespace` is HTML's.
-- An `:xmlns` that names a namespace other than HTML's or SVG's, or is
-  no constant text, is refused where the template is read.
-- `view/html` is unchanged: the HTML display's policy still refuses
-  `svg`. Nothing a document writes today makes an SVG element; a display
-  that does (`view/svg`) comes with a later change, with the safety
-  floor every display keeps (no script, no handler attributes, no SVG
-  animation of another element's attributes).
+- An `:xmlns` that names a namespace other than HTML's or SVG's, is no
+  constant text, or is written below a template's root, is refused where
+  the template is read.
+- A display's policy decides which namespaces its elements may be made
+  in: `Policy` has a new method, `namespace`, which by default accepts
+  HTML's alone. `dialog-html`'s HTML policy keeps that default, so
+  `view/html` refuses `[:svg …]` as before, and refuses an element an
+  `:xmlns` would make in SVG's namespace. Nothing a document writes
+  today makes an SVG element. A display that does (`view/svg`) comes
+  with a later change, with the safety floor every display keeps (no
+  script, no handler attributes, no `foreignObject`, no SVG animation of
+  another element's attributes).
+- A `Set` that would give a node another namespace than it was made in
+  is refused, as one that changes its tag is.
+
+[#1112](https://github.com/dialog-db/dialog-db/pull/1112).
 
 Why: a second display drawn by the same driver, SVG's, needs its
 elements made where a page draws them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: an element's namespace is read from its
+  template where it is drawn, and no fact or rule holds it.
+- The page wire is version 5. A page applier of version 4 refuses a
+  version 5 stream whole, applying none of it, as it refuses any other
+  version; a host and the `applier.js` its pages load are deployed
+  together. A version 5 applier reads an element with no `namespace` as
+  HTML's.
 
 ### A rule about syntax whose set pattern tries too many ways to match is refused at the check
 

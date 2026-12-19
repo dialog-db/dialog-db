@@ -163,6 +163,12 @@ export function mount(root, fire) {
       held.textContent = node.Text;
       return;
     }
+    // A node keeps the namespace it was made in: a Set of another is no
+    // content of this node.
+    const svg = node.Element.namespace === "Svg";
+    if ((held.namespaceURI === SVG) !== svg) {
+      throw new Error(`node ${id} is not in the namespace its Set says`);
+    }
     attributes(held, node.Element.attributes);
     bind(id, held, node.Element.events);
   }

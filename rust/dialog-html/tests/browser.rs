@@ -1474,6 +1474,45 @@ fn it_refuses_a_stream_of_another_version_and_begins_with_an_empty_root() -> Res
     Ok(())
 }
 
+/// The in-page host makes an SVG element in the SVG namespace, and
+/// refuses a `Set` that would give a node another namespace than the one
+/// it was made in.
+#[wasm_bindgen_test]
+fn it_hosts_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
+    use dialog_html::{HtmlHost, HtmlNode, Namespace};
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let mut host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
+    let element = |tag: &str, namespace| HtmlNode::Element {
+        tag: tag.into(),
+        namespace,
+        attributes: vec![("r".into(), Some("4".into()))],
+        events: Vec::new(),
+    };
+    let svg = host
+        .create(element("svg", Namespace::Svg))
+        .map_err(failed)?;
+    let circle = host
+        .create(element("circle", Namespace::Svg))
+        .map_err(failed)?;
+    host.place(&svg, None, None).map_err(failed)?;
+    host.place(&circle, Some(&svg), None).map_err(failed)?;
+    let made = root.query_selector("circle")?.ok_or("a circle")?;
+    assert_eq!(
+        made.namespace_uri().as_deref(),
+        Some("http://www.w3.org/2000/svg")
+    );
+    assert!(
+        host.set(&circle, element("circle", Namespace::Html))
+            .is_err(),
+        "a Set gives no node another namespace"
+    );
+    Ok(())
+}
+
 /// An element the stream says is SVG's is made in the SVG namespace, so
 /// the page draws it; one it says nothing of is a page's own element.
 #[wasm_bindgen_test]
