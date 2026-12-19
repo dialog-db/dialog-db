@@ -1885,7 +1885,7 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
 /// Only a premise that must hold binds: under `unless` a variable used
 /// once binds nothing whatever it stands in, and is spelled as a blank.
 /// A concept premise needs no arm here: a layered field it leaves unbound
-/// is given a variable of its own (see [`blank_in_layer`]), which reads
+/// is given a variable of its own (see [`unjoined`]), which reads
 /// one value a layer already.
 fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
     premises.iter().any(|premise| match premise {
