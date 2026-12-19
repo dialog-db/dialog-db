@@ -1209,13 +1209,29 @@ fn mixed(
         .map(|premise| super::core::Member::at(unelected(premise), Vec::new()))
         .collect();
     let mut reads = super::resolve::number_reads(&members, relations);
-    // A hole that `unless` reads too keeps `any` beside its other types.
+    // A hole read as a fact's own value takes the type the variable's other
+    // reads give it (#1071), as Dialog-DB reads it. One read as a record's
+    // member or a concept's field, or that `unless` reads too, which
+    // Dialog-DB does not narrow, keeps `any` beside its other types.
+    let plain = super::resolve::plain_holes(premises, relations);
     let mut unnarrowed = unnarrowed.clone();
-    for name in &unnarrowed {
-        if let Some(kinds) = reads.get_mut(name)
-            && !kinds.contains(&Type::Any)
-        {
-            kinds.push(Type::Any);
+    for premise in premises {
+        let read = [super::core::Member::at(premise.clone(), Vec::new())];
+        let as_plain = super::resolve::plain_holes(std::slice::from_ref(premise), relations);
+        unnarrowed.extend(
+            super::resolve::any_reads(&read, relations)
+                .into_iter()
+                .filter(|name| !as_plain.contains(name)),
+        );
+    }
+    for (name, kinds) in reads.iter_mut() {
+        if !kinds.contains(&Type::Any) {
+            continue;
+        }
+        if plain.contains(name) && !unnarrowed.contains(name) {
+            *kinds = super::resolve::held(std::mem::take(kinds));
+        } else {
+            unnarrowed.insert(name.clone());
         }
     }
     // Variables a positive `=` ties, directly or along a chain, are one

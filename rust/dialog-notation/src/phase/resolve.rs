@@ -1644,8 +1644,18 @@ pub(crate) fn members_read_as(
                 Syntax::Variable(variable) => variable,
                 _ => return None,
             };
-            let kinds = reads.get(variable).filter(|kinds| kinds.len() > 1)?;
-            Some((name.to_string(), kinds.clone()))
+            // A field read as `any` and one sized float is that float: a
+            // number written into it is read through the float (#1071).
+            // Beside any other type, `any` stays one more type, refused.
+            let kinds = reads.get(variable).map(|kinds| {
+                let narrowed = held(kinds.clone());
+                match narrowed.as_slice() {
+                    [Type::Word(word)] if sized_float(word) => narrowed,
+                    _ => kinds.clone(),
+                }
+            });
+            let kinds = kinds.filter(|kinds| kinds.len() > 1)?;
+            Some((name.to_string(), kinds))
         })
         .collect()
 }
@@ -1653,10 +1663,9 @@ pub(crate) fn members_read_as(
 /// The number types the facts of `written` read each variable as, by
 /// the claim each fact fits in `relations`, each type once and in the
 /// order first read: a member of a concept read as two or more gives each
-/// ([`Claim::read_as`]). A read of a relation claimed as `any` declares
-/// no type: it is a hole the variable's other reads fill (#1071), so
-/// beside another type it adds nothing ([`held`]), and a variable read
-/// only so is read as `any`.
+/// ([`Claim::read_as`]), `any` among them: each check that reads a hole
+/// through the type the variable's other reads give it does so itself,
+/// where Dialog-DB does (#1071).
 pub(crate) fn number_reads(
     written: &[Member],
     relations: &Relations,
@@ -1674,10 +1683,38 @@ pub(crate) fn number_reads(
         }
     }
     reads.retain(|_, kinds| !kinds.is_empty());
-    for kinds in reads.values_mut() {
-        *kinds = held(std::mem::take(kinds));
-    }
     reads
+}
+
+/// The variables a read of a relation claimed as `any` reads among
+/// `premises` as a fact's own value, `(?p :a/any ?v)` or one already
+/// written through a type, `(?p :a/any (float32 ?v))`: holes Dialog-DB
+/// reads through the type the variable's other reads give it. A hole
+/// read as a record's member or a concept's field is not among them.
+pub(crate) fn plain_holes(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    premises
+        .iter()
+        .filter_map(|premise| {
+            let (Some(subject), relation, value) = fact_parts(premise)? else {
+                return None;
+            };
+            let name = match typed(&value) {
+                Some((_, Syntax::Variable(name))) => name.clone(),
+                _ => match &value {
+                    Syntax::Variable(name) => name.clone(),
+                    _ => return None,
+                },
+            };
+            relation
+                .as_label()
+                .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+                .filter(|claim| matches!(claim.value, Type::Any))
+                .map(|_| name)
+        })
+        .collect()
 }
 
 /// The types the facts among `premises` give each variable they read, by

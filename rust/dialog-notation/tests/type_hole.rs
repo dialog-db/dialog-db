@@ -834,3 +834,39 @@ async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Re
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A hole behind a concept's field is not narrowed, as Dialog-DB does not
+/// narrow it: a number written into such a field through `integer`,
+/// `natural` or an unsized `float`, and arithmetic of it, are refused as
+/// before, `Unsupported`; through `float32` a number written into the
+/// field is read through the float and accepted.
+#[dialog_common::test]
+fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
+    let mut wrong = Vec::new();
+    for (concept, read) in [
+        (
+            "(concept (?p :c/ki {:x ?x}) (?p :a/any ?x) (?p :a/i ?x))",
+            "(select (?p :c/ki {:x 1}))",
+        ),
+        (
+            "(concept (?p :c/kf {:x ?x}) (?p :a/any ?x) (?p :a/f ?x))",
+            "(select (?p :c/kf {:x 1.0}))",
+        ),
+        (
+            "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))",
+            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) (?r = (+ ?v : 1)))",
+        ),
+    ] {
+        let document = format!("{concept} {read}");
+        let refused = refusals(&document);
+        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    let accepted = "(concept (?p :c/kf32 {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x)) \
+                    (select (?p :c/kf32 {:x 0.1}))";
+    if !refusals(accepted).is_empty() {
+        wrong.push(format!("{accepted}: {:?}", refusals(accepted)));
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
