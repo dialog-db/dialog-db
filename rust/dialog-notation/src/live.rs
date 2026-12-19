@@ -244,7 +244,7 @@ fn standing(overlay: &Ephemeral, entity: &Entity) -> (bool, bool, usize) {
 /// The rules a selection kept standing or a view watched holds on the
 /// overlay: its holds are let go when it is dropped, and a rule the
 /// notation laid and no one holds is taken off.
-struct Lease {
+pub(crate) struct Lease {
     overlay: Ephemeral,
     /// The holder's name, written beside each rule it holds.
     holder: Value,
@@ -435,6 +435,14 @@ impl Live {
         Ok(())
     }
 
+    /// `rules` laid on the overlay and held by a lease of their own:
+    /// what a view's levels hold while they are kept.
+    pub(crate) fn laid(&self, rules: &[DeductiveRule]) -> Result<Lease, LiveError> {
+        let mut lease = self.lease();
+        self.lay(&mut lease, rules, None)?;
+        Ok(lease)
+    }
+
     /// A lease of nothing yet, on this branch's overlay.
     fn lease(&self) -> Lease {
         let holder = HOLDERS.fetch_add(1, Ordering::Relaxed);
@@ -502,8 +510,9 @@ impl Live {
     /// read under `policies`, and the first frame of its chains' level
     /// subscriptions, every chain's snapshot. What a renderer draws a view
     /// from once, `dialog_html::render`, with the policy and the encoding
-    /// a watched view gets. Nothing is laid on the branch, and nothing of
-    /// it stands once it returns.
+    /// a watched view gets. The rules of the folds it reads are laid on
+    /// the session's overlay while it reads, nothing is laid on the
+    /// branch, and nothing of it stands once it returns.
     #[cfg(feature = "markup")]
     pub async fn once<E: Reader>(
         &self,

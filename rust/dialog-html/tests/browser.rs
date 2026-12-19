@@ -1215,6 +1215,33 @@ fn it_keeps_what_was_typed_after_an_event_its_answer_would_overwrite() -> Result
     Ok(())
 }
 
+/// A person types into a text input, selects part of it and commits it
+/// (`change`) while still in it, and the host's answer sets the input to
+/// what they typed, as a rename does (milestone 1's demo, step 5): the
+/// input is the same element, keeps its focus, and keeps its selection.
+#[wasm_bindgen_test]
+fn it_keeps_an_inputs_focus_and_selection_through_the_answer_to_its_change() -> Result<(), JsValue>
+{
+    let page = Applied::new()?;
+    page.apply(two_controls())?;
+    let input: HtmlInputElement = page.at("input:not([type])")?.dyn_into()?;
+    input.focus()?;
+    input.set_value("Oat milk");
+    input.set_selection_range(1, 4)?;
+    input.dispatch_event(&plain("change"))?;
+    page.apply(serde_json::json!([{ "Set": { "id": 0, "node": title_of("Oat milk") } }]))?;
+    let after = page.at("input:not([type])")?;
+    assert!(after.is_same_node(Some(&input)), "the same element");
+    assert!(focused_on(&input)?, "its focus");
+    assert_eq!(input.value(), "Oat milk");
+    assert_eq!(
+        (input.selection_start()?, input.selection_end()?),
+        (Some(1), Some(4)),
+        "its selection"
+    );
+    Ok(())
+}
+
 /// An event whose answer set nothing leaves nothing behind: once the
 /// answer was applied, a later Set of the input, someone typing in it,
 /// leaves what they typed, as it would had the event never fired.
@@ -1259,6 +1286,76 @@ fn it_sets_a_selects_value() -> Result<(), JsValue> {
         { "Set": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } }
     ]))?;
     assert_eq!(select.value(), "b");
+    Ok(())
+}
+
+/// A select made with a value shows that value once its options are
+/// placed under it, not the first option: the value is set before the
+/// options are there to take it.
+#[wasm_bindgen_test]
+fn it_shows_the_value_a_select_is_made_with() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 4 } },
+        { "Create": { "id": 0, "node": element("select", serde_json::json!([["value", "b"]])) } },
+        { "Create": { "id": 1, "node": element("option", serde_json::json!([["value", "a"]])) } },
+        { "Create": { "id": 2, "node": element("option", serde_json::json!([["value", "b"]])) } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    let select: web_sys::HtmlSelectElement = page.at("select")?.dyn_into()?;
+    assert_eq!(select.value(), "b");
+    Ok(())
+}
+
+/// Ops a page cannot apply part way, a `Set` of a node it does not hold,
+/// leave the page no longer where it says it stands: the next poll asks
+/// for the stream from its start, nonce `"0"` and after `0`, so the
+/// page is drawn again from a `Begin` and shows each node once, not a
+/// second copy of what was applied before the op that threw.
+#[wasm_bindgen_test]
+async fn it_asks_for_the_stream_again_after_ops_it_cannot_apply() -> Result<(), JsValue> {
+    let (_, root) = mount_root()?;
+    let span = serde_json::json!({ "Element": {
+        "tag": "span", "attributes": [], "events": []
+    } });
+    let replies = serde_json::json!([
+        { "status": 200, "json": { "nonce": "7", "from": 0, "ops": [
+            { "Begin": { "version": 4 } },
+            { "Create": { "id": 1, "node": span } },
+            { "Place": { "id": 1, "parent": null, "before": null } },
+            { "Set": { "id": 9, "node": element("span", serde_json::json!([])) } },
+        ] } },
+        { "status": 200, "json": { "nonce": "8", "from": 0, "ops": [
+            { "Begin": { "version": 4 } },
+            { "Create": { "id": 1, "node": span } },
+            { "Place": { "id": 1, "parent": null, "before": null } },
+        ] } },
+    ]);
+    let host = scripted(&js_sys::JSON::parse(&replies.to_string())?);
+    let said = Posted::default();
+    let heard = said.clone();
+    let say = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |text: JsValue| {
+        if let Some(text) = text.as_string().filter(|text| !text.is_empty()) {
+            heard.borrow_mut().push(serde_json::Value::String(text));
+        }
+    });
+    let page = connect_page(&root, &host.transport(), say.as_ref().unchecked_ref());
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    assert!(!said.borrow().is_empty(), "the op that threw is said");
+    wasm_bindgen_futures::JsFuture::from(page.poll()).await?;
+    let posted: serde_json::Value = serde_json::from_str(&host.posted()).map_err(failed)?;
+    let posted = posted.as_array().ok_or("posted")?;
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert_eq!(posted[1][1]["nonce"], "0", "from the stream's start");
+    assert_eq!(posted[1][1]["after"], 0, "from the stream's start");
+    assert_eq!(
+        root.query_selector_all("span")?.length(),
+        1,
+        "each node once"
+    );
+    root.remove();
     Ok(())
 }
 
