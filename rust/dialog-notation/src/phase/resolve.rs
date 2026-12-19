@@ -190,17 +190,43 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     // A read of no declared type whose variable a number written out is
     // tied to is read through the type the variable's other reads give
     // it (#1071), as Dialog-DB reads it where no number is tied.
-    let lensed: Vec<Member> = core
+    let mut written = forms(&core.when);
+    written.extend(core.unless.iter().map(|member| {
+        Syntax::Application(
+            Box::new(Syntax::Reference("unless".into())),
+            crate::syntax::Parameters {
+                items: vec![member.form.clone()],
+                terms: Default::default(),
+            },
+        )
+    }));
+    let mut read = hole_lenses(&written, relations).into_iter();
+    let when: Vec<Member> = core
         .when
         .iter()
-        .zip(hole_lenses(&forms(&core.when), relations))
+        .zip(read.by_ref())
         .map(|(member, form)| Member {
             form,
             ..member.clone()
         })
         .collect();
+    let unless: Vec<Member> = core
+        .unless
+        .iter()
+        .zip(read)
+        .map(|(member, form)| Member {
+            form: match form {
+                Syntax::Application(_, mut operand) if operand.items.len() == 1 => {
+                    operand.items.remove(0)
+                }
+                form => form,
+            },
+            ..member.clone()
+        })
+        .collect();
     let core = &Core {
-        when: lensed,
+        when,
+        unless,
         ..core.clone()
     };
     let when = forms(&core.when);
@@ -1690,7 +1716,8 @@ pub(crate) fn variable_types(
         .collect()
 }
 
-/// `premises` with each read of a relation claimed as `any` whose value
+/// `premises`, those under `unless` among them, with each read of a
+/// relation claimed as `any` whose value
 /// is a variable tied, by positive `=` alone or along a chain of them, to
 /// a number written out, and which the other reads of `premises` read as
 /// one sized float type, written as a read through that type:
@@ -1737,8 +1764,10 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
     }
     let tied: std::collections::BTreeSet<String> =
         constants.iter().map(|name| find(&root, name)).collect();
+    // What must hold types the variable; a read under `unless` does not.
     let written: Vec<Member> = premises
         .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     let reads = number_reads(&written, relations);
@@ -1764,42 +1793,69 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
     }
     premises
         .iter()
-        .map(|premise| {
-            let Some((Some(subject), relation, value)) = fact_parts(premise) else {
-                return premise.clone();
-            };
-            let Syntax::Variable(name) = &value else {
-                return premise.clone();
-            };
-            // Only a sized float has a lens a number written out can be
-            // read through, `(float32 0.1)` (`super::typed_number`); a
-            // natural or an integer holds a whole number as it is written.
-            let Some(Some(word)) = lens.get(&find(&root, name)) else {
-                return premise.clone();
-            };
-            if !sized_float(word) {
-                return premise.clone();
-            }
-            let hole = relation
-                .as_label()
-                .and_then(|label| relations.fitting(label, subject, &value, false).ok())
-                .is_some_and(|claim| matches!(claim.value, Type::Any));
-            match premise {
-                Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
-                    let mut operand = operand.clone();
-                    operand.items[1] = Syntax::Application(
-                        Box::new(Syntax::Reference(word.as_str().into())),
-                        crate::syntax::Parameters {
-                            items: vec![value.clone()],
-                            terms: Default::default(),
-                        },
-                    );
-                    Syntax::Application(operator.clone(), operand)
-                }
-                _ => premise.clone(),
-            }
-        })
+        .map(|premise| lensed(premise, &lens, &root, relations))
         .collect()
+}
+
+/// `premise` with a read of a relation claimed as `any` whose variable's
+/// class `lens` names a sized float type written as a read through it,
+/// also inside `unless`, where the read must not hold of the same value
+/// the reads that must hold see ([`hole_lenses`]).
+fn lensed(
+    premise: &Syntax,
+    lens: &std::collections::BTreeMap<String, Option<String>>,
+    root: &std::collections::BTreeMap<String, String>,
+    relations: &Relations,
+) -> Syntax {
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    if premise.applies() == Some("unless")
+        && let Syntax::Application(operator, operand) = premise
+    {
+        let mut operand = operand.clone();
+        for item in &mut operand.items {
+            *item = lensed(item, lens, root, relations);
+        }
+        return Syntax::Application(operator.clone(), operand);
+    }
+    let Some((Some(subject), relation, value)) = fact_parts(premise) else {
+        return premise.clone();
+    };
+    let Syntax::Variable(name) = &value else {
+        return premise.clone();
+    };
+    // Only a sized float has a lens a number written out can be read
+    // through, `(float32 0.1)` (`super::typed_number`); a natural or an
+    // integer holds a whole number as it is written.
+    let Some(Some(word)) = lens.get(&find(root, name)) else {
+        return premise.clone();
+    };
+    if !sized_float(word) {
+        return premise.clone();
+    }
+    let hole = relation
+        .as_label()
+        .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+        .is_some_and(|claim| matches!(claim.value, Type::Any));
+    match premise {
+        Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
+            let mut operand = operand.clone();
+            operand.items[1] = Syntax::Application(
+                Box::new(Syntax::Reference(word.as_str().into())),
+                crate::syntax::Parameters {
+                    items: vec![value.clone()],
+                    terms: Default::default(),
+                },
+            );
+            Syntax::Application(operator.clone(), operand)
+        }
+        _ => premise.clone(),
+    }
 }
 
 /// The first equality of `premises` that must hold and ties a number

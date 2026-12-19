@@ -14,24 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
-### A value of no declared type takes the type its rule's other uses give it, at the check
+### Breaking: a value of no declared type takes the type its rule's other uses give it, at the check
 
-[#1071](https://github.com/dialog-db/dialog-db/issues/1071).
+[#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
 
-The check now treats a read of a relation claimed as `any` as a type hole that the variable's other uses fill, as Dialog-DB's inference already did. A variable read from such a relation and from a `float32` one is a `float32` in both reads, whatever order the premises are written in and whether the two reads share the variable or are tied by `=`. Before, the check counted `any` as one more number type and refused rules that hold no contradiction.
+The check now treats a read of a relation claimed as `any` as a type hole that the variable's other uses fill, as Dialog-DB's inference already did. A variable read from such a relation and from a `float32` one is a `float32` in both reads, whatever order the premises and the ties between them are written in, and whether the reads share the variable or are tied by `=`. Before, the check counted `any` as one more number type and refused rules that hold no contradiction.
 
 What this changes for you:
 
-- Newly accepted: arithmetic of a variable read as `any` and as one declared number type, `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type; a number written out tied to such a variable, `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)`, which meets the stored values as the `float32` nearest it; and the same number in a concept's field read so, `(select (?p :c/k {:x 0.1}))`. Each was `Error::Unsupported` before. The `0.1` answers what `(?v <= 0.1) (?v >= 0.1)` answers.
-- Still refused at the check: arithmetic of a variable read as two declared number types, beside `any` or not (`Error::Mistyped` when one variable is read so, `Error::Unsupported` through a `=`, as before); a number written out that the narrowed type does not hold (`?x + 0.5` with `?x` an `integer`, `Error::Mistyped`); arithmetic of a variable only `any` reads, which no use narrows (`Error::Unsupported`, as before); and a concept field read as two declared number types (`float` and `float32`) tied to a number (`Error::Unsupported`).
-- A variable that only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
-- Where a number is tied to such a variable, the rule is stored with the `any` read written through the narrowed type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read. Its identity is that of the rule written so.
+- Newly accepted, each `Error::Unsupported` before:
+  - arithmetic of a variable read as `any` and as one declared number type, by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type;
+  - a number written out tied to such a variable, for every number type: `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)`, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)`, and the same with `natural` and `float`. A `float32` hole meets the stored values as the `float32` nearest the number, and answers what `(?v <= 0.1) (?v >= 0.1)` answers;
+  - the same number in a concept's field read so: `(select (?p :c/k {:x 0.1}))`.
+- Newly refused, accepted before: a hole tied by `=` to a typed read and concluded into a field of another type, `(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))`, is `Error::Mistyped`, as the same rule written with one variable already was.
+- Changed variant: a number tied to a variable read as `any` and a type that does not hold it, `(?p :a/any ?v) (?p :a/n ?v) (?v = 0.1)`, is `Error::Refused` ("no value is both"), the variant #1074 gives reads no value is of. It was `Error::Unsupported`.
+- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), and a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`).
+- A variable only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
+- Where a number is tied to a variable a sized float narrows, the `any` reads of it, those under `unless` included, are written through that type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read and a read of `any` would compare it exactly. The rule's identity is that of the rule written so.
 
 Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole that usage narrows, not a type of its own, and that the order of premises must not change an answer.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix: the check change accepts more documents and changes no stored rule's answers. It is not breaking: no API changes and nothing accepted before is refused now.
+- Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
 ### A value read as two types no value is of is refused by name at the check, and a select whose first read takes a record apart joins
 

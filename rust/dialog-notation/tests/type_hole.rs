@@ -166,8 +166,11 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float32_alike() -> Resu
                 continue;
             }
             answered(&mut notebook, &deduce).await?;
-            let concluded = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
-            if named(&concluded) != set(&["x:2", "x:4"]) {
+            let mut concluded = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            concluded.sort();
+            // Each value read through `float32`, the same rows in every
+            // spelling and order.
+            if concluded != ["(x:2 :dst/any 0.10000000149011612)", "(x:4 :dst/any 0.5)"] {
                 wrong.push(format!("{deduce}: {concluded:?}"));
             }
             let first = order
@@ -202,17 +205,23 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float32_alike() -> Resu
 /// `float32`: a subscription to its markup answers as the rule does.
 #[dialog_common::test]
 async fn it_subscribes_to_a_hole_joined_with_float32() -> Result<()> {
-    let mut notebook = floats().await?;
-    answered(
-        &mut notebook,
-        "(deduce (?p :app/page {:html [:p ?v]}) (?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w))",
-    )
-    .await?;
-    let html = drawn(&mut notebook, "(select (?p :app/page {:html ?h}))").await?;
-    assert!(
-        html.matches("<p>").count() == 2 && html.contains("0.5") && html.contains("0.1"),
-        "{html}"
-    );
+    for body in [
+        "(?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w)",
+        "(?q :r/f32 ?w) (?w = ?v) (?p :a/any ?v)",
+        "(?q :r/f32 ?v) (?p :a/any ?v)",
+    ] {
+        let mut notebook = floats().await?;
+        answered(
+            &mut notebook,
+            &format!("(deduce (?p :app/page {{:html [:p ?v]}}) {body})"),
+        )
+        .await?;
+        let html = drawn(&mut notebook, "(select (?p :app/page {:html ?h}))").await?;
+        assert!(
+            html.matches("<p>").count() == 2 && html.contains("0.5") && html.contains("0.1"),
+            "{body}: {html}"
+        );
+    }
     Ok(())
 }
 
@@ -541,5 +550,148 @@ async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
     );
     let set_aside = quarantined(&notebook).await?;
     assert!(!set_aside.contains(&narrowed.this()), "{set_aside:?}");
+    Ok(())
+}
+
+/// A hole tied to two typed variables takes both their types whatever
+/// order the ties are written in: the rule is refused alike, by the same
+/// variant, in either order, or answers alike. Before the fix the last
+/// tie written won.
+#[dialog_common::test]
+async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Result<()> {
+    let mut wrong = Vec::new();
+    for head in [":r/f32", ":r/i"] {
+        let mut seen: Vec<String> = Vec::new();
+        for ties in [
+            "(?v = ?w) (?v = ?u)",
+            "(?v = ?u) (?v = ?w)",
+            "(?u = ?v) (?w = ?v)",
+        ] {
+            let rule = format!(
+                "(deduce (?p {head} ?v) (?p :a/any ?v) (?p :a/f32 ?w) (?p :a/i ?u) {ties})"
+            );
+            let refused: Vec<String> = refusals(&rule)
+                .iter()
+                .map(|error| match error {
+                    Error::Mistyped(_) => "Mistyped".to_string(),
+                    Error::Unsupported(_) => "Unsupported".to_string(),
+                    Error::Refused(_) => "Refused".to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            seen.push(format!("{refused:?}"));
+        }
+        if seen.iter().any(|said| *said != seen[0]) {
+            wrong.push(format!("{head}: {seen:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A read of the hole under `unless` reads through the narrowed type as
+/// the reads that must hold do: a fact and its own negation never both
+/// hold. x:2 holds `0.1` in both relations, so nothing answers.
+#[dialog_common::test]
+async fn it_reads_a_hole_under_unless_through_the_narrowed_type() -> Result<()> {
+    let mut notebook = floats().await?;
+    for select in [
+        "(select (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) (unless (?p :a/any ?v)))",
+        "(select (?p :a/f32 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))",
+    ] {
+        let rows = answered(&mut notebook, select).await?;
+        assert!(rows.is_empty(), "{select}: {rows:?}");
+    }
+    answered(
+        &mut notebook,
+        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1) \
+         (unless (?p :a/any ?v)))",
+    )
+    .await?;
+    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    Ok(())
+}
+
+/// `0.1` tied to a variable read as `any` and `integer` is no value of
+/// both: refused at the check as `Refused`, in a select and a rule, and
+/// the document refused keeps nothing it asserts.
+#[dialog_common::test]
+async fn it_refuses_a_number_the_narrowed_type_does_not_hold() -> Result<()> {
+    for document in [
+        "(select (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
+        "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
+        "(deduce (?p :dst/any ?v) (?p :a/i ?v) (?p :a/any ?w) (?w = ?v) (?w = 0.1))",
+    ] {
+        let refused = refusals(document);
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("no value is both")),
+            "{document}: {refused:?}"
+        );
+    }
+    let mut notebook = floats().await?;
+    let submitted = notebook
+        .submit(
+            "(assert (x:9 :a/i 9))\n\
+             (deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
+        )
+        .await;
+    assert!(
+        matches!(
+            submitted
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(_)))
+        ),
+        "{submitted:?}"
+    );
+    assert!(
+        answered(&mut notebook, "(select (x:9 :a/i ?v))")
+            .await?
+            .is_empty()
+    );
+    assert!(
+        answered(&mut notebook, "(select (?p :dst/any ?v))")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// Refused now and accepted before: a hole tied by `=` to a `float32`
+/// read, concluded into an `integer` field. It is refused as the same rule
+/// written with one variable already was, `Mistyped` in both spellings.
+#[dialog_common::test]
+fn it_refuses_a_narrowed_hole_concluded_into_another_type_in_both_spellings() {
+    for rule in [
+        "(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))",
+        "(deduce (?p :r/i ?v) (?p :a/f32 ?v) (?p :a/any ?v))",
+    ] {
+        let refused = refusals(rule);
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            "{rule}: {refused:?}"
+        );
+    }
+}
+
+/// As a peer: the rule a number tied to a narrowed hole compiles to, its
+/// `any` read written through `float32`, landed as a peer's rule arrives,
+/// answers as the local rule does.
+#[dialog_common::test]
+async fn it_answers_a_peers_rule_of_a_hole_tied_to_a_number() -> Result<()> {
+    let local = "(deduce (?p :dst/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1))";
+    let stored = stored_as_a_peer(local, &[])?;
+    let mut notebook = floats().await?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        stored.clone().assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    assert_eq!(named(&rows), set(&["x:2"]), "{rows:?}");
+    assert!(!quarantined(&notebook).await?.contains(&stored.this()));
     Ok(())
 }

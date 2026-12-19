@@ -1887,32 +1887,22 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
             types.insert(name, made);
         }
     }
+    filled_holes(premises, &mut types);
     // Once nothing more is learned, arithmetic whose operands are still
     // not typed is typed a number of no kind told, and what that types
     // learned in turn.
     let mut settled = false;
     loop {
         let mut learned = Vec::new();
-        let mut filled: Vec<(String, Bound)> = Vec::new();
         for premise in premises {
             let Some(parts) = formula_parts(premise) else {
                 continue;
             };
             match parts {
-                // Two variables `=` ties are one type, in both
-                // directions: one bound only as `any`, a hole, takes the
-                // other's type (#1071).
                 (Syntax::Variable(a), "=", Syntax::Variable(b)) => {
-                    let any = Bound::Typed(Type::Any);
                     match (types.get(a), types.get(b)) {
                         (Some(kind), None) => learned.push((b.clone(), kind.clone())),
                         (None, Some(kind)) => learned.push((a.clone(), kind.clone())),
-                        (Some(hole), Some(kind)) if *hole == any && *kind != any => {
-                            filled.push((a.clone(), kind.clone()))
-                        }
-                        (Some(kind), Some(hole)) if *hole == any && *kind != any => {
-                            filled.push((b.clone(), kind.clone()))
-                        }
                         _ => {}
                     }
                 }
@@ -1953,19 +1943,68 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
                 changed = true;
             }
         }
-        // A hole is filled by the type a tie gives it (#1071).
-        for (name, kind) in filled {
-            if types.get(&name) != Some(&kind) {
-                types.insert(name, kind);
-                changed = true;
-            }
-        }
         if !changed {
             if settled {
                 return types;
             }
             settled = true;
         }
+    }
+}
+
+/// Each variable of `types` bound only as `any`, a hole, filled with the
+/// types the other variables positive `=` ties it to are read as, directly
+/// or along a chain (#1071): one type where they are read as one, each of
+/// them where as several. Worked out for each class of tied variables at
+/// once, so the order the ties are written in changes nothing.
+fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
+    fn find(root: &BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let mut root: BTreeMap<String, String> = BTreeMap::new();
+    for premise in premises {
+        if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
+            let (a, b) = (find(&root, a), find(&root, b));
+            if a != b {
+                root.insert(a, b);
+            }
+        }
+    }
+    if root.is_empty() {
+        return;
+    }
+    let mut kinds: BTreeMap<String, Vec<Type>> = BTreeMap::new();
+    for (name, bound) in types.iter() {
+        let read: Vec<Type> = match bound {
+            Bound::Typed(Type::Any) => continue,
+            Bound::Typed(kind) => vec![kind.clone()],
+            Bound::All(several) => several.clone(),
+            _ => continue,
+        };
+        let held = kinds.entry(find(&root, name)).or_default();
+        for kind in read {
+            if !held.contains(&kind) {
+                held.push(kind);
+            }
+        }
+    }
+    for (name, bound) in types.iter_mut() {
+        if *bound != Bound::Typed(Type::Any) {
+            continue;
+        }
+        let Some(read) = kinds.get(&find(&root, name)) else {
+            continue;
+        };
+        let mut read = read.clone();
+        read.sort_by_key(|kind| kind.form().to_string());
+        *bound = match read.len() {
+            1 => Bound::Typed(read.remove(0)),
+            _ => Bound::All(read),
+        };
     }
 }
 
