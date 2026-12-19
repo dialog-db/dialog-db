@@ -264,6 +264,34 @@ seen. It is still never a concurrent or stale one: it was in the store
 and in scope when the row was drawn, and the person's edit replaced
 the field it lost in.
 
+## "Don't we already have a tie-break for concurrent edits?"
+
+The maintainer asked this on 2026-12-19 (requirements, open decision
+12). The short answer: the tie-break we have is enough for what it is
+for, and that isn't criterion 2.
+
+- **What it does.** It orders two writes that are concurrent *in one
+  layer's tree*, by edition and then by hash (`Standing`,
+  `Value::tiebreak`). Every replica picks the same one, so it gives
+  convergence (R26). Option C uses it, and so does step 3 of E.
+- **Why criterion 2 needs more.** Coffee and Juice are not a
+  concurrent pair inside one tree. They sit in two layers whose
+  editions are unrelated, and the hash order between them is arbitrary,
+  so the tie-break picks Coffee for some pairs of values and Juice for
+  others. NI says the same: ordinary tie-breaking "cannot promise that
+  'Coffee' wins for every pair of values". If R28's last-then-tie-break
+  is meant to be the whole policy, then criterion 2 has to go, and it
+  should be removed deliberately, not quietly fail.
+- **What has to be added for criterion 2.** Two things. Each write
+  records what it observed and what it hid, and there is a stamp
+  across layers, so that "last" compares something meaningful between
+  layers. Everything else is the existing tie-break.
+
+So the real choice is between keeping criterion 2, which needs E or D,
+and dropping it, which leaves R28 with a cross-layer stamp and no
+observation records. Either is coherent. What isn't coherent is
+keeping criterion 2 while assuming the existing tie-break covers it.
+
 ## Recommendation
 
 1. Policy **E**: observation, then a write yields to what it held and
