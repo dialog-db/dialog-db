@@ -432,8 +432,17 @@ precision is known or said. Concretely:
    `decimal:N` round.
 5. `exp`, `sqrt`, `pow` and the like are correctly rounded decimal
    functions, so every replica derives the same value.
-6. `float:` and the sized lenses stay. Whether `float:32` is kept waits on
-   milestone 1.1's report of what its bugs cost (#1085, #1110, #1111).
+6. `float:` stays, as the view of a number as its nearest 64-bit float.
+   The sized float lenses `float:32` and `float:64` are dropped. A claim
+   typed with one is refused at the check, with a specific error naming
+   `float:` or `decimal:N`. A peer's stored rule that uses one is set aside
+   and reported (R2). Stored facts are unaffected, since the band is exact.
+   Plain `float:` ties are made exact first, so nothing #1085 accepts is
+   refused again. Source: 2026-12-19, his words typed in the coordinator's
+   session, "ok fine drop them". He answered milestone 1.1's estimate:
+   keeping them correct costs about 3 to 5 days of open bugs (#1110, #1111,
+   #1100) plus a sized-float matrix on every number change; dropping them
+   costs about 4 to 6 days once.
 7. A number whose encoding would spill out of a key, a huge number, is
    refused at write time with a specific error. A peer's stored number past
    that size is set aside and reported, not refused (R2).
