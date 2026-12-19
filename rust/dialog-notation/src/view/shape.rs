@@ -2032,7 +2032,7 @@ fn fixes(
     let all_fixed = |tree: &Syntax| names(tree).iter().all(|name| fixed.contains(name));
     if let Syntax::Application(operator, operand) = premise
         && let Syntax::Reference(word) = &**operator
-        && matches!(word.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=")
+        && matches!(word.as_str(), "==" | "<" | "<=" | ">" | ">=")
     {
         if word != "==" {
             return Vec::new();
@@ -3224,8 +3224,9 @@ mod tests {
         assert_eq!(shaped.parts[1].premises.len(), 2);
     }
 
-    /// A repetition is a spread: the retired `(... ROW)`, with or without
-    /// a key or an order after its row, is refused where it is read.
+    /// A repetition is a spread: `(... ROW)` is no spread, so a value
+    /// holding it is refused by the ordinary rule it breaks (an
+    /// undetermined hole), never by a special refusal written for it.
     #[test]
     fn it_refuses_a_repeat_written_as_the_retired_form() {
         for value in [
@@ -3241,7 +3242,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(refused, ShapeError::Malformed(_)),
+                matches!(refused, ShapeError::Undetermined(_)),
                 "{value}: {refused}"
             );
         }

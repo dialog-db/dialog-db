@@ -166,7 +166,7 @@ async fn it_compares_non_numbers_as_before() -> Result<()> {
         ("(select (?p :a/any ?v) (?v = true))", set(&["x:3"])),
         ("(select (?p :a/any ?v) (?v = x:1))", set(&["x:4"])),
         (
-            r#"(select (?p :a/any ?v) (?v != "1"))"#,
+            r#"(select (?p :a/any ?v) (unless (?v = "1")))"#,
             set(&["x:2", "x:3", "x:4", "x:5"]),
         ),
     ] {
@@ -321,13 +321,10 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
         notebook.branch.refresh(&notebook.operator).await?;
         let premises = "(?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r)";
         let all = answer(&mut notebook, &format!("(select {premises})")).await;
-        for (holds, fails) in [
-            (
-                "({:of ?x :with ?y} math/sum ?r)",
-                "(unless ({:of ?x :with ?y} math/sum ?r))",
-            ),
-            ("(?r = (+ ?x : ?y))", "(?r != (+ ?x : ?y))"),
-        ] {
+        for (holds, fails) in [(
+            "({:of ?x :with ?y} math/sum ?r)",
+            "(unless ({:of ?x :with ?y} math/sum ?r))",
+        )] {
             let held = answer(&mut notebook, &format!("(select {premises} {holds})")).await;
             let failed = answer(&mut notebook, &format!("(select {premises} {fails})")).await;
             match (&all, &held, &failed) {

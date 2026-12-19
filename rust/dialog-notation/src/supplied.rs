@@ -463,8 +463,8 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(concept (t ?x name: ?n) (xyz.t/name of: ?x is: ?n as: :text cardinality: :one))
-             (select (t ?x name: ?n))",
+            "(claim (:t/name text) :xyz.t/name)
+             (select (?x :t/name ?n))",
         )?
         .iter()
         .map(Syntax::value)

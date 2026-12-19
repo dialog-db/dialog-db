@@ -5,9 +5,8 @@
 ; them; the directory is of no table, so its subject is a constant, and
 ; it stands once.
 
-; CHANGED: each view was a query whose answer is markup, its head
-; `(table/ui ?t is: ?ui)`, its body `(view ?ui …)`; the page placed the rows by
-; collecting them, `(table/sheet-row _ is: (distinct ?sheets))`. A view is
+; CHANGED: each view was a query whose answer is markup, and the page
+; placed the rows by collecting them. A view is
 ; now a `view` of a claim of `{:html any}`, and one placing another's
 ; markup reads it and repeats it, `... #{?sheets}`. A handler is written
 ; `:on<type>`, `:oncreatesheet`, where it was `:on/createsheet`.
@@ -24,7 +23,7 @@
 ; CHANGED: a view reads no concept written in the old spelling,
 ; `(?s :sheet/table ?table :sheet/name ?name :sheet/order ?order)`, and a
 ; handler sends a declared command, `(:table/create-sheet! {…})`, where it
-; posted the old spelling of a concept, `(table/create-sheet table: …)`.
+; posted a concept written in the old spelling.
 ; The claims the views read, the commands the handlers send and the rules
 ; over them are table.clj's, which is written in the agreed spelling.
 

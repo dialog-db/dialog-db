@@ -111,7 +111,7 @@ async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
 /// reads `16777216.0` as `?v`, but a read of the field's value written
 /// out disagrees: `(?p :dst/f32 16777216)` misses it, and `(?p :dst/f32
 /// 16777217)` finds it and reports `16777217`, a value no `float32` is.
-/// Likewise `0.1` written in is not `(<= ?v 0.1)`. Before the round both
+/// Likewise `0.1` written in is not `(?v <= 0.1)`. Before the round both
 /// literals were refused, so every value kept was its own nearest
 /// `float32`. Required: the fact is the nearest `float32` however it is
 /// read.

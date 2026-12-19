@@ -181,7 +181,7 @@ fn it_refuses_starred_heads_not_in_a_list() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("in a list")),
         "{refused:?}"
     );
-    let refused = refusals("(assert* [(xyz.a/b of: ?i is: 1)] (?i :grocery/name \"x\"))")?;
+    let refused = refusals("(assert* [(?i :grocery/done)] (?i :grocery/name \"x\"))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("is no fact")),
         "{refused:?}"
@@ -234,7 +234,7 @@ fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
 }
 
 /// A formula is `(input name output)`: one input bare, several as a
-/// record. A constraint is `(?a = ?b)`, `(?a != ?b)`, `(?a < ?b)`. A
+/// record. A constraint is `(?a = ?b)`, `(unless (?a = ?b))`, `(?a < ?b)`. A
 /// toggle reads the command, the flag, and asserts its negation.
 #[dialog_common::test]
 async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()> {
@@ -262,7 +262,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     assert_eq!(
         rows(
             &mut notebook,
-            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n != "milk"))"#
+            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (unless (?n = "milk")))"#
         )
         .await?,
         [r#"(item:2 :grocery/name "eggs")"#]

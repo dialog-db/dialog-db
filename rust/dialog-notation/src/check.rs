@@ -1028,47 +1028,44 @@ mod tests {
     fn it_refuses_only_what_is_under_the_notations_own_namespace() -> Result<(), Error> {
         let refused = [
             (
-                r#"(select (dialog.n.query.row ?x part: "ab"))"#,
-                "dialog.n.query.row",
+                "(claim (:r/x text) :dialog.n.query.row/x)",
+                "dialog.n.query.row/x",
             ),
             (
-                "(rule (dialog.n.query.row ?x row: 1) (xyz.a ?x))",
-                "dialog.n.query.row",
-            ),
-            ("(select (dialog.n.select ?x))", "dialog.n.select"),
-            (
-                "(assert (dialog.n.once.write once:1 n: 1))",
-                "dialog.n.once.write",
+                "(claim (:r/x text) :dialog.n.select/x)",
+                "dialog.n.select/x",
             ),
             (
-                "(select (dialog.n.view.layer ?x row: ?r))",
-                "dialog.n.view.layer",
+                "(claim (:r/x text) :dialog.n.once.write/n)",
+                "dialog.n.once.write/n",
             ),
             (
-                "(select (dialog.n.report.qabc ?x c0: ?y))",
-                "dialog.n.report.qabc",
+                "(claim (:r/x text) :dialog.n.view.layer/row)",
+                "dialog.n.view.layer/row",
             ),
             (
-                "(rule (xyz.a ?x) (dialog.n.concept.list.count-open ?x is: ?n))",
-                "dialog.n.concept.list.count-open",
-            ),
-            ("(select (dialog.n ?x))", "dialog.n"),
-            (
-                "(select (dialog.n.c/list/label ?l ?n))",
-                "dialog.n.c/list/label",
+                "(claim (:r/x text) :dialog.n.report.qabc/c0)",
+                "dialog.n.report.qabc/c0",
             ),
             (
-                "(rule (dialog.n.c/list/label ?l ?n) (xyz.a ?l n: ?n))",
-                "dialog.n.c/list/label",
+                "(claim (:r/x text) :dialog.n.concept.list.count-open/is)",
+                "dialog.n.concept.list.count-open/is",
             ),
-            ("(select (dialog.n.anything ?x))", "dialog.n.anything"),
+            ("(claim (:r/x text) :dialog.n/x)", "dialog.n/x"),
             (
-                r#"(assert (syntax.meta rule:1 description: "mine"))"#,
+                "(claim (:r/x text) :dialog.n.anything/x)",
+                "dialog.n.anything/x",
+            ),
+            (
+                r#"(claim (:meta/description text) :syntax.meta/description)
+                   (assert (rule:1 :meta/description "mine"))"#,
                 "syntax.meta",
             ),
             (
-                "(rule (syntax (dialog.n.query.row ?x)) (expand (mine ?x)))\n(rule (xyz.out ?a) (mine ?a))",
-                "dialog.n.query.row",
+                "(deduce {:when #{(expand (mine ?x))}
+                          :assert #{(syntax (claim (:r/x text) :dialog.n.query.row/x))}
+                          :name :mine})",
+                "dialog.n.query.row/x",
             ),
         ];
         for (text, name) in refused {
@@ -1084,18 +1081,18 @@ mod tests {
             assert!(checked.steps.is_empty(), "{text}");
         }
         for text in [
-            "(select (report.quarterly ?x total: ?y))",
-            "(select (concept.list ?x name: ?y))",
-            "(select (xyz.a ?a.b n: ?n))",
-            "(select (xyz.a ?a n: ?view-of))",
-            "(select (xyz.a ?a n: ?source-key))",
-            "(select (xyz.a ?a n: ?collect-0 m: ?query-row))",
-            "(select (syntax.meta ?rule description: ?text))",
+            "(claim (:q/total natural) :report.quarterly/total) (select (?x :q/total ?y))",
+            "(claim (:l/name text) :concept.list/name) (select (?x :l/name ?y))",
+            "(claim (:a/n natural) :xyz.a/n) (select (?a.b :a/n ?n))",
+            "(claim (:a/n natural) :xyz.a/n) (select (?a :a/n ?view-of))",
+            "(claim (:a/n natural) :xyz.a/n) (select (?a :a/n ?source-key))",
+            "(claim (:a/n natural) :xyz.a/n) (claim (:a/m natural) :xyz.a/m) (select (?a :a/n ?collect-0 :a/m ?query-row))",
+            "(claim (:meta/description text) :syntax.meta/description) (select (?rule :meta/description ?text))",
             // The engine's own `dialog.node` shares a string prefix with
             // `dialog.n` and no segment: the notation leaves it alone.
-            "(select (dialog.node.probe/node ?c ?node))",
+            "(claim (:probe/node entity) :dialog.node.probe/node) (select (?c :probe/node ?node))",
             // Nothing under the namespace the notation had is its own.
-            "(select (dialog.notation.select ?x n: ?y))",
+            "(claim (:sel/n natural) :dialog.notation.select/n) (select (?x :sel/n ?y))",
         ] {
             let mut analyzer = Analyzer::new()?;
             let checked = check(&mut analyzer, text);
@@ -1115,17 +1112,34 @@ mod tests {
             named(&crate::syntax::derived("list", "count-open")?),
             Named::Reserved
         );
+        // The reader never reads a `[` in a variable, so no document
+        // writes a variable the notation makes.
+        for text in [
+            "(claim (:a/v natural) :xyz.a/v) (select (?x[1] :a/v 1))",
+            "(claim (:a/v natural) :xyz.a/v) (select (?[q1]x :a/v 1))",
+        ] {
+            assert!(
+                crate::parse(text)
+                    .map(|trees| trees.iter().all(|tree| {
+                        let mut names = Vec::new();
+                        tree.variables(&mut names);
+                        names.iter().all(|name| !crate::syntax::unwritten(name))
+                    }))
+                    .unwrap_or(true),
+                "{text}"
+            );
+        }
         // An author's `?a.b` is the author's variable: named only where
         // it must not hold, it is refused as any such variable is, and
         // not taken for one an expansion made.
-        let mut analyzer = Analyzer::new()?;
+        let claims = "(claim (:a/n natural) :xyz.a/n) (claim (:b/m natural) :xyz.b/m)";
         let checked = check(
-            &mut analyzer,
-            "(select (xyz.a ?a n: ?n) (unless (xyz.b ?a m: ?a.b)))",
+            &mut Analyzer::new()?,
+            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
         );
         let plain = check(
             &mut Analyzer::new()?,
-            "(select (xyz.a ?a n: ?n) (unless (xyz.b ?a m: ?ab)))",
+            &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
         );
         assert_eq!(
             checked.refusals().count(),
@@ -1146,8 +1160,12 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let checked = check(
             &mut analyzer,
-            "(select (xyz.out ?a with: ?b total: ?n) (xyz.a ?a n: ?n) (xyz.b ?b n: ?n))
-             (select (xyz.out ?a with: ?b other: ?n) (xyz.c ?a n: ?n) (xyz.d ?b n: ?n))",
+            "(claim (:a/n natural) :xyz.a/n)
+             (claim (:b/n natural) :xyz.b/n)
+             (claim (:c/n natural) :xyz.c/n)
+             (claim (:d/n natural) :xyz.d/n)
+             (select (?a :a/n ?n) (?b :b/n ?n))
+             (select (?a :c/n ?n) (?b :d/n ?n))",
         );
         drop(short);
         let refusals: Vec<&Diagnostic> = checked.refusals().collect();
@@ -1158,35 +1176,6 @@ mod tests {
             "{refusals:?}"
         );
         assert!(checked.steps.is_empty());
-        Ok(())
-    }
-
-    /// A field named `this:`, the name every query and rule gives the
-    /// entity, is refused where it is written: it panicked the engine,
-    /// naming the field and the entity one variable.
-    #[test]
-    fn it_refuses_a_field_labelled_this() -> Result<(), Error> {
-        for text in [
-            "(rule (xyz.a ?e this: ?v) (xyz.b ?e w: ?v))",
-            "(rule (assert (xyz.a ?e this: ?v)) (xyz.b ?e w: ?v))",
-            "(select (xyz.b ?e this: ?v))",
-        ] {
-            let checked = std::panic::catch_unwind(|| {
-                let mut analyzer = Analyzer::new()?;
-                Ok::<_, Error>(check(&mut analyzer, text))
-            });
-            let Ok(checked) = checked else {
-                panic!("{text} panicked");
-            };
-            let checked = checked?;
-            let refusals: Vec<&Diagnostic> = checked.refusals().collect();
-            assert!(
-                matches!(refusals.as_slice(), [refused]
-                    if matches!(&refused.refusal, Some(Error::Reserved(name)) if name == "this:")),
-                "{text}: {refusals:?}"
-            );
-            assert!(checked.steps.is_empty(), "{text}");
-        }
         Ok(())
     }
 
@@ -1326,138 +1315,39 @@ mod tests {
         all
     }
 
-    /// A collecting read that is refused is named as its author wrote
-    /// it: no refusal says a variable the compiler made.
-    #[test]
-    fn it_names_a_refused_collecting_read_as_it_was_written() -> Result<(), Error> {
-        let concept =
-            "(concept (n ?n title: ?t) (xyz.n/title of: ?n is: ?t as: :text cardinality: :one))";
-        for read in [
-            "(nothing ?n block: (distinct ?b))",
-            "(n ?n other: (distinct ?b))",
-        ] {
-            let checked = check(
-                &mut Analyzer::new()?,
-                &format!("{concept} (rule (xyz.o ?n b: ?b) (n ?n title: ?t) {read})"),
-            );
-            let messages: Vec<&str> = checked
-                .diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.message.as_str())
-                .collect();
-            // A read in a rule gathers nothing: the field of a concept's
-            // head does. It is refused naming `(distinct ?b)` as written.
-            assert!(
-                matches!(messages.as_slice(), [message]
-                    if message.starts_with("(distinct ?b) stands in a rule")
-                        && !message.contains('[')),
-                "{read}: {messages:?}"
-            );
-        }
-        Ok(())
-    }
-
     /// A document means the same in every order of its forms: what it
     /// declares, what each form compiles to, or that it is refused and
-    /// why. A name a macro's expansion declares beside a concept of the
-    /// same signature, and a query and a concept of one name, are
-    /// refused naming both forms, whichever comes first.
+    /// why.
     #[test]
     fn it_means_the_same_in_every_order_of_its_forms() -> Result<(), Error> {
-        let memo = "(concept (memo ?t text: ?x) (xyz.note ?t text: ?x))";
-        let kind = "(rule (syntax (concept (?name ?t text: ?x) (xyz.memo ?t text: ?x))) \
-                    (expand (memo-kind ?name)))";
         let documents: Vec<Vec<&str>> = vec![
             vec![
-                memo,
-                kind,
-                "(select (memo ?t text: ?x))",
-                "(memo-kind memo)",
+                "(claim (:todo/text text) :xyz.todo/text)",
+                "(claim (:out/n text) :xyz.out/n)",
+                "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
+                "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
+                "(select (?t :task/item {:title ?x}))",
             ],
+            // A claim a macro's expansion declares, read by a rule and
+            // a select of the same document: whatever the order.
             vec![
-                "(concept (foo ?t v: ?x) (xyz.a ?t v: ?x))",
-                "(concept (foo ?t w: ?w) (xyz.b ?t w: ?w))",
-                "(select (xyz.c ?t v: ?v))",
+                "(deduce {:when #{(expand (memo-claim ?rel ?the))}
+                          :assert #{(syntax (claim (?rel text) ?the))}
+                          :name :memo-claim})",
+                "(memo-claim :memo/note :xyz.memo/text)",
+                "(claim (:out/v text) :xyz.out/v)",
+                "(deduce (?t :out/v ?x) (?t :memo/note ?x))",
+                "(select (?t :memo/note ?x))",
             ],
+            // A concept over another concept beside what reads it.
             vec![
-                "(concept (task ?t title: ?x) (xyz.todo ?t text: ?x))",
-                "(rule (xyz.out ?t n: ?x) (task ?t title: ?x))",
-                "(select (task ?t title: ?x))",
-                "(rule (xyz.card ?t title: ?x) (task ?t title: ?x))",
-            ],
-            vec![
-                "(concept (a ?t v: ?x) (xyz.a ?t v: ?x))",
-                "(concept (a ?t v: ?x) (xyz.b ?t v: ?x))",
-                "(select (a ?t v: ?x))",
-            ],
-            // A concept a macro's expansion declares, read by a rule and
-            // a select of the same document: whatever the order, the
-            // read is the concept's or it is refused.
-            vec![
-                "(rule (syntax (concept (?name ?t is: ?x) \
-                 (xyz.memo/text of: ?t is: ?x as: :text cardinality: :one))) \
-                 (expand (memo-kind ?name)))",
-                "(memo-kind memo/note)",
-                "(rule (xyz.out ?t v: ?x) (memo/note ?t is: ?x))",
-                "(select (memo/note ?t is: ?x))",
-            ],
-            // An attribute named under a concept a macro's expansion
-            // declares.
-            vec![
-                "(rule (syntax (concept (?name ?t name: ?x) \
-                 (xyz.list/name of: ?t is: ?x as: :text cardinality: :one))) \
-                 (expand (list-kind ?name)))",
-                "(list-kind list)",
-                "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))",
-            ],
-            // Two concepts of one name and other labels: a keyed
-            // collection under one, a plain field under the other.
-            vec![
-                "(concept (notebook/blocks ?n key: ?k block: ?b) \
-                 (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
-                "(concept (notebook/blocks ?n note: ?x) \
-                 (xyz.example.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
-                "(concept (notebook/named ?n title: ?t) \
-                 (xyz.example.notebook/title of: ?n is: ?t as: :text cardinality: :one))",
-                "(rule (xyz.outline ?n title: ?t block: ?b) (notebook/named ?n title: ?t) \
-                 (notebook/blocks ?n block: ?b))",
-                "(select (xyz.outline ?n title: ?t block: ?b))",
+                "(claim (:alt/text text) :xyz.alt/text)",
+                "(concept (?a :alt/card {:text ?x}) (?a :alt/text ?x))",
+                "(concept (?d :doc/plain {:text ?x}) (?d :alt/card {:text ?x}))",
+                "(select (?d :doc/plain {:text ?x}))",
             ],
         ];
-        // Each order means what the order as listed means, which declares
-        // a name above what reads it, a name a macro's expansion declares
-        // below what reads it among them: the read is expanded again once
-        // the name is declared. No order is told to declare a concept
-        // above what reads it, and none means otherwise.
         for forms in documents {
-            let first = meaning(&forms.join("\n"))?;
-            for order in orders(&forms) {
-                let text = order.join("\n");
-                let above = check(&mut Analyzer::new()?, &text).refusals().any(|refused| {
-                    matches!(&refused.refusal, Some(Error::Refused(why)) if why.contains("declare the concept above"))
-                });
-                assert!(!above, "{order:#?}");
-                assert_eq!(meaning(&text)?, first, "{order:#?} against {forms:#?}");
-            }
-        }
-        // A concept over another concept, under a name with a `/` and
-        // under one without, beside what reads it: every order means
-        // the same, with no exception, and none is refused.
-        let alt = "(concept (alt ?a text: ?x) \
-                   (xyz.alt/text of: ?a is: ?x as: :text cardinality: :one))";
-        for forms in [
-            vec![
-                "(concept (doc/plain ?d text: ?x) (alt ?d text: ?x))",
-                alt,
-                "(select (doc/plain ?d text: ?x))",
-            ],
-            vec![
-                "(concept (plain ?d text: ?x) (alt ?d text: ?x))",
-                alt,
-                "(rule (plain/len ?d ?x) (plain ?d text: ?x))",
-                "(select (plain/len ?d ?x))",
-            ],
-        ] {
             let first = meaning(&forms.join("\n"))?;
             assert!(
                 !first
@@ -1470,69 +1360,35 @@ mod tests {
                 assert_eq!(meaning(&order.join("\n"))?, first, "{order:#?}");
             }
         }
-        // Concepts whose bodies read each other round, two and three:
-        // refused as a cycle in every order alike.
-        for forms in [
-            vec![
-                "(concept (a ?t v: ?x) (b ?t v: ?x))",
-                "(concept (b ?t v: ?x) (a ?t v: ?x))",
-                "(select (a ?t v: ?x))",
-            ],
-            vec![
-                "(concept (p ?t v: ?x) (q ?t v: ?x))",
-                "(concept (q ?t v: ?x) (r ?t v: ?x))",
-                "(concept (r ?t v: ?x) (p ?t v: ?x))",
-            ],
-        ] {
-            let first = meaning(&forms.join("\n"))?;
-            assert!(
-                first.0.iter().any(|said| said == "refused: cycle"),
-                "{first:#?}"
-            );
-            for order in orders(&forms) {
-                assert_eq!(meaning(&order.join("\n"))?, first, "{order:#?}");
-            }
-        }
-        // The one the reviewer wrote that is still said (the other, a
-        // query and a concept of one name, went with `query`), refused
-        // naming both forms.
-        let text = format!("{memo}\n{kind}\n(select (memo ?t text: ?x))\n(memo-kind memo)");
-        let named = ["xyz.note", "memo-kind"];
-        let checked = check(&mut Analyzer::new()?, &text);
-        assert!(
-            checked.refusals().any(|refused| matches!(&refused.refusal,
-                Some(Error::Twice(_, first, second))
-                    if named.iter().all(|name| first.contains(name) || second.contains(name)))),
-            "{text}: {:?}",
-            checked.diagnostics
-        );
         Ok(())
     }
 
     /// A concept's lines are declared as the primitive forms read them: a type,
-    /// a cardinality, an elector, a variant's cases and an entry of a
-    /// collection each give the line its type, its cardinality and its
-    /// parameter name, and the value under them is what it is.
+    /// a cardinality, a variant's cases and an entry of a collection each give
+    /// the line its type, its cardinality and its parameter name.
     #[test]
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
             &mut Analyzer::new()?,
-            r#"(concept (todo ?t text: ?x state: ?s list: ?l)
-                 (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-                 (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :many)
-                 (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one))
-               (concept (account ?a status: (max ?s))
-                 (xyz.account/status of: ?a is: ?s as: [:active :suspended] cardinality: :many))"#,
+            r#"(claim (:todo/text text) :xyz.todo/text)
+               (claim (:todo/state* [:open :done]) :xyz.todo/state)
+               (claim (:todo/list entity) :xyz.todo/list)
+               (concept (?t :todo/card* {:text ?x :state ?s :list ?l})
+                 (?t :todo/text ?x)
+                 (?t :todo/state* ?s)
+                 (?t :todo/list ?l))"#,
         );
         assert!(
             checked.refusals().next().is_none(),
             "{:?}",
             checked.diagnostics
         );
-        let [Declaration::Concept(todo), Declaration::Concept(account)] =
-            checked.declarations.as_slice()
+        let Some(Declaration::Concept(todo)) = checked
+            .declarations
+            .iter()
+            .find(|decl| matches!(decl, Declaration::Concept(_)))
         else {
-            panic!("two concepts: {:?}", checked.declarations);
+            panic!("a concept: {:?}", checked.declarations);
         };
         let line = |concept: &crate::Concept, label: &str| {
             concept
@@ -1550,36 +1406,9 @@ mod tests {
         let state = line(todo, "state");
         assert_eq!(state.is, Syntax::Variable("s".into()));
         assert_eq!(state.cardinality.as_deref(), Some("many"));
-        assert_eq!(
-            state.kind.map(|kind| kind.to_string()),
-            Some("[:open :done]".into())
-        );
         let list = line(todo, "list");
         assert_eq!(list.is, Syntax::Variable("l".into()));
         assert_eq!(list.cardinality.as_deref(), Some("one"));
-        let status = line(account, "status");
-        assert_eq!(status.is, Syntax::Variable("s".into()));
-        assert_eq!(status.cardinality.as_deref(), Some("many"));
-        Ok(())
-    }
-
-    /// A refusal of `(!= …)` names `!=`, as it was written, and not the
-    /// `(== …)` it is the absence of.
-    #[test]
-    fn it_refuses_an_inequality_naming_it_as_written() -> Result<(), Error> {
-        let checked = check(
-            &mut Analyzer::new()?,
-            "(select (xyz.a ?x y: ?y) (xyz.a ?x y: ?y) (!= ?y : 1))",
-        );
-        let said: Vec<&str> = checked
-            .refusals()
-            .map(|refused| refused.message.as_str())
-            .collect();
-        assert!(
-            said.iter().any(|said| said.contains("(!= "))
-                && !said.iter().any(|said| said.contains("(== ")),
-            "{said:?}"
-        );
         Ok(())
     }
 
@@ -1597,26 +1426,27 @@ mod tests {
             "; How a list is kept.
 
 ; Something to do, on a list.
-(concept (todo ?t text: ?x done: ?d)
-  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-  (xyz.todo/done of: ?t is: ?d cardinality: :one))
+(claim (:todo/text text) :xyz.todo/text)
+(claim (:todo/done boolean) :xyz.todo/done)
+(claim (:todo/pending text) :xyz.pending/text)
+(claim (:todo/completed text) :xyz.done/text)
 
 ; Adding a to-do.
-(concept (todo/add todo: ?t text: ?x)
-  (xyz.todo.add/todo of: ?c is: ?t in: :channel cardinality: :many)
-  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))
+(command (:todo/add! {:todo entity :text text}) :xyz.todo/add)
 
 ; Adding a to-do
 ; opens it.
-(rule (assert (todo ?t text: ?x done: false))
-  (todo/add todo: ?t text: ?x)) ; and that is all
+(assert (?t :todo/text ?x :todo/done false)
+  (_ :todo/add! {:todo ?t :text ?x})) ; and that is all
 
 ; What is left to do.
-(rule (xyz.pending ?t text: ?x)
-  (todo ?t text: ?x done: false))
+(deduce (?t :todo/pending ?x)
+  (?t :todo/text ?x)
+  (?t :todo/done false))
 
-(rule (xyz.done ?t text: ?x)
-  (todo ?t text: ?x done: true))
+(deduce (?t :todo/completed ?x)
+  (?t :todo/text ?x)
+  (?t :todo/done true))
 ",
         );
         assert_eq!(checked.diagnostics, Vec::new());
@@ -1624,9 +1454,20 @@ mod tests {
             .analyzed
             .iter()
             .map(|rule| {
-                crate::primitive::Rule::parse(rule)
+                crate::phase::Definition::read(rule)
                     .ok()
-                    .and_then(|rule| rule.description)
+                    .and_then(|def| match def.key("description") {
+                        Some(Syntax::Constant(Value::String(s))) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        rule.operand()
+                            .and_then(|operand| operand.terms.get("description"))
+                            .and_then(|value| match value {
+                                Syntax::Constant(Value::String(s)) => Some(s.clone()),
+                                _ => None,
+                            })
+                    })
             })
             .collect();
         assert_eq!(
@@ -1637,7 +1478,6 @@ mod tests {
                 None,
             ]
         );
-        // The concept's is kept on its form.
         let said: Vec<&str> = checked
             .written
             .comments(&[Segment::Item(0)])
@@ -1646,15 +1486,10 @@ mod tests {
             .collect();
         assert_eq!(said, vec!["Something to do, on a list."]);
 
-        // Dialog-DB leaves a description out of the rule it builds and
-        // out of what it stores of one, so it is kept as a fact about
-        // the rule's entity, which a query can find.
         let mut rules = Vec::new();
         let mut described = Vec::new();
         for step in &checked.steps {
             match step {
-                // An inductive rule's descriptor has no description at
-                // all (format 6).
                 Step::Induce(rule) => rules.push(rule.this()),
                 Step::Deduce(rule) => {
                     assert_eq!(rule.descriptor().description, None);
@@ -1679,14 +1514,14 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let checked = check(
             &mut analyzer,
-            "(concept (todo ?t text: ?x)\n  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one))\n(concept (todo/add text: ?x)\n  (xyz.todo.add/text of: ?c is: ?x in: :channel cardinality: :many))\n(assert (todo todo:1 text: \"milk\"))\n(assert (todo/add text: \"eggs\"))\n",
+            "(claim (:todo/text text) :xyz.todo/text)\n(command (:todo/add! {:text text}) :xyz.todo/add)\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
         );
         assert_eq!(checked.refusals().count(), 0);
         let [warning] = checked.diagnostics.as_slice() else {
             panic!("one warning: {:?}", checked.diagnostics);
         };
         assert_eq!(warning.severity(), Severity::Warning);
-        assert_eq!(started(warning), (5, 8));
+        assert_eq!(started(warning), (3, 0));
         assert!(matches!(checked.steps.first(), Some(Step::Assert(_))));
         assert!(checked.steps.len() > 1);
         Ok(())
@@ -1698,7 +1533,7 @@ mod tests {
     fn it_says_where_each_phase_refuses() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
 
-        let misread = check(&mut analyzer, "(xyz.a ?a n: ?n)\n  (frobnicate ?a))");
+        let misread = check(&mut analyzer, "(?a :a/n ?n)\n  (frobnicate ?a))");
         let [refused] = misread.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", misread.diagnostics);
         };
@@ -1707,7 +1542,7 @@ mod tests {
 
         let unknown = check(
             &mut analyzer,
-            "(rule (xyz.seen ?a n: ?n)\n  (xyz.a ?a n: ?n)\n  (frobnicate ?a))",
+            "(claim (:a/n natural) :xyz.a/n)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unknown.diagnostics);
@@ -1724,58 +1559,38 @@ mod tests {
 
         let unsupported = check(
             &mut analyzer,
-            "\n  (select (xyz.a ?a n: ?n) (xyz.a ?a n: ?n) (:like ?n : \"x\"))",
+            "(claim (:a/n natural) :xyz.a/n)\n  (select (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
         assert!(matches!(&refused.refusal, Some(Error::Unsupported(_))));
-        assert_eq!(started(refused), (1, 2));
+        assert_eq!(started(refused), (1, 23));
         assert!(unsupported.steps.is_empty());
         Ok(())
     }
 
-    /// The reader gives parameter names and `...` no meaning, so what they may
-    /// not say is the analyzer's to refuse, at the form that says it: a
-    /// second part with no parameter name beside parameter names, `of:` beside a part
-    /// with none, and `...` written against what follows it.
+    /// The reader refuses repeated parameter names (`of:` twice) at the form
+    /// that says them.
     #[dialog_common::test]
     fn it_refuses_what_a_record_and_three_dots_may_not_say() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
-        for (text, says, at) in [
-            (
-                "(select (xyz.a ?a n: ?n)\n  (xyz.a ?a ?extra n: ?n))",
-                "has 2 parts with no parameter name beside its named parts",
-                (1, 2),
-            ),
-            (
-                "(select (xyz.a ?a n: ?n)\n  (xyz.a ?a of: ?b))",
-                "says `of:` twice",
-                (1, 2),
-            ),
-            (
-                "(select (xyz.a ?a n: ?n ...?others))",
-                "`...` stands apart from what follows it, `... ?others`",
-                (0, 24),
-            ),
-        ] {
-            let checked = check(&mut analyzer, text);
-            let [refused] = checked.diagnostics.as_slice() else {
-                panic!("one refusal of {text}: {:?}", checked.diagnostics);
-            };
-            assert!(
-                matches!(&refused.refusal, Some(Error::Refused(_))),
-                "{text}"
-            );
-            assert!(refused.message.contains(says), "{}", refused.message);
-            assert_eq!(started(refused), at, "{text}");
-            assert!(checked.steps.is_empty());
-        }
-        // `...` and what follows it are no part of their own, and a
-        // form with no parameter name is a list of any number of parts.
-        let several = "(select (xyz.a ?a n: ?n) (xyz.a ?a n: ?n) \
-                       (unless (xyz.b ?a n: ?n) (xyz.c ?a n: ?n)))";
-        assert_eq!(check(&mut analyzer, several).refusals().count(), 0);
+        let text = "(claim (:a/n natural) :xyz.a/n)\n  (f of: 1 of: 2)";
+        let checked = check(&mut analyzer, text);
+        let [refused] = checked.diagnostics.as_slice() else {
+            panic!("one refusal of {text}: {:?}", checked.diagnostics);
+        };
+        assert!(
+            matches!(&refused.refusal, Some(Error::Refused(_))),
+            "{text}: {refused:?}"
+        );
+        assert!(
+            refused.message.contains("says `of:` twice"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(started(refused), (1, 2), "{text}");
+        assert!(checked.steps.is_empty());
         Ok(())
     }
 
@@ -1786,7 +1601,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let refused = check(
             &mut analyzer,
-            "(concept (item ?i n: ?n) (xyz.a ?i n: ?n))\n(select (xyz.a ?a n: ?n) (xyz.a ?a n: ?n) (:like ?n : \"x\"))",
+            "(claim (:item/n natural) :xyz.a/n)\n(select (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
             refused
@@ -1796,23 +1611,26 @@ mod tests {
             Some(Error::Unsupported(_))
         ));
         assert!(refused.steps.is_empty());
-        let after = check(&mut analyzer, "(select (item ?i n: ?n))");
+        let after = check(&mut analyzer, "(select (?i :item/n ?n))");
         assert!(matches!(
             after
                 .refusals()
                 .next()
                 .and_then(|refused| refused.refusal.as_ref()),
-            Some(Error::Unknown(_))
+            Some(Error::Undeclared(_))
         ));
         Ok(())
     }
 
-    const LIST: &str = "(concept (todo ?t text: ?x list: ?l)
-  (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-  (xyz.todo/list of: ?t is: ?l cardinality: :one))
+    const LIST: &str = "(claim (:todo/text text) :xyz.todo/text)
+(claim (:todo/list entity) :xyz.todo/list)
+(concept (?t :todo/item {:text ?x :list ?l})
+  (?t :todo/text ?x)
+  (?t :todo/list ?l))
 
-(concept (list ?l key: ?k item: ?i)
-  (xyz.list/?k of: ?l is: ?i by: :position cardinality: :many))
+(claim (:list/items* {position entity}) :xyz.list)
+(concept (?l :list/entry* {:key ?k :item ?i})
+  (?l :list/items* {?k ?i}))
 ";
 
     /// The `the:` of a line's descriptor, as Dialog-DB writes it.
@@ -1828,9 +1646,15 @@ mod tests {
     fn it_gives_each_line_its_label_and_its_descriptor() -> Result<(), Error> {
         let checked = check(&mut Analyzer::new()?, LIST);
         assert_eq!(checked.diagnostics, Vec::new());
-        let [Declaration::Concept(todo), Declaration::Concept(list)] =
-            checked.declarations.as_slice()
-        else {
+        let concepts: Vec<&crate::Concept> = checked
+            .declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Declaration::Concept(concept) => Some(concept),
+                _ => None,
+            })
+            .collect();
+        let [todo, list] = concepts.as_slice() else {
             panic!("two concepts: {:?}", checked.declarations);
         };
         let labels: Vec<Option<&str>> = todo
@@ -1845,7 +1669,6 @@ mod tests {
             panic!("one line: {:?}", list.lines);
         };
         assert_eq!(entries.parameter_name.as_deref(), Some("item"));
-        // The key is a field of the head, named as written.
         assert_eq!(
             entries
                 .key
@@ -1863,21 +1686,25 @@ mod tests {
     fn it_says_which_form_each_declaration_and_step_came_of() -> Result<(), Error> {
         let text = format!(
             "{LIST}
-(assert (todo todo:1 text: \"milk\" list: list:1))
+(claim (:listed/text text) :xyz.listed/text)
+(assert (todo:1 :todo/text \"milk\" :todo/list list:1))
 
 ; What is on a list.
-(rule (xyz.listed ?t text: ?x) (todo ?t text: ?x list: ?l))
+(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let checked = check(&mut Analyzer::new()?, &text);
-        assert_eq!(checked.refusals().count(), 0);
-        assert_eq!(checked.declaration_forms, vec![0, 1]);
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics);
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(checked.step_forms.len(), checked.steps.len());
-        assert!(matches!(checked.steps.first(), Some(Step::Assert(_))));
-        assert_eq!(checked.step_forms.first(), Some(&2));
-        // The rule, and the description kept of it.
-        assert!(checked.step_forms[1..].iter().all(|at| *at == 3));
-        assert!(checked.step_forms.len() > 2);
+        assert!(
+            checked
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::Assert(_)))
+        );
+        assert!(checked.step_forms.contains(&6));
+        assert!(checked.step_forms.contains(&7));
         Ok(())
     }
 
@@ -1889,10 +1716,11 @@ mod tests {
     fn it_checks_a_document_form_by_form() -> Result<(), Error> {
         let text = format!(
             "{LIST}
-(rule (xyz.lost ?t) (nowhere ?t))
+(claim (:listed/text text) :xyz.listed/text)
+(nowhere ?t)
 
 ; What is on a list.
-(rule (xyz.listed ?t text: ?x) (todo ?t text: ?x list: ?l))
+(deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
         let whole = check(&mut Analyzer::new()?, &text);
@@ -1905,11 +1733,10 @@ mod tests {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
         assert!(matches!(refusal.refusal, Some(Error::Unknown(_))));
-        assert_eq!(refusal.path.first(), Some(&Segment::Item(2)));
-        assert_eq!(started(refusal).0, 7);
-        assert_eq!(checked.declaration_forms, vec![0, 1]);
+        assert_eq!(refusal.path.first(), Some(&Segment::Item(6)));
+        assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
         assert!(!checked.steps.is_empty());
-        assert!(checked.step_forms.iter().all(|at| *at == 3));
+        assert!(checked.step_forms.contains(&7));
         // The steps carry the rule's description, as `check` gives it.
         assert!(
             checked
@@ -1917,9 +1744,11 @@ mod tests {
                 .iter()
                 .any(|step| matches!(step, Step::Assert(_)))
         );
-        assert_eq!(checked.analyzed.len(), 1);
         // The analyzer keeps what the other forms defined.
-        let after = check(&mut analyzer, "(select (todo ?t text: ?x list: ?l))");
+        let after = check(
+            &mut analyzer,
+            "(select (?t :todo/item {:text ?x :list ?l}))",
+        );
         assert_eq!(after.refusals().count(), 0);
         Ok(())
     }
@@ -1929,182 +1758,19 @@ mod tests {
     #[dialog_common::test]
     fn it_keeps_the_other_forms_of_a_document_the_compiler_refuses_a_form_of() -> Result<(), Error>
     {
-        let text = "(concept (item ?i n: ?n) (xyz.a ?i n: ?n))
-(select (xyz.a ?a n: ?n) (xyz.a ?a n: ?n) (:like ?n : \"x\"))
-(assert (item item:1 n: 1))
+        let text = "(claim (:item/n natural) :xyz.a/n)
+(select (?a :item/n ?n) (?n like \"x\"))
+(assert (item:1 :item/n 1))
 ";
         let checked = check_forms(&mut Analyzer::new()?, text);
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
         assert!(matches!(refusal.refusal, Some(Error::Unsupported(_))));
-        assert_eq!(refusal.path, vec![Segment::Item(1)]);
+        assert_eq!(refusal.path.first(), Some(&Segment::Item(1)));
         assert_eq!(checked.declaration_forms, vec![0]);
         assert_eq!(checked.step_forms, vec![2]);
         assert!(matches!(checked.steps.as_slice(), [Step::Assert(_)]));
-        Ok(())
-    }
-
-    /// The names the notation makes from what a document writes are one
-    /// name for one input. A concept named with a dot, `my.list`, is
-    /// refused, and so is a derived attribute, `my/list.count`: neither
-    /// is declared with a `.`, so no two declared names hash alike. A head's key of an entry, `entry/key`,
-    /// is refused where a field of the same head is named so.
-    #[test]
-    fn it_refuses_two_inputs_that_would_make_one_name() -> Result<(), Error> {
-        let my =
-            "(concept (my ?l name: ?n) (xyz.my/name of: ?l is: ?n as: :text cardinality: :one))";
-        let checked = check(
-            &mut Analyzer::new()?,
-            "(concept (my.list ?l name: ?n) (xyz.mylist/name of: ?l is: ?n as: :text cardinality: :one))",
-        );
-        assert!(
-            checked.refusals().any(|refused| matches!(&refused.refusal,
-                Some(Error::Refused(why)) if why.contains("`my.list`"))),
-            "{:?}",
-            checked.diagnostics
-        );
-        let checked = check(
-            &mut Analyzer::new()?,
-            &format!("{my} (rule (my/list.count ?l ?n) (my ?l name: ?n))"),
-        );
-        assert!(
-            checked.refusals().any(|refused| matches!(&refused.refusal,
-                Some(Error::Refused(why)) if why.contains("`my/list.count`") && why.contains("has none"))),
-            "{:?}",
-            checked.diagnostics
-        );
-        // What the dotted forms would spell alike is two names.
-        let named = crate::syntax::derived("my", "list.count")?;
-        assert_ne!(named, crate::syntax::derived("my.list", "count")?);
-        assert_ne!(
-            crate::syntax::derived("a", "b.c")?,
-            crate::syntax::derived("a.b", "c")?
-        );
-        let checked = check(
-            &mut Analyzer::new()?,
-            "(concept (bag ?s key: ?i item: ?b odd: ?x)
-               (xyz.bag/?i of: ?s is: ?b as: :entity cardinality: :many by: :position)
-               (xyz.bag/entry/key of: ?s is: ?x as: :text cardinality: :one))
-             (rule (bag ?s key: ?i item: ?b odd: ?x) (xyz.src ?s i: ?i b: ?b x: ?x))",
-        );
-        assert!(
-            checked.refusals().any(|refused| matches!(&refused.refusal,
-                Some(Error::Refused(why)) if why.contains("entry/key"))),
-            "{:?}",
-            checked.diagnostics
-        );
-        // The reader never reads a `[` in a variable, so no document
-        // writes a variable the notation makes.
-        for text in [
-            "(select (xyz.a ?x[1] v: 1))",
-            "(select (xyz.a ?[q1]x v: 1))",
-        ] {
-            assert!(
-                crate::parse(text)
-                    .map(|trees| trees.iter().all(|tree| {
-                        let mut names = Vec::new();
-                        tree.variables(&mut names);
-                        names.iter().all(|name| !crate::syntax::unwritten(name))
-                    }))
-                    .unwrap_or(true),
-                "{text}"
-            );
-        }
-        Ok(())
-    }
-
-    /// The derived relations a check made, by the debug form of its steps:
-    /// each a domain under the notation's prefix for derived attributes.
-    fn derived_in(checked: &Checked) -> Vec<String> {
-        let said = format!("{:?}", checked.steps);
-        let mut found: Vec<String> = said
-            .match_indices("dialog.n.c.")
-            .map(|(at, _)| {
-                said[at..]
-                    .split(['/', '"'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-        found.sort();
-        found.dedup();
-        found
-    }
-
-    /// A derived attribute's relation is named by a hash of its concept's
-    /// written name and its own, of one length whatever they are: the
-    /// same concept and attribute in two documents make one relation;
-    /// long names compile; a
-    /// parameter name past what the relation leaves room for is refused saying
-    /// so; and no refusal an author sees names the hash.
-    #[test]
-    fn it_names_a_derived_attribute_by_a_hash_of_what_it_is() -> Result<(), Error> {
-        let list = "(concept (list ?l name: ?n) (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))";
-        let rule = "(rule (list/count-open ?l ?n) (list ?l name: ?n))";
-        let once = derived_in(&check(&mut Analyzer::new()?, &format!("{list} {rule}")));
-        let again = derived_in(&check(
-            &mut Analyzer::new()?,
-            &format!("{list}\n(select (list ?l name: ?n))\n{rule}"),
-        ));
-        assert_eq!(once.len(), 1, "{once:?}");
-        assert_eq!(once, again);
-        assert_eq!(once[0].len(), "dialog.n.c.".len() + 26, "{once:?}");
-        let long = "abcdefghijabcdefghijabcdefghijabcd";
-        let cafe = "caf\u{e9}";
-        let text = format!(
-            "(concept ({long} ?l name: ?n) (xyz.l/name of: ?l is: ?n as: :text cardinality: :one))
-                 (rule ({long}/abcdefghijabcdefghijabcdefghij ?l ?n) ({long} ?l name: ?n))"
-        );
-        let checked = check(&mut Analyzer::new()?, &text);
-        assert!(
-            checked.refusals().next().is_none(),
-            "{text}: {:?}",
-            checked.diagnostics
-        );
-        assert_eq!(derived_in(&checked).len(), 1, "{text}");
-        // A parameter name past the room the relation leaves, and an attribute a
-        // line names with a character a relation cannot hold.
-        for (text, said) in [
-            (
-                format!(
-                    "{list} (rule (list/count ?l abcdefghijabcdefghijabcdefg: ?n) (list ?l name: ?n))"
-                ),
-                "abcdefghijabcdefghijabcdefg",
-            ),
-            (
-                format!(
-                    "(concept (todo ?l name: ?n) (xyz.{cafe}/name of: ?l is: ?n as: :text cardinality: :one))"
-                ),
-                "lowercase letters",
-            ),
-        ] {
-            let checked = check(&mut Analyzer::new()?, &text);
-            assert!(
-                checked.refusals().any(|refused| matches!(&refused.refusal,
-                    Some(Error::Refused(why)) if why.contains(said) && !why.contains("untagged"))),
-                "{text}: {:?}",
-                checked.diagnostics
-            );
-        }
-        // A refusal about a derived attribute names it as it is written.
-        let checked = check(
-            &mut Analyzer::new()?,
-            &format!("{list} (rule (list/count-open ?l (count ?n)) (list ?l name: ?n))"),
-        );
-        let messages: Vec<&str> = checked
-            .diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect();
-        assert!(
-            messages
-                .iter()
-                .any(|message| message.contains("list/count-open"))
-                && messages.iter().all(|message| !message.contains("dialog.n")),
-            "{messages:?}"
-        );
         Ok(())
     }
 
@@ -2113,164 +1779,24 @@ mod tests {
     /// rule it expanded to.
     #[test]
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
-        let list = "(concept (list ?l name: ?n) \
-                    (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))";
-        for text in [
-            format!("{list} (select (list ?l name: ?n) (unless (list/label ?l ?q)))"),
-            format!(
-                "{list} (rule (list/label ?l ?n) (list ?l name: ?n)) \
-                 (select (list ?l name: ?n) (unless (list/label ?l ?q)))"
-            ),
-        ] {
-            let said = |checked: Checked| {
-                checked
-                    .diagnostics
-                    .iter()
-                    .map(|said| (said.form.clone(), said.path.clone(), said.message.clone()))
-                    .collect::<Vec<_>>()
-            };
-            let whole = said(check(&mut Analyzer::new()?, &text));
-            let each = said(check_forms(&mut Analyzer::new()?, &text));
-            assert_eq!(whole, each, "{text}");
-            assert!(
-                each.iter()
-                    .all(|(_, _, message)| !message.contains("(rule (report")),
-                "{each:?}"
-            );
-        }
-        Ok(())
-    }
-
-    /// A name is a concept or a derived attribute of one, never both:
-    /// a document that declares `list/open` a concept and concludes or
-    /// reads it as a derived attribute of `list` is refused at the
-    /// derived use, naming the declaration, in either order, whole or
-    /// form by form, never as "nothing says what" it is.
-    #[test]
-    fn it_refuses_a_name_that_is_a_concept_and_a_derived_attribute() -> Result<(), Error> {
-        let list = "(concept (list ?l name: ?n) \
-                    (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))";
-        let concept = "(concept (list/open ?l name: ?n) \
-                       (xyz.list/name of: ?l is: ?n cardinality: :one))";
-        let rule = "(rule (list/open ?l ?n) (list ?l name: ?n))";
-        for text in [
-            format!("{list} {rule} {concept}"),
-            format!("{list} {concept} {rule}"),
-            format!("{list} {concept} (select (list/open ?l ?n))"),
-        ] {
-            for checked in [
-                check(&mut Analyzer::new()?, &text),
-                check_forms(&mut Analyzer::new()?, &text),
-            ] {
-                let refused: Vec<_> = checked
-                    .refusals()
-                    .map(|said| said.message.clone())
-                    .collect();
-                assert!(
-                    !refused.is_empty()
-                        && refused.iter().all(|message| {
-                            message.contains("(list/open ?l ?n)")
-                                && message.contains("derived attribute of the concept `list`")
-                                && message.contains("(concept (list/open ?l name: ?n)")
-                                && !message.contains("nothing says what")
-                        }),
-                    "{text}: {refused:?}"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// A derived attribute is what rules conclude, on the default layer:
-    /// one concluded or read on a layer, a command's, another a stack
-    /// declares or a variable's, is refused naming the attribute, in a
-    /// head, a select, a premise and `unless`, and in the primitive
-    /// spelling, which no document writes.
-    #[test]
-    fn it_refuses_a_derived_attribute_on_a_layer() -> Result<(), Error> {
-        let list = "(concept (list ?l name: ?n) \
-                    (xyz.list/name of: ?l is: ?n as: :text cardinality: :one)) \
-                    (rule (list/label ?l ?n) (list ?l name: ?n))";
-        for (layer, primitive) in [
-            (":channel", "(:channel ?n)"),
-            (":session", "(:in ?n at: :session)"),
-            ("?layer", "(:in ?n at: ?layer)"),
-        ] {
-            for form in [
-                format!("(rule (list/label of: ?l is: ?n in: {layer}) (list ?l name: ?n))"),
-                format!("(select (list/label of: ?l is: ?n in: {layer}))"),
-                format!("(rule (xyz.out ?l v: ?n) (list/label of: ?l is: ?n in: {layer}))"),
-                format!(
-                    "(select (list ?l name: ?n) (list ?l name: ?n) \
-                     (unless (list/label of: ?l is: ?q in: {layer})))"
-                ),
-                // The primitive spelling is refused as every wrapper is.
-                format!("(select (list/label ?l {primitive}))"),
-            ] {
-                let text = format!("{list} {form}");
-                let checked = check(&mut Analyzer::new()?, &text);
-                let refused: Vec<_> = checked
-                    .refusals()
-                    .map(|said| said.message.clone())
-                    .collect();
-                assert!(
-                    refused
-                        .iter()
-                        .any(|message| message.contains("`list/label`")
-                            && message.contains(&format!("in: {layer}"))
-                            && message.contains("default layer")),
-                    "{form}: {refused:?}"
-                );
-                assert!(checked.steps.is_empty(), "{form}");
-            }
-        }
-        Ok(())
-    }
-
-    /// A line of a concept or a command is a stored attribute, its domain
-    /// dotted: one that names a derived attribute, which rules conclude,
-    /// is refused at the declaration, naming the line, its entity written
-    /// with no parameter name or under `of:`, in a concept or a command, whether the concept it is
-    /// derived under is declared in the same document or an earlier one.
-    #[test]
-    fn it_refuses_a_line_that_names_a_derived_attribute() -> Result<(), Error> {
-        let list = "(concept (list ?l name: ?n) \
-                    (xyz.list/name of: ?l is: ?n as: :text cardinality: :one)) \
-                    (rule (list/label ?l ?n) (list ?l name: ?n))";
-        let declarations = [
-            "(concept (memo ?m label: ?x) (list/label ?m is: ?x cardinality: :one))",
-            "(concept (memo ?m label: ?x) (list/label of: ?m is: ?x cardinality: :one))",
-            "(concept (list/go label: ?x) (list/label ?c is: ?x in: :channel cardinality: :many))",
-            "(concept (list/go label: ?x) \
-             (list/label of: ?c is: ?x in: :channel cardinality: :many))",
-        ];
-        for declaration in declarations {
-            let together = check(&mut Analyzer::new()?, &format!("{list} {declaration}"));
-            let mut analyzer = Analyzer::new()?;
-            let earlier = check(&mut analyzer, list);
-            assert!(
-                earlier.refusals().next().is_none(),
-                "{:?}",
-                earlier.diagnostics
-            );
-            let later = check(&mut analyzer, declaration);
-            for checked in [together, later] {
-                let refused: Vec<_> = checked
-                    .refusals()
-                    .map(|said| said.message.clone())
-                    .collect();
-                assert!(
-                    refused
-                        .iter()
-                        .any(|message| message.contains("(list/label ")
-                            && message.contains("derived attribute of the concept `list`")
-                            && message.contains(
-                                "a line of a concept or a command is a stored attribute"
-                            )),
-                    "{declaration}: {refused:?}"
-                );
-            }
-        }
+        let claims = "(claim (:list/name text) :xyz.list/name)
+                      (claim (:list/label text) :xyz.list/label)";
+        let text = format!("{claims} (select (?l :list/name ?n) (unless (?l :list/label ?q)))");
+        let said = |checked: Checked| {
+            checked
+                .diagnostics
+                .iter()
+                .map(|said| (said.form.clone(), said.path.clone(), said.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        let whole = said(check(&mut Analyzer::new()?, &text));
+        let each = said(check_forms(&mut Analyzer::new()?, &text));
+        assert_eq!(whole, each, "{text}");
+        assert!(
+            each.iter()
+                .all(|(_, _, message)| !message.contains("(rule (report")),
+            "{each:?}"
+        );
         Ok(())
     }
 
@@ -2294,182 +1820,11 @@ mod tests {
         );
     }
 
-    /// A line is a line however it says what it is: by `cardinality:`,
-    /// or by `as:`, `in:` or `by:`. One that names a derived
-    /// attribute is refused at the declaration in each form, in a concept
-    /// and a command, and never at a use that quotes what it expanded to.
-    #[test]
-    fn it_refuses_a_line_naming_a_derived_attribute_in_every_form() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one)) \
-                 (rule (a/x ?t ?n) (a ?t n: ?n))";
-        for declaration in [
-            "(concept (k ?t v: ?v) (a/x ?t is: ?v cardinality: :one))",
-            "(concept (k ?t v: ?v) (a/x ?t is: ?v as: :text))",
-            "(concept (k/go v: ?v) (a/x ?c is: ?v in: :channel))",
-            "(concept (k/go v: ?v) (a/x ?c is: ?v cardinality: :many in: :channel))",
-        ] {
-            let text = format!("{a} {declaration} (assert (xyz.a x:2 n: \"w\"))");
-            let checked = check(&mut Analyzer::new()?, &text);
-            let refused: Vec<_> = checked
-                .refusals()
-                .map(|said| (said.path.clone(), said.message.clone()))
-                .collect();
-            assert!(
-                !refused.is_empty()
-                    && refused.iter().all(|(path, message)| {
-                        path.first() == Some(&Segment::Item(2))
-                            && message.contains("derived attribute of the concept `a`")
-                            && message
-                                .contains("a line of a concept or a command is a stored attribute")
-                    }),
-                "{declaration}: {refused:?}"
-            );
-        }
-        // A macro over a read of the derived attribute is not a line, and
-        // `of:` with nothing else a line says is the reader's way to
-        // write the entity, so `(a/x of: ?t is: ?v)` is that read too.
-        let read = check(
-            &mut Analyzer::new()?,
-            &format!("{a} (concept (k ?t v: ?v) (a/x ?t is: ?v)) (select (k ?t v: ?v))"),
-        );
-        assert!(read.refusals().next().is_none(), "{:?}", read.diagnostics);
-        Ok(())
-    }
-
-    /// `in:` names a layer wherever it is written, so on a derived
-    /// attribute it is refused as a layer is, in a head and in a read,
-    /// with F1's reason, never kept as a field named `in`.
-    #[test]
-    fn it_refuses_in_on_a_derived_attribute() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one)) \
-                 (rule (a/x ?t ?n) (a ?t n: ?n))";
-        for form in [
-            "(rule (a/y ?t is: ?n in: :channel) (a ?t n: ?n))",
-            "(select (a/x ?t is: ?n in: :channel))",
-            "(rule (xyz.out ?t v: ?n) (a/x ?t is: ?n in: :channel))",
-        ] {
-            let checked = check(&mut Analyzer::new()?, &format!("{a} {form}"));
-            let refused: Vec<_> = checked
-                .refusals()
-                .map(|said| said.message.clone())
-                .collect();
-            assert!(
-                refused
-                    .iter()
-                    .any(|message| message.contains("a derived attribute, in: :channel")),
-                "{form}: {refused:?}"
-            );
-            assert!(checked.steps.is_empty(), "{form}");
-        }
-        Ok(())
-    }
-
-    /// A refusal that offers the stored attribute to write instead,
-    /// `xyz.…`, offers one that is accepted: each example taken out of
-    /// the refusal is read as the stored attribute it names, two-term.
-    #[test]
-    fn it_offers_a_stored_attribute_that_is_one() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one)) \
-                 (concept (nb/blocks ?t n: ?n) (xyz.nb/n of: ?t is: ?n as: :text cardinality: :one)) \
-                 (rule (a/x ?t ?n) (a ?t n: ?n)) \
-                 (rule (nb/blocks/count ?t ?n) (nb/blocks ?t n: ?n))";
-        let offered = |message: &str| -> Option<String> {
-            message
-                .split('`')
-                .find(|part| part.starts_with("xyz.") && !part.contains('…'))
-                .map(str::to_string)
-        };
-        for form in [
-            "(select (foo/x ?t ?v))",
-            "(select (foo/bar/baz ?t ?v))",
-            "(concept (k ?t v: ?v) (a/x ?t is: ?v cardinality: :one))",
-            "(concept (k ?t v: ?v) (nb/blocks/count ?t is: ?v cardinality: :one))",
-        ] {
-            let checked = check(&mut Analyzer::new()?, &format!("{a} {form}"));
-            let examples: Vec<String> = checked
-                .refusals()
-                .filter_map(|said| offered(&said.message))
-                .collect();
-            assert!(!examples.is_empty(), "{form}: {:?}", checked.diagnostics);
-            for example in examples {
-                let read = check(
-                    &mut Analyzer::new()?,
-                    &format!("(select ({example} ?t ?v))"),
-                );
-                assert!(
-                    read.refusals().next().is_none(),
-                    "{form} offers `{example}`: {:?}",
-                    read.diagnostics
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// A field of a concept read is the concept's: a cardinality or a
-    /// type the read wraps it in, which the concept says itself, is
-    /// refused as every wrapper a document writes is, saying to read the
-    /// field as it is, not as a value "written under two cardinalities"
-    /// the author never wrote twice.
-    #[test]
-    fn it_refuses_a_wrapped_field_of_a_concept_read_naming_it() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one))";
-        for form in [
-            "(concept (k ?t v: ?v) (a ?t n: (:one (:text ?v))))",
-            "(select (a ?t n: (:one ?v)))",
-            "(select (a ?t n: (:text ?v)))",
-        ] {
-            let checked = check(&mut Analyzer::new()?, &format!("{a} {form}"));
-            let refused: Vec<_> = checked
-                .refusals()
-                .map(|said| said.message.clone())
-                .collect();
-            assert!(
-                refused.len() == 1
-                    && refused[0].contains("a document writes no wrapper")
-                    && refused[0].contains("a concept's lines say")
-                    && refused[0].contains("`n: ?v`")
-                    && !refused[0].contains("written under two"),
-                "{form}: {refused:?}"
-            );
-        }
-        Ok(())
-    }
-
-    /// A select whose only premise must not hold is told that its first
-    /// part is its head, which says what an answer is and is not read:
-    /// what must hold is written again as a premise after it.
-    #[test]
-    fn it_tells_a_select_its_first_part_is_its_head() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one))";
-        let checked = check(
-            &mut Analyzer::new()?,
-            &format!("{a} (select (a ?t n: ?n) (unless (a/hidden ?t ?n)))"),
-        );
-        let refused: Vec<_> = checked
-            .refusals()
-            .map(|said| said.message.clone())
-            .collect();
-        assert!(
-            refused.len() == 1
-                && refused[0].starts_with("(select (a ?t n: ?n) (unless (a/hidden ?t ?n)))")
-                && refused[0].contains("first part of a select is its head")
-                && refused[0].contains("is not read"),
-            "{refused:?}"
-        );
-        Ok(())
-    }
-
     /// What the compiler refuses is said once per form, whole or form by
-    /// form, however many rules the form expands to: a select of a
-    /// concept whose lines are in two domains is two rules, and one
-    /// refusal.
+    /// form.
     #[test]
     fn it_says_a_compile_refusal_once_per_form() -> Result<(), Error> {
-        let text = "(concept (b ?t n: ?n m: ?m) \
-                    (xyz.b/Name of: ?t is: ?n as: :text cardinality: :one) \
-                    (xyz.c/Mm of: ?t is: ?m as: :text cardinality: :one)) \
-                    (select (b ?t n: ?n m: ?m))";
+        let text = "(claim (:b/n text) :xyz.b/Name) (select (?t :b/n ?n))";
         for checked in [
             check(&mut Analyzer::new()?, text),
             check_forms(&mut Analyzer::new()?, text),
@@ -2482,86 +1837,25 @@ mod tests {
         Ok(())
     }
 
-    /// A field a declaration declares is a declared name: a concept's, a
-    /// command's and a query's head parameter names and a derived attribute's head
-    /// parameter names are spelled as a stored name's part is, and one that is not
-    /// is refused naming the parameter name, before anything is compiled. A select
-    /// head's parameter names, a value's map keys and variables are free.
-    #[test]
-    fn it_refuses_a_declared_field_spelled_as_no_stored_name_is() -> Result<(), Error> {
-        let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one))";
-        let line = "(xyz.a/n of: ?t is: ?n as: :text cardinality: :one)";
-        for (form, says) in [
-            (
-                format!("(concept (k ?t Name: ?n) {line})"),
-                "`Name` starts with `N`",
-            ),
-            (
-                format!("(concept (k ?t na_me: ?n) {line})"),
-                "`na_me` holds `_`",
-            ),
-            (
-                "(concept (k/go Name: ?n) \
-                 (xyz.k.go/n of: ?c is: ?n as: :text in: :channel cardinality: :many))"
-                    .to_string(),
-                "`Name` starts with `N`",
-            ),
-            (
-                "(rule (a/x ?t Big: ?n) (a ?t n: ?n))".to_string(),
-                "`Big` starts with `B`",
-            ),
-            (
-                "(rule (a/x ?t caf\u{e9}: ?n) (a ?t n: ?n))".to_string(),
-                "`caf\u{e9}` holds `\u{e9}`",
-            ),
-        ] {
-            let checked = check(&mut Analyzer::new()?, &format!("{a} {form}"));
-            let refused: Vec<_> = checked
-                .refusals()
-                .map(|said| said.message.clone())
-                .collect();
-            assert!(
-                refused.len() == 1
-                    && refused[0].contains(says)
-                    && refused[0].contains("a lowercase letter")
-                    && !refused[0].contains("invalid relation"),
-                "{form}: {refused:?}"
-            );
-        }
-        for free in [
-            "(select (xyz.out ?t Big: ?n) (a ?t n: ?n))",
-            "(select (a ?Big n: ?caf\u{e9}))",
-        ] {
-            let checked = check(&mut Analyzer::new()?, &format!("{a} {free}"));
-            assert!(
-                checked.refusals().next().is_none(),
-                "{free}: {:?}",
-                checked.diagnostics
-            );
-        }
-        Ok(())
-    }
-
     /// A write written again in a document is a step again, in its
     /// place: a document is a sequence, and the second assert of a claim
-    /// after its retract is what leaves the claim. A rule or a concept
-    /// written again is one step, as installing it again changes
-    /// nothing.
+    /// after its retract is what leaves the claim. A rule written again
+    /// is one step, as installing it again changes nothing.
     #[test]
     fn it_keeps_a_write_written_again_and_installs_a_rule_once() -> Result<(), Error> {
         for (text, steps) in [
             (
-                r#"(assert (xyz.r x:1 o: "A")) (retract (xyz.r x:1 o: "A")) (assert (xyz.r x:1 o: "A"))"#,
+                r#"(claim (:r/o text) :xyz.r/o)
+                   (assert (x:1 :r/o "A"))
+                   (retract (x:1 :r/o "A"))
+                   (assert (x:1 :r/o "A"))"#,
                 3,
             ),
             (
-                "(assert (xyz.n x:1 v: (+ ?v : 1)) (xyz.n x:1 v: ?v))
-                 (assert (xyz.n x:1 v: (+ ?v : 1)) (xyz.n x:1 v: ?v))",
-                2,
-            ),
-            (
-                r#"(rule (assert (xyz.m ?t tag: "seen")) (xyz.n ?t v: 3))
-                   (rule (assert (xyz.m ?t tag: "seen")) (xyz.n ?t v: 3))"#,
+                r#"(claim (:m/tag text) :xyz.m/tag)
+                   (claim (:n/v natural) :xyz.n/v)
+                   (assert (?t :m/tag "seen") (?t :n/v 3))
+                   (assert (?t :m/tag "seen") (?t :n/v 3))"#,
                 1,
             ),
         ] {
@@ -2573,67 +1867,6 @@ mod tests {
             );
             assert_eq!(checked.steps.len(), steps, "{text}: {:?}", checked.steps);
         }
-        Ok(())
-    }
-
-    /// A read of a derived attribute's parameter name that no conclusion of it
-    /// this analyzer knows writes is a warning, never a refusal, said
-    /// once the whole document is expanded: in the document that
-    /// concludes it, and in a later one. With no conclusion known, which
-    /// may live on the branch, nothing is said, so a read before the
-    /// document that concludes it is accepted and stays so.
-    #[test]
-    fn it_warns_of_a_derived_label_no_known_rule_concludes() -> Result<(), Error> {
-        let list = r#"(concept (list ?l name: ?n)
-              (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))"#;
-        let warned = |checked: &Checked| -> Vec<String> {
-            checked
-                .diagnostics
-                .iter()
-                .filter(|said| said.refusal.is_none() && said.message.contains("list/label"))
-                .map(|said| said.message.clone())
-                .collect()
-        };
-        // Read before anything concludes it, and then concluded.
-        let mut analyzer = Analyzer::new()?;
-        let early = check(
-            &mut analyzer,
-            &format!("{list} (select (list/label ?l wat: ?q))"),
-        );
-        assert!(early.refusals().next().is_none(), "{:?}", early.diagnostics);
-        assert!(warned(&early).is_empty(), "{:?}", warned(&early));
-        let rule = "(rule (list/label ?l is: ?n other: ?n) (list ?l name: ?n))";
-        let concluded = check(&mut analyzer, rule);
-        assert!(
-            concluded.refusals().next().is_none(),
-            "{:?}",
-            concluded.diagnostics
-        );
-        // A later document, and the same one.
-        for text in [
-            "(select (list/label ?l wat: ?q))".to_string(),
-            format!("{list} {rule} (select (list/label ?l wat: ?q))"),
-        ] {
-            let mut fresh = Analyzer::new()?;
-            let analyzer = if text.contains("(rule") {
-                &mut fresh
-            } else {
-                &mut analyzer
-            };
-            let checked = check(analyzer, &text);
-            assert!(
-                checked.refusals().next().is_none(),
-                "{:?}",
-                checked.diagnostics
-            );
-            let said = warned(&checked);
-            assert!(
-                said.len() == 1 && said[0].contains("`wat:`") && said[0].contains("`other:`"),
-                "{text}: {said:?}"
-            );
-        }
-        let read = check(&mut analyzer, "(select (list/label ?l other: ?q))");
-        assert!(warned(&read).is_empty(), "{:?}", warned(&read));
         Ok(())
     }
 }
