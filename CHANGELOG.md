@@ -34,15 +34,18 @@ What this changes for you:
 - The rows a select or subscription reads for such a rule are fewer.
   Its answers are the same: the comparisons still filter each row.
 - The planner costs a collection read whose key a comparison bounds by a
-  variable bound before it one below the same read unbounded, so it is
-  planned before a premise that costs the same. A rule with such a
-  comparison may order its premises differently than before.
+  variable bound before it one below the same read unbounded; it puts
+  such a read after the premise that binds that variable, and costs that
+  premise no more than a ranged scan. A rule with such a comparison may
+  order its premises differently than before.
 - No API is removed. `RelativeBound` is new in `dialog_query`'s
   planner, carried on each plan step's `Header` (`Header::relative`).
-- The range is taken where the read of the list has one incoming row,
-  a window named by its entity. A rule that reads several windows at
-  once, with the window's entity free, still reads the whole list, as
-  before.
+- A rule that reads several windows at once, every page's window with
+  the window's entity free, reads each window's range: two windows of 50
+  over 10,000 entries read 416 rows with the list named and 412 with
+  nothing named, where they read 200,000. The planner reads the windows
+  before the list they range, and the list once per window, by that
+  window's bounds.
 
 Why: milestone 3 keeps a chat's window as facts in `session:`, and a
 scroll is a commit that moves them. It must read a fraction of a long
