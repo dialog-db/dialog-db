@@ -81,8 +81,10 @@ What this changes for you:
 - New: `Update::record`, `Update::unrecord`, `Update::record_in` and
   `Update::unrecord_in` (each defaulting to the ordinary write),
   `Changes::take_machinery`, `Changes::records`, `Changes::mark_recorded`,
-  `dialog_corpus::tree::RULE_STORAGE` and `is_rule_storage`, and
-  `dialog_query::rule::statement::RuleFact`.
+  `Changes::has_recorded`, `Changes::reserved_application_write`, the
+  `Overlaid` update (writes taken as ordinary ones, for what is laid over
+  a read), `dialog_corpus::tree::RULE_STORAGE`, `is_rule_storage` and
+  `is_engine_written`, and `dialog_query::rule::statement::RuleFact`.
 
 Why: a rule deriving a layer's pointer failed a stack's commit, and on a
 bare branch left a stack that could not open; a document or a rule
