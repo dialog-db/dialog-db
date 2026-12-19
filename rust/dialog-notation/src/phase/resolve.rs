@@ -1827,6 +1827,25 @@ pub(crate) fn read_as_disjoint_types(
             root.insert(this, is);
         }
     }
+    // A value only facts whose value may be missing read, and no `=`
+    // ties, may be missing in every read: missing matches missing, so
+    // reads of it of no common type still answer where all are missing
+    // (#1077). A value some read requires is there, and each read of it
+    // must hold it.
+    let mut required: std::collections::BTreeSet<String> = premises
+        .iter()
+        .filter_map(tied_variables)
+        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
+        .collect();
+    for premise in premises {
+        let members = super::read::split(premise, &Vec::new())
+            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        for (name, _, optional) in typed_reads(&members, relations) {
+            if !optional {
+                required.insert(find(&root, &name));
+            }
+        }
+    }
     // What each value may be so far, and each read of it: its variable,
     // its type word, what that type reads and the premise reading it.
     type Read = (String, String, u8, usize);
@@ -1834,7 +1853,10 @@ pub(crate) fn read_as_disjoint_types(
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
-        for (name, word) in typed_reads(&members, relations) {
+        for (name, word, _) in typed_reads(&members, relations) {
+            if !required.contains(&find(&root, &name)) {
+                continue;
+            }
             let Some(read) = primitives(&word) else {
                 continue;
             };
@@ -1867,7 +1889,7 @@ pub(crate) fn read_as_disjoint_types(
 /// member that may be missing is read as its type, which a value it holds
 /// is, and so is a fact whose whole value may be missing, `(?p :a/i
 /// (option ?y))`, which the compile types as Dialog-DB reads it (#1077).
-fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String)> {
+fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String, bool)> {
     fn word(kind: &Type) -> Option<String> {
         match kind {
             Type::Word(word) => Some(word.clone()),
@@ -1913,13 +1935,13 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
             _ => {}
         }
     }
-    let mut known = Vec::new();
+    let mut known: Vec<(String, String, bool)> = Vec::new();
     for member in written {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
         };
         if let (Syntax::Variable(name), Some(_)) = (subject, relation.as_label()) {
-            known.push((name.clone(), "entity".to_string()));
+            known.push((name.clone(), "entity".to_string(), false));
         }
         let Some(claim) = relation
             .as_label()
@@ -1927,7 +1949,12 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         else {
             continue;
         };
-        bind(&value, &claim.value, &mut known);
+        let mut bound = Vec::new();
+        bind(&value, &claim.value, &mut bound);
+        // A fact whose whole value may be missing reads its value only
+        // where it is there ([`read_as_disjoint_types`]).
+        let optional = option(&value).is_some();
+        known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
         if let Syntax::Map(entries) = &value {
             for (key, value) in entries {
                 let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
@@ -1937,7 +1964,7 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
                         kinds
                             .iter()
                             .filter_map(word)
-                            .map(|word| (name.clone(), word)),
+                            .map(|word| (name.clone(), word, false)),
                     );
                 }
             }

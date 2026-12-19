@@ -25,6 +25,7 @@ const CLAIMS: &str = r#"
 (claim (:a/i integer) :xyz.a/i)
 (claim (:b/n natural) :xyz.b/n)
 (claim (:b/t text) :xyz.b/t)
+(claim (:a/b boolean) :xyz.a/b)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:app/page {:html any}) :xyz.app/page)"#;
 
@@ -129,7 +130,8 @@ fn it_refuses_an_option_read_disjoint_from_another_read() {
 }
 
 /// A document holding such a read is refused whole: the fact it asserts
-/// beside it is not written.
+/// beside it is not written. (Its rule could not be installed either:
+/// Dialog-DB's inference refuses a value typed as two such types.)
 #[dialog_common::test]
 async fn it_keeps_nothing_of_a_document_whose_option_read_it_refuses() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -209,6 +211,11 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
     notebook.frame(&mut page).await?;
     let html = page.html.host().html();
     assert!(html.contains("one") && !html.contains("two"), "{html}");
+    // z:2's natural arrives, equal to y:1's: the view draws it too.
+    notebook.submit("(assert (z:2 :a/n 3))").await?;
+    notebook.frame(&mut page).await?;
+    let html = page.html.host().html();
+    assert!(html.contains("one") && html.contains("two"), "{html}");
     Ok(())
 }
 
@@ -273,5 +280,36 @@ async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identi
     answered(&mut notebook, text).await?;
     let local = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
     assert_eq!(local, stored);
+    Ok(())
+}
+
+/// Reads that all may be missing, of one value no `=` ties, are not
+/// refused whatever their types: a missing value matches a missing value,
+/// so they answer where every one is missing (`optional.rs`: "both
+/// absent, or both the same"). z:2 has neither a natural nor a boolean.
+/// Tied by `=`, which never holds of a missing value, the same pair
+/// matches nothing and is refused.
+#[dialog_common::test]
+async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let body = "(?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?v))";
+    for document in [
+        format!("(concept (?p :c/x {{:t ?t}}) {body})"),
+        format!("(deduce (?p :dst/any ?t) {body})"),
+    ] {
+        let refused = refusals(&document);
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+        answered(&mut notebook, &document).await?;
+    }
+    let rows = answered(&mut notebook, "(select (?p :c/x ?r))").await?;
+    assert_eq!(rows, [r#"(z:2 :c/x {:t "two"})"#], "{rows:?}");
+    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
+    let tied = "(select (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
+    let refused = refusals(tied);
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("no value is both")),
+        "{tied}: {refused:?}"
+    );
     Ok(())
 }

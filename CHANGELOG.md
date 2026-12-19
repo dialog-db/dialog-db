@@ -22,8 +22,8 @@ A read of one fact whose value may be missing, `(?p :a/n (option ?v))`, is now c
 
 What this changes for you:
 
-- Newly refused at the check: an `option` read whose type no other read of the value shares. Text against natural is `Error::Refused` ("no value is both"); natural against integer is `Error::Unsupported`, the number pair #1076 refuses until #1078. Before, the text pair was accepted and answered nothing, and the number pair was refused by Dialog-DB's inference as `Error::Refused` naming a variable of its own (`c0`) and the bits of its types.
-- An `option` read that agrees with the value's other reads answers as before, whether the fact is there or not. A value it binds is read through the claim's type, so a row reporting it prints it as that type reads it (a `float32` `3.0` read beside a natural option read prints `3`).
+- Newly refused at the check: an `option` read whose type a read that requires the value does not share: a read of a fact that must be there, or a `=` tying the value. Reads that all may be missing are not refused, whatever their types: they answer where every one is missing. Text against natural is `Error::Refused` ("no value is both"); natural against integer is `Error::Unsupported`, the number pair #1076 refuses until #1078. Before, the text pair was accepted and answered nothing, and the number pair was refused by Dialog-DB's inference as `Error::Refused` naming a variable of its own (`c0`) and the bits of its types.
+- An `option` read that agrees with the value's other reads answers as before, whether the fact is there or not. A value it binds is read through the claim's type.
 - A rule compiled now from a document with such a read is a new rule, with a new identity: its body holds the type. A rule stored before keeps its spelling and identity and answers as before.
 
 Why: what the check accepts must run, and a refusal is said where the author can act on it, in the author's terms (`.claude/rules/design-principles.md`). The scope note is `design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`, step 1.
