@@ -44,6 +44,12 @@ is proposed).
 | 9 | **`view/html` as data**: the built-in `Html` macro removed; its clauses in a prelude document; milestone 1's (and 1.5's) view tests pass with their documents unchanged | 6 | `src/phase/view.rs` (mostly deleted), `src/phase/expand.rs` (`Rules::prelude`), a new `.clj` for the display, `tests/display_macro.rs` | large | 4 to 8 |
 | 10 | **`view/svg` as a document**: its elements, attributes and checks; a browser test of `namespaceURI` and ops; the demo | 7, 8, 9 | a fixture `.clj`, `rust/dialog-html/tests/` (a browser test), the layered todo example's demo script | medium | 9 |
 
+## State
+
+- **6:** draft PR #1098 (`wip/macros-fired-payload` into `feat/macros`, which was cut from `feat/layered-todo-m1` at `e541ba47`, 2026-12-19). `tests/layered_todo.rs` passes locally (32 tests), clippy is clean, and an independent review and CI are running.
+  - Finding: a fired value that fits no claim of its relation is refused as the generic `Error::Refused` (`phase/claim.rs`, `Relations::fitting`), not a specific variant. The test matches that variant and its message.
+  - A specific variant would be a user-observable change of its own, proposed as a follow-up: `Error::Unfit`, or reuse `Error::Unfitting`, which already covers the case of several claims.
+
 ## Running beside milestones 1.1 and 1.2
 
 **Can run in parallel**:
