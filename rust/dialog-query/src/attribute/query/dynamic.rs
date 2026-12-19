@@ -270,6 +270,30 @@ impl DynamicAttributeQuery {
         Selector::try_from(&resolved)
     }
 
+    /// Whether `source` binds this scan's value where the scan reads its
+    /// numbers through a sized float, so the scan reads the interval of
+    /// stored numbers that read as the bound one ([`super::all::pinned_value`]):
+    /// several stored values in value order, not sorted on the entity.
+    pub(crate) fn pinned_by(&self, source: &Match) -> bool {
+        // Most scans read through no sized float: asked without a lookup.
+        if !self
+            .is()
+            .kind()
+            .is_some_and(|kind| kind.float_view().is_some())
+        {
+            return false;
+        }
+        source
+            .lookup(self.is())
+            .and_then(|binding| binding.content())
+            .is_ok_and(|value| {
+                matches!(
+                    super::all::pinned_value(self.is(), value),
+                    Term::Variable { .. }
+                )
+            })
+    }
+
     /// Get the source term (internal claim handle).
     pub fn source(&self) -> &Term<Record> {
         match self {

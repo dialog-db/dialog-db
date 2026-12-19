@@ -2830,6 +2830,70 @@ mod tests {
         Ok(())
     }
 
+    /// A scan whose value is pinned under `float:32` reads the interval of
+    /// stored numbers that read as the pin, in value order: several
+    /// stored numbers, each with its entities. It is not sorted on the
+    /// entity, so it is no input of a merge join on the entity, whether
+    /// the pin is written in the scan or bound by the row it is probed
+    /// with. Merged, the entities stored under the second number were
+    /// dropped (#1071).
+    #[dialog_common::test]
+    async fn it_keeps_a_value_pinned_under_a_sized_float_out_of_a_merge_join() -> anyhow::Result<()>
+    {
+        use crate::attribute::query::AttributeQuery;
+        use crate::planner::Planner;
+        use crate::{Cardinality, Environment, Premise, Proposition};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let widened = f64::from(0.1f32);
+        let mut tx = branch.transaction();
+        for i in 0..200u64 {
+            let entity: Entity = format!("id:thing-{i:03}").parse()?;
+            let a = if i % 2 == 0 { 0.1 } else { widened };
+            tx = tx
+                .assert(the!("float-pin/a").of(entity.clone()).is(a))
+                .assert(the!("float-pin/b").of(entity.clone()).is(i as f64));
+        }
+        tx.commit().publish().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let float32 = Kind::from(Type::F32);
+        let pin = float32
+            .pin(&Value::Float(widened))
+            .expect("float:32 pins its own number");
+        let scan = |the, is: Term<Any>| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                is,
+                Term::blank(),
+                Some(Cardinality::One),
+            ))))
+        };
+        // The pin written in the scan, as a rule stores a number written
+        // out where a `float:32` value stands.
+        let plan = Planner::from(vec![
+            scan(the!("float-pin/a"), Term::<Any>::blank().with_kind(pin)),
+            scan(the!("float-pin/b"), Term::var("b")),
+        ])
+        .plan(&Environment::new())?;
+        let rows = Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+        assert_eq!(rows.len(), 200, "every entity reads as the pin");
+        // The pin bound by the row the scans are probed with.
+        let mut bound = Environment::new();
+        bound.add("v");
+        let plan = Planner::from(vec![
+            scan(the!("float-pin/a"), Term::var("v").with_kind(float32)),
+            scan(the!("float-pin/b"), Term::var("b")),
+        ])
+        .plan(&bound)?;
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("v"), Value::Float(0.1))?;
+        let rows = Selection::try_vec(plan.evaluate(row.seed(), &source)).await?;
+        assert_eq!(rows.len(), 200, "every entity reads as the bound value");
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_keeps_an_interval_with_no_comparison_as_the_filter_of_its_scan()
     -> anyhow::Result<()> {
