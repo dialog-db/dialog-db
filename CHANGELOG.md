@@ -49,6 +49,75 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+### The layered todo's list lives in the layer edits go to
+
+[#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
+demo, step 3).
+
+The layered todo kept which todos are on its list, and where each stands,
+in Base alone, so removing a todo in any layer took it off the list in
+every layer. Adding, removing and moving a todo now write into the layer
+edits go to, as a title or a tick does. The list shows a todo that any
+shown layer lists, at the position the highest-ranked shown layer that
+places it gives.
+
+What this changes for you:
+
+- `app.todo/item` and `app.todo/position` are claimed with no layer:
+  the notebook writes them `:in` the selected layer, and reads them in
+  each shown layer.
+- Removing a todo takes it off the selected layer. A todo another shown
+  layer lists stays on the list until that layer is hidden; one the
+  selected layer does not list is not touched.
+- A todo is on the list only while a shown layer lists it and a shown
+  layer places it. The notebook always writes the two together, into one
+  layer.
+- A notebook from before this keeps its list in Base, which still shows
+  it.
+
+Why: the selected layer is the target of every change the notebook makes.
+
+### A view keeps the folds it reads; a page's time fills a float field only; a position that does not parse is open
+
+[#1087](https://github.com/dialog-db/dialog-db/pull/1087) (milestone 1's
+combined review).
+
+A view reading a fold, `(?b :board/score* (count ?n))`, read the rule
+the notation stores for the fold. A peer that took that rule away made
+the view show `0` or `#{}` for every subject, and nothing was reported.
+A view now lays the rules of the folds it reads on the session overlay
+while it is watched, as a standing select does, so it shows what the
+fold answers whether or not the stored rule is there. A page's
+`.timeStamp` is fractional in most browsers: a handler filling a
+`natural` or `integer` field with it was accepted at the check and then
+refused at every click, so it is refused at the check now. A peer's
+`NaN` among the values a view gathers as a set is left out of the set,
+and the set holds every other value. The page applier draws the page
+again from its stream's `Begin` after ops it cannot apply part way, and
+a select made with a value shows it once its options are placed.
+A position a peer wrote that does not parse, such as `"zzz"`, was read
+as no room at all, so nothing could be placed beside it, and a list
+whose last position it was took no new member: it reads as an open
+bound now, so a member is still placed. While it is the greatest
+position a list has, a new member is placed as in an empty list, not
+after the others.
+
+What this changes for you:
+
+- A handler filling a field of a type that is not `float` (or a sized
+  float, or `any`) with `.timeStamp` is refused at the check with
+  `Error::EventType`, the read named as `a float`. Declare the field
+  `float`.
+- `Shaped` has a `laid` field: the fold rules a view's levels hold on
+  the overlay while they are kept.
+- A view's gathered set leaves out a `NaN` a peer wrote, where it had no
+  set at all.
+- `Position::compute` with a bound that does not parse derives the
+  position it derives for an open bound, where it returned no position.
+- What a replica stores and syncs is unchanged.
+
+Why: what the check accepts must run, and data a peer writes must not
+change what unrelated data answers.
 
 ### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
@@ -1391,7 +1460,8 @@ What this changes for you:
   command's layer `:control` is `:channel` (`(:channel ?x)`), and a
   document naming a layer under no scheme, read or written, is refused
   when it is checked with `dialog_notation::Error::UnknownLayer`
-  (`Error::AliasRead` is gone).
+  (`dialog_notation::Error::AliasRead` and
+  `DialogCorpusError::AliasRead` are gone).
 - `LayerType::Session` and `LayerType::Channel` are gone; `LayerType`
   has `Branch` alone. A stack no longer writes `dialog.layer/type` rows
   for `memory:`, `session:` or `channel:` into `session:`; it records a
@@ -1938,6 +2008,8 @@ What this changes for you:
   so typed text can never become another command or another form.
 - `dialog_html::wire::nonce` writes a stream's nonce as text: a page
   holds a JSON number exactly only up to 2^53.
+- `HtmlMount::element_of(binding)` gives the node of the element a
+  binding is bound on.
 - `HtmlMount::restore` sets a fired control again as the data draws it;
   the page applier applies the first `Set` of an element after its event
   was sent whole, focused or not, while the control still holds what it
@@ -1951,7 +2023,7 @@ What this changes for you:
   the last answer left it: two events of one turn are never refused as
   behind, and a page is never drawn again for them.
 - `HtmlMount` stands a repeat's rows in the order the mount places them
-  (`Place`'s `after`), and a `Move` stands the row and the lists in it
+  (`Place`'s `before`), and a `Move` stands the row and the lists in it
   again where it goes.
 
 Why: a select's value and a subscription's changes to it are one thing,
@@ -2064,8 +2136,9 @@ Why: a subscription must answer what a read of the same query answers.
 
 What this changes for you:
 
-- A command field read off an event is never `NaN` or infinite. A host
-  refuses an `Unreadable` read as before.
+- A command field `wire::APPLIER` reads off an event is never `NaN` or
+  infinite. A host refuses an `Unreadable` read as before. `BrowserHost`,
+  which only tests use, still reads `NaN` as a number.
 - What a replica stores and syncs is unchanged.
 
 Why: JSON writes such a number as `null`, which is no `Datum`, so the
@@ -2077,7 +2150,7 @@ whole event was refused as malformed instead of the one field.
 to a page. `mount(root, fire)` returns an applier whose `apply(ops)`
 applies a stream of `WireOp`s, as serde writes them in JSON, to `root`.
 It calls `fire({binding, data})` with the `Fired` of each bound event. It
-keeps the version 3 contract and nothing else. A stream of another
+keeps the version 4 contract and nothing else. A stream of another
 version is refused before any op is applied.
 
 What this changes for you:

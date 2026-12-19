@@ -165,16 +165,13 @@ const CARD: &str = "(select (?d :doc/card {:title ?t}))";
 
 /// A card's row.
 fn card(title: &str) -> String {
-    format!(r#"(concept.doc doc:a card: {{:title "{title}"}})"#)
+    format!(r#"(doc:a :doc/card {{:title "{title}"}})"#)
 }
 
 /// A1: imported yields an older A, edited a newer B: one card is read,
 /// B, whichever definition was installed first; with B's support
 /// retracted, A.
 #[dialog_common::test]
-#[ignore = "known gap: A1 is not applied: an unstarred concept with two plain definitions \
-            answers a card from each, `{:title \"A\"}` and `{:title \"B\"}`, where A1 elects \
-            the newer, B"]
 async fn it_elects_one_card_across_two_plain_definitions() -> Result<()> {
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;

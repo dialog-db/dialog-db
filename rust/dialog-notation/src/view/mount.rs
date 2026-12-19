@@ -947,11 +947,22 @@ impl Mount {
         }
         match gathered.count {
             true => Some(Value::UnsignedInt(values.len() as u128)),
-            // A value no list can hold, a NaN, has no set: the hole is
-            // absent, as one no row binds.
-            false => dialog_corpus::Composite::set(values.into_values())
-                .ok()
-                .map(Value::Composite),
+            // A value no set can hold, a NaN a peer wrote, is left out
+            // of it, and the set holds every other row's value: one such
+            // value never empties what the rest gather.
+            false => {
+                let values: Vec<Value> = values.into_values().collect();
+                dialog_corpus::Composite::set(values.iter().cloned())
+                    .or_else(|_| {
+                        dialog_corpus::Composite::set(
+                            values.into_iter().filter(|value| {
+                                dialog_corpus::Composite::set([value.clone()]).is_ok()
+                            }),
+                        )
+                    })
+                    .ok()
+                    .map(Value::Composite)
+            }
         }
     }
 

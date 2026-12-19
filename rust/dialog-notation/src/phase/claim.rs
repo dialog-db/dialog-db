@@ -1324,8 +1324,10 @@ impl Relations {
     /// - The value is the record of the head's members, each typed as
     ///   the body's facts type the variable it holds, `members`, optional
     ///   where the head or the body reads it through `(option …)`.
-    /// - Cardinality many: every match is a fact, and two definitions
-    ///   are alternatives that add records whole.
+    /// - Cardinality from the name, as any claim's: an unstarred concept
+    ///   is one, and a read elects one whole record across its
+    ///   definitions (`design/notation-integration.md`, A1); a starred
+    ///   one is many, and two definitions add records whole.
     /// - No layer: a deduction's layer is inferred from what it was
     ///   deduced from.
     ///

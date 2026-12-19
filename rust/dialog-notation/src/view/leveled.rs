@@ -92,6 +92,9 @@ struct Kept {
 pub struct Leveled {
     chains: Vec<Chain>,
     kept: Vec<Kept>,
+    /// The fold rules its levels read, held on the overlay while it is
+    /// kept ([`Shaped::laid`](super::shape::Shaped::laid)).
+    _lease: Option<crate::live::Lease>,
 }
 
 impl Leveled {
@@ -130,7 +133,18 @@ impl Leveled {
             });
             chains.push(line.chain);
         }
-        Ok(Self { chains, kept })
+        Ok(Self {
+            chains,
+            kept,
+            _lease: None,
+        })
+    }
+
+    /// It, holding `lease`'s rules on the overlay for as long as it is
+    /// kept.
+    pub(crate) fn holding(mut self, lease: crate::live::Lease) -> Self {
+        self._lease = Some(lease);
+        self
     }
 
     /// The chains, as [`Mount::new`](super::mount::Mount::new) takes them.
@@ -566,10 +580,9 @@ impl Kept {
 /// the check `determined`, the engine's election at equal standing: the
 /// greatest [`Value::tiebreak`], as a cardinality-one read elects between
 /// two claims no version separates. The fold carries no standing, so this
-/// is that election's tie-break, the same on every replica; several values
-/// there are a determination the engine did not keep, which a debug build
-/// fails on. For any other hole, the least, as the mount orders values: a
-/// member under two keys of one collection stands at its least key.
+/// is that election's tie-break, the same on every replica. For any
+/// other hole, the least, as the mount orders values: a member under two
+/// keys of one collection stands at its least key.
 fn chosen(hole: &str, items: Vec<Value>, determined: bool) -> Option<Value> {
     if determined {
         return items.into_iter().max_by_key(Value::tiebreak);
