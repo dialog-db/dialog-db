@@ -122,6 +122,56 @@ fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<
     Ok(())
 }
 
+/// A map pattern of many keys matched against a map of many others
+/// compares every key with every other; a set pattern's tries repeat it.
+/// The comparisons are paid for, so the form is refused as `Endless` once
+/// its work is spent (it ran for 3 to 15 seconds when only the pattern's
+/// and the member's parts were counted).
+#[dialog_common::test]
+fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() -> Result<()> {
+    let keys = (0..1500)
+        .map(|n| format!(":k{n} _"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rule = format!(
+        r#"(deduce {{:when   #{{(expand (app/a #{{?a ?b ?c ?d {{{keys}}}}}))}}
+         :assert #{{(syntax (assert (app:x :app/a true)))}}
+         :name   :app/a}})"#
+    );
+    let entries = (0..1500)
+        .map(|n| format!(":j{n} 1"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!("{rule}\n(app/a #{{1 2 3 4 5 {{{entries}}}}})"))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/a"]),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(160).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// The forms of a document are bounded together, by its size: a short
+/// use of a costly rule repeated through a document spends little more
+/// than one use does, and each use is refused as `Endless`. Bounded form
+/// by form alone, forty uses ran for 28 seconds.
+#[dialog_common::test]
+fn it_bounds_the_work_of_a_documents_forms_together() -> Result<()> {
+    let uses = vec!["(app/slow #{1 2 3 4 5 6 7 8 9 10 11 12})"; 40].join("\n");
+    let refused = refusals(&format!("{SLOW}\n{uses}"))?;
+    assert_eq!(refused.len(), 40, "{refused:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|error| matches!(error, Error::Endless(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// Against seven members the same pattern fails within its tries, `7!`:
 /// the rule does not apply, and the form is refused as any form no rule
 /// expands is, not as one whose expansion does not end.

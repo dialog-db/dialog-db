@@ -90,14 +90,21 @@ of it, may spend at most 4,194,304 units of work matching patterns. A
 match pays one unit and the parts of the pattern it walks at every place
 it is tried, and a try of a set's member pays too for the parts of the
 member and of the bindings it copies, as does a rest for the members left
-to it. A form past that is refused as `Error::Endless`, naming the rules
-it went through. The check expands a form a few times (to declare, to
-derive, to trace), each within the bound.
+to it and a map pattern for each key it compares. A form past that is refused as `Error::Endless`, naming the rules
+it went through. The forms of a document are bounded together too: a
+check may spend eight times that bound, enough for every walk the check
+makes of one form, and 8,192 units more for each walk of a form it makes.
+So a short use of a costly rule repeated through a document spends a
+little more per walk, not a whole bound per use, and a document's
+legitimate forms (at most 4,952 units a walk in this crate's tests) are
+never refused for the document's bound. A form refused because the
+document's work ran out, not its own, says so.
 
 What this changes for you:
 
 - A form whose expansion would work past the bound is refused at the
-  check as `Endless`, where the check used to run on.
+  check as `Endless`, where the check used to run on; so is every form
+  after the point where the document's work runs out.
 - Whether a set pattern finds its match within the bound can depend on
   the order the set's members are written in, since they are tried in
   that order. A pattern whose specific members come last against a large
@@ -133,6 +140,28 @@ What this changes for you:
 Why: a display defined as data, `view/svg` for one, checks its own
 vocabulary and must say which check refused, the way a built-in macro's
 refusal says by its variant.
+
+### A test can hold a remote-fs GET after its read, before it answers
+
+[#1103](https://github.com/dialog-db/dialog-db/issues/1103).
+
+`dialog_remote_fs::simulation::hold_gets(digest)` returns a `Hold`.
+While the hold is set, each `archive.get` of that block waits once it has
+read and before it answers. The hold applies to that block only.
+`Hold::reached` counts the GETs that reached it, and releasing or
+dropping the hold lets them answer.
+
+What this changes for you:
+
+- New: `simulation::hold_gets` and `simulation::Hold`. A GET of a block
+  with no hold pays one atomic load.
+- `it_does_not_answer_an_abandoned_get_after_an_upload` holds its GET
+  with this instead of racing the filesystem for an in-flight read. It
+  no longer fails on fast runners.
+
+Why: the test needs a GET that has read and not answered, and it used to
+win that moment only by chance. It failed in release builds on fast
+runners (#1103).
 
 ### The layered todo's list lives in the layer edits go to
 

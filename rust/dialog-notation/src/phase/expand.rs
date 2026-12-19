@@ -152,6 +152,28 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// passes with the bound at 200,000. The bound is ten times the heaviest.
 pub(crate) const WORK: usize = 1 << 22;
 
+/// How many walks of one form a check makes, at most: to declare, to
+/// define, to derive, to trace and to compile it. A document's base work
+/// is [`WORK`] for each ([`DOCUMENT_WORK`]), so that a form spending its
+/// whole bound in every walk is refused for its own bound, not the
+/// document's.
+pub(crate) const WALKS: usize = 8;
+
+/// The work a check of a document may spend on the patterns of its rules
+/// about syntax before any walk's grant ([`WALK_GRANT`]).
+pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
+
+/// How much work each walk of a form grants the document, beyond
+/// [`DOCUMENT_WORK`]. The checker walks a document's forms more than once
+/// each, and more as the document grows (a chain of 200 concepts takes
+/// 33,905 walks), so the document's bound grows with the walks it makes:
+/// a use of a costly rule repeated through a document spends a grant a
+/// walk past the base, where bounded form by form it would spend
+/// [`WORK`]. Measured 2026-12-19: the most one walk of the crate's tests
+/// spends, the 31-conclusion rule aside, is 4,952, the layered todo
+/// notebook's; a chain of 200 concepts spends at most 1,081.
+pub(crate) const WALK_GRANT: usize = 1 << 13;
+
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
 /// `(unless …)` and one for each `!=`; a form that takes this many is one
@@ -448,9 +470,17 @@ impl Rule {
         // A match that runs out of tries is refused, never taken as one
         // that does not apply: the form would go on to the next rule.
         let spent = || {
+            let past = match crate::pattern::cut() {
+                // The document's bound ran out, not this form's: what was
+                // being matched when it did is not what spent it.
+                true => "the limit of the work the rules about syntax of a document of this \
+                         size may do, spent by its earlier forms"
+                    .to_string(),
+                false => format!("the limit of {WORK} parts the set patterns of a form may try"),
+            };
             refused(Error::Endless(Box::new(crate::Endless {
                 form: form.to_string(),
-                past: format!("the limit of {WORK} parts the set patterns of a form may try"),
+                past,
                 through: vec![self.name.clone()],
             })))
         };
@@ -1226,7 +1256,7 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::bounded(WORK, || self.once(form, form, &Bound::of(form)))
+        crate::pattern::bounded(WORK, WALK_GRANT, || self.once(form, form, &Bound::of(form)))
             .0
             .map_err(|refused| refused.0)
     }
@@ -1306,7 +1336,7 @@ impl Rules {
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
         // One form's expansion is bounded as a whole, every rule and step.
-        crate::pattern::bounded(WORK, || self.walked_within(form)).0
+        crate::pattern::bounded(WORK, WALK_GRANT, || self.walked_within(form)).0
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

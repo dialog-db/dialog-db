@@ -281,7 +281,13 @@ impl Analyzer {
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
         let mut trial = self.expander.clone();
-        let (analyzed, diagnostics) = trial.check(trees.to_vec());
+        // The document's forms are bounded together, each within its own
+        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        let (analyzed, diagnostics) =
+            crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+                trial.check(trees.to_vec())
+            })
+            .0;
         let analysis = Analysis {
             analyzed,
             origin: trial.origin().to_vec(),
@@ -330,6 +336,16 @@ impl Analyzer {
     /// first, and what neither defines is analyzed without them: which
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
+        // The document's forms are bounded together, each within its own
+        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+            self.analyze_forms_within(trees)
+        })
+        .0
+    }
+
+    /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
+    fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
         let before = self.expander.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a

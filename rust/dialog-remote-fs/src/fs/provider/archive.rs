@@ -50,8 +50,12 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     Ok(Some(block)) => block.len(),
                     _ => 0,
                 };
+                let ledger = digest.to_string();
+                // A test's hold on the block, where one is set: the GET has
+                // read and not answered.
+                simulation::held(&ledger).await;
                 simulation::record_get(
-                    digest.to_string(),
+                    ledger,
                     match &result {
                         Ok(Some(_)) => Some(bytes),
                         _ => None,
