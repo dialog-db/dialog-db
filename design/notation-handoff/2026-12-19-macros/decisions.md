@@ -264,7 +264,13 @@ that really belongs to the display.
 be the core's for every display, with criterion 4's resolution example
 changed to a display's own check (an SVG attribute that takes a number)?
 
-**Answer.** Not answered. Option A (the core checks every send's payload; criterion 4 reworded) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
+**Answer.** Decided by the maintainer, 2026-12-19: "Point is that view/html should be able to define it so it could enforce invariants, core should not be even aware of view/html". The quote was relayed to this session by the M1 supervisor session. Option B, against the recommendation: the payload check is the display macro's, written with resolution (D3), and criterion 4 stands as written. The core knows nothing of `view/html`.
+
+What covers R1 for a display that omits the check: a fired payload is checked once more when it is posted. Read at `d9745cad`, not run:
+- `dialog_html::Command::send` (`rust/dialog-html/src/event.rs`) turns a fired event into a send. Its documentation says "A host sends it through its analyzer, which checks it against the command's claim, as it checks a send a person types". The layered todo host does so (`examples/layered_todo/host.rs`, `checked`). A payload that does not fit is refused there, before anything is staged.
+- This backstop is the host's check, not the commit's. A host that stages a posted command without the analyzer has none, and I found nothing at the commit that checks a value against a notation claim.
+- No test pins it for a fired payload. The `Mistyped` tests (`tests/numbers.rs`) cover sends whose terms premises bind, at the check. No test posts a fired datum of the wrong type, such as text read into a `natural` field, and asserts the variant with nothing written. Plan pull request 6 adds one.
+- Whether the backstop must also hold at the commit, for a host that skips the analyzer, is not decided. Recorded here as a question for the maintainer.
 
 ## D5. What a stored macro is (the stored form, delivers (a))
 
