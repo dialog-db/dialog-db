@@ -2132,6 +2132,17 @@ second display, `view/svg`, that exists only as a document.
   produces, SVG elements in the SVG namespace, and keeps a safety floor
   of its own (no script, no event-handler attributes) whatever a macro
   allows.
+  Amended 2026-12-19, his words typed in the coordinator's session. He
+  asked, "Does that mean you can have svg elements inside html ? But that
+  is not uncommon use case is it not ?". He was offered A, SVG only through
+  `view/svg` composed into an HTML view, and B, `view/html` accepting
+  `[:svg …]` and checking everything inside it by `view/svg`'s rules, the
+  way the HTML parser switches namespace at `<svg>`. He answered, "I'm ok
+  with B". So inline `[:svg …]` in a `view/html` template is accepted once
+  `view/svg` and its safety floor exist (plan items 7 and 10), with
+  `view/html` delegating the subtree's checks to `view/svg`. Until then
+  `svg` stays refused under `view/html`, and an `:xmlns` on a non-root
+  element is refused (#1112).
 
 **Out.** Styles as data and web components (R37, R38). A display that
 needs a driver other than `dialog-html`.
