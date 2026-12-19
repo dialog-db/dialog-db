@@ -75,6 +75,16 @@ Not reserved until each moves to its command (decision 3):
 
 ## Found while building, for the maintainer
 
+- Taken by the M1.2 session 2026-12-19, to confirm: what is laid over a
+  read (`QueryLayer::with`, a subscription's or a fold's laid changes) is
+  not marked as the engine's, so a copy of a query layer's changes
+  committed no longer installs its rules; a rule is installed as a
+  statement. Marking it cost `rule-overlay` 1.7% past the gate.
+- The Perf gate's regression (rule-install +8.4%, rule-overlay +4.1%)
+  is recovered in #1099 (33cedb0): within noise on a local A/B.
+- #1099's Baseline guard needs the maintainer's `gate-change-approved`
+  label for the `feat/m1.2` trigger in `test.yml`.
+
 - A channel is not a store, and engine-served commands an application
   invokes are named under `dialog.` (`dialog.node.probe`), so dispatches
   into channels are not refused.
