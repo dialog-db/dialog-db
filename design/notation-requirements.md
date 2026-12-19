@@ -1423,7 +1423,8 @@ Order, decided where marked: milestone 1; then milestone 1.1
 (decided 2026-12-13: after milestone 1); milestones 1.5, 2 and 3 as NI
 orders them. Within the work after milestone 1, the notation's
 realignment (R45 to R48) comes before definitions stored with source
-maps (his, 2026-12-16, R48). Where "Macros as data" sits against 1.5 and 2 is open
+maps (his, 2026-12-16, R48), and those come before "Macros as data"
+(see "Milestone: Stored definitions with source maps"). Where "Macros as data" sits against 1.5 and 2 is open
 decision 16.
 
 ### Milestone 1: the layered todo notebook
@@ -1623,6 +1624,97 @@ triggers NI lists, and by the maintainer's decision.
 re-elect; drag a row and press Escape, nothing moves; start a drag,
 reload the page, no row is marked; open the notebook in two replicas,
 drag the same layer in each, sync, both show one order.
+
+### Milestone: Stored definitions with source maps
+
+Source maps were set aside for milestone 1 only. They are not optional.
+His design, 2026-11-19 (`human.md` line 165): "Like concepts, rules,
+queries, macros should all be stored in db and references resolved an
+inlined with source mapping capturing name it had amd entity it
+pointed." Recorded the same day in `design/macros/journal.md`
+("2026-11-19, Designing: resolved and inlined, corrected"): "What
+reaches the branch for a definition is its compiled form, inlined, and
+a source map beside it. Nothing stored follows a name." It restates his
+2026-11-12 direction there ("a macro resolves every name when it is
+defined … It also holds what the name was, so source maps work", the
+journal's words, not his).
+
+When, his words, 2026-12-16 (`design/updates/journal.md` on
+`design/updates`, lines 897 to 911, and
+`design/notation-handoff/2026-12-14-cloud/ports.md`, F3): "We can do
+sourcemap after", and "We also should do source maps only after we
+realign with decisions we make like ! instead of commands to avoid redo
+when we change notation stuff again." So it comes after milestone 1.2's
+realignment (R45 to R48) and before "Macros as data", whose diagnostics
+depend on it. #1055 goes with it, his words the same day: "Yes, but make
+sure we write it up" (the journal's entry puts the helper relation "to
+the same definitions work"). The order within the work after milestone
+1 (realign, then this, then #1055 and macros as data) is the M1
+supervisor's reading of those words, listed under "Taken by agents, to
+confirm".
+
+**Deliverable.** A definition (concept, rule, query, macro) reaches the
+branch as its compiled form, every reference resolved and inlined,
+with a source map beside it. The map records, for each reference and
+variable, the name it was written as, the entity it resolved to, and
+where in the source it was. Every refusal or report that prints a
+stored body reads the map back, so a person sees what they wrote:
+`RuleError::Placed`, the `dialog.rule/error` report of a peer's rule
+set aside, and the rest. With it, #1055: a stored rule that concludes a
+fold's helper relation (`dialog.n.f.<h>`) is accepted only if it is the
+fold that hashes to `<h>`, or the helper goes away (#1055's options).
+
+**Based on.**
+- Draft PR #1056, `feat/source-maps` (`951be69c`), "name a refused
+  rule's variables as written, from a source map kept beside it". It
+  turns the four F3 probes (`review_port_a_2_tests.rs`, both providers)
+  back to expect `?layer`, not the stored `?~1` that milestone 1
+  accepted (F3, 2026-12-16). They fail on that branch until the work is
+  done.
+- `wip/engine-fold` (`ff0f92b2`, 2026-11-19, never merged):
+  `rust/dialog-notation/src/definition.rs` keeps definitions under
+  `definition:<hash>` of the canonical form, a `Source` (the form as
+  written, each `Reference` with its written name, the repository it was
+  resolved in and the entity it resolved to, the revision) under
+  `source:`, and bindings under `binding:`. Its tests
+  (`tests/definitions.rs`) include
+  `it_writes_a_definition_its_source_map_and_its_binding`,
+  `it_writes_the_canonical_form_whatever_the_spelling`,
+  `it_sees_a_definition_a_pull_brought` and
+  `it_refuses_a_name_bound_to_nothing_and_writes_nothing`. It predates
+  the realignment and the 0.6 attribute decisions (R53, R54), so it is
+  a reference to port, not a branch to merge.
+- #1055 (the helper relation a peer can forge).
+
+**Open.** What a rule built in Rust, with no written names, has its
+refusals name (#1056 asks); whether a source map is synced with its
+definition or kept per replica (R2 bears on it: a peer's map that does
+not decode must not stop the definition). Neither is decided.
+
+**Acceptance criteria.** Each is a test to be written unless a state is
+given.
+
+| # | Criterion | Check | State (2026-12-19) |
+|---|---|---|---|
+| 1 | A refusal of a stored rule names its variables as written (`?layer`, not `?~1`) and the location in the source where it was written | #1056's four F3 probes on both providers, plus a test asserting the span | failing on `feat/source-maps` by design |
+| 2 | An inlined reference keeps the name it had and the entity it pointed to; a fresh analyzer and a second replica after sync read both back | a test on the stored map, both providers (the shape of `wip/engine-fold`'s `it_writes_a_definition_its_source_map_and_its_binding`) | not on the integration branch |
+| 3 | A definition written in two spellings is one entity; each keeps its own map | as `it_writes_the_canonical_form_whatever_the_spelling` | not on the integration branch |
+| 4 | A peer's rule set aside (`dialog.rule/quarantined`, `dialog.rule/invalid`) is reported with the names and location as written | a peer test (R2) | none |
+| 5 | A peer's source map that does not decode leaves the definition working and is reported set aside | a peer test (R2) | none |
+| 6 | #1055: a stored rule concluding `dialog.n.f.<h>` that is not the fold hashing to `<h>` is refused at a local commit with a specific variant, and a peer's is set aside and reported (or the helper relation is gone) | the variant matched with `matches!`, nothing written; a peer test | none |
+| 7 | For "Macros as data": a diagnostic raised in a macro's expansion points back to the macro call as written (the file, line and form), not to the expanded form | a test on a macro-expanded refusal; "Macros as data" criteria 5 and 7 rely on it | none |
+| 8 | The demo runs as written | the maintainer | not run |
+
+**Demo.**
+
+1. Commit a rule that reads a variable layer, `?layer`, in a form the
+   commit refuses (the F3 probes' laid-query and mixed-commit cases).
+   Expect: the refusal names `?layer` and the line and column where it
+   was written.
+2. Sync the rule to a second replica and ask why it was set aside.
+   Expect: the same names and location.
+3. Send a document using a macro that refuses one of its parts. Expect:
+   the refusal points at the macro call in the document.
 
 ### Milestone: Macros as data
 
