@@ -139,16 +139,17 @@ use super::read::{facts, origin, written_path};
 /// about syntax.
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
-/// How much work the set patterns of the rules about syntax may do on
-/// the way from one form to its core form, every rule and step of it,
-/// counted in the parts of the members they try and of what they copy
+/// How much work the patterns of the rules about syntax may do on one
+/// expansion of a form, every rule and step of it, counted in the parts
+/// of the patterns they walk and of the members they try and copy
 /// ([`crate::pattern::bounded`]), before the form is refused as one whose
 /// expansion does not end. A rule a peer wrote could otherwise keep a
 /// check running past any time it is given, its work growing with its
-/// set and with what its members hold. Every test of this crate but the
-/// one that works past a lower bound on purpose passes with the bound at
-/// 50,000 (2026-12-19): the prelude and the documents tested spend far
-/// less on any one form.
+/// set and with what its members hold. Measured 2026-12-19, with the
+/// pattern walks and the members left to a rest charged: the heaviest
+/// form this crate's tests take, a rule concluding 31 forms at the limit
+/// of [`STEPS`], spends between 200,000 and 400,000; every other test
+/// passes with the bound at 200,000. The bound is ten times the heaviest.
 pub(crate) const WORK: usize = 1 << 22;
 
 /// How many steps one form may take to its core form. The prelude takes

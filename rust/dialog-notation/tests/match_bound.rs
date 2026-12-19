@@ -76,6 +76,52 @@ fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
     Ok(())
 }
 
+/// What a match walks is paid for, not only the members it tries: a set
+/// pattern of two variables against 1,200 members, whose every way to take
+/// two ends at the members left over, and a member pattern of 2,000
+/// variables tried against 900 members it does not fit. Each is refused as
+/// `Endless` once its work is spent; neither runs on (they ran for 94 and
+/// 6 seconds when only tries were counted).
+#[dialog_common::test]
+fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<()> {
+    let pairs = r#"(deduce {:when   #{(expand (app/pair #{?a ?b}))}
+         :assert #{(syntax (assert (app:x :app/pair true)))}
+         :name   :app/pair})"#;
+    let members = (1..=1200)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!("{pairs}\n(app/pair #{{{members}}})"))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/pair"]),
+        "{refused:?}"
+    );
+
+    let fields = (1..=2000)
+        .map(|n| format!("?v{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wide = format!(
+        r#"(deduce {{:when   #{{(expand (app/wide #{{?a {{:k [{fields}]}}}}))}}
+         :assert #{{(syntax (assert (app:x :app/wide true)))}}
+         :name   :app/wide}})"#
+    );
+    let members = (1..=900)
+        .map(|n| format!("{{:j {n}}}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!("{wide}\n(app/wide #{{{members}}})"))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/wide"]),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(160).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 /// Against seven members the same pattern fails within its tries, `7!`:
 /// the rule does not apply, and the form is refused as any form no rule
 /// expands is, not as one whose expansion does not end.
