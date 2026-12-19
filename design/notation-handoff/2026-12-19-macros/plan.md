@@ -46,7 +46,10 @@ is proposed).
 
 ## State
 
-- **6:** draft PR #1098 (`wip/macros-fired-payload` into `feat/macros`, which was cut from `feat/layered-todo-m1` at `e541ba47`, 2026-12-19). `tests/layered_todo.rs` passes locally (32 tests), clippy is clean, and an independent review and CI are running.
+- **6:** PR #1098 (`wip/macros-fired-payload` into `feat/macros`, cut from `feat/layered-todo-m1` at `e541ba47`, 2026-12-19).
+  - Head `70e721a5`. The second independent review read READY. Lint Rust, Lints and native debug are green, so it meets the integration-branch merge rule. The merge was blocked by this session's permissions and waits on someone allowed to merge.
+  - The first review read NOT READY: a doc comment was moved off its test, and the test checked the page instead of the data. Both were fixed.
+  - Native release failed in `dialog-remote-fs::archive it_does_not_answer_an_abandoned_get_after_an_upload`. It is untouched by this PR: a timing assumption in the test, explained on the PR. The failed jobs were re-run once.
   - Finding: a fired value that fits no claim of its relation is refused as the generic `Error::Refused` (`phase/claim.rs`, `Relations::fitting`), not a specific variant. The test matches that variant and its message.
   - A specific variant would be a user-observable change of its own, proposed as a follow-up: `Error::Unfit`, or reuse `Error::Unfitting`, which already covers the case of several claims.
 
