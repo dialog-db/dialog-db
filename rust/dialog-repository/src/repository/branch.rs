@@ -165,6 +165,8 @@ mod read_deduced_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
+mod reserved_names_tests;
+#[cfg(test)]
 mod retract_cell_tests;
 #[cfg(test)]
 mod review_port_a_2_tests;

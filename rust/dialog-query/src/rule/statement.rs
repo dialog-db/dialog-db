@@ -27,6 +27,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -318,6 +319,40 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
+/// One fact of a rule's storage (`dialog.rule/source` and the indexes
+/// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
+/// engine's own ([`Update::record`]): what an upgrade or a `(retract
+/// rule:…)` withdraws one fact at a time, having read it from a branch.
+/// A fact under any other attribute is written as an application's, so a
+/// commit refuses it where its attribute is reserved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleFact {
+    /// The attribute.
+    pub the: CorpusRelation,
+    /// The rule's entity.
+    pub of: Entity,
+    /// The value.
+    pub is: Value,
+}
+
+impl Statement for RuleFact {
+    fn assert(self, update: &mut impl Update) {
+        if is_rule_storage(self.the.as_str()) {
+            update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
+        } else {
+            update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
+        }
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        if is_rule_storage(self.the.as_str()) {
+            update.unrecord(self.the, self.of, self.is);
+        } else {
+            update.dissociate(self.the, self.of, self.is);
+        }
+    }
+}
+
 /// Asserting a [`DeductiveRule`] installs it as `dialog.rule/*` facts:
 /// the `derives` head index over the conclusion's attributes, which
 /// resolution looks the rule up by, the `conclusion` concept it was
@@ -340,20 +375,20 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
 impl Statement for &DeductiveRule {
     fn assert(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.associate(
+        update.record(
             conclusion_attr(),
             rule_entity.clone(),
             Value::Entity(self.conclusion().this()),
             dialog_corpus::Cardinality::Many,
         );
-        update.associate(
+        update.record(
             source_attr(),
             rule_entity.clone(),
             Value::Bytes(self.encode()),
             dialog_corpus::Cardinality::Many,
         );
         for reads in reads_entities(self) {
-            update.associate(
+            update.record(
                 reads_attr(),
                 rule_entity.clone(),
                 Value::Entity(reads),
@@ -361,7 +396,7 @@ impl Statement for &DeductiveRule {
             );
         }
         for derives in derives_entities(self) {
-            update.associate(
+            update.record(
                 derives_attr(),
                 rule_entity.clone(),
                 Value::Entity(derives),
@@ -372,21 +407,21 @@ impl Statement for &DeductiveRule {
 
     fn retract(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.dissociate(
+        update.unrecord(
             conclusion_attr(),
             rule_entity.clone(),
             Value::Entity(self.conclusion().this()),
         );
-        update.dissociate(
+        update.unrecord(
             source_attr(),
             rule_entity.clone(),
             Value::Bytes(self.encode()),
         );
         for reads in reads_entities(self) {
-            update.dissociate(reads_attr(), rule_entity.clone(), Value::Entity(reads));
+            update.unrecord(reads_attr(), rule_entity.clone(), Value::Entity(reads));
         }
         for derives in derives_entities(self) {
-            update.dissociate(derives_attr(), rule_entity.clone(), Value::Entity(derives));
+            update.unrecord(derives_attr(), rule_entity.clone(), Value::Entity(derives));
         }
     }
 }
@@ -410,14 +445,14 @@ impl Statement for DeductiveRule {
 impl Statement for &InductiveRule {
     fn assert(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.associate(
+        update.record(
             source_attr(),
             rule_entity.clone(),
             Value::Bytes(self.encode()),
             dialog_corpus::Cardinality::Many,
         );
         for induces in induces_entities(self) {
-            update.associate(
+            update.record(
                 induces_attr(),
                 rule_entity.clone(),
                 Value::Entity(induces),
@@ -425,7 +460,7 @@ impl Statement for &InductiveRule {
             );
         }
         for on in on_entities(self) {
-            update.associate(
+            update.record(
                 on_attr(),
                 rule_entity.clone(),
                 Value::Entity(on),
@@ -436,16 +471,16 @@ impl Statement for &InductiveRule {
 
     fn retract(self, update: &mut impl Update) {
         let rule_entity = self.this();
-        update.dissociate(
+        update.unrecord(
             source_attr(),
             rule_entity.clone(),
             Value::Bytes(self.encode()),
         );
         for induces in induces_entities(self) {
-            update.dissociate(induces_attr(), rule_entity.clone(), Value::Entity(induces));
+            update.unrecord(induces_attr(), rule_entity.clone(), Value::Entity(induces));
         }
         for on in on_entities(self) {
-            update.dissociate(on_attr(), rule_entity.clone(), Value::Entity(on));
+            update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
         }
     }
 }

@@ -14,6 +14,84 @@ says how to cut a release.
 
 ## Unreleased
 
+### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
+
+Milestone 1.2 (`feat/m1.2`), R39 in `design/notation-requirements.md`;
+the decisions are in `design/notation-handoff/2026-12-19-m1.2-prefixes/`.
+
+The `dialog.` namespace holds what the engine writes itself. Until now a
+commit refused an application's write of it except under six prefixes:
+a rule's storage (`dialog.rule/source` and its indexes), concept markers
+(`dialog.concept/*`), layers (`dialog.layer/*`), command rows
+(`dialog.command/*`), provider rows (`dialog.provider/*`) and page
+parameters (`dialog.site.param/*`). Under those, an application or a rule
+could write what the engine relies on: a memory layer's
+`dialog.layer/revision`, a command's `dialog.command/invoked`, the
+`dialog.concept/transient` marker that makes a concept a command, or a
+rule's storage facts by hand.
+
+A commit now refuses every `dialog.` name an application writes, with
+`DialogCorpusError::ReservedRelation`, but three declarations an
+application still makes until each moves to a command the engine answers:
+`dialog.layer/type` (declaring a durable memory layer),
+`dialog.command/status` and `dialog.site.param/*`. The engine's own writes
+go on: a statement it defines (a rule, `Transient`, `LayerDeclaration`, a
+command's and a provider's rows, a rule's reports) writes its cells as
+the engine's (`Update::record`), and a commit writes those as machinery,
+as a stack already wrote a durable layer's pointer.
+
+What this changes for you:
+
+- An `assert`, a `deduce` or `induce` head and a command's rule naming
+  any `dialog.` attribute but the three are refused at the check,
+  `Error::DialogOwned`, as `dialog.branch/*` and `dialog.rule/invalid`
+  were. The message no longer says rules, concepts, layers, commands and
+  providers are writable.
+- A commit writing one, into the primary, a durable layer or a session
+  layer, is refused with `CommitError::Fact(ReservedRelation)` and writes
+  nothing. A commit's write into a session layer was taken before. A
+  session store applied directly (`Stack::session(..).apply`,
+  `Branch::overlay`), past any commit, is not checked yet. A channel
+  stores nothing, so what is dispatched into one is not refused: an
+  engine's command an application invokes may be named under `dialog.`
+  (`dialog.node.probe`).
+- A rule concluding one is refused where it is installed: a deduction with
+  `CommitError::InvalidRule` and `RuleError::Reserved`, an induction
+  writing it into a constant layer other than a channel, `session:`
+  included, with `ReservedRelation`. An induction whose head's layer the
+  body binds is installed, and each firing that lands a reserved name in
+  a store is set aside.
+  A firing that derives one into a session layer is set aside and
+  reported, as one into the primary was. A rule deriving or retracting
+  another rule's `dialog.rule/source` is refused at install and its
+  firing set aside; before, a valid body was installed and a retraction
+  withdrew the rule.
+- A rule installed through the API, or by `deduce` and `induce`, is
+  stored as before. `branch.commit(stream)` of raw rule facts, or
+  `transaction.integrate` of a batch read back from its serialized form,
+  is an application's write and is refused: install a rule as a
+  statement (`transaction.assert(&rule)`). So is a copy of a query
+  layer's changes (`branch.with(&rule).changes()`): what is laid over a
+  read is data, and committing it no longer installs the rule.
+- The line is drawn for documents and rules. Rust code that implements
+  `Statement` and calls `Update::record` can still write a rule's
+  storage, the transient marker, command and provider rows and a layer's
+  declaration as the engine does. It cannot write any other `dialog.`
+  name, a durable layer's pointer included, which no mark carries.
+- New: `Update::record`, `Update::unrecord`, `Update::record_in` and
+  `Update::unrecord_in` (each defaulting to the ordinary write),
+  `Changes::take_machinery`, `Changes::records`, `Changes::mark_recorded`,
+  `Changes::has_recorded`, `Changes::reserved_application_write`, the
+  `Overlaid` update (writes taken as ordinary ones, for what is laid over
+  a read), `dialog_corpus::tree::RULE_STORAGE`, `is_rule_storage` and
+  `is_engine_written`, and `dialog_query::rule::statement::RuleFact`.
+
+Why: a rule deriving a layer's pointer failed a stack's commit, and on a
+bare branch left a stack that could not open; a document or a rule
+forging `dialog.concept/transient` turned a concept into a command. What the
+engine keeps is written by the engine alone, refused where an author can
+act on it, at the check, at install and at the commit.
+
 ### The layered todo's list lives in the layer edits go to
 
 [#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
@@ -8687,6 +8765,21 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A replica may hold facts under the names now refused: an application's
+  `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
+  rows or a rule's storage written by hand under an earlier release, or a
+  peer's. Nothing is rewritten and the replica opens and reads as before.
+  A stored deduction concluding one is set aside and reported under
+  `dialog.rule/invalid` and `dialog.rule/error`. A stored induction
+  writing one into the primary, a durable layer or a session layer
+  stays installed, and each of its firings is set aside and reported
+  under `dialog.rule/set-aside` in `session:`: one that wrote
+  `dialog.concept/*`, `dialog.command/*`, `dialog.provider/*`,
+  `dialog.layer/*` (but `dialog.layer/type`) or a rule's storage before
+  now writes nothing, and a peer's `retract!` of `dialog.rule/source` no
+  longer withdraws a rule. Every other rule answers as before. An older
+  release reads what this one writes, and this one reads what an older
+  one wrote. Nothing to run.
 - A document writes no `dialog.rule/source`, and a commit writes no non-bytes value there: what a replica already holds under it, its own or a peer's, is not rewritten and is read as before: bytes that are no rule's body are set aside and reported under `dialog.rule/invalid`, and a value that is not bytes is skipped as no rule, as it was. An older release reads what this one writes. Nothing to run.
 - A stored rule may now hold a write folded by `distinct` (`"fold": {"apply": "distinct"}`), which `Aggregator::Distinct` reads back; before, it was never stored and was not read back. An older replica holds no such rule, and nothing it stored is rewritten. A release before this one cannot decode a rule a document with a premise's `(distinct ?s)` or a `deduce` head's `(distinct ?x)` stores: it sets that rule aside as a body it cannot read, and every other rule answers as before. Nothing to run.
 - A handler under the key HTML gives its event, only in a view: nothing

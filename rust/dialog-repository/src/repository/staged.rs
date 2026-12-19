@@ -26,6 +26,7 @@
 //! so a query takes the transaction's view without copying it.
 
 use core::fmt;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
 use std::sync::{Arc, OnceLock};
@@ -71,8 +72,11 @@ struct State {
     /// found by the range's entity and attribute bounds.
     electing: ElectingCells,
     /// The log's writes by cell, in the order the transaction made
-    /// them: what a read settles one cell by.
-    by_cell: HashMap<(Relation, Entity), Vec<Change>>,
+    /// them: what a read settles one cell by. Beside each, whether the
+    /// engine alone wrote the cell
+    /// ([`Update::record`](dialog_corpus::Update::record)): what the
+    /// commit writes as machinery.
+    by_cell: HashMap<(Relation, Entity), (Vec<Change>, bool)>,
     /// The settlement of these writes a read or commit made, with what
     /// it observed of the lines. Shared by the clones a query takes; a
     /// write to a shared store detaches its own copy, which keeps
@@ -150,7 +154,7 @@ impl State {
     /// read over the
     /// transaction settles the same way (see
     /// [`succession`](crate::repository::branch::transaction)).
-    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
+    fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change, recorded: bool) {
         // A write that repeats the cell's latest write exactly, value and
         // cardinality alike, is the same write: the facts already hold the
         // value, the tree would fold the two asserts into one claim, and
@@ -159,12 +163,10 @@ impl State {
         // transaction and then evaluates the document that asserts the
         // same facts, so every cell of a library install arrives twice.
         if matches!(change, Change::Assert(..))
-            && self
-                .by_cell
-                .get(&(the.clone(), of.clone()))
-                .and_then(|writes| writes.last())
-                .is_some_and(|latest| latest == change)
+            && let Some((writes, engine)) = self.by_cell.get_mut(&(the.clone(), of.clone()))
+            && writes.last().is_some_and(|latest| latest == change)
         {
+            *engine &= recorded;
             return;
         }
         // A settlement survives the writes after it: the log is
@@ -196,10 +198,16 @@ impl State {
             }
         }
         self.log.push((the.clone(), of.clone(), change.clone()));
-        self.by_cell
-            .entry((the.clone(), of.clone()))
-            .or_default()
-            .push(change.clone());
+        match self.by_cell.entry((the.clone(), of.clone())) {
+            Entry::Occupied(cell) => {
+                let (writes, engine) = cell.into_mut();
+                writes.push(change.clone());
+                *engine &= recorded;
+            }
+            Entry::Vacant(cell) => {
+                cell.insert((Vec::new(), recorded)).0.push(change.clone());
+            }
+        }
     }
 
     fn apply(&mut self, instruction: Instruction) {
@@ -265,14 +273,20 @@ impl Staged {
         writes.sort_by(|(of, the, _), (other_of, other_the, _)| {
             (*of, *the).cmp(&(*other_of, *other_the))
         });
+        // A cell is the engine's while every write of it is
+        // (`State::apply_change`); a batch of the application's writes
+        // alone looks no mark up.
+        let marking = changes.has_recorded();
         for (entity, attribute, change) in writes {
-            state.apply_change(attribute, entity, change);
+            let recorded = marking && changes.records(None, attribute, entity);
+            state.apply_change(attribute, entity, change, recorded);
         }
     }
 
-    /// Apply one write, as [`apply`](Self::apply) does for a batch.
+    /// Apply one write, as [`apply`](Self::apply) does for a batch: the
+    /// application's.
     pub(crate) fn apply_change(&mut self, the: &Relation, of: &Entity, change: &Change) {
-        Arc::make_mut(&mut self.0).apply_change(the, of, change);
+        Arc::make_mut(&mut self.0).apply_change(the, of, change, false);
     }
 
     /// The hash of the rule facts this store holds and retracts, or
@@ -336,22 +350,17 @@ impl Staged {
     }
 
     fn put_cells<F: Fn(&Relation) -> bool>(&self, changes: &mut Changes, selects: F) {
-        let mut cells: Vec<(Relation, Entity)> = Vec::new();
-        let mut writes: HashMap<(Relation, Entity), Vec<Change>> = HashMap::new();
-        for (the, of, change) in &self.0.log {
+        // Each cell's writes in the order the transaction made them, as
+        // the log holds them: a batch keeps its cells in a hash map, so
+        // the order the cells are put in is no order of the commit's.
+        for ((the, of), (writes, engine)) in &self.0.by_cell {
             if !selects(the) {
                 continue;
             }
-            let key = (the.clone(), of.clone());
-            if !writes.contains_key(&key) {
-                cells.push(key.clone());
+            if *engine {
+                changes.mark_recorded(None, the, of);
             }
-            writes.entry(key).or_default().push(change.clone());
-        }
-        for key in cells {
-            let cell = writes.remove(&key).unwrap_or_default();
-            let (the, of) = key;
-            changes.put_cell(the, of, squash(cell, &|_| true));
+            changes.put_cell(the.clone(), of.clone(), squash(writes.clone(), &|_| true));
         }
     }
 
@@ -414,7 +423,7 @@ impl Staged {
         self.0
             .by_cell
             .get(&(the.clone(), of.clone()))
-            .cloned()
+            .map(|(writes, _)| writes.clone())
             .unwrap_or_default()
     }
 
