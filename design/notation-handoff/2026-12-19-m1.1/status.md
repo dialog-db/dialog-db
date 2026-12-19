@@ -6,14 +6,15 @@ branch: `feat/m1.1`, cut from `feat/layered-todo-m1` at c2e7dc36.
 
 ## Landed
 
-Nothing yet.
+- #1077, a value read through a fact-level `(option …)` keeps its type:
+  PR #1086, squash 68ab6b5 into `feat/m1.1` (2026-12-19). Review READY
+  after two rounds; all checks green on d4949bf.
 
 ## Open
 
-- #1077, typed fact-level `option`: draft PR #1086. First review NOT
-  READY (two option reads of no common type refused); fixed, second
-  review running. Perf gate red from #1063's accepted cost, re-recorded
-  in #1087.
+- Fact-level `option` problem A (a select with a required read beside
+  one that may be missing failed after the check): draft PR #1095,
+  third round. Problems B to G filed as #1091–#1094.
 - #1071, an undeclared value type is a type hole that usage narrows:
   draft PR #1085. Two reviews NOT READY (tie order, `unless`, concept
   field, formula results); fixed, third review after the full suite.
