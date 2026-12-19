@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A window whose bounds are facts reads a window's worth of its keyed list
+
+[#1102](https://github.com/dialog-db/dialog-db/pull/1102) (branch `wip/m3-key-bound`); the measurement is
+`design/notation-handoff/2026-12-19-m3/bounded-read.md` on
+`docs/notation-requirements`.
+
+A rule that reads a keyed collection's entries between two keys, where
+an earlier premise binds those keys (a window kept as facts, moved by a
+commit), now reads the entries in that range alone. Before, only a
+comparison with a constant narrowed the scan: a window of 50 held as
+facts read every entry of its list, 20,106 rows over 10,000 entries
+when it opened and 40,719 when it moved by one row. It now reads 206
+when it opens and 919 when it moves by one row, over 512 entries and
+over 10,000 alike.
+
+What this changes for you:
+
+- The rows a select or subscription reads for such a rule are fewer.
+  Its answers are the same: the comparisons still filter each row.
+- The planner costs a collection read whose key a comparison bounds by a
+  variable bound before it one below the same read unbounded, so it is
+  planned before a premise that costs the same. A rule with such a
+  comparison may order its premises differently than before.
+- No API is removed. `RelativeBound` is new in `dialog_query`'s
+  planner, carried on each plan step's `Header` (`Header::relative`).
+- The range is taken where the read of the list has one incoming row,
+  a window named by its entity. A rule that reads several windows at
+  once, with the window's entity free, still reads the whole list, as
+  before.
+
+Why: milestone 3 keeps a chat's window as facts in `session:`, and a
+scroll is a commit that moves them. It must read a fraction of a long
+log, never the whole log (maintainer, 2026-11-26: "the whole point of
+what chris does is to be able to load fraction of huge list on demand
+not scan the whole state").
 ### The layered todo's list lives in the layer edits go to
 
 [#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's

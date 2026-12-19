@@ -72,6 +72,14 @@ enum Held {
     ConstantAnyList,
     /// Facts of a window entity, which the window's rule joins.
     Fact,
+    /// Facts of each window entity of the list, which the window's rule
+    /// joins with the window free: each window answers its own rows.
+    FactEachWindow,
+    /// Facts of each window entity of the list, which the window's rule
+    /// joins with the window free and the list named, as a page's view names
+    /// its channel: the windows are read first, one row each, and each row
+    /// ranges the list's scan by its own bounds.
+    FactEachWindowOfList,
 }
 
 /// What a window answered and read.
@@ -253,8 +261,21 @@ impl List {
         lower: u64,
         upper: u64,
     ) -> Result<()> {
+        self.bound_at(branch, operator, &Self::window()?, lower, upper)
+            .await
+    }
+
+    /// Writes the bounds of `window` as its facts.
+    async fn bound_at(
+        &self,
+        branch: &Branch,
+        operator: &Operator,
+        window: &Entity,
+        lower: u64,
+        upper: u64,
+    ) -> Result<()> {
         let model = &self.model;
-        let window = Self::window()?;
+        let window = window.clone();
         branch
             .transaction()
             .assert(fact(
@@ -298,7 +319,7 @@ impl List {
                 self.constant(lower),
                 self.constant(upper),
             ),
-            Held::Fact => (
+            Held::Fact | Held::FactEachWindow | Held::FactEachWindowOfList => (
                 vec![json!({
                     "assert": { "with": {
                         "list": { "the": format!("{model}.window/list"), "as": "entity:" },
@@ -306,13 +327,22 @@ impl List {
                         "upper": { "the": format!("{model}.window/upper"), "as": kind }
                     }},
                     "where": {
-                        "this": { "entity:": Self::window()?.to_string() },
-                        "list": variable("list"),
+                        "this": match held {
+                            Held::FactEachWindow | Held::FactEachWindowOfList => variable("window"),
+                            _ => json!({ "entity:": Self::window()?.to_string() }),
+                        },
+                        "list": match held {
+                            Held::FactEachWindowOfList => json!({ "entity:": Self::entity()?.to_string() }),
+                            _ => variable("list"),
+                        },
                         "lower": variable("lower"),
                         "upper": variable("upper")
                     }
                 })],
-                variable("list"),
+                match held {
+                    Held::FactEachWindowOfList => json!({ "entity:": Self::entity()?.to_string() }),
+                    _ => variable("list"),
+                },
                 variable("lower"),
                 variable("upper"),
             ),
@@ -458,7 +488,10 @@ async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read
     let answered = positions(&first.asserted)?;
     let first = rows_read(&subscription)?;
     let moved = match held {
-        Held::Constant | Held::ConstantAnyList => None,
+        Held::Constant
+        | Held::ConstantAnyList
+        | Held::FactEachWindow
+        | Held::FactEachWindowOfList => None,
         Held::Fact => {
             list.bound(&branch, &operator, lower + 1, upper + 1).await?;
             let delta = polled(&mut subscription, &operator).await?;
@@ -562,16 +595,16 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
 
 /// A window over the entries of a keyed collection. A comparison of the key
 /// with a constant ranges over the entries of one list, so the constant
-/// window reads the same at both sizes. Bounds held as facts take no range,
-/// so they read every entry of the list.
+/// window reads the same at both sizes. Bounds held as facts range the scan
+/// by the values the window's facts bind, row by row, so they read the same
+/// at both sizes too: the window's facts and its range. Before, they read
+/// every entry of the list: 1,130 rows of 512 and 20,106 of 10,000, and a
+/// move by one row 2,767 and 40,719.
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()> {
     pin(
         Shape::Keyed,
-        &[
-            (MODEL, 512, 200, 1_130, 2_767),
-            (MODEL, 10_000, 200, 20_106, 40_719),
-        ],
+        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
     )
     .await
 }
@@ -615,15 +648,13 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
 /// A window over the entries of a collection that an inductive rule writes,
 /// one for each message, keyed by the key the message holds. The entries are
 /// stored, so the window reads them as it reads a collection the app writes:
-/// a constant window reads its range, and bounds held as facts every entry.
+/// a constant window reads its range, and bounds held as facts the range
+/// that the facts bind.
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_an_induced_collection() -> Result<()> {
     pin(
         Shape::Induced,
-        &[
-            (MODEL, 512, 200, 1_130, 2_767),
-            (MODEL, 10_000, 200, 20_106, 40_719),
-        ],
+        &[(MODEL, 512, 200, 206, 919), (MODEL, 10_000, 200, 206, 919)],
     )
     .await
 }
@@ -688,5 +719,188 @@ async fn it_filters_a_signed_key_by_a_bound_of_no_sign() -> Result<()> {
         found.sort();
         assert_eq!(found, expected, "{kind} >= {bound}");
     }
+    Ok(())
+}
+
+/// The rows of a window held as facts over a list of `size` messages of
+/// `shape` as it moves: its first read, a move by one row, a move to the
+/// window after it, a move back, and a move to the head of the list. Each
+/// step's answer is checked: the rows that came and the rows that left.
+async fn walk(shape: Shape, size: u64) -> Result<Vec<usize>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let list = List {
+        shape,
+        model: MODEL.to_string(),
+        size,
+    };
+    list.write(&branch, &operator).await?;
+    let start = size / 2;
+    list.bound(&branch, &operator, start, start + WIDTH).await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(Held::Fact, start, start + WIDTH)? {
+        transaction = transaction.assert(&rule);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut subscription = branch.subscribe(list.query()?).counting();
+    let delta = polled(&mut subscription, &operator).await?;
+    assert_eq!(
+        positions(&delta.asserted)?,
+        (start..start + WIDTH).collect::<Vec<_>>(),
+        "{shape:?} at {size}: the first read"
+    );
+    let mut seen = rows_read(&subscription)?;
+    let mut reads = vec![seen];
+    let mut shown = start;
+    for lower in [start + 1, start + 1 + WIDTH, start + 1, 0] {
+        list.bound(&branch, &operator, lower, lower + WIDTH).await?;
+        let delta = polled(&mut subscription, &operator).await?;
+        let before: Vec<u64> = (shown..shown + WIDTH).collect();
+        let after: Vec<u64> = (lower..lower + WIDTH).collect();
+        let came: Vec<u64> = after
+            .iter()
+            .copied()
+            .filter(|p| !before.contains(p))
+            .collect();
+        let left: Vec<u64> = before
+            .iter()
+            .copied()
+            .filter(|p| !after.contains(p))
+            .collect();
+        assert_eq!(
+            positions(&delta.asserted)?,
+            came,
+            "{shape:?} at {size}: rows that came at {lower}"
+        );
+        assert_eq!(
+            positions(&delta.retracted)?,
+            left,
+            "{shape:?} at {size}: rows that left at {lower}"
+        );
+        let now = rows_read(&subscription)?;
+        reads.push(now - seen);
+        seen = now;
+        shown = lower;
+    }
+    Ok(reads)
+}
+
+/// A window held as facts over a keyed collection reads the same rows over
+/// 10,000 entries as over 512, when it opens and at every move: by one row,
+/// to the next window, back, and to the head. Each move answers the rows
+/// that came and left, and no others. The rows of a move are pinned, so a
+/// change that costs rows shows here; criterion 5 of milestone 3 asks only
+/// that they do not grow with the list.
+#[dialog_common::test]
+async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_moves() -> Result<()> {
+    for shape in [Shape::Keyed, Shape::Induced] {
+        let small = walk(shape, 512).await?;
+        let large = walk(shape, 10_000).await?;
+        assert_eq!(small, large, "{shape:?}: rows read at 512 and at 10,000");
+        assert_eq!(
+            small,
+            vec![206, 919, 1_164, 1_164, 1_164],
+            "{shape:?}: rows read"
+        );
+    }
+    Ok(())
+}
+
+/// Two windows of one list of 10,000 entries, at 100 and at 9,000, each
+/// held as facts of its own window entity, read by one rule with the
+/// windows free and the list as `held` says: what the subscription answers
+/// first, and the rows it read.
+async fn two_windows(held: Held) -> Result<(Vec<u64>, usize)> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let list = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 10_000,
+    };
+    list.write(&branch, &operator).await?;
+    list.bound_at(&branch, &operator, &"window:1".parse()?, 100, 100 + WIDTH)
+        .await?;
+    list.bound_at(
+        &branch,
+        &operator,
+        &"window:2".parse()?,
+        9_000,
+        9_000 + WIDTH,
+    )
+    .await?;
+    let mut transaction = branch.transaction();
+    for rule in list.rules(held, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut subscription = branch.subscribe(list.query()?).counting();
+    let delta = polled(&mut subscription, &operator).await?;
+    Ok((positions(&delta.asserted)?, rows_read(&subscription)?))
+}
+
+/// Two windows of one list, read by one rule with the windows free: each
+/// answers its own rows, with the list named and with nothing named. What
+/// they read is pinned, and it is the whole list many times. A key range
+/// from facts is taken only where the read of the list has one incoming row,
+/// as a window named by its entity has: its plan is built from that row's
+/// bounds. Two windows give the read of the list other rows, or the planner
+/// reads every body first (with nothing named, the window's concept
+/// estimates above a read of every message's body), and no range reaches a
+/// scan. Reading each window of a page's view by its own bounds is the next
+/// step of milestone 3 (`plan.md`, PR 1b).
+#[dialog_common::test]
+async fn it_pins_the_rows_two_windows_read_with_the_windows_free() -> Result<()> {
+    let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
+    for held in [Held::FactEachWindowOfList, Held::FactEachWindow] {
+        let (answered, read) = two_windows(held).await?;
+        assert_eq!(answered, expected, "{held:?}");
+        assert_eq!(
+            read, 200_000,
+            "two windows of {WIDTH}, {held:?}, over 10,000 entries"
+        );
+    }
+    Ok(())
+}
+
+/// A window whose facts hold bounds of another type than the keys, numbers
+/// against keys of text, gives the scan no range: the rule reads its bounds
+/// as text, so a window of numbers binds none, and the window answers
+/// nothing, as it did before the scan took its range from facts.
+#[dialog_common::test]
+async fn it_answers_nothing_for_a_window_whose_bounds_are_not_keys() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let keyed = List {
+        shape: Shape::Keyed,
+        model: MODEL.to_string(),
+        size: 512,
+    };
+    keyed.write(&branch, &operator).await?;
+    // The bounds as numbers, as a window over a field writes them.
+    let numbers = List {
+        shape: Shape::Field,
+        model: MODEL.to_string(),
+        size: 512,
+    };
+    numbers.bound(&branch, &operator, 100, 100 + WIDTH).await?;
+    let mut transaction = branch.transaction();
+    for rule in keyed.rules(Held::Fact, 0, 0)? {
+        transaction = transaction.assert(&rule);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut subscription = branch.subscribe(keyed.query()?).counting();
+    let rows = subscription
+        .poll(&operator)
+        .await?
+        .map(|delta| delta.asserted.len())
+        .unwrap_or(0);
+    assert_eq!(
+        rows, 0,
+        "a window of number bounds over text keys answers nothing"
+    );
     Ok(())
 }
