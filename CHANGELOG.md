@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax whose set pattern tries too many ways to match is refused at the check
+
+The milestone "Macros as data", delivery (a): a peer's looping macro is
+refused at each use.
+
+A set pattern, `#{?a ?b … (:wanted ?x)}`, takes a form's members by
+trying them, and a pattern of `k` members can try every way to take `k`
+of a set's `n`. A document's or a peer's rule about syntax could
+therefore keep a check running long past any time it is given. Now the
+set patterns of one rule may try at most 65,536 members against one
+form. A match that would try more is refused as `Error::Endless`,
+naming the rule.
+
+What this changes for you:
+
+- A form whose expansion would take that many tries is refused at the
+  check as `Endless`, naming the rule, where the check used to run on.
+- A match within the bound is unchanged. Every test of the crate passes
+  with the bound lowered to a thousand.
+
+Why: what a check is given must end, whatever a rule about syntax a
+document or a peer wrote.
+
 ### Breaking: a rule about syntax refuses with a code its author chooses
 
 [#1105](https://github.com/dialog-db/dialog-db/pull/1105) (the milestone

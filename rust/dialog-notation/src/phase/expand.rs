@@ -139,6 +139,15 @@ use super::read::{facts, origin, written_path};
 /// about syntax.
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
+/// How many members the set patterns of one rule about syntax may try
+/// against one form before the form is refused as one whose expansion
+/// does not end ([`crate::pattern::bounded`]). Every test of this crate
+/// but the one that tries past it passes with the limit at a thousand
+/// (2026-12-19), so the prelude's rules and the documents tested stay
+/// far below it; a rule whose sets would try more, against a form a peer
+/// could write, would run past any time a check is given.
+pub(crate) const TRIES: usize = 1 << 16;
+
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
 /// `(unless …)` and one for each `!=`; a form that takes this many is one
@@ -432,8 +441,22 @@ impl Rule {
                 builtin: false,
             })
         };
-        let Some(mut bindings) = matches_in(form, &self.pattern, Bindings::new(), Order::Written)
-        else {
+        // A match that runs out of tries is refused, never taken as one
+        // that does not apply: the form would go on to the next rule.
+        let spent = || {
+            refused(Error::Endless(Box::new(crate::Endless {
+                form: form.to_string(),
+                past: format!("the limit of {TRIES} members a set pattern may try"),
+                through: vec![self.name.clone()],
+            })))
+        };
+        let (matched, out) = crate::pattern::bounded(TRIES, || {
+            matches_in(form, &self.pattern, Bindings::new(), Order::Written)
+        });
+        if out {
+            return Err(spent());
+        }
+        let Some(mut bindings) = matched else {
             return Ok(None);
         };
         let holds = |(kind, part): &(String, Syntax)| match part {
@@ -453,7 +476,13 @@ impl Rule {
                 return Ok(None);
             };
             let made = bound.hold(made, form, &self.name)?;
-            match matches_in(&made, output, bindings, Order::Written) {
+            let (matched, out) = crate::pattern::bounded(TRIES, || {
+                matches_in(&made, output, bindings, Order::Written)
+            });
+            if out {
+                return Err(spent());
+            }
+            match matched {
                 Some(bound) => bindings = bound,
                 None => return Ok(None),
             }

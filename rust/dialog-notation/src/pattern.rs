@@ -309,6 +309,56 @@ fn among(
     take(&given, &mut taken, &own, rest, bindings, order)
 }
 
+thread_local! {
+    /// How many more members a set pattern may try in the match under way,
+    /// where it is bounded ([`bounded`]); `None` where it is not.
+    static TRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded match under way ran out of tries.
+    static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Spend one try of the bounded match under way: `false` where none is
+/// left, and the match is then given up, `None` all the way out.
+fn spend() -> bool {
+    TRIES.with(|tries| match tries.get() {
+        None => true,
+        Some(0) => {
+            SPENT.with(|spent| spent.set(true));
+            false
+        }
+        Some(left) => {
+            tries.set(Some(left - 1));
+            true
+        }
+    })
+}
+
+/// What `run` gives, with at most `limit` members tried by its set
+/// patterns, and whether it ran out of them. A set pattern of `k` members
+/// against a set of `n` may try every way to take `k` of them, `n!/(n-k)!`,
+/// and a set within a member multiplies that: a form a peer wrote could
+/// take a match past any time it is given. Out of tries, the match gives
+/// up as one that does not apply, and the second value says so, so the
+/// caller refuses the form rather than taking it as unmatched.
+///
+/// Matching is synchronous, so the tries are counted per thread, and the
+/// bound before is put back when `run` ends, a panic included.
+pub(crate) fn bounded<T>(limit: usize, run: impl FnOnce() -> T) -> (T, bool) {
+    struct Restore(Option<usize>, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRIES.with(|tries| tries.set(self.0));
+            SPENT.with(|spent| spent.set(self.1));
+        }
+    }
+    let _restore = Restore(
+        TRIES.with(|tries| tries.replace(Some(limit))),
+        SPENT.with(|spent| spent.replace(false)),
+    );
+    let made = run();
+    (made, SPENT.with(std::cell::Cell::get))
+}
+
 fn take(
     given: &[&Syntax],
     taken: &mut Vec<bool>,
@@ -332,6 +382,9 @@ fn take(
     for at in 0..given.len() {
         if taken[at] {
             continue;
+        }
+        if !spend() {
+            return None;
         }
         let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
             continue;
