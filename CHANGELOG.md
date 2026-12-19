@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A window whose bounds are facts reads a window's worth of its keyed list
 
-Pull request on `feat/m3` (branch `wip/m3-key-bound`); the measurement is
+[#1102](https://github.com/dialog-db/dialog-db/pull/1102) (branch `wip/m3-key-bound`); the measurement is
 `design/notation-handoff/2026-12-19-m3/bounded-read.md` on
 `docs/notation-requirements`.
 
