@@ -1,5 +1,7 @@
 # Milestone 2: storage for policy E
 
+> **Withdrawn, 2026-12-19.** The maintainer answered: the top shown layer wins, and a read without `:in` reads `:memory` (R45). Nothing is elected by observation. See `decisions.md` and `criteria.md`; this file is kept as the record of what was considered.
+
 The storage design for the recommendation in `policy.md` (E: observation,
 then a write yields to what it hid, then last; every eligible candidate
 observed). If the maintainer picks D, drop `hid` and reverse step 3;

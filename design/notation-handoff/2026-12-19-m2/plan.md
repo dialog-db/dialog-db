@@ -1,5 +1,7 @@
 # Milestone 2: pull requests in order
 
+> **Withdrawn, 2026-12-19.** The maintainer answered: the top shown layer wins, and a read without `:in` reads `:memory` (R45). Nothing is elected by observation. See `decisions.md` and `criteria.md`; this file is kept as the record of what was considered.
+
 For policy E with every eligible candidate observed (`policy.md`), stored
 as `storage.md` says. Nothing starts until the maintainer has answered
 questions 1 and 2; question 3 decides whether pull request 2 changes the

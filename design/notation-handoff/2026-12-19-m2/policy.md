@@ -1,5 +1,7 @@
 # Milestone 2: the conflict policy and what an edit observes
 
+> **Withdrawn, 2026-12-19.** The maintainer answered: the top shown layer wins, and a read without `:in` reads `:memory` (R45). Nothing is elected by observation. See `decisions.md` and `criteria.md`; this file is kept as the record of what was considered.
+
 Track: milestone 2 design (`2026-12-19-tracks/m2-design.md`). Written
 2026-12-19 against `origin/feat/layered-todo-m1` at `d9745ca` and
 `design/notation-requirements.md` on `docs/notation-requirements` at
