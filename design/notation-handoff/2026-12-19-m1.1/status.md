@@ -27,11 +27,17 @@ branch: `feat/m1.1`, cut from `feat/layered-todo-m1` at c2e7dc36.
   Independent review running. Exact comparison above 2^53 left to its
   own PR (re-keys stored floats); the new perf scenario needs a baseline
   file, the maintainer's.
-- float:32 cost estimate sent to the coordinator for the maintainer's
-  call (R78, 6).
-- Next: #1079 (natural with integer in arithmetic, exact already; checked
-  against R78 before starting). #1082–#1084 wait for the
-  supervisor's go.
+- float32/float64 are dropped (the maintainer, 2026-12-19, R78(6)).
+- Number work after #1114 is target change C3 with R78, split by the
+  coordinator (2026-12-19):
+  - on `feat/m1.1`, only additions: exact `float:` ties (so nothing
+    #1085 accepts is refused when sized floats go), the #1064
+    conversions in the engine, exact-arithmetic groundwork;
+  - on `feat/m1.2`, after C2 (#1097) lands: everything that removes or
+    refuses (the float32/float64 drop with a peer set-aside test and a
+    migration note, `/` refusing natural and integer) and all notation
+    C3 (lossless widening, conversion spellings).
+- #1082–#1084 wait for the supervisor's go.
 
 ## Changed expectations awaiting the maintainer's approval
 
