@@ -713,6 +713,15 @@ he added the number rule's follow-ups to it. In the order to take them:
    number pairs is lifted.
 4. #1079: natural and integer mix in arithmetic. A float with a whole
    number stays refused unless converted.
+5. #1082: a relation and the collection entry under its name answer
+   the same at every read. Today they are one only in a rule's body.
+6. #1083: a Rust multi-field concept sees derived collection entries.
+7. #1084: a collection with an entry on a cycle is analysed per entry,
+   so no rule on a cycle the program lacks is set aside.
+
+5 to 7 are the keyed-read limits #1063 recorded (its reviews' SF3, SF4,
+caveat (a) and probe P7). They touch the files #1063 changed, so take
+them after milestone 1 closes.
 
 The rule for 3 and 4 and its reasons:
 `design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`,
