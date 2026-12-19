@@ -1098,47 +1098,49 @@ impl ConceptQuery {
 
             let elect = app.election(&rules);
             let seeds = app.seeds(elect.is_some());
-            // A key range read from each row. Rows of one input bind the
-            // same variables but not the same values, and the plan is built
-            // from a row's bounds, so each row has its own: one plan for
-            // all of them would read the first row's range for every row.
-            // A window is one row. An input of many rows each bounded
-            // otherwise plans once per row, and reads each row's range.
+            // A key range from the value the one incoming row binds: a
+            // window's read of its list. The plan is built from that row's
+            // bounds, so it holds for that row alone; an input of several
+            // rows, which may carry other bounds, reads as before, ranged by
+            // constants only.
+            let mut selection = selection;
+            let mut second = None;
+            let mut ranged_by_row = Vec::new();
             if let Some(relative) = relative.as_deref()
                 && elect.is_none()
                 && !widen
                 && reduced.is_empty()
-                && !app.relative_bounds(&first, relative).is_empty()
             {
-                let rows = stream::iter([Ok(first)]).chain(selection);
-                for await each in rows {
-                    let input = each?;
-                    let mut bounds = match &proved {
-                        Some(proved) => app.bounds(&input, proved),
-                        None => Vec::new(),
-                    };
-                    bounds.extend(app.relative_bounds(&input, relative));
-                    let plan = if bounds.is_empty() {
-                        narrow_arc_disjunction(rules.plan(&seeds, &input), narrowing.as_deref())
-                    } else {
-                        let mut ranged = Environment::new();
-                        for (field, _) in &bounds {
-                            ranged.add(field.clone());
-                        }
-                        Arc::new(narrow_disjunction(
-                            rules.plan_ranged(&seeds, &input, &ranged).bounded(&bounds),
-                            narrowing.as_deref(),
-                        ))
-                    };
-                    let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
-                    let single = stream::once(async move { Ok(input) });
+                if let Some(proved) = &proved {
+                    ranged_by_row = app.bounds(&first, proved);
+                }
+                if !app.relative_bounds(&first, relative, &mut ranged_by_row) {
+                    ranged_by_row.clear();
+                } else {
+                    second = selection.next().await;
+                }
+                if second.is_none() && !ranged_by_row.is_empty() {
+                    let mut ranged = Environment::new();
+                    for (field, _) in &ranged_by_row {
+                        ranged.add(field.clone());
+                    }
+                    let plan = Arc::new(narrow_disjunction(
+                        rules.plan_ranged(&seeds, &first, &ranged).bounded(&ranged_by_row),
+                        narrowing.as_deref(),
+                    ));
+                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                    let single = stream::once(async move { Ok(first) });
                     let reading = Reading { elect: None, widen: false, declared: None, exact };
-                    for await merged in app.through(&plan, single, env, reading, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, reading, descent) {
                         yield merged?;
                     }
+                    return;
                 }
-                return;
             }
+            let selection: Pin<Box<dyn Selection + 'a>> = match second {
+                Some(second) => Box::pin(stream::iter([second]).chain(selection)),
+                None => selection,
+            };
             let bounds = match &proved {
                 Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
                 _ => Vec::new(),
@@ -1974,11 +1976,14 @@ impl ConceptQuery {
         Some(total)
     }
 
-    /// The key ranges that comparisons of two variables give the scans of
-    /// this read's collections, for the values `row` binds: for each
-    /// collection field whose key a [`RelativeBound`] compares with a variable
-    /// `row` binds to a text, the attribute variable of its scan, with the
-    /// range of the entries between those keys.
+    /// Adds to `bounds` the key ranges that comparisons of two variables
+    /// give the scans of this read's collections, for the values `row`
+    /// binds: for each collection field whose key a [`RelativeBound`]
+    /// compares with a variable `row` binds to a text, the attribute
+    /// variable of its scan, with the range of the entries between those
+    /// keys. Where `bounds` already ranges that scan, by a constant
+    /// ([`key_bound`](Self::key_bound)), the two ranges meet in its one
+    /// entry, since a scan takes one range. Whether it added any.
     ///
     /// As in [`key_bound`](Self::key_bound), a range of the key is the same
     /// range of the attribute, since an entry's attribute is the domain, a
@@ -1987,8 +1992,13 @@ impl ConceptQuery {
     /// gives no range on its side. The comparison stays in the rule and
     /// filters each row, so a bound that gives no range reads more rows,
     /// never other answers.
-    fn relative_bounds(&self, row: &Match, relative: &[RelativeBound]) -> Vec<(String, Kind)> {
-        let mut bounds = Vec::new();
+    fn relative_bounds(
+        &self,
+        row: &Match,
+        relative: &[RelativeBound],
+        bounds: &mut Vec<(String, Kind)>,
+    ) -> bool {
+        let mut added = false;
         for (name, field) in self.predicate.with().iter() {
             let The::Collection { domain, .. } = field.the() else {
                 continue;
@@ -2002,7 +2012,13 @@ impl ConceptQuery {
             if row.contains(key) {
                 continue;
             }
-            let Some(mut attribute) = field.the().kind() else {
+            let variable = The::attribute_variable(name);
+            let existing = bounds.iter().position(|(bound, _)| *bound == variable);
+            let start = match existing {
+                Some(at) => Some(bounds[at].1.clone()),
+                None => field.the().kind(),
+            };
+            let Some(mut attribute) = start else {
                 continue;
             };
             let mut bounded = false;
@@ -2025,10 +2041,14 @@ impl ConceptQuery {
                 bounded = true;
             }
             if bounded {
-                bounds.push((The::attribute_variable(name), attribute));
+                match existing {
+                    Some(at) => bounds[at].1 = attribute,
+                    None => bounds.push((variable, attribute)),
+                }
+                added = true;
             }
         }
-        bounds
+        added
     }
 
     /// Whether, with the variables in `bound` bound, a comparison of two

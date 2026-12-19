@@ -470,10 +470,13 @@ fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
 }
 
 /// The cost of a concept read that takes its key range from a variable
-/// bound before it ([`RelativeBound`]): a scan of a range, as a concept narrowed
-/// by a constant is costed. Without it, the read costs as a scan of its
-/// whole collection, and a read of each member's other fields that costs
-/// the same can be planned first, which reads every member.
+/// bound before it ([`RelativeBound`]): one below its own estimate, the
+/// read of the whole collection it ranges. So it is planned before a
+/// premise that costs the same, a read of each member's other fields that
+/// would otherwise read every member first, and never before a premise its
+/// estimate already put after. A bound that turns out to give no range at
+/// evaluation, such as a number against keys of text, reads what the
+/// estimate counted.
 fn relative_cost(
     premise: &Premise,
     bound: &Environment,
@@ -483,9 +486,10 @@ fn relative_cost(
     let Premise::Assert(Proposition::Concept(query)) = premise else {
         return None;
     };
-    query
-        .takes_relative_bound(bound, relative)
-        .then_some(RANGE_SCAN_COST)
+    if !query.takes_relative_bound(bound, relative) {
+        return None;
+    }
+    Some(premise.estimate(bound)?.saturating_sub(1))
 }
 
 /// The variables whose scan states an interval of its own in its term. That interval
@@ -1413,5 +1417,75 @@ mod plan_ordering {
             assert_eq!(concept_order(&plan), expected.map(String::from).to_vec());
             assert_eq!(plan.steps[0].cost(), 2_100, "an unnarrowed concept scan");
         }
+    }
+}
+
+#[cfg(test)]
+mod relative_bound_tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::{RelativeBound, relative_ranges};
+    use crate::constraint::{AtLeast, AtMost, Constraint, GreaterThan, LessThan};
+    use crate::negation::Negation;
+    use crate::proposition::Proposition;
+    use crate::{Premise, Term};
+
+    fn bound(key: &str, other: &str, lower: bool, inclusive: bool) -> RelativeBound {
+        RelativeBound {
+            key: key.into(),
+            other: other.into(),
+            lower,
+            inclusive,
+        }
+    }
+
+    fn compare(constraint: Constraint) -> Vec<RelativeBound> {
+        relative_ranges(&[Premise::Assert(Proposition::Constraint(constraint))])
+            .map(|ranges| ranges.to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Each comparison of two variables bounds each of them by the other:
+    /// `(< ?k ?hi)` puts `?k` below `?hi` and `?hi` above `?k`, and the
+    /// inclusive forms say so, whichever side the key is on.
+    #[dialog_common::test]
+    fn it_reads_each_comparison_as_a_bound_of_either_side() {
+        let (k, v) = (|| Term::var("k"), || Term::var("v"));
+        assert_eq!(
+            compare(Constraint::LessThan(LessThan::new(k(), v()))),
+            vec![bound("k", "v", false, false), bound("v", "k", true, false)]
+        );
+        assert_eq!(
+            compare(Constraint::AtMost(AtMost::new(k(), v()))),
+            vec![bound("k", "v", false, true), bound("v", "k", true, true)]
+        );
+        assert_eq!(
+            compare(Constraint::GreaterThan(GreaterThan::new(k(), v()))),
+            vec![bound("k", "v", true, false), bound("v", "k", false, false)]
+        );
+        assert_eq!(
+            compare(Constraint::AtLeast(AtLeast::new(v(), k()))),
+            vec![bound("v", "k", true, true), bound("k", "v", false, true)]
+        );
+    }
+
+    /// A comparison with a constant, of a variable with itself, or under
+    /// `unless` gives no relative bound.
+    #[dialog_common::test]
+    fn it_reads_no_bound_from_a_constant_a_variable_alone_or_a_negation() {
+        let k = || Term::var("k");
+        assert!(
+            compare(Constraint::LessThan(LessThan::new(
+                k(),
+                Term::constant("m".to_string())
+            )))
+            .is_empty()
+        );
+        assert!(compare(Constraint::LessThan(LessThan::new(k(), k()))).is_empty());
+        let negated = Premise::Unless(Negation(Proposition::Constraint(Constraint::LessThan(
+            LessThan::new(k(), Term::var("v")),
+        ))));
+        assert!(relative_ranges(&[negated]).is_none());
     }
 }

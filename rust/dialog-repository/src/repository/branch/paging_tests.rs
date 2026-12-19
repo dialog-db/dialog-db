@@ -75,6 +75,11 @@ enum Held {
     /// Facts of each window entity of the list, which the window's rule
     /// joins with the window free: each window answers its own rows.
     FactEachWindow,
+    /// Facts of each window entity of the list, which the window's rule
+    /// joins with the window free and the list named, as a page's view names
+    /// its channel: the windows are read first, one row each, and each row
+    /// ranges the list's scan by its own bounds.
+    FactEachWindowOfList,
 }
 
 /// What a window answered and read.
@@ -314,7 +319,7 @@ impl List {
                 self.constant(lower),
                 self.constant(upper),
             ),
-            Held::Fact | Held::FactEachWindow => (
+            Held::Fact | Held::FactEachWindow | Held::FactEachWindowOfList => (
                 vec![json!({
                     "assert": { "with": {
                         "list": { "the": format!("{model}.window/list"), "as": "entity:" },
@@ -323,15 +328,21 @@ impl List {
                     }},
                     "where": {
                         "this": match held {
-                            Held::FactEachWindow => variable("window"),
+                            Held::FactEachWindow | Held::FactEachWindowOfList => variable("window"),
                             _ => json!({ "entity:": Self::window()?.to_string() }),
                         },
-                        "list": variable("list"),
+                        "list": match held {
+                            Held::FactEachWindowOfList => json!({ "entity:": Self::entity()?.to_string() }),
+                            _ => variable("list"),
+                        },
                         "lower": variable("lower"),
                         "upper": variable("upper")
                     }
                 })],
-                variable("list"),
+                match held {
+                    Held::FactEachWindowOfList => json!({ "entity:": Self::entity()?.to_string() }),
+                    _ => variable("list"),
+                },
                 variable("lower"),
                 variable("upper"),
             ),
@@ -477,7 +488,10 @@ async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read
     let answered = positions(&first.asserted)?;
     let first = rows_read(&subscription)?;
     let moved = match held {
-        Held::Constant | Held::ConstantAnyList | Held::FactEachWindow => None,
+        Held::Constant
+        | Held::ConstantAnyList
+        | Held::FactEachWindow
+        | Held::FactEachWindowOfList => None,
         Held::Fact => {
             list.bound(&branch, &operator, lower + 1, upper + 1).await?;
             let delta = polled(&mut subscription, &operator).await?;
@@ -793,20 +807,11 @@ async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_mov
     Ok(())
 }
 
-/// Two windows of one list, each held as facts of its own window entity,
-/// read by one rule with the window free: each window answers its own rows,
-/// because each incoming row of the list's read carries its own bounds and
-/// ranges its own scan.
-///
-/// What it reads is pinned, and it is the whole list many times: with the
-/// window's entity free, the window's concept estimates above a read of
-/// every message's body, which nothing narrows, so the planner reads the
-/// bodies first and the windows last, and no range reaches a scan. The
-/// planner has no count of windows or messages to know better. A reader
-/// that names its window, as a page names its own, reads a window's worth
-/// (`it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_moves`).
-#[dialog_common::test]
-async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
+/// Two windows of one list of 10,000 entries, at 100 and at 9,000, each
+/// held as facts of its own window entity, read by one rule with the
+/// windows free and the list as `held` says: what the subscription answers
+/// first, and the rows it read.
+async fn two_windows(held: Held) -> Result<(Vec<u64>, usize)> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -827,19 +832,36 @@ async fn it_reads_each_window_by_its_own_bounds() -> Result<()> {
     )
     .await?;
     let mut transaction = branch.transaction();
-    for rule in list.rules(Held::FactEachWindow, 0, 0)? {
+    for rule in list.rules(held, 0, 0)? {
         transaction = transaction.assert(&rule);
     }
     transaction.commit().publish().perform(&operator).await?;
     let mut subscription = branch.subscribe(list.query()?).counting();
     let delta = polled(&mut subscription, &operator).await?;
+    Ok((positions(&delta.asserted)?, rows_read(&subscription)?))
+}
+
+/// Two windows of one list, read by one rule with the windows free: each
+/// answers its own rows, with the list named and with nothing named. What
+/// they read is pinned, and it is the whole list many times. A key range
+/// from facts is taken only where the read of the list has one incoming row,
+/// as a window named by its entity has: its plan is built from that row's
+/// bounds. Two windows give the read of the list other rows, or the planner
+/// reads every body first (with nothing named, the window's concept
+/// estimates above a read of every message's body), and no range reaches a
+/// scan. Reading each window of a page's view by its own bounds is the next
+/// step of milestone 3 (`plan.md`, PR 1b).
+#[dialog_common::test]
+async fn it_pins_the_rows_two_windows_read_with_the_windows_free() -> Result<()> {
     let expected: Vec<u64> = (100..100 + WIDTH).chain(9_000..9_000 + WIDTH).collect();
-    assert_eq!(positions(&delta.asserted)?, expected);
-    assert_eq!(
-        rows_read(&subscription)?,
-        200_000,
-        "two windows of {WIDTH}, the window free, over 10,000 entries"
-    );
+    for held in [Held::FactEachWindowOfList, Held::FactEachWindow] {
+        let (answered, read) = two_windows(held).await?;
+        assert_eq!(answered, expected, "{held:?}");
+        assert_eq!(
+            read, 200_000,
+            "two windows of {WIDTH}, {held:?}, over 10,000 entries"
+        );
+    }
     Ok(())
 }
 
