@@ -14,6 +14,17 @@ says how to cut a release.
 
 ## Unreleased
 
+### A whole number tied to a `float` read compares exactly in every form
+
+A whole number tied to a variable read as `float`, `(?p :a/f ?v) (?v = 1)`, answers the stored `1.0` and not `1.5`, as a select, a `deduce`, a `rule` and a concept alike. A read of `any` beside the `float` read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 1)`, is accepted and answers the same way, as it already was beside `float32` or `float64` (#1085).
+
+What this changes for you:
+
+- A `rule` or a concept over such a body concluded a stored `1.5` for `(?v = 1)`. It no longer does: the closure writes the tied number into each read as the float it is (`1.0`), which compares with the stored float as it is, where a whole number written in a read matches through its own lens and reads `1.5` as `1`. A number past 2^53, which no float holds exactly, is left as written.
+- A number tied to a read of `any` beside a plain `float` read was refused as `Error::Unsupported`; it is accepted. Through `integer` or `natural` it stays refused.
+
+Why: R78 drops `float32` and `float64` (the maintainer, 2026-12-19), and what #1085 accepts through them must keep running through `float`. Fixes the plain-`float` case of #1100.
+
 ### A number pinned under `float32` in a rule meets every stored number that reads as it
 
 [#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).

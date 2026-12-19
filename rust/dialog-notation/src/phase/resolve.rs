@@ -1574,6 +1574,36 @@ pub(crate) fn sized_float(word: &str) -> bool {
     matches!(crate::primitive::sized(word), ("float", Some(_)))
 }
 
+/// Whether a read of the number type `word` is one a number written out
+/// and tied to it can be read through exactly: a float, sized or not. A
+/// sized float reads the number as its nearest (`float32` reads `0.1` as
+/// `0.10000000149011612`); `float` holds a whole number as the float it
+/// is ([`exact_float`]), so the tie compares it with the stored float as
+/// it is, not through a whole number's lens.
+fn float_lens(word: &str) -> bool {
+    word == "float" || sized_float(word)
+}
+
+/// `constant`, a number written out tied to a variable read as `float`,
+/// as the float it is: `1` as `1.0`, so a rule's read of it, once the
+/// closure writes the number in the read, compares a stored `1.5` with
+/// `1.0` and not, through the lens of a whole number, with `1`. A number
+/// no float holds exactly, past 2^53, is left as it is.
+fn exact_float(constant: &Syntax) -> Option<Syntax> {
+    let float = match constant {
+        Syntax::Constant(Value::UnsignedInt(natural)) => {
+            let float = *natural as f64;
+            (float as u128 == *natural).then_some(float)?
+        }
+        Syntax::Constant(Value::SignedInt(integer)) => {
+            let float = *integer as f64;
+            (float as i128 == *integer).then_some(float)?
+        }
+        _ => return None,
+    };
+    Some(Syntax::Constant(Value::Float(float)))
+}
+
 /// Whether `word` is a sized number type: a sized float, or a sized
 /// natural or integer, `natural8` to `integer128`.
 pub(crate) fn sized_number(word: &str) -> bool {
@@ -1818,7 +1848,37 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
     }
     premises
         .iter()
-        .map(|premise| lensed(premise, &lens, &root, relations))
+        .map(|premise| {
+            // A whole number tied to a variable read as `float` is written
+            // as the float it is, so each read of it compares it exactly.
+            match formula_parts(premise) {
+                Some(
+                    (Syntax::Variable(this), "=", constant)
+                    | (constant, "=", Syntax::Variable(this)),
+                ) if lens.get(&find(&root, this)) == Some(&Some("float".to_string())) => {
+                    match (exact_float(constant), premise) {
+                        (Some(float), Syntax::Application(input, operand)) => {
+                            // `(?v = 1)` holds `?v` as its input and `1`
+                            // as its operand's output; `(1 = ?v)` the
+                            // other way round.
+                            let mut input = input.clone();
+                            let mut operand = operand.clone();
+                            if *input == *constant {
+                                *input = float.clone();
+                            }
+                            if let Some(output) = operand.items.get_mut(1)
+                                && output == constant
+                            {
+                                *output = float.clone();
+                            }
+                            Syntax::Application(input, operand)
+                        }
+                        _ => premise.clone(),
+                    }
+                }
+                _ => lensed(premise, &lens, &root, relations),
+            }
+        })
         .collect()
 }
 
@@ -1852,6 +1912,8 @@ fn lensed(
     let Some(Some(word)) = lens.get(&find(root, name)) else {
         return premise.clone();
     };
+    // `float` needs none: the number tied to the hole is written as the
+    // float it is, which matches a stored number as it is.
     if !sized_float(word) {
         return premise.clone();
     }
@@ -2129,7 +2191,7 @@ pub(crate) fn tied_across_number_types(
         // matches it exactly, and through an unsized `float` a rule or a
         // concept compares the number exactly with the hole.
         // Any other is refused as before.
-        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if sized_float(word));
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if float_lens(word));
         let member_hole = in_class(&members_of);
         let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
         if lensable {
