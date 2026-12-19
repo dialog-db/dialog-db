@@ -27,6 +27,8 @@ const CLAIMS: &str = r#"
 (claim (:a/any any) :xyz.a/any)
 (claim (:a/f32 float32) :xyz.a/f32)
 (claim (:a/i integer) :xyz.a/i)
+(claim (:a/f float) :xyz.a/f)
+(claim (:a/f64 float64) :xyz.a/f64)
 (claim (:a/t text) :xyz.a/t)
 (claim (:r/f32 float32) :xyz.r/f32)
 (claim (:r/i integer) :xyz.r/i)
@@ -773,4 +775,62 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Through `float64`, a sized float, a number tied to a hole answers the
+/// same in a `rule`, a `deduce` and a concept, as `1` and `1.0` and as
+/// the range spelling: a stored `1.5` never meets `1`. Through an unsized
+/// `float` it is refused as before, `Unsupported`: a rule and a concept
+/// would compare the number exactly with the hole and meet `1.5`.
+#[dialog_common::test]
+async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Result<()> {
+    let facts = [
+        ("xyz.a/any", "x:1", Value::UnsignedInt(1)),
+        ("xyz.a/f64", "x:1", Value::Float(1.0)),
+        ("xyz.a/any", "x:2", Value::Float(1.0)),
+        ("xyz.a/f64", "x:2", Value::Float(1.0)),
+        ("xyz.a/any", "x:5", Value::Float(1.5)),
+        ("xyz.a/f64", "x:5", Value::Float(1.5)),
+    ];
+    let mut wrong = Vec::new();
+    for body in [
+        "(?p :a/f64 ?x) (?p :a/any ?x) (?x = 1)",
+        "(?p :a/any ?x) (?p :a/f64 ?x) (?x = 1.0)",
+        "(?x = 1) (?p :a/any ?x) (?p :a/f64 ?x)",
+        "(?p :a/any ?x) (?p :a/f64 ?y) (?y = ?x) (?x = 1)",
+        "(?p :a/any ?x) (?p :a/f64 ?x) (?x >= 1) (?x <= 1)",
+    ] {
+        for form in ["rule", "deduce"] {
+            let mut notebook = notebook(&facts).await?;
+            let document = format!("({form} (?p :dst/any ?x) {body})");
+            if !refusals(&document).is_empty() {
+                wrong.push(format!("{document}: {:?}", refusals(&document)));
+                continue;
+            }
+            answered(&mut notebook, &document).await?;
+            let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            if named(&rows) != set(&["x:1", "x:2"]) {
+                wrong.push(format!("{document}: {rows:?}"));
+            }
+        }
+        let mut notebook = notebook(&facts).await?;
+        let concept = format!("(concept (?p :c/z {{:x ?x}}) {body})");
+        answered(&mut notebook, &concept).await?;
+        let rows = answered(&mut notebook, "(select (?p :c/z ?v))").await?;
+        if named(&rows) != set(&["x:1", "x:2"]) {
+            wrong.push(format!("{concept}: {rows:?}"));
+        }
+    }
+    for document in [
+        "(rule (?p :dst/any ?x) (?p :a/f ?x) (?p :a/any ?x) (?x = 1))",
+        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f ?x) (?x = 1))",
+        "(select (?p :a/f ?x) (?p :a/any ?x) (?x = 1))",
+    ] {
+        let refused = refusals(document);
+        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+            wrong.push(format!("{document}: {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
 }

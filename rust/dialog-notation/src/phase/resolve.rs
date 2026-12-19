@@ -2075,14 +2075,13 @@ pub(crate) fn tied_across_number_types(
         // check can write every hole read through it: plain reads of a
         // fact's value, none under `unless` beside one that must hold
         // (Dialog-DB narrows neither a concept's field nor what must not
-        // hold), and a float type, whose lens reads a number written out
-        // as a stored one; through `integer` or `natural` a stored
-        // fraction reads rounded down while the number matches it exactly.
+        // hold), and a sized float type, `float32` or `float64`, which
+        // `hole_lenses` writes the hole through; through `integer` or
+        // `natural` a stored fraction reads rounded down while the number
+        // matches it exactly, and through an unsized `float` a rule or a
+        // concept compares the number exactly with the hole.
         // Any other is refused as before.
-        let float = matches!(
-            narrowed.as_slice(),
-            [Type::Word(word)] if crate::primitive::sized(word).0 == "float"
-        );
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if sized_float(word));
         let member_hole = in_class(&members_of);
         let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
         if lensable {
