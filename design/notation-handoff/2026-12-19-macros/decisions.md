@@ -9,6 +9,8 @@ Each section gives the options, what each costs and breaks, a
 recommendation, and the one question for the maintainer. A recommendation
 is not a decision: the answer goes under **Answer**, quoted and dated.
 
+On 2026-12-19 the questions were not asked. Each recommendation below is taken, to confirm, and none is the maintainer's decision yet.
+
 The questions go to the maintainer in this order, the one that blocks the
 most first: D1, D2, D3, D4, D5, D6, D7, D8.
 
@@ -85,7 +87,7 @@ author wrote. C lets a peer turn a working document into a refused one.
 clauses in written order, with several definitions of one word elected
 like any unstarred definition, so that no order between macros exists?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (one definition per word, elected; clauses in written order) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D2. Whether un-namespaced macro words are built-ins only (R40's second half)
 
@@ -122,7 +124,7 @@ data.
 at the check unless its word is namespaced (`app/query`, `view/svg`), with
 R8's `query` example becoming namespaced?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (namespaced words only; R8's `query` becomes namespaced) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D3. How a macro asks for resolution (delivers (c))
 
@@ -219,7 +221,7 @@ inferred type written as an obligation that the type check discharges
 with the macro's code, rather than asking types during expansion as
 Turnstile does?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (check clauses after declaration, obligations for inferred types) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D4. Whether a handler's payload check belongs to the display or to the core
 
@@ -258,7 +260,7 @@ that really belongs to the display.
 be the core's for every display, with criterion 4's resolution example
 changed to a display's own check (an SVG attribute that takes a number)?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (the core checks every send's payload; criterion 4 reworded) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D5. What a stored macro is (the stored form, delivers (a))
 
@@ -292,7 +294,7 @@ under their hash, indexed by its word, under `dialog.syntax/`) and
 expanded by the Rust expander, rather than as syntax facts the query
 engine expands?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (stored as source bytes under `dialog.syntax/*`, expanded in Rust) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D6. What "set aside" means for a peer's looping macro (criterion 3)
 
@@ -322,7 +324,7 @@ query as quarantined rules.
 read, with one that loops refused at each use naming it, and criterion 3
 reworded so?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (set aside only what cannot be read; a loop refuses each use) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D7. How `view/svg` reaches `dialog-html`, and what stays in its floor (delivers (f))
 
@@ -364,7 +366,7 @@ and it is the same work under either option.
 `dialog-html`'s Rust floor refusing SVG animation of attributes, script
 and handler attributes whatever a display's macro allows?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (same `:html` key, `[:svg …]` root, namespace by ancestry; Rust floor) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
 
 ## D8. Where this milestone sits against milestones 1.5 and 2 (open decision 16)
 
@@ -394,4 +396,4 @@ met.
 **Question.** Shall the order be milestone 1.5 closed first (its latency
 measured and accepted), then "Macros as data", then milestone 2?
 
-**Answer.** Not yet asked.
+**Answer.** Not answered. Option A (close 1.5 first, then this milestone, then 2) taken by the macros session on 2026-12-19, to confirm: the maintainer stopped questions being asked, and the M1 supervisor session told this session to take each recommendation. The other options above stay open until the maintainer confirms or changes it.
