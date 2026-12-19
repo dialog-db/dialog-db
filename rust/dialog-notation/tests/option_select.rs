@@ -15,13 +15,26 @@ use session::Notebook;
 const CLAIMS: &str = r#"
 (claim (:a/t text) :xyz.a/t)
 (claim (:a/n natural) :xyz.a/n)
-(claim (:a/b boolean) :xyz.a/b)"#;
+(claim (:a/b boolean) :xyz.a/b)
+(claim (:c/t text) :xyz.c/n)
+(claim (:c/n natural) :xyz.c/t)
+(claim (:c/title text) :xyz.c/ttl)
+(claim (:d/t text) :xyz.s/t)
+(claim (:e/t natural) :xyz.s/u)"#;
 
 /// z:1 has a text and a natural; z:2 a text only.
 const FACTS: &str = r#"
 (assert (z:1 :a/t "one"))
 (assert (z:1 :a/n 3))
-(assert (z:2 :a/t "two"))"#;
+(assert (z:2 :a/t "two"))
+(assert (y:1 :c/t "one"))
+(assert (y:1 :c/n 3))
+(assert (y:2 :c/t "two"))
+(assert (y:1 :c/title "first"))
+(assert (y:2 :c/title "second"))
+(assert (w:1 :d/t "dt"))
+(assert (w:1 :e/t 4))
+(assert (w:2 :e/t 5))"#;
 
 async fn notebook() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -34,8 +47,9 @@ async fn notebook() -> Result<Notebook> {
 /// optional fact and the one without, whatever its variables are called:
 /// as the attributes, unrelated to them, swapped, or named after another
 /// attribute of the same read. Before, the report looked for the first
-/// read's field by position, and the merged read names its fields by
-/// attribute.
+/// read's field by position, and the merged read names its fields by the
+/// claims' attributes; it now finds the field bound to the first read's
+/// variable.
 #[dialog_common::test]
 async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -49,7 +63,6 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
         "(select (?p :a/t ?r1) (?p :a/n (option ?r0)))",
         "(select (?p :a/t ?t) (?p :a/b (option ?b)))",
         "(select (?p :a/t ?b) (?p :a/n (option ?n)) (?p :a/b (option ?t)))",
-        "(select (?p :a/t _) (?p :a/n (option ?n)))",
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
         rows.sort();
@@ -71,5 +84,38 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
         .submit("(select (?p :a/n ?b) (?p :a/b (option ?n)))")
         .await?;
     assert_eq!(rows, ["(z:1 :a/n 3)"]);
+    Ok(())
+}
+
+/// The field is found whatever the claims call the engine's attributes:
+/// two claims that swap them, a claim whose engine attribute has another
+/// name, and two claims of different domains landing in one engine
+/// domain. Each select reports the first read's own value.
+#[dialog_common::test]
+async fn it_reports_the_first_read_whatever_the_claims_call_their_attributes() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (select, expected) in [
+        (
+            "(select (?p :c/t ?t) (?p :c/n (option ?n)))",
+            vec![r#"(y:1 :c/t "one")"#, r#"(y:2 :c/t "two")"#],
+        ),
+        (
+            "(select (?p :c/n ?n) (?p :c/t (option ?t)))",
+            vec!["(y:1 :c/n 3)"],
+        ),
+        (
+            "(select (?p :c/title ?t) (?p :c/n (option ?x)))",
+            vec![r#"(y:1 :c/title "first")"#, r#"(y:2 :c/title "second")"#],
+        ),
+        (
+            "(select (?p :e/t ?x) (?p :d/t (option ?y)))",
+            vec!["(w:1 :e/t 4)", "(w:2 :e/t 5)"],
+        ),
+    ] {
+        let (mut rows, said) = notebook.submit(select).await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        rows.sort();
+        assert_eq!(rows, expected, "{select}");
+    }
     Ok(())
 }

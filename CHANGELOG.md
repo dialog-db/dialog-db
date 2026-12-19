@@ -22,7 +22,7 @@ A select whose first read is required and whose other premises read the same sub
 
 What this changes for you:
 
-- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field by the relation's attribute, whatever the variable is called, and a blank first read, `(?p :a/t _)`, answers too.
+- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 

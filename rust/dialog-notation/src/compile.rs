@@ -925,21 +925,32 @@ impl Query {
             let label = crate::phase::ask::row_field(index);
             // A select whose other premises read more of the subject, one
             // that may be missing among them, merges them into one read of
-            // the domain, whose fields are named by attribute: the
-            // relation's is its attribute's, `t` of `a/t`, whatever the
-            // variable it was written with.
-            let attribute = relation.rsplit_once('/').map(|(_, name)| name);
+            // the domain, whose fields are named by the claims' attributes,
+            // not by position: the relation's is the one bound to the
+            // variable it was written with, which is its value whatever the
+            // field is called.
+            let bound = match written {
+                Syntax::Variable(name) => Some(
+                    self.variables
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("?{name}")),
+                ),
+                _ => None,
+            };
             let field = self
                 .fields
                 .iter()
                 .find(|(held, _, _)| *held == label)
-                .or_else(|| {
-                    let attribute = attribute?;
-                    self.fields.iter().find(|(held, _, _)| held == attribute)
-                })
                 .or(match self.fields.as_slice() {
                     [field] if self.said.len() == 1 => Some(field),
                     _ => None,
+                })
+                .or_else(|| {
+                    let bound = bound.as_deref()?;
+                    self.fields
+                        .iter()
+                        .find(|(_, _, slot)| matches!(slot, Slot::Bound(name) if name == bound))
                 });
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
