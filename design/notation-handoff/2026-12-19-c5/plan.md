@@ -87,6 +87,14 @@ names what it rules out.
 - **D6. Rule identities do not move.** The inputs of the `ATTRIBUTE`
   hash stay as they are, so no third identity generation.
 
+Recorded as accepted in the decisions index on 2026-12-19 (`27ac8b382`)
+by the coordinator, the maintainer being away and having asked not to
+block; still his to confirm. Two related calls from the same message:
+a claim's attribute identifier stays required in v0.6 (Q27), and a
+premise reads a child view directly, `(?p :todo/list ?list)`, once the
+check knows the relation is a view: that is C5-5's to add, keeping the
+`{:html ?list}` form working.
+
 ## Pull requests, in order
 
 | # | What | Criteria | Files | Size |
@@ -95,7 +103,7 @@ names what it rules out.
 | C5-2 | Rule lookup by type; `Unlike` removed; peer tests | R54 (two types, two attributes) | `dialog-query/src/session/dependencies.rs`, `dialog-repository/src/rules.rs`, `rules/error.rs`, `unlike_tests.rs` | M |
 | C5-3 | Cardinality-one cell per type (numbers one band); the check refuses two number types under one identifier | R54, R1 | `dialog-corpus/src/tree.rs` (~1973), `dialog-query` write path, notation check | M, high risk |
 | C5-4 | `Branch::upgrade_rules` writes the claims of installed rules; CHANGELOG `Compatibility and migration` | R2, versioning | `branch/upgrade.rs`, `CHANGELOG.md` | S |
-| C5-5 | After #1097: the analyzer seeds `Relations` from stored claims; resolution and ambiguity from the database; the compiled form inlines the choice | R54 | `dialog-notation/src/phase/claim.rs`, `analyze.rs`, `store/repository.rs` | M |
+| C5-5 | After #1097: the analyzer seeds `Relations` from stored claims; resolution and ambiguity from the database; the compiled form inlines the choice; a premise reads a child view directly, `(?p :todo/list ?list)`, with `{:html ?list}` still working | R54 | `dialog-notation/src/phase/claim.rs`, `analyze.rs`, `store/repository.rs` | M |
 
 C5-1 and C5-2 are independent. C5-3 changes what a write means, so it is
 its own PR with its own review. Each PR is breaking where it changes what
