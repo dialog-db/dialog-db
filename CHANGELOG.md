@@ -30,7 +30,14 @@ What this changes for you:
   the check, the document writes nothing.
 - `command` still declares a claim under its `!` name, and that claim
   comes first: the shorthand reads only a `!` name nothing declares. A
-  concept's relation has no `!` form.
+  concept named as a claim's `!` name, `(concept (?t :x/y! {…}) …)`
+  beside `(claim (:x/y …))`, takes the name in either order the two are
+  declared, as it did before. A concept's own relation has no `!` form.
+- A starred claim's channel name is `:x/y*!`; `:x/y!*` is refused as
+  misnamed, naming `:x/y*!`.
+- A claim redeclared into a layer, `(claim (:x/y … :in :session) …)`,
+  has no `!` form any more: a later `(:x/y! …)` is refused as misnamed.
+  Claims lose `:in` in the next C1 step.
 
 Why: the agreed notation drops `command` (C1); the channel is a layer a
 fact names, not a kind of claim.
@@ -40,7 +47,9 @@ fact names, not a kind of claim.
 - Nothing stored changes: a `!` name resolves to the attribute of the
   claim it names, the attribute a `command` gave it when declared under
   the same attribute, so a rule reading or writing the channel keeps its
-  identity.
+  identity. A document accepted before is accepted now, with the same
+  meaning: a `!` name a document declared, by `command` or a concept,
+  is read as declared.
 
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 

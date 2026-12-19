@@ -202,3 +202,80 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
     assert_eq!(heard.len(), 1, "{heard:?}");
     Ok(())
 }
+
+/// A concept named as a claim's `!` name takes the name, whichever was
+/// declared first: `(:demo/ping! …)` reads the concept in both orders,
+/// and neither document is refused.
+#[dialog_common::test]
+async fn it_lets_a_concept_of_the_bang_name_take_it_in_either_order() -> Result<()> {
+    const CLAIM: &str = "(claim (:demo/ping {:n text}) :demo.ping/ping)";
+    const CONCEPT: &str = "(claim (:demo/m text) :demo.m/m)
+        (concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))";
+    for order in [[CLAIM, CONCEPT], [CONCEPT, CLAIM]] {
+        let mut notebook = Notebook::open().await?;
+        for document in order {
+            let (_, said) = notebook.submit(document).await?;
+            assert!(said.is_empty(), "{order:?}: {said:?}");
+        }
+        notebook.submit(r#"(t:1 :demo/m "a")"#).await?;
+        let read = rows(&mut notebook, "(select (?t :demo/ping! {:n ?n}))").await?;
+        assert_eq!(read, [r#"(t:1 :demo/ping! {:n "a"})"#], "{order:?}");
+    }
+    Ok(())
+}
+
+/// A starred claim's channel name is `*!`, `(:demo/tag*! "a")`; the
+/// other order, `:demo/tag!*`, is refused as misnamed, naming `*!`.
+#[dialog_common::test]
+async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
+    let tags = "(claim (:demo/tag* text) :demo.tag/tag)
+                (claim (:demo/seen* text) :demo.seen/seen)";
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            "{tags} (assert (?t :demo/seen* ?n) (?t :demo/tag*! ?n))"
+        ))
+        .await?;
+    notebook.submit(r#"(:demo/tag*! "a")"#).await?;
+    let seen = rows(&mut notebook, "(select (?t :demo/seen* ?n))").await?;
+    assert!(
+        matches!(seen.as_slice(), [one] if one.ends_with(r#":demo/seen* "a")"#)),
+        "{seen:?}"
+    );
+    let checked = check(
+        &mut Analyzer::new()?,
+        &format!("{tags} (assert (?t :demo/seen* ?n) (?t :demo/tag!* ?n))"),
+    );
+    let errors: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
+    assert!(
+        matches!(errors.as_slice(), [Error::Misnamed(written, near)]
+            if written == ":demo/tag!*" && near == ":demo/tag*!"),
+        "{errors:?}"
+    );
+    Ok(())
+}
+
+/// A `!` fact written as data with its subject and a layer is refused
+/// as any `!` fact naming a layer, `Error::Sent`, and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_bang_datum_naming_a_layer() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(PING).await?;
+    let refused = notebook
+        .submit(r#"(x:1 :demo/ping! {:n "a"} :in :memory)"#)
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(matches!(&refused, Err(Ok(Error::Sent(_)))), "{refused:?}");
+    assert!(
+        rows(
+            &mut notebook,
+            "(select (x:1 :demo/ping {:n ?n} :in :memory))"
+        )
+        .await?
+        .is_empty()
+    );
+    Ok(())
+}

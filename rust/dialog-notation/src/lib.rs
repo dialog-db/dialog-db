@@ -571,10 +571,9 @@ pub enum Error {
          `:memory` or `:session`, or a variable a premise binds, `?layer`"
     )]
     Unplaced(String),
-    /// A fact written with `!`, `(:todo/add! {…})`, the shorthand of the
-    /// claim `:todo/add` in the channel (R46), that names a layer as
-    /// well, the fact as written: `!` is the layer, so a fact says one or
-    /// the other.
+    /// A fact written with `!` that also names a layer, the fact as
+    /// written. `(:todo/add! {…})` is shorthand for the claim `:todo/add`
+    /// in the channel (R46), so `!` already says the layer.
     #[error(
         "{0} names its layer twice: `!` is `:in :channel`; write `(:name! …)` for the channel, \
          or the name without `!` and `:in`, `(:name … :in channel:outbox)`"
