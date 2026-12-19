@@ -712,14 +712,14 @@ pub enum Closure {
 /// ([`ProgramAnalysis::node`]), one text-keyed entry of a keyed collection,
 /// or the variable-key conclusions of one.
 ///
-/// Keeping an entry and the *any* node apart from plain relation nodes
-/// (`Node::Concept`) reflects how evaluation dispatches: reading a plain
-/// relation `domain/key` that has rules of its own runs those rules alone
-/// and never the collection's, and reading the collection runs its own
-/// rules alone and never the plain relation's. So rules of `domain/key`
-/// alone neither meet nor fold the collection, whichever read walks the
+/// An entry and the *any* node are kept apart from plain relation nodes
+/// (`Node::Concept`), so that a recursion of the rules of `domain/key`
+/// alone neither meets nor folds the collection, whichever read walks the
 /// graph, and `Node::Any` never collides with any relation or fails to
-/// parse as an entity.
+/// parse as an entity. A read of `domain/key` reads its entry too (see
+/// `Entries::push_reads`): even where the relation's own rules are all a
+/// read of it runs, the entry under its name is the same relation, so a
+/// cycle through a collection rule concluding that entry is a cycle.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Node {
     /// A concept, a plain relation (`on:domain/name`), or a keyed
@@ -872,11 +872,14 @@ impl<'a> Entries<'a> {
     /// Push the nodes a read of `target`, binding the key of a keyed
     /// collection's entry to `key`, reads onto `out` with `polarity`: the
     /// entry and the any node of the collection where `key` is a text
-    /// constant, else the node of `target`. A plain relation with no rules
-    /// of its own falls through at runtime to the collection over its
-    /// domain when one has rules, so where `own_rules` does not hold
-    /// `target`'s node and its collection has rules, it reads that
-    /// collection's entry (or whole) too.
+    /// constant, else the node of `target`. A plain relation of a domain
+    /// some keyed collection over it concludes entries of is the entry
+    /// under its name, so it reads that entry (or the collection whole,
+    /// once folded) too. With no rules of its own it falls through to the
+    /// collection when read; with rules of its own the read runs those
+    /// rules alone, but the entry they would read under the same name is
+    /// the same relation, so the analysis reads both and a cycle through
+    /// the two is caught whichever end is read.
     fn push_reads(
         &self,
         target: &ConceptDescriptor,
@@ -894,18 +897,26 @@ impl<'a> Entries<'a> {
             self.push_entry_reads(whole, entry, polarity, out);
             return;
         }
-        if !own_rules.contains(&node)
-            && let Some((_, field)) = target.attribute_field()
+        if let Some((_, field)) = target.attribute_field()
             && matches!(field.the(), The::Relation(_))
             && let Some(whole) = Reach::of(field.the())
                 .half()
                 .and_then(|half| half.on_entity())
         {
+            // A relation with rules of its own runs them when read, and the
+            // entry under its name is the same relation: it reads both.
+            let own = own_rules.contains(&node);
             if self.whole.contains(&whole) {
+                if own {
+                    out.push((Node::Concept(node), polarity));
+                }
                 out.push((Node::Concept(whole), polarity));
                 return;
             }
             if self.concluded.contains_key(&whole) {
+                if own {
+                    out.push((Node::Concept(node.clone()), polarity));
+                }
                 self.push_entry_reads(whole, node, polarity, out);
                 return;
             }
@@ -1589,8 +1600,8 @@ impl ProgramAnalysis {
     /// relation's attribute concept where `relation` says some rule
     /// derives the relation (by its name), and the attribute concept of
     /// the keyed collection it reads an entry of where it stays an
-    /// attribute read and `derived` says some rule concludes entries of
-    /// the collection. A relation whose node `known` holds is left out,
+    /// attribute read (a derived relation read by name among them) and
+    /// `derived` says some rule concludes entries of the collection. A relation whose node `known` holds is left out,
     /// so a walk that reached it builds no read of it again. A walk of the
     /// program that resolves these reaches every rule an evaluation of
     /// `rule` can reach, so an analysis rooted anywhere on a cycle sees
@@ -1621,10 +1632,26 @@ impl ProgramAnalysis {
             }
             if let Term::Constant(crate::Value::Symbol(name)) = read.the()
                 && relation(name.as_str())
-                && on_entity(name).is_some_and(|node| !known(&node))
-                && let Some((query, _)) = read.relation_read()
             {
-                reads.push(query.predicate);
+                if on_entity(name).is_some_and(|node| !known(&node))
+                    && let Some((query, _)) = read.relation_read()
+                {
+                    reads.push(query.predicate);
+                }
+                // A derived relation is also the entry under its name of a
+                // keyed collection over its domain, which a read of it is
+                // not rewritten to: the collection's rules concluding that
+                // entry are read too, so a cycle through them is seen from
+                // either end.
+                if let Some((query, _, _)) = read.collection_read()
+                    && query
+                        .predicate
+                        .attribute_field()
+                        .is_some_and(|(_, field)| derived(field.the()))
+                    && !known(&Self::node(&query.predicate))
+                {
+                    reads.push(query.predicate);
+                }
             }
             if let Some((query, _, _)) = read.unrewritten_collection_read()
                 && query

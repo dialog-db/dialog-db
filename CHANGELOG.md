@@ -137,10 +137,22 @@ What this changes for you:
   collection one of whose own entries or variable-key rules is on a cycle
   is analysed whole, as before, so a cycle through a negation from one
   entry to another of such a collection still sets a rule aside, the same
-  from every read. An entry node is kept apart from the plain relation
-  node of the same name (`todo/tag` beside `todo/meta* {"tag" …}`), so
-  rules of that plain relation alone neither fold the collection nor
-  close a cycle with its entry rules, whichever read meets them first.
+  from every read. A recursion of the rules of a relation alone, such as
+  `todo/tag` reading `todo/tag`, neither folds the collection over its
+  domain nor sets a rule of it aside, whichever read meets it first.
+  Where a relation that is also the entry under its name has rules of
+  its own and a rule of the collection concludes that entry (`todo/tag`
+  and `todo/meta* {"tag" …}`), a negation through the two is a cycle,
+  caught from every read: in an unreleased build no rule was set aside
+  and the reads contradicted each other.
+- A read of such a relation, at the top or in a rule's body (also when
+  written `(?t :todo/meta* {"tag" _})`), runs the relation's own rules
+  and the entries written under it, not the entries a collection rule
+  concludes under its name, which a read of the collection
+  (`(select (?t :todo/meta* {"tag" ?v}))`) answers. Likewise a top-level
+  read of a relation with no rules of its own reads the entries written
+  under it alone. Treat a relation and the entry under its name as one
+  only where one kind of rule derives it; this is a known limit.
 - A rule set aside over a cycle the analysis missed is reported
   (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
   the cycle named by the relations it runs through, `xyz.todo/_symbol`,

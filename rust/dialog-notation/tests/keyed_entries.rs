@@ -595,6 +595,90 @@ async fn a_negation_cycle_between_entry_and_same_named_relation_is_caught_from_a
     Ok(())
 }
 
+/// A plain relation `todo/tag` whose rule reads the entry under its own
+/// name, `"tag"`, and a collection rule concluding that entry under a
+/// negation of `todo/tag`, close a negation cycle: the entry under
+/// `"tag"` is `todo/tag`. A read of `todo/tag` runs its own rules alone,
+/// but the cycle is caught all the same, from every end and in every
+/// install order: the ends agree on the rules set aside, each read leaves
+/// out only those, and none of them runs.
+///
+/// The reader installed first (or both in one document): the concluder
+/// is set aside, and `todo/tag` answers what the reader derives. The
+/// concluder installed first: the reader, the newer, is set aside; with
+/// no rule of its own left, `todo/tag` falls through to the entry under
+/// its name, which the concluder concludes under its own negation, so the
+/// concluder goes too, and only the stored tag answers.
+#[dialog_common::test]
+async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_end() -> Result<()> {
+    const READER: &str = r#"(deduce (?t :todo/tag* "a") (?t :todo/meta* {"tag" _}))"#;
+    const CONCLUDER: &str =
+        r#"(deduce (?t :todo/meta* {"tag" "c"}) (?t :todo/title _) (unless (?t :todo/tag* "a")))"#;
+    const URGENT: &str = r#"(todo:p :todo/tag* "urgent")"#;
+    const DERIVED: &str = r#"(todo:p :todo/tag* "a")"#;
+    let ends = [
+        "(select (?t :todo/tag* ?v))",
+        r#"(select (?t :todo/meta* {"tag" ?v}))"#,
+        "(select (?t :todo/meta* {?k ?v}))",
+    ];
+    // What `todo/tag` answers and how many rules are set aside, by order.
+    let [reader_first, concluder_first, one_document] = orders(READER, CONCLUDER);
+    let cases: [(Vec<String>, &[&str], usize); 3] = [
+        (reader_first, &[DERIVED, URGENT], 1),
+        (concluder_first, &[URGENT], 2),
+        (one_document, &[DERIVED, URGENT], 1),
+    ];
+    for (order, tags, count) in cases {
+        let rules: Vec<&str> = order.iter().map(String::as_str).collect();
+        let mut set_aside: Option<Vec<String>> = None;
+        for first in ends {
+            let mut notebook = installed(TAGS, &rules).await?;
+            let mut left = Vec::new();
+            for select in std::iter::once(first).chain(ends) {
+                let (rows, left_out) = read(&mut notebook, select).await?;
+                match select {
+                    "(select (?t :todo/tag* ?v))" => {
+                        assert_eq!(rows, tags, "{order:?}: {select}, {first} read first");
+                    }
+                    _ if select.contains(r#""tag""#) => assert_eq!(
+                        rows,
+                        [r#"(todo:p :todo/meta* {"tag" "urgent"})"#],
+                        "{order:?}: {select}, {first} read first"
+                    ),
+                    _ => {}
+                }
+                anyhow::ensure!(
+                    !left_out.is_empty(),
+                    "{order:?}: {select} reports what is set aside"
+                );
+                left.extend(left_out);
+            }
+            let quarantined = quarantined(&mut notebook).await?;
+            assert_eq!(
+                quarantined.len(),
+                count,
+                "{order:?}, {first} read first: {quarantined:?}"
+            );
+            for rule in left {
+                assert!(
+                    quarantined
+                        .iter()
+                        .any(|row| row.contains(&rule.to_string())),
+                    "a read leaves out a quarantined rule alone, not {rule}: {quarantined:?}"
+                );
+            }
+            match &set_aside {
+                Some(known) => assert_eq!(
+                    *known, quarantined,
+                    "{order:?}: the same rules whichever read comes first"
+                ),
+                None => set_aside = Some(quarantined),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Known limit for milestone 1.1: a collection with a real entry-level
 /// cycle (the entry under `"a"` concluded from itself) is analysed whole,
 /// so a rule reading the entry under `"b"` and a rule concluding the
