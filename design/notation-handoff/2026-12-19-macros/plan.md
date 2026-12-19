@@ -91,3 +91,115 @@ What the spike would settle is the size of 5. It belongs on
 `spike/macros-nested`, never merged, and is not run under this brief,
 since the brief allows a spike only where a decision cannot be judged
 without one.
+
+## Lessons from Cinch: a proposal, to confirm
+
+The maintainer asked us to learn from ["Introducing Cinch, part 2:
+metaprogramming"](https://www.iankduncan.com/engineering/2026-12-07-introducing-cinch-part-2-metaprogramming)
+(2026-12-07). The M1 supervisor session summarized it, and this session
+checked that summary against the article. The article is a design essay
+with no implementation or spec linked, so what it describes is its
+author's design, not observed behaviour. Nothing here is built before
+milestone 1 is met.
+
+**What the article says, as read:**
+
+- Checks are rules over tables the compiler owns: modules, types, fields,
+  signatures, call edges. Their diagnostics carry spans:
+  `insert compiler/Diagnostic (diag/error "duplicate-route" first.span …)`,
+  `error-at r.span`. That `error-at` writes into `compiler/Diagnostic` is
+  implied, not stated.
+- "Because rules only add facts until nothing new appears, evaluation
+  converges to the exact same answer regardless of file order". Nothing
+  is said about whether rewriting terminates.
+- A dialect could be restricted with a "10-line rule inserting forbidden
+  symbols into `compiler/HideSymbol`". This is proposed in the text, not
+  shown in code.
+- "`Const` which flags conflicting values as an error". Two tests that
+  mock one function "fail loudly".
+- "Every table materializes in canonical sorted order".
+- "Pulling in a third-party dependency can never silently execute rules".
+  Going further takes "an explicit capability opt-in". Grants are named
+  for wrapping a function (`wrap-observe`, `wrap-around`), not for rules.
+- Tooling: `meta explain` (a derivation tree down to file and line),
+  `meta test … |> expect-diagnostic`, and `meta diff main..HEAD` over
+  converged tables.
+- No new surface syntax is defined. Extension is by rows (deriving
+  clauses), by quoted code with splices, and by `open data` / `extend`.
+  For defining a form like `view/html`, Turnstile remains the closer
+  prior art (`decisions.md`, D3).
+
+**What carries over:**
+
+1. **Split rewriting from checking, and make checks rules that conclude
+   only diagnostics.** This is D3's option A in Cinch's terms. A check
+   clause matches an expanded form, reads resolved claims and the
+   display's vocabulary, and concludes a refusal that carries the
+   author's code and the written part.
+
+   *Sizing both ways, as asked:*
+   - **As the notation's own rules** (D3 A): check clauses read by the
+     expander's matcher, with premises over the resolved claims. This is
+     **medium**, as already estimated for pull request 7. The seam
+     (`Macro::check`, asked after claims are declared) exists.
+   - **As query-engine rules**, as Cinch runs them: the expanded document
+     and the resolved claims would have to be stored as facts the engine
+     reads. That is D5's option B, syntax as facts, so it is **very
+     large**.
+
+   So Cinch's framing does not make gap (c) smaller by itself. What makes
+   it smaller is C5: once claims are stored (decided 2026-12-16), a check
+   clause's "resolve the claim" is a read of the branch, not a new
+   analyzer interface. Proposed: the notation's own rules now, with the
+   same shape (match, read, conclude a diagnostic) so they can move to
+   the engine later if D5 B is ever taken.
+
+2. **Termination, D6, narrowed.** Check clauses conclude diagnostics only:
+   no rewrite and no recursion. So they end, in any order. Only rewriting
+   clauses can loop, and rewriting already has a step bound (`STEPS`)
+   and a size bound (`Bound`), and pull request 2 adds a matching bound.
+   D6 then concerns rewriting alone. Proposed as a constraint in pull
+   request 7: a check clause that concludes `(syntax …)` is refused when
+   it is read.
+3. **A vocabulary is facts.** `view/svg`'s elements and their attributes
+   are facts its document asserts. "Not allowed" is a check clause with
+   `unless`, concluding a refusal with the macro's code. This is criterion
+   7, and pull request 8's split: the display's sets become data, and
+   `dialog-html`'s floor stays Rust. The article proposes the same for
+   dialects (`HideSymbol`) without showing it, so it gives the idea, not
+   an implementation.
+4. **Conflicts are errors.** `Const` and exclusive mocks agree with D1
+   option C, now taken. They add no new decision.
+5. **Determinism.** Canonical sorted order is what criterion 2 needs where
+   order would otherwise leak: definitions in force are read in key
+   order, and the list of choices in an ambiguity refusal is sorted. Under
+   C no result depends on order, so this matters only for how refusals
+   and listings are printed.
+6. **Capabilities: an open question, with a recommendation.** Should a
+   peer's synced macro apply to a document only when the document uses
+   its word, or should a library also need an explicit grant?
+   - Today a macro runs only on forms of its own word. A peer's macro
+     cannot touch a document that does not use that word. D2 makes the
+     word namespaced, and D1 C refuses a second definition rather than
+     letting it win.
+   - What remains: the *only* definition of a word may be a peer's, and a
+     document that uses the word trusts it. What it expands to is still
+     checked by the core, and drawn under `dialog-html`'s floor.
+   - **Recommendation: no grant in this milestone.** A namespaced word,
+     ambiguity refused and the floor bound what a peer's macro can do.
+     Revisit when information flow control is taken up. The requirements
+     list "going deep into information flow control now" as out
+     (2026-12-12T02:15Z), so the design should not close that door.
+     **Question:** shall a peer's macro apply to any document using its
+     word, with no grant, for this milestone?
+7. **Tooling, later, not in this milestone.**
+   - *An explain view:* why a form was refused or expanded as it was,
+     step by step to the written part. `Expansion` already records each
+     step, its rule and its path; this connects to source maps (#1056).
+   - *Refusals expected in a document*, `expect-diagnostic` style, for
+     macro authors.
+   - *A diff of what is set aside across commits*, beside quarantine
+     reporting.
+8. **Gap.** The article defines no surface form, so it informs checking
+   and vocabulary, not rewriting. For rewriting, D3's reading of
+   Turnstile stands.
