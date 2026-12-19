@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A test can hold a remote-fs GET after its read, before it answers
+
+[#1103](https://github.com/dialog-db/dialog-db/issues/1103).
+
+`dialog_remote_fs::simulation::hold_gets(digest)` returns a `Hold`.
+While the hold is set, each `archive.get` of that block waits once it has
+read and before it answers. The hold applies to that block only.
+`Hold::reached` counts the GETs that reached it, and releasing or
+dropping the hold lets them answer.
+
+What this changes for you:
+
+- New: `simulation::hold_gets` and `simulation::Hold`. A GET of a block
+  with no hold pays one atomic load.
+- `it_does_not_answer_an_abandoned_get_after_an_upload` holds its GET
+  with this instead of racing the filesystem for an in-flight read. It
+  no longer fails on fast runners.
+
+Why: the test needs a GET that has read and not answered, and it used to
+win that moment only by chance. It failed in release builds on fast
+runners (#1103).
+
 ### The layered todo's list lives in the layer edits go to
 
 [#1090](https://github.com/dialog-db/dialog-db/pull/1090) (milestone 1's
