@@ -1531,16 +1531,27 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 }
 
 /// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise elects alike.
+/// written on the value of the concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise
+/// reads, and elects alike: one row an account, the claim the head's
+/// elector chooses. Before, the member was typed `entity` and the
+/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
+/// over a listing waits for A2 and is pinned by the head's test; this
+/// one holds whichever they choose. A rule writing the elected value
+/// where text stands is still refused, `Error::Mistyped` (a guard: that
+/// write check typed the elected read before this fix too), and the
+/// concepts answer after it as they did before it.
 #[dialog_common::test]
-#[ignore = "finding: refused as `Error::Mistyped`, the head's field inferred `entity` where the premise reads the listed type; and it waits for A2 (ranked order)"]
 async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
+             (concept (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+             (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1549,14 +1560,110 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
             .submit(&format!("(assert (acct:1 :account/status* {status}))"))
             .await?;
     }
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?a :account/standing {:status ?s}))"
+    notebook
+        .submit("(assert (acct:2 :account/status* :registered))")
+        .await?;
+    let elect = async |notebook: &mut Notebook, premise: &str, head: &str| -> Result<()> {
+        let elected = report(
+            notebook,
+            &format!("(select (?a :{premise} {{:status ?s}}))"),
         )
-        .await?,
-        vec!["(acct:1 :account/standing {:status :suspended})"]
+        .await?;
+        let chosen = report(notebook, &format!("(select (?a :{head} {{:status ?s}}))")).await?;
+        assert_eq!(elected.len(), 2, "one row an account: {elected:?}");
+        assert_eq!(
+            elected,
+            chosen
+                .iter()
+                .map(|row| row.replace(head, premise))
+                .collect::<Vec<_>>(),
+            "{premise} elects as {head} does"
+        );
+        assert!(
+            elected.contains(&format!("(acct:2 :{premise} {{:status :registered}})")),
+            "{elected:?}"
+        );
+        Ok(())
+    };
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    elect(&mut notebook, "account/topmost", "account/latest").await?;
+    let note = "(claim (:account/note text) :xyz.account/note)
+                (deduce (?a :account/note ?s) (?a :account/status* (min ?s)))";
+    let refused = notebook.submit(note).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Mistyped(mistyped)))
+                if mistyped.variable == "?s" && mistyped.declared == "text"
+        ),
+        "{refused:?}"
     );
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    Ok(())
+}
+
+/// An elector on a premise's value over a `keyword` claim, `(?a
+/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
+/// type does: the member is typed `keyword`, the claim's, where before it
+/// was taken for `entity` and the concept refused, `Error::Mistyped`.
+/// Each account answers once, with the claim the head's elector chooses.
+#[dialog_common::test]
+async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:badge/tag* keyword) :xyz.badge/tag)
+             (concept (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (concept (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for (account, tag) in [
+        ("acct:1", ":gold"),
+        ("acct:1", ":bronze"),
+        ("acct:2", ":silver"),
+    ] {
+        notebook
+            .submit(&format!("(assert ({account} :badge/tag* {tag}))"))
+            .await?;
+    }
+    let first = report(&mut notebook, "(select (?a :badge/first {:tag ?k}))").await?;
+    let least = report(&mut notebook, "(select (?a :badge/least {:tag ?k}))").await?;
+    assert_eq!(first.len(), 2, "one row an account: {first:?}");
+    assert_eq!(
+        first,
+        least
+            .iter()
+            .map(|row| row.replace("badge/least", "badge/first"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        first.contains(&"(acct:2 :badge/first {:tag :silver})".to_string()),
+        "{first:?}"
+    );
+    Ok(())
+}
+
+/// A member a read that elects binds and another read binds optionally,
+/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
+/// as before: the member's first read gives it, and the elected read
+/// only types a member nothing else does. A claim declaring it
+/// optional fits, and the concept is accepted.
+#[dialog_common::test]
+async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:pref/tag* text) :xyz.pref/tag)
+             (claim (:pref/note text) :xyz.pref/note)
+             (claim (:pref/first {:s (option text)}) :xyz.pref/first)
+             (concept (?a :pref/first {:s ?s})
+               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }
 
@@ -4240,6 +4347,390 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
     assert_eq!(
         report(&mut notebook, "(select (?t :out/m ?m))").await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
+(claim (:todo/where text) :xyz.todo/where)
+(concept (?t :todo/home {:name ?n}) (?t :todo/name ?n) (?t :todo/where "home"))
+(assert (todo:1 :todo/name "Tea"))
+(assert (todo:1 :todo/where "home"))"#;
+
+/// A document that writes a concept's relation is refused at the check,
+/// `Error::Derived`, naming the concept by its relation and the relations
+/// its body reads, which are what a document writes instead: a fact
+/// asserted or retracted, and a rule that asserts or retracts it. A
+/// concept is read and never written (the coordinator's call on #1097's
+/// question 2, to confirm: as an IDB relation in Datalog, or a SQL view
+/// that is not updatable). Nothing of a refused document is kept, and
+/// the concept answers its deduction alone, as before. Before, each was
+/// accepted, and the concept answered the asserted fact beside what it
+/// derives.
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    let derived = vec![r#"(todo:1 :todo/home {:name "Tea"})"#];
+    assert_eq!(report(&mut notebook, select).await?, derived);
+    for write in [
+        r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
+        r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
+        r#"(assert (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
+        r#"(retract (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
+        r#"(assert (?t :todo/home {:name ?n} :in :memory) (?t :todo/name ?n))"#,
+    ] {
+        let refused = notebook
+            .submit(&format!("(assert (todo:2 :todo/name \"kept?\"))\n{write}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(derived)))
+                    if derived.relation == ":todo/home"
+                        && derived.reads == [":todo/name", ":todo/where"]
+                        && write.contains(derived.write.as_str())
+            ),
+            "{write}: {refused:?}"
+        );
+        let said = format!("{:?}", refused.as_ref().err());
+        assert!(
+            said.contains("`:todo/name`, `:todo/where`"),
+            "the refusal says what to write: {said}"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+            vec![r#"(todo:1 :todo/name "Tea")"#],
+            "{write}: nothing of the document is kept"
+        );
+        assert_eq!(report(&mut notebook, select).await?, derived, "{write}");
+    }
+    // What the refusal says to write is accepted and runs.
+    notebook
+        .submit(r#"(assert (todo:2 :todo/name "Coffee")) (assert (todo:2 :todo/where "home"))"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![
+            r#"(todo:1 :todo/home {:name "Tea"})"#,
+            r#"(todo:2 :todo/home {:name "Coffee"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// The same refusal, `Error::Derived`, whichever way a document names
+/// the attribute a concept or a view derives into:
+/// - a concept or a `view/html` deriving into a claim the document
+///   declares, the usual way a view is written;
+/// - a primitive fact naming the attribute in full;
+/// - a second claim declared over the concept's attribute;
+/// - a retract by pattern, `(retract (i:1 :item/card _))`;
+/// - a write placed in the document before the concept's definition.
+///
+/// Of two claims of one name, only the one the concept derives into is
+/// refused. A deduction concluding into the relation is accepted, and so
+/// is a send of it into the channel, `!`, which the concept never reads.
+///
+/// Nothing of a refused document is kept. A primitive retract of the
+/// attribute is let through, to take away a fact an older release
+/// stored (to confirm).
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()> {
+    const DECLARED: &str = r#"(claim (:item/name text) :xyz.item/name)
+(claim (:item/card {:name text}) :xyz.item/card)
+(claim (:item/page {:html any}) :xyz.item/page)
+(concept (?i :item/card {:name ?n}) (?i :item/name ?n))
+(view/html (?i :item/page [:b ?n]) (?i :item/name ?n))
+(assert (i:1 :item/name "one"))"#;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DECLARED).await?;
+    let card = vec![r#"(i:1 :item/card {:name "one"})"#];
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card
+    );
+    for (write, relation) in [
+        (r#"(assert (i:2 :item/card {:name "two"}))"#, ":item/card"),
+        (
+            r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
+            ":item/page",
+        ),
+        (
+            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
+            ":item/card",
+        ),
+        (
+            r#"(claim (:item/alias {:name text}) :xyz.item/card)
+               (assert (i:2 :item/alias {:name "two"}))"#,
+            ":item/card",
+        ),
+    ] {
+        let refused = notebook
+            .submit(&format!("(assert (i:3 :item/name \"kept?\"))\n{write}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(derived))) if derived.relation == relation
+                    && derived.reads == [":item/name"]
+            ),
+            "{write}: {refused:?}"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?i :item/name ?n))").await?,
+            vec![r#"(i:1 :item/name "one")"#],
+            "{write}: nothing of the document is kept"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+            card,
+            "{write}"
+        );
+    }
+    // A send of the concept's relation into the channel, `!`, holds for
+    // one round where the concept never reads: it is accepted, so a
+    // handler that sent it before the concept was defined still runs,
+    // and the concept answers as before.
+    notebook.submit(r#"(:item/card! {:name "two"})"#).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card,
+        "a send leaves the derivation as it was"
+    );
+    // A retract by pattern of the attribute is a write of it.
+    let refused = notebook.submit("(retract (i:1 :item/card _))").await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
+        ),
+        "{refused:?}"
+    );
+    // A deduction concluding into the concept's relation is no write: it
+    // is accepted, a second derivation of the relation.
+    let deduced = notebook
+        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
+        .await;
+    assert!(deduced.is_ok(), "{deduced:?}");
+    // A primitive retract naming the attribute in full is let through:
+    // it is how a fact an older release stored there is taken away.
+    notebook
+        .submit(
+            r#"(induce {:retract #{(:memory claim/one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card,
+        "the derivation answers as before"
+    );
+    // Two claims of one name, the concept deriving into the second: the
+    // first stays a plain claim, written as before, and the second is
+    // refused.
+    let mut two = Notebook::open().await?;
+    two.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
+        .await?;
+    // Two definitions of one name in one document, one into each claim:
+    // both claims are derived.
+    let mut both = Notebook::open().await?;
+    both.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:name ?t}) (?i :item/name ?t))
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    for write in [
+        r#"(assert (i:5 :pair/card {:name "x"}))"#,
+        r#"(assert (i:5 :pair/card {:title "x"}))"#,
+    ] {
+        let refused = both.submit(write).await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(_)))
+            ),
+            "{write}: {refused:?}"
+        );
+    }
+    let refused = two
+        .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":pair/card"
+        ),
+        "{refused:?}"
+    );
+    // Written before the concept in one document: refused alike.
+    let mut fresh = Notebook::open().await?;
+    let refused = fresh
+        .submit(
+            r#"(claim (:item/name text) :xyz.item/name)
+               (assert (i:2 :item/card {:name "two"}))
+               (concept (?i :item/card {:name ?n}) (?i :item/name ?n))"#,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
+        ),
+        "{refused:?}"
+    );
+    let unkept = fresh.submit("(select (?i :item/name ?n))").await;
+    assert!(
+        matches!(
+            unkept
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Undeclared(_)))
+        ),
+        "nothing of the document is kept, its claim neither: {unkept:?}"
+    );
+    Ok(())
+}
+
+/// A fact of a concept's relation a peer wrote, past the check that
+/// refuses it here (`it_refuses_a_write_of_a_concepts_relation`), of a
+/// value the concept's record does not hold, does not stop the replica:
+/// it reads the branch again, the concept still answers the row it
+/// derives of another subject, and an unrelated read answers as before.
+/// The same fact of a subject the concept derives a row of hides that
+/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
+/// a finding not fixed here.
+#[dialog_common::test]
+async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    notebook
+        .submit(r#"(claim (:note/body text) :xyz.note/body) (assert (note:a :note/body "kept"))"#)
+        .await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:9".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
+    assert!(
+        rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
+        "the concept answers what it derives: {rows:?}"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?n :note/body ?b))").await?,
+        vec![r#"(note:a :note/body "kept")"#],
+        "an unrelated read answers as before"
+    );
+    Ok(())
+}
+
+/// Finding, not fixed here, pinned as it is (it was so before this check
+/// was added): a fact of a concept's relation a peer wrote for a subject
+/// the concept derives a row of, of a value its record does not hold,
+/// hides that row. Data never breaks a working system: the derived row
+/// should answer, and the peer's fact be set aside and reported. A
+/// read-side change, for the maintainer; a fix flips the assertion.
+#[dialog_common::test]
+async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
+    assert_eq!(
+        rows,
+        Vec::<String>::new(),
+        "the finding: the peer's fact hides the only row the concept derives"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+        vec![r#"(todo:1 :todo/name "Tea")"#],
+        "what the concept reads is there"
+    );
+    Ok(())
+}
+
+/// A fact a peer wrote of a concept's relation, hiding the row the
+/// concept derives of its subject
+/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
+/// taken away by a primitive retract naming the attribute in full, which
+/// the check lets through, and the row answers again.
+#[dialog_common::test]
+async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    notebook
+        .submit(
+            r#"(induce {:retract #{(:memory claim/one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the row answers again"
     );
     Ok(())
 }

@@ -381,6 +381,61 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     Ok(())
 }
 
+/// A concept whose premise elects a claim of a listed type, `(?a
+/// :account/status* (min ?s))`, kept standing, follows the claims it
+/// elects among: each poll after a write or a retract answers what a
+/// select asked once answers, one row an account. The concept was
+/// refused at the check before (`Error::Mistyped`); what is accepted
+/// runs through a standing select as through a select asked once.
+#[dialog_common::test]
+async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -> Result<()> {
+    let select = "(select (?a :account/standing {:status ?s}))";
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:account/status* [:suspended :active :registered :archived])
+               :xyz.account/status)
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let live = Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.select(select)?)?;
+    let env = notebook.operator.clone();
+    let mut answers = standing.poll(&env).await?.unwrap_or_default();
+    for change in [
+        "(assert (acct:1 :account/status* :registered))",
+        "(assert (acct:1 :account/status* :active))",
+        "(assert (acct:2 :account/status* :archived))",
+        "(retract (acct:1 :account/status* :active))",
+    ] {
+        notebook.submit(change).await?;
+        if let Some(now) = standing.poll(&env).await? {
+            answers = now;
+        }
+        let mut selected = notebook.submit(select).await?.0;
+        selected.sort();
+        assert_eq!(sorted(answers.clone()), selected, "after {change}");
+        let accounts = selected
+            .iter()
+            .map(|row| row.split_whitespace().next().unwrap_or_default())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            accounts.len(),
+            selected.len(),
+            "one row an account: {selected:?}"
+        );
+    }
+    assert_eq!(
+        sorted(answers),
+        vec![
+            "(acct:1 :account/standing {:status :registered})",
+            "(acct:2 :account/standing {:status :archived})",
+        ]
+    );
+    Ok(())
+}
+
 /// A select of a concept kept standing: whichever read of the poll
 /// after a change fails, a poll after it gives the answers the branch
 /// gives.

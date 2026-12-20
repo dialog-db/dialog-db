@@ -435,6 +435,20 @@ pub(crate) fn compile_concept<T: Compile>(
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
 }
 
+/// [`compile_concept`] for a rule rewritten within a layer
+/// ([`DeductiveRule::within_layer`](deductive::DeductiveRule::within_layer)):
+/// its head, the writes of the rule it was rewritten from where it has
+/// them, is kept, so a head split from it concludes what the source's
+/// did. It takes its canonical spelling on first ask, and runs as it was
+/// written.
+pub(crate) fn compile_within<T: Compile>(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    head: Option<(Writes, bool)>,
+) -> Result<T, TypeError> {
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
+}
+
 #[cfg(test)]
 use std::cell::Cell;
 

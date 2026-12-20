@@ -853,18 +853,26 @@ async fn per_match_key_scenario<S: PeerSpace>(
 }
 
 /// `probe/joined` of an entity for its `probe/left` and `probe/right`,
-/// read with no layer named: the deduction lies in the topmost layer it
-/// cites, and in none when it cites two with no order between them.
+/// each premise reading in a layer of its own, `?left` and `?right`. A
+/// read of the deduction `:in` a layer evaluates within it only the
+/// premises naming no layer, so this one is not: it lies in the topmost
+/// layer it cites, and in none when it cites two with no order between
+/// them.
 fn joined() -> Result<DeductiveRule> {
-    let field = |the: &str, value: &str| {
+    let field = |the: &str, value: &str, layer: &str| {
         json!({
-            "assert": { "with": { "value": { "the": the, "as": "text:" } } },
-            "where": { "this": var("this"), "value": var(value) }
+            "assert": { "with": {
+                "value": { "the": the, "as": "text:", "in": { "?": { "name": "in" } } }
+            } },
+            "where": { "this": var("this"), "value": var(value), "in": var(layer) }
         })
     };
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "value": { "the": "probe/joined", "as": "text:" } } },
-        "when": [field("probe/left", "value"), field("probe/right", "other")]
+        "when": [
+            field("probe/left", "value", "left"),
+            field("probe/right", "other", "right")
+        ]
     }))?;
     Ok(descriptor.compile()?)
 }
@@ -940,7 +948,8 @@ fn joinable() -> Changes {
 
 /// An evaluation error a peer's rule meets, here
 /// `EvaluationError::UnorderedLayers` (its body binds the layer of a
-/// deduction citing facts of two session layers, which have no order),
+/// deduction whose premises name their own layers, citing facts of two
+/// session layers, which have no order),
 /// never fails the commit: the firing is set aside and reported, the
 /// commit lands with what it staged, the well-behaved rule derives, and
 /// the unrelated read answers as before. The rule's firing is evaluated

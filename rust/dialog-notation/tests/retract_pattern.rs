@@ -159,7 +159,6 @@ const UNTOUCHED: [&str; 5] = [
 ///   matches is stored;
 /// - a `_` entity with more than one field, which would read as every
 ///   entity's every field;
-/// - a concept, which holds no stored fact to take;
 /// - a retract by pattern beside another write in one `induce`, which
 ///   would read what that write stages.
 #[dialog_common::test]
@@ -176,10 +175,6 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
         (
             r#"(induce {:retract #{(_ :todo/tag* "a") (todo:1 :todo/title "t")}})"#,
             "names more than one field",
-        ),
-        (
-            "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
-            "is derived",
         ),
         (
             r#"(induce {:retract #{(todo:1 :todo/tag* _)} :assert #{(todo:1 :todo/tag* "c")}})"#,
@@ -205,6 +200,23 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
         );
         assert_eq!(rows, UNTOUCHED, "{document}: nothing is retracted");
     }
+    Ok(())
+}
+
+/// A retract by pattern of a concept's relation is a write of it, refused
+/// as every write of one is, `Error::Derived`: a concept holds no stored
+/// fact to take. Nothing is retracted.
+#[dialog_common::test]
+async fn it_refuses_a_retract_by_pattern_of_a_concept() -> Result<()> {
+    let (outcome, rows) = refused(
+        "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
+    )
+    .await?;
+    assert!(
+        matches!(&outcome, Err(Error::Derived(derived)) if derived.relation == ":todo/item"),
+        "{outcome:?}"
+    );
+    assert_eq!(rows, UNTOUCHED, "nothing is retracted");
     Ok(())
 }
 

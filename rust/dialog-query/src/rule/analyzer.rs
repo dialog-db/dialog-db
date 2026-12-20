@@ -231,6 +231,11 @@ pub struct AnalyzedRule {
     /// as the concept its writes form ([`Writes::view`]) and is
     /// evaluated by its writes alone.
     pub shaped: bool,
+    /// What plans of a rule with no identity of its own are cached by: a
+    /// stored rule rewritten within a layer
+    /// (`DeductiveRule::within_layer`) is planned under its source's
+    /// identity and the layer it reads in. `None` for every other rule.
+    pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
 }
 
 /// A rule body as its author spelled it.
@@ -339,6 +344,7 @@ impl AnalyzedRule {
             canonical: None,
             writes: None,
             shaped: true,
+            plan_key: None,
         }
     }
 
@@ -898,6 +904,7 @@ pub(crate) fn analyze_head(
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
+        plan_key: None,
     })
 }
 

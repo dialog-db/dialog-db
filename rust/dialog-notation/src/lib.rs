@@ -233,7 +233,7 @@ pub use apply::{
 pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity};
+pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
@@ -333,6 +333,12 @@ impl Error {
                 Error::Circular(name, through.iter().map(|part| say(part)).collect())
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
+            // The trigger and the name are shown as written.
+            Error::Untriggered(on) => Error::Untriggered(on),
+            Error::Unnamed(key, value) => Error::Unnamed(key, value),
+            Error::Untriggerable(on) => Error::Untriggerable(on),
+            Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
+            Error::Unruled(rule, by) => Error::Unruled(rule, say(&by)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::StarredView(relation) => Error::StarredView(relation),
@@ -377,6 +383,10 @@ impl Error {
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::Derived(derived) => Error::Derived(Box::new(Derived {
+                write: say(&derived.write),
+                ..*derived
+            })),
             Error::InvalidRelation(a) => Error::InvalidRelation(a),
             Error::Unlisted(unlisted) => Error::Unlisted(Box::new(Unlisted {
                 write: say(&unlisted.write),
@@ -426,6 +436,38 @@ impl Mistyped {
             ),
         }
     }
+}
+
+/// A write of a relation a concept derives ([`Error::Derived`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Derived {
+    /// The write, as written.
+    pub write: String,
+    /// The relation written, `:todo/home`: the concept's name.
+    pub relation: String,
+    /// The relations the concept's body reads, each once, in the order
+    /// it reads them: what a document writes instead. Empty where the
+    /// concept's body is not known to this check.
+    pub reads: Vec<String>,
+}
+
+/// What [`Error::Derived`] says.
+fn derived(derived: &Derived) -> String {
+    let instead = match derived.reads.as_slice() {
+        [] => "write the relations its body reads".to_string(),
+        reads => format!(
+            "write the relations it reads instead, {}",
+            reads
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!(
+        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        derived.write, derived.relation
+    )
 }
 
 /// A write of a listed type from a variable its premises read as a
@@ -637,6 +679,15 @@ pub enum Error {
     /// taken.
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
+    /// A write of a relation a concept derives, `(assert (todo:1
+    /// :todo/home {:name "Away"}))`: a concept is read, never written,
+    /// as a relation a Datalog rule derives or a SQL view that is not
+    /// updatable. The write is refused at the check, naming the concept
+    /// by its relation and the relations its body reads, which are what a document
+    /// writes. Writing through a concept may be added later; refusing it
+    /// later would break documents that relied on it.
+    #[error("{}", derived(.0))]
+    Derived(Box<Derived>),
     /// Two sites would derive into one relation, the one named, each
     /// said as its form where it is known. What is shown names the sites,
     /// not the relation, which is the notation's own.
@@ -864,6 +915,47 @@ pub enum Error {
         through = .1.join(" and ")
     )]
     Circular(String, Vec<String>),
+    /// An effect's trigger, its `:on` as written, that no premise under
+    /// its `:when` reads: an effect fires when a fact of its trigger
+    /// comes to hold, so it reads it there.
+    #[error(
+        "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
+         relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
+    )]
+    Untriggered(String),
+    /// An effect's `:on` or `:name` that names no relation: the key and
+    /// the value, as written. An effect fires on a relation and is called
+    /// by a relation's name, `domain/name`.
+    #[error(
+        "`:{0} {1}` names no relation: an effect fires on a relation and is called by a \
+         relation's name, `:app.todo/flip`"
+    )]
+    Unnamed(String, String),
+    /// A `deduce` written with `:on`, the value given as written: a
+    /// deduction holds while its premises hold and fires on nothing. An
+    /// effect, an `induce`, fires on a relation.
+    #[error(
+        "`:on {0}` is written on a `deduce`, which holds while its premises hold and fires on \
+         nothing: an effect, `(effect …)` or `induce`, fires on a relation"
+    )]
+    Untriggerable(String),
+    /// A short name of an effect's trigger that names several attributes:
+    /// the name as written and the attributes, each `:domain/name`. An
+    /// `induce`'s `:on` whose premises read it as two claims, or a
+    /// revoke's trigger that names claims kept under two attributes. An
+    /// effect fires on one attribute, so the trigger is written in full.
+    #[error(
+        "{0} names {attributes}: an effect fires on one attribute, so write the one meant in \
+         full",
+        attributes = .1.join(" and ")
+    )]
+    Ambiguous(String, Vec<String>),
+    /// A stored rule's retraction, `(retract rule:…)`, the rule given, of
+    /// a rule a form before it in the document retracts already, the
+    /// form given as written: a revoke of the effect, or another
+    /// retraction. Applied, it would find no rule to retract.
+    #[error("{0} is retracted already, by {1}, earlier in the document: a rule is retracted once")]
+    Unruled(String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
