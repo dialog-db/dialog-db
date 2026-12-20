@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A concept whose premise elects a claim of a listed type is accepted
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+[#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
 finding 1 of #1097).
 
 A concept that elects one of a starred relation's claims on the premise,
