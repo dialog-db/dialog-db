@@ -166,6 +166,19 @@ pub(crate) const WALKS: usize = 8;
 /// before any walk's grant ([`grant`]).
 pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 
+/// The fuel each form may burn before its walks' grants ([`grant`]) where
+/// a document is checked form by form (`Analyzer::analyze_forms`): each
+/// form is judged under fuel of its own, afresh in each pass, so a form
+/// refused for its fuel leaves the others theirs, wherever they stand
+/// ([`crate::pattern::apart`]). Its size bounds what an attacker's forms
+/// cost: measured 2026-12-20 in the dev profile, a thousand distinct
+/// uses of a set pattern of seven members against twelve take 2.2
+/// seconds to check form by form, against 0.1 for the same forms no rule
+/// expands. A use must then fit this and its grants over its walks: the
+/// pattern of [`WALK_GRANT`] with `[:id ?i]` last is taken against
+/// thirty members, and refused against forty or more.
+pub(crate) const FORM_WORK: usize = WORK / 8;
+
 /// How much fuel each walk of a form grants the document, beyond
 /// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
 /// checker walks a document's forms more than once each, and more as the
@@ -179,26 +192,30 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// each within its walk's grant. A use that burns more than its grant a
 /// walk burns the document's base, and once that is spent every such use
 /// is refused: the same pattern written with `[:id ?i]` last burns
-/// 366,209 a walk, and of a document that uses it twenty times five uses
-/// are refused, and of one that uses it thirty times every use. Two
+/// 366,209 a walk, and of a document that uses it twenty times three
+/// uses are refused, and of one that uses it thirty times every use. Two
 /// thousand uses of a rule that burns more than its grant, each walked
-/// five times, are refused in 0.7 to 0.8 seconds more than the document
-/// takes to check without them, in the dev profile.
+/// five times, are refused in 0.78 to 0.87 seconds more than the
+/// document takes to check without them, in the dev profile.
 pub(crate) const WALK_GRANT: usize = 1 << 13;
 
 /// How much fuel each walk of a form grants the document for each part of
-/// the form ([`crate::pattern::bulk_upto`]), past [`WALK_GRANT`]: a rule
-/// whose match and fill burn no more than that for each part of the form
-/// they walk is not refused for how often a document uses it. Measured 2026-12-20: `{:a ?x :b ?y
-/// :c ?z ... ?r}` against maps of a thousand entries burns 38,879 a walk,
-/// 44 percent of its grant, and a document that uses it eight hundred
-/// times is taken.
-pub(crate) const PART_GRANT: usize = 16;
+/// the form, past [`WALK_GRANT`]. A part is a node: a leaf is one however
+/// long its name or constant ([`crate::pattern::parts_upto`]), so a long
+/// string grants no more than a short one, while copying or comparing it
+/// still burns its bytes: granted by bytes, a form holding a string of
+/// four million bytes granted the document 64 million a walk, which other
+/// forms' set patterns could burn. A rule whose match and fill burn no
+/// more than this for each part of the form they walk is not refused for
+/// how often a document uses it. Measured 2026-12-20: `{:a ?x :b ?y :c
+/// ?z ... ?r}` against maps of a thousand entries burns 38,879 a walk,
+/// and a document that uses it eight hundred times is taken.
+pub(crate) const PART_GRANT: usize = 48;
 
 /// The fuel a walk of `form` grants the document: [`WALK_GRANT`], and
 /// [`PART_GRANT`] for each of its parts.
 pub(crate) fn grant(form: &Syntax) -> usize {
-    WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(crate::pattern::bulk_upto(form, WORK)))
+    WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(crate::pattern::parts_upto(form, WORK)))
 }
 
 /// How many steps one form may take to its core form. The prelude takes
@@ -509,6 +526,14 @@ impl Rule {
     /// does not apply, or the form would go on to the next rule.
     fn spent(&self, form: &Syntax) -> Box<Refused> {
         let past = match crate::pattern::cut() {
+            // The form's own fuel ran out over its walks, where the forms
+            // are judged apart.
+            true if crate::pattern::judged_apart() => {
+                "the fuel one form of a document checked form by form may burn over \
+                 its walks (a set pattern that names the members it wants before members \
+                 of any shape tries far less)"
+                    .to_string()
+            }
             // The document's fuel ran out, not this walk's: what was
             // being matched when it did is not what burnt it.
             true => "the fuel the rules about syntax of a document of this size may burn, \
@@ -582,7 +607,7 @@ impl Rule {
         }
         for (input, name, output) in &self.formulas {
             let given = match fill_in(input, &bindings, fresh, Order::Written) {
-                Err(_) if crate::pattern::exhausted() => return Err(self.spent(form)),
+                _ if crate::pattern::exhausted() => return Err(self.spent(form)),
                 given => given.map_err(refused)?,
             };
             let given = bound.hold(given, form, &self.name)?;
@@ -591,7 +616,11 @@ impl Rule {
             if !crate::pattern::burn_with(|left| formula::cost(name, &given, left)) {
                 return Err(self.spent(form));
             }
-            let Some(made) = formula::evaluate(name, &given).map_err(refused)? else {
+            let made = formula::evaluate(name, &given);
+            if crate::pattern::exhausted() {
+                return Err(self.spent(form));
+            }
+            let Some(made) = made.map_err(refused)? else {
                 return Ok(None);
             };
             let made = bound.hold(made, form, &self.name)?;
@@ -1355,7 +1384,9 @@ impl Rules {
             let fill = |template: &Syntax| {
                 rule.metered(
                     || match fill_in(template, &bindings, &tag, Order::Written) {
-                        Err(_) if crate::pattern::exhausted() => Err(rule.spent(site)),
+                        // Refused whatever it gave, where it ran out: a
+                        // fill may give up only leaving a part as it was.
+                        _ if crate::pattern::exhausted() => Err(rule.spent(site)),
                         filled => filled.map_err(|error| refused(site, error)),
                     },
                 )
@@ -1417,10 +1448,9 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::bounded(WORK, grant(form), || {
+        crate::pattern::walk(crate::pattern::account(form), WORK, grant(form), || {
             self.once(form, form, &Bound::of(form))
         })
-        .0
         .map_err(|refused| refused.0)
     }
 
@@ -1499,7 +1529,9 @@ impl Rules {
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
         // One form's expansion is bounded as a whole, every rule and step.
-        crate::pattern::bounded(WORK, grant(form), || self.walked_within(form)).0
+        crate::pattern::walk(crate::pattern::account(form), WORK, grant(form), || {
+            self.walked_within(form)
+        })
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

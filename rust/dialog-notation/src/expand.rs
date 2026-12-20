@@ -1731,6 +1731,14 @@ fn metered<T>(rule: &Definition, run: impl FnOnce() -> T) -> T {
 /// ([`crate::pattern::exhausted`]), naming the rule by its pattern.
 fn spent(tree: &Syntax, rule: &Definition) -> Error {
     let past = match crate::pattern::cut() {
+        // The form's own fuel ran out over its walks, where the forms are
+        // judged apart.
+        true if crate::pattern::judged_apart() => {
+            "the fuel one form of a document checked form by form may burn over its walks \
+             (a set pattern that names the members it wants before members of any shape \
+             tries far less)"
+                .to_string()
+        }
         // The document's fuel ran out, not this form's.
         true => "the fuel the rules about syntax of a document of this size may burn, burnt \
                  by its earlier forms (a set pattern that names the members it wants before \
@@ -3447,7 +3455,8 @@ impl Expander {
         // The rules are tried within a bound of fuel of their own, as a
         // walk of a form of the agreed spelling is
         // (`crate::phase::expand::WORK`).
-        let tried = crate::pattern::bounded(
+        let tried = crate::pattern::walk(
+            crate::pattern::account(&format_args!("tree {}", self.tree)),
             crate::phase::expand::WORK,
             crate::phase::expand::grant(&said),
             || -> Result<(), Error> {
@@ -3492,8 +3501,7 @@ impl Expander {
                 }
                 Ok(())
             },
-        )
-        .0;
+        );
         tried?;
         self.asked.push((tree.clone(), position, self.tree));
         // A read of a concept says every field, or ends with `...`: one
@@ -3694,7 +3702,8 @@ impl Expander {
             // Each form's warnings are matched within a bound of fuel of
             // their own, as it was when it was asked about
             // ([`ask`](Self::ask)).
-            let warned = crate::pattern::bounded(
+            let warned = crate::pattern::walk(
+                crate::pattern::account(&format_args!("tree {tree}")),
                 crate::phase::expand::WORK,
                 crate::phase::expand::grant(&form),
                 || -> Result<Vec<&String>, Error> {
@@ -3712,8 +3721,7 @@ impl Expander {
                     }
                     Ok(warned)
                 },
-            )
-            .0;
+            );
             let (warned, refusal) = match warned {
                 Ok(warned) => (warned, None),
                 Err(error) => (Vec::new(), Some(error)),

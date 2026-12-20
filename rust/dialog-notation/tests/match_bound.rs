@@ -3,12 +3,22 @@
 //! that does not end, naming the rule, instead of running on (the
 //! milestone "Macros as data", delivery (a): a peer's looping macro is
 //! refused at each use).
+//!
+//! Some tests here guard against refusing too much and pass on the
+//! code before the bound as well: they assert that a document is taken,
+//! or refused for no rule expanding it, never `Endless`.
+//! `it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply`,
+//! `it_takes_many_uses_of_a_macro_of_many_conclusions`,
+//! `it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit`,
+//! `it_takes_many_uses_of_a_set_pattern_naming_its_member_first` and
+//! `it_fills_a_repeat_and_a_written_set_in_linear_work` are these; the
+//! last took about a hundred seconds before filling was made linear.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Error, check, check_forms};
 
 /// A macro whose set pattern takes six members of any kind and then one
 /// that no member is, `(:never ?g)`: against a set of `n` members it
@@ -479,5 +489,120 @@ fn it_fills_a_repeat_and_a_written_set_in_linear_work() -> Result<()> {
                 .collect::<Vec<_>>()
         );
     }
+    Ok(())
+}
+
+/// A use of `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` for each of `uses`
+/// entities, against `members` members besides `[:id …]`: the member it
+/// names is written last, so each use burns more than its walk's grant.
+fn named_last(uses: usize, members: usize) -> String {
+    let rule = "(deduce {:when #{(expand (rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
+                :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
+    let fields = (0..members)
+        .map(|at| format!("[:f{at} {at}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let uses = (0..uses)
+        .map(|at| format!("(rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}")
+}
+
+/// Whether any of `refused` is a use of `rec` refused as `Endless`.
+fn refuses_a_use(refused: &[Error]) -> bool {
+    refused
+        .iter()
+        .any(|error| matches!(error, Error::Endless(endless) if endless.form.starts_with("(rec ")))
+}
+
+/// A walk is granted fuel by the parts of its form, a leaf one part
+/// however long: a form holding a string of two million bytes earns the
+/// document no more than a short one, so forty uses of a rule that burns
+/// more than its grant a walk are refused as `Endless` beside it as
+/// without it. Granted by bytes, the string's walks granted the document
+/// some thirty million a walk, and every use was taken.
+#[dialog_common::test]
+fn it_grants_a_long_string_no_more_fuel_than_a_short_one() -> Result<()> {
+    let long = format!("(app/nop \"{}\")", "a".repeat(2_000_000));
+    let refused = refusals(&format!("{long}\n{}", named_last(40, 60)))?;
+    assert!(
+        refuses_a_use(&refused),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(120).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// `syntax/bound` puts a list wherever its variable is written, and what
+/// it makes burns fuel as it is made: a body of two thousand premises
+/// each naming a list of two thousand parts is refused as `Endless` for
+/// its fuel. Charged only for what it was given, the formula made its
+/// four million parts in full, and only then was the form refused for
+/// its size.
+#[dialog_common::test]
+fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
+    let k = 2_000;
+    let zeros = vec!["0"; k].join(" ");
+    let premises = (0..k)
+        .map(|at| format!("(?p :a/x{at} ?h)"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!(
+        "(deduce {{:when #{{(expand (app/bb ?head ?body)) \
+         ({{:head ?head :body ?body}} syntax/bound ?out)}} \
+         :assert #{{(syntax (assert (app:x :app/bb true)))}} :name :app/bb}})\n\
+         (app/bb (?p :app/page {{:html ?h}}) [(?h = [:ul {zeros}]) {premises}])"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.through == ["app/bb"] && endless.past.contains("fuel")),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error
+                .to_string()
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// Checked form by form, each form is judged under fuel of its own: five
+/// uses that burn more than their grants are taken beside twenty forms
+/// refused for their fuel, as they are alone, and the twenty are refused.
+/// Under fuel the forms shared, the twenty spent it, and all five uses
+/// were refused.
+#[dialog_common::test]
+fn it_judges_each_form_apart_when_checked_form_by_form() -> Result<()> {
+    let slow = (0..20)
+        .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let forms = |text: &str| -> Result<Vec<Error>> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check_forms(&mut analyzer, text);
+        Ok(checked
+            .refusals()
+            .filter_map(|diagnostic| diagnostic.refusal.clone())
+            .collect())
+    };
+    let good = named_last(5, 30);
+    assert!(forms(&good)?.is_empty());
+    let refused = forms(&format!("{SLOW}\n{good}\n{slow}"))?;
+    assert!(!refuses_a_use(&refused), "{refused:?}");
+    assert_eq!(refused.len(), 20, "{refused:?}");
+    assert!(
+        refused.iter().all(
+            |error| matches!(error, Error::Endless(endless) if endless.through == ["app/slow"])
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }

@@ -35,7 +35,11 @@ byte of a name or a constant. So the time a check spends on rules about
 syntax is its fuel times a small constant, whatever the rule. Each walk
 of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
-and 16 more for each part of the form. The prelude's own rules burn none.
+and 48 more for each part of the form, a leaf one part however long its
+name or constant. Checked form by form, each form instead burns fuel of
+its own: 524,288 and the same grants for each of its walks, afresh in
+each pass, so a form refused for its fuel leaves the others theirs. The
+prelude's own rules burn none.
 A form that runs out is refused as `Error::Endless`, naming the rule,
 with the advice to name a set's wanted members first; a form refused
 because the document's fuel ran out says so.
@@ -46,10 +50,14 @@ tests burns at most 49,384, and the documents of its `deep_chain` and
 macro of thirty-one conclusions used a hundred times burns at most 7,162
 a walk, and `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one
 members used a thousand times at most 7,071; both are taken. Each attack
-the reviews of #1108 found that is refused is refused within a second
-more than its document takes to check without the rule: two thousand
-uses of a rule padded with a hundred thousand parts in 0.7 to 0.8
-seconds, and a single form within 0.9.
+the reviews of #1108 found that is refused is refused in 0.02 to 0.87
+seconds more than its document takes to check without the rule: two
+thousand uses of a rule padded with a hundred thousand parts in 0.78 to
+0.87 seconds, a single form in at most 0.79, four hundred costly uses
+beside a string of four million bytes in 0.26, and a `syntax/bound`
+whose output would be quadratic in its input in 0.28. A thousand distinct
+costly uses take 2.2 seconds checked form by form, against 0.1 for the
+same forms no rule expands.
 
 What this changes for you:
 
@@ -72,12 +80,20 @@ What this changes for you:
   finds `[:id …]` at its first try, and a document may use it a thousand
   times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
   walk: a document that uses it fifteen times is taken, and of one that
-  uses it twenty times five uses are refused.
+  uses it twenty times three uses are refused. Checked form by form, a
+  use must fit its own fuel: the same pattern is taken against thirty
+  members and refused against forty or more.
 - A rule whose work grows with the form it walks is taken however often
-  a document uses it, within 16 fuel for each part of the form a walk:
+  a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
-  thousand entries burns 38,879 a walk and is taken, in 10.8 seconds
-  against 7.6 for the document with no rule.
+  thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
+  against 7.8 for the document with no rule. A long string or name earns
+  a walk no more than a short one.
+- A document's `syntax/bound` burns fuel for every list it puts, so one
+  whose output would be quadratic in its input is refused for its fuel
+  before it is made. The prelude's own `:bound` rule burns none, and a
+  `concept` written that way is still quadratic
+  ([#1132](https://github.com/dialog-db/dialog-db/issues/1132)).
 - Filling a template is linear in what it makes
   ([#1123](https://github.com/dialog-db/dialog-db/issues/1123)): a
   repeat's turn no longer copies every binding, and a set's members and

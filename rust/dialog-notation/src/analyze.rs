@@ -336,8 +336,8 @@ impl Analyzer {
     /// first, and what neither defines is analyzed without them: which
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
-        // The document's forms are bounded together, each within its own
-        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        // Each form is judged under fuel of its own (`analyze_forms_within`);
+        // the document's bound holds what no walk of a form does.
         crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
             self.analyze_forms_within(trees)
         })
@@ -357,7 +357,14 @@ impl Analyzer {
             _ => None,
         };
         loop {
-            let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
+            // Each form is judged under fuel of its own, afresh in each
+            // pass, so a form refused for its fuel leaves the others
+            // theirs (`phase::expand::FORM_WORK`).
+            let expander = &mut self.expander;
+            let (analyzed, diagnostics) =
+                crate::pattern::apart(crate::phase::expand::FORM_WORK, || {
+                    expander.check(trees.to_vec())
+                });
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {
                 let refused: BTreeSet<usize> = diagnostics

@@ -449,6 +449,12 @@ pub(crate) fn burn_copy(tree: &Syntax) -> bool {
     burn_with(|left| weigh(tree, COPY, left))
 }
 
+/// What copying `tree` burns ([`burn_copy`]), counted no further than
+/// past `most`.
+pub(crate) fn copy_upto(tree: &Syntax, most: usize) -> usize {
+    weigh(tree, COPY, most)
+}
+
 /// Burn what copying `bindings` takes: each name and what it holds,
 /// copied ([`burn_copy`]).
 pub(crate) fn burn_bindings(bindings: &Bindings) -> bool {
@@ -517,6 +523,37 @@ fn weigh(tree: &Syntax, part: usize, most: usize) -> usize {
         }
     }
     size
+}
+
+/// How many parts `tree` has, itself among them, counted no further than
+/// past `most`: a leaf is one part however long its name or constant.
+/// What a walk of a form is granted by ([`crate::phase::expand::grant`]),
+/// so a long string or name earns a walk no more than a short one.
+pub(crate) fn parts_upto(tree: &Syntax, most: usize) -> usize {
+    let mut parts = 0;
+    let mut open = vec![tree];
+    while let Some(tree) = open.pop() {
+        parts += 1;
+        if parts > most {
+            return parts;
+        }
+        match tree {
+            Syntax::Application(operator, operand) => {
+                open.push(operator);
+                open.extend(operand.items.iter());
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    open.push(key);
+                    open.push(value);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items.iter()),
+            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+        }
+    }
+    parts
 }
 
 /// The bytes of `tree`'s own name or constant, where it is a leaf: what
@@ -670,6 +707,92 @@ pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
+thread_local! {
+    /// The fuel each form has left where the forms of a document are
+    /// judged apart ([`apart`]), and what each begins with; `None` where
+    /// they share the document's.
+    static ACCOUNTS: std::cell::RefCell<Option<(usize, std::collections::HashMap<u64, usize>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What `run` gives with the forms of a document judged apart: each walk
+/// of a form ([`walk`]) burns fuel of the form's own, `base` to begin
+/// with and the walk's grant, never fuel the forms share. So a form
+/// refused for its fuel leaves the others theirs, wherever it stands.
+/// Checking a document form by form judges each form so; checking it
+/// whole bounds its forms together.
+pub(crate) fn apart<T>(base: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(usize, std::collections::HashMap<u64, usize>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACCOUNTS.with(|accounts| *accounts.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(ACCOUNTS.with(|accounts| {
+        accounts
+            .borrow_mut()
+            .replace((base, std::collections::HashMap::new()))
+    }));
+    run()
+}
+
+/// Whether the forms of the document under way are judged apart
+/// ([`apart`]): a form that runs out has then spent fuel of its own, not
+/// the document's.
+pub(crate) fn judged_apart() -> bool {
+    ACCOUNTS.with(|accounts| accounts.borrow().is_some())
+}
+
+/// What a form is known by among the accounts of forms judged apart
+/// ([`apart`]): a hash of what `key` writes.
+pub(crate) fn account(key: &impl std::fmt::Display) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What `run` gives as one walk of the form known by `key` ([`account`]),
+/// bounded by `limit` with `grant` ([`bounded`]). Where the forms are
+/// judged apart ([`apart`]), the walk burns the form's own fuel and
+/// leaves the document's as it was; elsewhere it burns the document's.
+pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -> T) -> T {
+    let Some(left) = ACCOUNTS.with(|accounts| {
+        accounts
+            .borrow()
+            .as_ref()
+            .map(|(base, kept)| kept.get(&key).copied().unwrap_or(*base))
+    }) else {
+        return bounded(limit, grant, run).0;
+    };
+    struct Restore {
+        key: u64,
+        fuel: Option<usize>,
+        spent: bool,
+        cut: bool,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
+            ACCOUNTS.with(|accounts| {
+                if let Some((_, kept)) = accounts.borrow_mut().as_mut() {
+                    kept.insert(self.key, left);
+                }
+            });
+            FUEL.with(|fuel| fuel.set(self.fuel));
+            SPENT.with(|spent| spent.set(self.spent));
+            CUT.with(|cut| cut.set(self.cut));
+        }
+    }
+    let _restore = Restore {
+        key,
+        fuel: FUEL.with(|fuel| fuel.replace(Some(left))),
+        spent: SPENT.with(|spent| spent.replace(false)),
+        cut: cut(),
+    };
+    bounded(limit, grant, run).0
+}
+
 /// What `run` gives, with at most `limit` fuel burnt by the patterns it
 /// matches and the templates it fills, and whether it ran out.
 ///
@@ -689,8 +812,8 @@ pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
 /// nothing. So the time a run takes is its fuel times a small constant,
 /// whatever the rule and the form: measured 2026-12-20 in the dev
 /// profile, each attack the reviews of #1108 found that is refused is
-/// refused within a second more than its document takes to check without
-/// the rule (`phase::expand::WALK_GRANT`). Out of fuel, every burn
+/// refused in 0.02 to 0.87 seconds more than its document takes to check
+/// without the rule (`phase::expand::WALK_GRANT`). Out of fuel, every burn
 /// fails ([`burn`]), the run gives up as a match that does not apply or
 /// a fill that fails, and [`exhausted`] says so, so the caller refuses
 /// the form rather than take it as unmatched. The prelude's own rules
