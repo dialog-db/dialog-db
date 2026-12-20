@@ -1526,9 +1526,11 @@ where
     // Nor a fact under a name the engine keeps, but the engine's own,
     // written into a session or durable layer.
     refuse_reserved_shares(&changes)?;
-    let mut changes = changes;
+    // The staged writes stay named past the settled batch that shadows
+    // them below: the declarations they hold are written as machinery.
+    let mut written = changes;
     let mut transients = transients;
-    let shares = changes.take_shares();
+    let shares = written.take_shares();
     // A declaration is read from the primary alone: one written into a
     // layer is refused before anything is settled.
     refuse_layered_declarations(&shares, through_stack)?;
@@ -1557,7 +1559,7 @@ where
     if let Some(stack) = &stack {
         refuse_unread_layers(&shares, stack)?;
     }
-    changes.apply(primary);
+    written.apply(primary);
     // Only a link retracting something into a layer has a retraction
     // to check; every other commit goes on as it did, building no view
     // and boxing no future for it.
@@ -1598,7 +1600,7 @@ where
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
-        &changes,
+        &written,
         env,
     ))
     .await?;
@@ -1740,6 +1742,14 @@ where
     let mut machinery = store_assets(&view, changes.take_assets(), env).await?;
     if !pointers.is_empty() {
         machinery.extend(pointers.into_instructions());
+    }
+    // The attributes the link declares and withdraws are the engine's own
+    // writes, machinery past the refusal of a `dialog.` relation the
+    // link's own writes meet: no statement can write them.
+    // A link that declares nothing builds no source for it.
+    if !written.declarations().is_empty() {
+        let declarations = written.declarations().clone();
+        machinery.extend(Box::pin(declarations.instructions(&view.to_source(), env)).await?);
     }
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
