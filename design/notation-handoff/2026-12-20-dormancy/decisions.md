@@ -9,7 +9,9 @@ write them. So most attributes have no stored declaration today, and "no
 declaration" cannot mean dormant.
 
 Each call below gives what was taken, why, and the prior art. Calls
-marked "to confirm" are the maintainer's to settle.
+marked "to confirm" are the maintainer's to settle. The coordinator
+accepted all eleven after review 1, which then asked for the fixes
+recorded under calls 2, 4, 5, 6 and 8 ("Amended after review 1").
 
 ## 1. Dormant means revoked, and a revoke writes a revocation
 
@@ -54,13 +56,35 @@ Each identifier is in one of three states:
 Only "revoked" is dormant.
 
 - `Transaction::revoke` puts an identifier in the revoked state.
-- `Transaction::declare` puts it in the declared state. It also
-  withdraws any revocation on that entity, because a declaration's
-  entity holds exactly the declaration.
+- `Transaction::declare` puts it in the declared state.
 - `Transaction::undeclare` puts it in the neither state. It withdraws
-  the declaration and the revocation, so the effects fire again, as they
-  do on any undeclared attribute. It is a correction ("forget this
-  declaration"), not a stop.
+  the declaration, so the effects fire again, as they do on any
+  undeclared attribute. It is a correction ("forget this declaration"),
+  not a stop.
+
+Amended after review 1: a revocation is of an identifier, so both
+`declare` and `undeclare` withdraw every `dialog.attribute/revoked`
+naming the identifier, on whichever entity it is held, as dispatch
+counts it. Before, they withdrew only the one on the attribute's own
+entity. So revoking one type, declaring another and withdrawing that
+left the effect asleep, and a peer's revocation on another entity could
+be lifted only by a standing declaration.
+
+Within one transaction, last wins per attribute entity. A `revoke` of
+one type beside a `declare` of another keeps both: the revocation on
+its entity, the declaration on the other. The declaration standing
+keeps the effect awake, and the revocation stays listed until a later
+declaration or withdrawal under the identifier lifts it.
+
+A revocation held on an entity that is not the identifier's own
+attribute entity (`id:stray`, or another attribute's) is honoured, not
+set aside as misplaced. A peer's revoke is a revoke, and the identifier
+the fact names is what dormancy is about (call 3). Setting it aside
+would let a peer's revoke written in an older or another
+implementation's shape go unseen as a revoke while still being held.
+It is listed with its entity in `Revoked::revocations`, so it is
+visible, and dispatch, `dialog.rule/dormant` and `revoked()` all count
+it.
 
 When a revocation and a decodable declaration both stand, the
 identifier counts as declared. This happens when two writers revoke and
@@ -68,6 +92,13 @@ reassert at once and both facts survive the merge. Each replica decides
 from the facts it holds, so every replica holding the same facts
 agrees. This also follows R61's "woken if the claim is asserted again":
 an assertion that arrived wakes the effect.
+
+This is the add-wins rule of an observed-remove set (OR-Set): when an
+add and a concurrent remove of one element meet, the add wins, because
+the remove removes only what it observed (Shapiro, Preguiça, Baquero and
+Zawirski, "A comprehensive study of Convergent and Commutative
+Replicated Data Types", INRIA RR-7506, 2011). Here the declaration is
+the add and the revocation the remove.
 
 ## 3. Dormancy is per identifier (to confirm)
 
@@ -99,11 +130,18 @@ This follows the coordinator's leaning, and the facts support it:
   repair pass. A computed state cannot drift, and every replica agrees
   on it.
 - **It is cheap.** A rule with no trigger, which is every rule but an
-  effect, costs one `Option` test. An effect costs one probe of the
-  value index (`dialog.attribute/revoked` = its identifier) per distinct
-  trigger per induction, remembered for the induction's rounds. The
-  declarations under the identifier are read only when a revocation
-  names it.
+  effect, costs one `Option` test. For an effect, the identifiers the
+  committed revocations name are scanned once per head and kept in the
+  rule cache, beside the trigger footprint. Like the footprint, the set
+  is carried to the new head over every commit that declares, withdraws
+  and revokes nothing, so a branch with no revocation pays a set lookup
+  per distinct trigger per induction and no tree probe. The precise
+  probe and the declarations under the identifier are read only when a
+  revocation names it.
+
+  Amended after review 1, which measured the first version, with one
+  value-index probe per trigger per induction, at about 1% of a commit
+  firing four effects.
 - **A revoke in the triggering commit counts.** A revoke staged in the
   same transaction as the trigger's write stops that commit's firing, as
   a rule retracted in its triggering commit does not fire. A declaration
@@ -128,17 +166,18 @@ A dormant effect is not an error. It is the state its author's revoke
 asked for, so it is not answered under `dialog.rule/error`.
 
 `BranchAttributes::revoked()` lists the identifiers that are revoked,
-and each revocation set aside with why (see call 10).
+every revocation that names an identifier with the entity holding it
+(call 2), and each revocation set aside with why (see call 10).
 
 The Rust `Transaction::revoke` returns the transaction, as `declare`
 does, so what a revoke put to sleep is read from `dialog.rule/dormant`
 after the commit. The notation report (a `Did` listing the effects made
 dormant) belongs with the notation spelling (call 8).
 
-## 6. Waking does not replay
+## 6. Waking does not replay what an induction saw asleep
 
 A woken effect fires on what is written from the commit that wakes it.
-Facts written while it slept do not fire.
+A fact that an induction saw while the effect slept never fires.
 
 This follows R61's "stopped", the coordinator's leaning, and Postgres:
 a row changed while `DISABLE TRIGGER` is in force never fires the
@@ -153,11 +192,22 @@ It falls out of the engine without special handling:
   not run.
 - Declaration writes are not induction stimulus (`induction_ignores`).
 
-To confirm: suppose a pull brings both a trigger fact and the
-reassertion. The replica induces the pull at its next inducing instant,
-when the trigger is live, so the fact fires there. On the peer that
-wrote them, it may not have. This is the existing property that each
-replica induces at its own instants, not a new one.
+Amended after review 1, and narrowed: the rule is about what an
+induction has seen, not about when a fact was written. A fact that
+arrived by pull and that no induction has seen when the effect wakes
+fires at the next induction. That may be the waking commit itself,
+which catches up the pull's lag with its declaration applied.
+
+The review weighed patching the waking commit so that it judges the lag
+by the committed state. That would cover the waking commit only: lag
+left un-induced past it would fire at any later commit anyway, and the
+semantics would be mixed. The narrowed rule is the honest one. It is
+consistent with each replica inducing at its own commits, and the
+one-pull case falls under it: a pull bringing both a trigger fact and
+the reassertion fires the fact at the next induction, though on the
+peer that wrote them it may not have fired. Both halves are pinned by
+tests on both providers: a pulled fact induced (`Branch::induce`)
+before the wake never fires, and one not yet induced fires at the wake.
 
 ## 7. No identity moves
 
@@ -194,6 +244,13 @@ writes its declaration, at one read per claim per apply. That call
 belongs with C5-4. My recommendation: an applied `claim` declares (a
 claim held exactly writes nothing), and `(retract (claim …))` revokes,
 both in one PR after C5-4 (to confirm).
+
+A question for when the spelling lands (review 1): in the notation,
+"revoke" already means deleting an effect (#1140, `(retract (effect …))`
+takes the rule away). A one-operand `dialog.n.revoke` that suspends
+rather than deletes would give one word two meanings. Whether a claim's
+revoke takes another primitive word, or whether the two are reconciled
+some other way, is to settle then.
 
 Until then, dormancy is built and tested through `Transaction::revoke`,
 `Transaction::declare` and `Transaction::undeclare`.

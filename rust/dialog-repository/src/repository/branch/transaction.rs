@@ -631,6 +631,27 @@ pub(crate) fn carry_footprint(
     }
 }
 
+/// Carry the revoked identifiers cached at `previous` forward to
+/// `revision`, for a commit that declares, withdraws and revokes no
+/// attribute: the set is a function of the committed
+/// `dialog.attribute/revoked` facts, which only those write (an
+/// application's write of one is refused). A commit that writes any
+/// leaves the new head unscanned, and the first effect dispatched over it
+/// scans it.
+pub(crate) fn carry_revocations(
+    cache: &SharedRuleCache,
+    previous: Option<&Revision>,
+    revision: &Revision,
+) {
+    let revoked = match previous {
+        None => Some(Arc::default()),
+        Some(previous) => cache.revocations(previous),
+    };
+    if let Some(revoked) = revoked {
+        cache.record_revocations(revision.clone(), revoked);
+    }
+}
+
 impl Branch {
     /// Run commit-time induction with no changes of this transaction's
     /// own: catches inductive rules up over `(watermark, head]` — the

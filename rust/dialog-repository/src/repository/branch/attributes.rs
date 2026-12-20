@@ -70,6 +70,12 @@ pub struct Revoked {
     /// (`dialog.rule/trigger`) are dormant. An identifier revoked and
     /// declared again, whoever declared it, is not here.
     pub identifiers: Vec<The>,
+    /// Every revocation the branch holds that names an identifier, its
+    /// entity and the identifier, by entity: one on the identifier's own
+    /// attribute entity, as `Transaction::revoke` writes it, and one a
+    /// peer left on any other entity, which revokes the identifier all
+    /// the same and is listed so that it is seen.
+    pub revocations: Vec<(Entity, The)>,
     /// The revocations that name no identifier, a peer's or a newer
     /// release's: each entity and why. None of them makes an effect
     /// dormant, and none fails a read.
@@ -218,13 +224,14 @@ impl BranchAttributes<'_> {
             + ConditionalSync,
     {
         let mut revoked = Revoked::default();
-        let mut named: Vec<The> = Vec::new();
+        let mut named: BTreeMap<String, The> = BTreeMap::new();
         for fact in self.facts(Selector::new().the(revoked_attr()), env).await? {
             match revocation(&fact.is) {
                 Ok(identifier) => {
-                    if !named.contains(&identifier) {
-                        named.push(identifier);
-                    }
+                    named
+                        .entry(identifier.to_string())
+                        .or_insert_with(|| identifier.clone());
+                    revoked.revocations.push((fact.of, identifier));
                 }
                 Err(reason) => revoked.set_aside.push(SetAsideDeclaration {
                     entity: fact.of,
@@ -232,14 +239,15 @@ impl BranchAttributes<'_> {
                 }),
             }
         }
-        for identifier in named {
+        for identifier in named.into_values() {
             if self.named(&identifier, env).await?.attributes.is_empty() {
                 revoked.identifiers.push(identifier);
             }
         }
-        revoked
-            .identifiers
-            .sort_by_key(|identifier| identifier.to_string());
+        revoked.revocations.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.to_string().cmp(&b.1.to_string()))
+        });
         Ok(revoked)
     }
 
@@ -343,8 +351,9 @@ pub(crate) struct Declarations(Vec<Pending>);
 enum Pending {
     /// Declare it.
     Declare(Declaration),
-    /// Withdraw every declaration fact held on it, and its revocation.
-    Withdraw(Entity),
+    /// Withdraw every declaration fact held on it, and every revocation
+    /// of its identifier.
+    Withdraw(Declaration),
     /// Withdraw every declaration fact held on it and hold it revoked.
     Revoke(Declaration),
 }
@@ -357,13 +366,16 @@ pub(crate) struct Asked {
     pub(crate) declares: bool,
     /// An attribute under it is revoked.
     pub(crate) revokes: bool,
+    /// An attribute under it is withdrawn.
+    pub(crate) withdraws: bool,
 }
 
 impl Pending {
     fn entity(&self) -> &Entity {
         match self {
-            Pending::Declare(declaration) | Pending::Revoke(declaration) => declaration.entity(),
-            Pending::Withdraw(entity) => entity,
+            Pending::Declare(declaration)
+            | Pending::Revoke(declaration)
+            | Pending::Withdraw(declaration) => declaration.entity(),
         }
     }
 }
@@ -396,6 +408,9 @@ impl Declarations {
                 }
                 Pending::Revoke(declaration) if declaration.identifier() == identifier => {
                     asked.revokes = true;
+                }
+                Pending::Withdraw(declaration) if declaration.identifier() == identifier => {
+                    asked.withdraws = true;
                 }
                 _ => {}
             }
@@ -434,6 +449,38 @@ impl Declarations {
         let mut changes = Changes::new();
         let description = description_attr();
         let revoked = revoked_attr();
+        // A revocation is of an identifier, whichever entity holds it, so
+        // declaring or withdrawing an attribute withdraws every revocation
+        // of its identifier: one a peer left on another entity, or on the
+        // attribute of another type. One on an entity the transaction asks
+        // something of is that entity's own to keep or withdraw, below, so
+        // a revoke of one type beside a declare of another keeps its
+        // revocation, and the standing declaration wins (call 2).
+        let mut lifted: Vec<&str> = Vec::new();
+        for pending in &self.0 {
+            if let Pending::Declare(declaration) | Pending::Withdraw(declaration) = pending
+                && !lifted.contains(&declaration.identifier())
+            {
+                lifted.push(declaration.identifier());
+            }
+        }
+        for identifier in lifted {
+            let named = Selector::new()
+                .the(revoked.clone())
+                .is(Value::String(identifier.to_owned()));
+            let held: Vec<Fact> = select_from_source(source, env, named)
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?
+                .into_iter()
+                .filter_map(|row| row.to_owned().ok())
+                .collect();
+            for fact in held {
+                if !self.touches(&fact.of) {
+                    changes.dissociate(fact.the, fact.of, fact.is);
+                }
+            }
+        }
         for pending in self.0 {
             let held: Vec<Fact> =
                 select_from_source(source, env, Selector::new().of(pending.entity().clone()))
@@ -530,8 +577,10 @@ impl<L: Line> Transaction<L> {
     /// The entity then holds exactly this declaration: what it held
     /// beside it (a peer's type spelled another way or another type, a
     /// description another writer left) is withdrawn, which repairs a
-    /// declaration set aside for it. Declaring it with no description
-    /// leaves the description held. Declaring an attribute held exactly
+    /// declaration set aside for it. Every revocation of its identifier,
+    /// on whichever entity, is withdrawn too, which wakes the effects
+    /// firing on it ([`revoke`](Self::revoke)). Declaring it with no
+    /// description leaves the description held. Declaring an attribute held exactly
     /// as declared writes nothing, and a transaction left with nothing
     /// else to write mints no revision. The attribute's layer
     /// (`in:`) is no part of it and is not stored. Of a `declare` and an
@@ -553,7 +602,8 @@ impl<L: Line> Transaction<L> {
 
     /// Withdraw the declaration of `attribute`: every `dialog.attribute/*`
     /// fact held on its entity, whichever writer left it (a peer's type
-    /// spelled another way, a description), its revocation among them.
+    /// spelled another way, a description), and every revocation of its
+    /// identifier, on whichever entity it is held.
     /// The attribute is then neither listed nor set aside, and is as one
     /// never declared: the effects firing on it fire, as they do on an
     /// attribute no declaration names. To stop them, revoke it
@@ -561,10 +611,10 @@ impl<L: Line> Transaction<L> {
     /// nothing. Of a `declare`, an `undeclare` and a `revoke` of one
     /// attribute in a transaction, the last wins.
     pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
-        let entity = Declaration::of(attribute)?.entity().clone();
+        let declaration = Declaration::of(attribute)?;
         self.changes
             .declarations_mut()
-            .ask(Pending::Withdraw(entity));
+            .ask(Pending::Withdraw(declaration));
         Ok(self)
     }
 
@@ -577,9 +627,20 @@ impl<L: Line> Transaction<L> {
     /// on nothing, from this commit on, the commit's own writes included.
     /// `dialog.rule/dormant` reports each one, and
     /// [`BranchAttributes::revoked`] the identifiers. Declaring the
-    /// attribute again ([`declare`](Self::declare)) wakes them: they fire
-    /// on what is written from then on, not on what was written while
-    /// they slept, and no rule is written or changes its identity.
+    /// attribute again ([`declare`](Self::declare)) wakes them, and no
+    /// rule is written or changes its identity. A woken effect fires on
+    /// what is written from then on. Of what was written while it slept,
+    /// a fact an induction saw then (a commit here, or
+    /// [`Branch::induce`](crate::Branch::induce)) never fires; a fact that
+    /// arrived by pull and no induction has seen yet when the effect
+    /// wakes fires at the next induction, which may be the waking commit:
+    /// each replica induces at its own commits. A pull that brings a
+    /// trigger fact and a declaration together is such a case.
+    ///
+    /// A revocation is of an identifier: one held on any entity, a
+    /// peer's on another attribute's among them, revokes it, and a
+    /// declaration or a withdrawal of any attribute under the identifier
+    /// lifts every one.
     ///
     /// A claim never stored can be revoked: a branch stores few
     /// declarations, and a revocation is what says the claim is revoked,

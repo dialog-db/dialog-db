@@ -39,20 +39,33 @@ What this changes for you:
   the identifier stands. A claim that was never declared can be revoked.
   Revoking one already revoked writes nothing. An attribute under
   `dialog.` is refused, `DeclarationError::Reserved`.
-- `Transaction::declare` of a revoked claim wakes its effects. They fire
-  on what is written from then on, not on what was written while they
-  slept. No rule is written, and no rule's identity moves.
-- Changed: `Transaction::undeclare` also withdraws a revocation held on
-  the attribute's entity, leaving the claim as one never declared, so
-  its effects fire. Of a `declare`, an `undeclare` and a `revoke` of one
-  attribute in a transaction, the last wins.
+- `Transaction::declare` of a revoked claim wakes its effects. No rule is
+  written, and no rule's identity moves. A woken effect fires on what is
+  written from then on. Of what was written while it slept, a fact an
+  induction saw then (a commit, or `Branch::induce`) never fires. A fact
+  that arrived by pull and that no induction has seen when the effect
+  wakes fires at the next induction, which may be the waking commit:
+  each replica induces at its own commits. A pull bringing a trigger
+  fact and the reassertion together is such a case.
+- A revocation is of an identifier. One held on any entity revokes it,
+  a peer's on another attribute's entity among them. `declare` and
+  `undeclare` of any attribute under the identifier withdraw every
+  revocation of it.
+- Changed: `Transaction::undeclare` also withdraws the revocations of
+  the attribute's identifier, leaving the claim as one never declared,
+  so its effects fire. Of a `declare`, an `undeclare` and a `revoke` of
+  one attribute in a transaction, the last wins. A `revoke` of one type
+  beside a `declare` of another keeps both, and the declaration standing
+  keeps the effect awake.
 - New report: `dialog.rule/dormant`, answered by the branch and never
   stored, like `dialog.rule/quarantined`. Each row is a dormant effect,
   valued with its trigger as a symbol. A dormant effect is not answered
   under `dialog.rule/error`.
-- New: `Branch::attributes().revoked(env)` answers `Revoked { identifiers,
-  set_aside }`: the identifiers revoked with no declaration standing,
-  and each revocation that names no identifier, with why.
+- New: `Branch::attributes().revoked(env)` answers `Revoked {
+  identifiers, revocations, set_aside }`: the identifiers revoked with
+  no declaration standing, every revocation that names an identifier
+  with the entity holding it, and each revocation that names no
+  identifier, with why.
 - New in `dialog_query`: `attribute::declaration::revoked_attr`,
   `revocation` and `Declaration::identifier`, and
   `rule::statement::dormant_attr`.
@@ -65,8 +78,12 @@ What this changes for you:
   no relation, under `dialog.`) revokes nothing and is listed in
   `Revoked::set_aside`. A declaration that does not decode does not wake
   an effect.
-- The notation has no spelling for revoking a claim yet. It is to come
-  with a `claim` that declares as a document is applied.
+- R61 is partly built. The notation has no spelling for revoking a claim
+  yet, and a notation `claim` writes no declaration when a document is
+  applied, so applying a document again does not wake a claim an
+  embedder revoked through `Transaction::revoke`. Only
+  `Transaction::declare` or `undeclare` does. The notation spelling, and
+  a `claim` that declares as it is applied, are to come after C5-4.
 
 #### Compatibility and migration
 

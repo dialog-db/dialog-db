@@ -554,6 +554,13 @@ struct RuleCacheInner {
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
     footprints: VecDeque<(Revision, TriggerFootprint)>,
+    /// The identifiers the committed `dialog.attribute/revoked` facts
+    /// name, each set as of the head it was scanned at, the latest last:
+    /// at most [`FOOTPRINTS`]. What commit-time dispatch asks before it
+    /// probes whether an effect's trigger is revoked, so a branch holding
+    /// no revocation pays no probe once a head is scanned (see
+    /// `transaction/induce/dormancy.rs`).
+    revocations: VecDeque<(Revision, Arc<BTreeSet<String>>)>,
     /// Committed inductive-rule entities watching an `on:` entity, as
     /// of a branch head.
     triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
@@ -1296,6 +1303,30 @@ impl RuleCache {
             inner.footprints.pop_front();
         }
         inner.footprints.push_back((head, footprint));
+    }
+
+    /// The identifiers the committed revocations name if scanned at
+    /// `head`; `None` if absent or stale.
+    pub(crate) fn revocations(&self, head: &Revision) -> Option<Arc<BTreeSet<String>>> {
+        self.inner
+            .read()
+            .revocations
+            .iter()
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
+            .map(|(_, revoked)| revoked.clone())
+    }
+
+    /// Record the identifiers the committed revocations name at `head`.
+    pub(crate) fn record_revocations(&self, head: Revision, revoked: Arc<BTreeSet<String>>) {
+        let mut inner = self.inner.write();
+        inner
+            .revocations
+            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
+        if inner.revocations.len() >= FOOTPRINTS {
+            inner.revocations.pop_front();
+        }
+        inner.revocations.push_back((head, revoked));
     }
 
     /// Cached committed inductive-rule entities watching `on` if

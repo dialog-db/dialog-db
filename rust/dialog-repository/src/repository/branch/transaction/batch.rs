@@ -22,7 +22,9 @@
 use super::induce::{induce, succession_in_own};
 use super::succession;
 use super::withdraw;
-use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
+use super::{
+    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
+};
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
@@ -1748,7 +1750,8 @@ where
     // writes, machinery past the refusal of a `dialog.` relation the
     // link's own writes meet: no statement can write them.
     // A link that declares nothing builds no source for it.
-    if !written.declarations().is_empty() {
+    let declares = !written.declarations().is_empty();
+    if declares {
         let declarations = written.declarations().clone();
         machinery.extend(Box::pin(declarations.instructions(&view.to_source(), env)).await?);
     }
@@ -1792,6 +1795,9 @@ where
         }
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
+        }
+        if !declares {
+            carry_revocations(&rule_cache, previous.as_ref(), &minted.revision);
         }
         if !touches_rule_facts {
             rule_cache.carry_rules_root(

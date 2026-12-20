@@ -18,7 +18,8 @@
 //! effect, is not looked at, and an effect's trigger is read once an
 //! induction.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, is_reserved};
 use dialog_corpus::{Selector, Value};
@@ -72,11 +73,17 @@ impl<'d> Dormancy<'d> {
     }
 }
 
-/// Whether `identifier` is revoked: a revocation names it and no
-/// declaration under it stands, over `view` with `pending`, what the
-/// commit writes, laid over it. A revocation and a declaration both
-/// standing (two writers, one revoking and one declaring the claim at
-/// once) leave it declared: a declaration standing is a claim in force.
+/// Whether `identifier` is revoked: a revocation names it, on whichever
+/// entity, and no declaration under it stands, over `view` with
+/// `pending`, what the commit writes, laid over it. A revocation and a
+/// declaration both standing (two writers, one revoking and one
+/// declaring the claim at once) leave it declared: a declaration standing
+/// is a claim in force.
+///
+/// The identifiers the committed revocations name are scanned once a head
+/// and kept in the rule cache, carried over every commit that writes no
+/// declaration, so a branch holding none, nearly every branch, pays no
+/// probe here.
 async fn revoked<Env: RuleEnv>(
     view: &View<'_>,
     pending: &Declarations,
@@ -92,21 +99,27 @@ async fn revoked<Env: RuleEnv>(
     if asked.declares {
         return Ok(false);
     }
-    let named = Value::String(identifier.to_owned());
+    // A declaration or a withdrawal of an attribute under the identifier
+    // withdraws every revocation of it the branch holds.
     let marked = asked.revokes
-        || committed(
-            view,
-            Selector::new().the(revoked_attr()).is(named.clone()),
-            env,
-        )
-        .await?
-        .iter()
-        .any(|fact| !pending.touches(&fact.of));
+        || (!asked.withdraws
+            && revocations(view, env).await?.contains(identifier)
+            && committed(
+                view,
+                Selector::new()
+                    .the(revoked_attr())
+                    .is(Value::String(identifier.to_owned())),
+                env,
+            )
+            .await?
+            .iter()
+            .any(|fact| !pending.touches(&fact.of)));
     if !marked {
         return Ok(false);
     }
     // A declaration a peer wrote is trusted no more than a read of it
     // would trust it: one that does not decode declares nothing.
+    let named = Value::String(identifier.to_owned());
     for fact in committed(view, Selector::new().the(identifier_attr()).is(named), env).await? {
         if pending.touches(&fact.of) {
             continue;
@@ -121,4 +134,29 @@ async fn revoked<Env: RuleEnv>(
         }
     }
     Ok(true)
+}
+
+/// The identifiers the revocations committed at `view`'s head name, each
+/// as text: from the rule cache when the head was scanned or carried
+/// there, else scanned once and recorded.
+async fn revocations<Env: RuleEnv>(
+    view: &View<'_>,
+    env: &Env,
+) -> Result<Arc<BTreeSet<String>>, CommitError> {
+    let Some(head) = view.revision() else {
+        return Ok(Arc::default());
+    };
+    let cache = view.rule_cache();
+    if let Some(revoked) = cache.revocations(head) {
+        return Ok(revoked);
+    }
+    let mut revoked = BTreeSet::new();
+    for fact in committed(view, Selector::new().the(revoked_attr()), env).await? {
+        if let Value::String(identifier) = fact.is {
+            revoked.insert(identifier);
+        }
+    }
+    let revoked = Arc::new(revoked);
+    cache.record_revocations(head.clone(), revoked.clone());
+    Ok(revoked)
 }
