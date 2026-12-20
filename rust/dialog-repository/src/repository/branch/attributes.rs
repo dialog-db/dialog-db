@@ -276,7 +276,14 @@ fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
 /// `dialog.attribute/*`: an application's write of it, plain or recorded
 /// (`Update::record`), is refused.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Declarations(Option<Box<Vec<Pending>>>);
+pub(crate) struct Declarations(Option<Box<Asked>>);
+
+/// What a transaction asked of the attributes it declares and
+/// withdraws, an entity once each. Boxed in [`Declarations`], so a
+/// transaction that declares nothing, nearly every one, carries a pointer
+/// and nothing more.
+#[derive(Clone, Debug, Default)]
+struct Asked(Vec<Pending>);
 
 /// What a transaction asked of one attribute's entity: the last call for
 /// it, which replaces any earlier one.
@@ -306,7 +313,7 @@ impl Declarations {
     /// Ask `pending` of its entity, replacing what was asked of it before:
     /// of a declare and an undeclare of one attribute, the later wins.
     fn ask(&mut self, pending: Pending) {
-        let asked = self.0.get_or_insert_with(Box::default);
+        let asked = &mut self.0.get_or_insert_with(Box::default).0;
         match asked
             .iter_mut()
             .find(|held| held.entity() == pending.entity())
@@ -333,7 +340,7 @@ impl Declarations {
         };
         let mut changes = Changes::new();
         let description = description_attr();
-        for pending in asked.into_iter() {
+        for pending in asked.0 {
             let held: Vec<Fact> =
                 select_from_source(source, env, Selector::new().of(pending.entity().clone()))
                     .await?
