@@ -59,6 +59,7 @@ use crate::pattern::{Pattern, Shape};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
+use crate::rule::canonical::Label;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
 use crate::types::{Any, Typed};
@@ -907,6 +908,10 @@ pub struct Induce {
     /// [`DeductiveRule::needing`]). Empty for nearly every rule, and then
     /// not written.
     pub needs: Vec<String>,
+    /// What the rule is called and the attribute it fires on, where it
+    /// is written with them (see [`InductiveRule::labeled`]); neither is
+    /// written where it is not.
+    pub label: Label,
 }
 
 /// A list of writes as it is written: a map of fields when every write
@@ -1116,6 +1121,10 @@ struct InduceOut<'a, P: Serialize> {
     unless: &'a [P],
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     needs: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1260,6 +1269,10 @@ struct InduceIn {
     unless: Vec<Proposition>,
     #[serde(default)]
     needs: Vec<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    trigger: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1312,6 +1325,8 @@ impl Serialize for InduceDescriptor {
             when: &self.induce.when,
             unless: &self.induce.unless,
             needs: &self.induce.needs,
+            name: self.induce.label.name.as_deref(),
+            trigger: self.induce.label.trigger.as_deref(),
         }
         .serialize(serializer)
     }
@@ -1324,6 +1339,8 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
             when,
             unless,
             needs,
+            name,
+            trigger,
         } = InduceIn::deserialize(deserializer)?;
         Ok(InduceDescriptor {
             induce: Induce {
@@ -1332,6 +1349,7 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
                 assert: induce.assert.0,
                 retract: induce.retract.0,
                 needs,
+                label: Label { name, trigger },
             },
         })
     }
@@ -1353,6 +1371,7 @@ pub(crate) enum Borrowed<'a> {
         assert: &'a [Write],
         retract: &'a [Write],
         needs: &'a [String],
+        label: &'a Label,
     },
 }
 
@@ -1377,6 +1396,7 @@ impl Serialize for Borrowed<'_> {
                 assert,
                 retract,
                 needs,
+                label,
             } => InduceOut {
                 induce: InduceHeadOut {
                     assert: Spelled(assert),
@@ -1385,6 +1405,8 @@ impl Serialize for Borrowed<'_> {
                 when,
                 unless,
                 needs,
+                name: label.name.as_deref(),
+                trigger: label.trigger.as_deref(),
             }
             .serialize(serializer),
         }
@@ -1398,6 +1420,7 @@ impl<'a> Borrowed<'a> {
         writes: &'a Writes,
         premises: &'a [Premise],
         needs: &'a [String],
+        label: &'a Label,
     ) -> Self {
         let mut when = Vec::with_capacity(premises.len());
         let mut unless = Vec::new();
@@ -1420,6 +1443,7 @@ impl<'a> Borrowed<'a> {
                 assert: &writes.assert,
                 retract: &writes.retract,
                 needs,
+                label,
             },
         }
     }
@@ -1488,6 +1512,7 @@ impl InduceDescriptor {
                 assert: writes.assert,
                 retract: writes.retract,
                 needs: Vec::new(),
+                label: Label::default(),
             },
         }
     }
@@ -1500,8 +1525,11 @@ impl InduceDescriptor {
             assert,
             retract,
             needs,
+            label,
         } = self.induce;
-        InductiveRule::induce(Writes { assert, retract }, premises(when, unless))?.needing(needs)
+        InductiveRule::induce(Writes { assert, retract }, premises(when, unless))?
+            .needing(needs)?
+            .labeled(label)
     }
 }
 
