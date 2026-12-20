@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a read that elects is typed by its claim, as a bare read is
+### A concept whose premise elects a claim of a listed type is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
 finding 1 of #1097).
@@ -34,24 +34,12 @@ What this changes for you:
 - A concept with `(min ?x)` or `(max ?x)` on a premise's value over a
   listed type is accepted and runs, through a select and a select kept
   standing.
-- Breaking: a number written out tied to a variable that an elected
-  read and another fact read as two number types,
-  `(?p :a/any* (max ?x)) (?p :a/n ?x) (?x = 7)`, is now refused at the
-  check, `Error::Unsupported`, as the same rule over a bare read
-  `(?p :a/any* ?x)` already was. Before, the elected read was not
-  counted and the rule was accepted. Read the value through one number
-  type, or compare it after the election in another rule.
-- A rule that writes the elected value where another type stands is
-  still refused, `Error::Mistyped`.
 - Which case `min` and `max` choose over a listing is unchanged: they
   rank the cases by name, not by the listing, until ranked order (A2)
   is built.
 
 Why: the check refused a document that runs, and the refusal named a
-type, `entity`, the author never wrote. Typing an elected read as its
-claim, the one fix, also makes the number checks see it, as they see a
-bare read and as `view::bound_types` already did: an elected read is the
-same read, one value a subject.
+type, `entity`, the author never wrote.
 
 ### Breaking: the older notation is gone, and a formula has one spelling
 

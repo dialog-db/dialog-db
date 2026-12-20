@@ -1598,9 +1598,39 @@ pub(crate) fn concept_members(
     written: &[Member],
     relations: &Relations,
 ) -> Vec<(String, Field)> {
-    let mut members = typed_members(head, when, claimed(written, relations));
+    let written: Vec<Member> = written.iter().map(unelected).collect();
+    let mut members = typed_members(head, when, claimed(&written, relations));
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
+}
+
+/// `member`, a fact whose value elects, `(?a :account/status* (min ?s))`,
+/// with the variable in the election's place: a read that elects binds
+/// one of the claims the relation holds, so what it binds is of the
+/// claim's type, as a bare read's is. Only the value itself elects
+/// ([`super::elected_variable`]), as the read does; any other member as
+/// it is.
+fn unelected(member: &Member) -> Member {
+    let (Some((Some(_), _, value)), Syntax::Application(subject, operand)) =
+        (fact_parts(&member.form), &member.form)
+    else {
+        return member.clone();
+    };
+    let Some(inner) = super::elected_variable(&value) else {
+        return member.clone();
+    };
+    let mut items = operand.items.clone();
+    items[1] = inner.clone();
+    Member {
+        form: Syntax::Application(
+            subject.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: operand.terms.clone(),
+            },
+        ),
+        ..member.clone()
+    }
 }
 
 /// Of the record `head` concludes, each member whose variable the facts
@@ -2087,12 +2117,6 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
             return bind(inner, kind, true, known);
         }
         if let Some((_, inner)) = typed(value) {
-            return bind(inner, kind, optional, known);
-        }
-        // A read that elects, `(min ?s)`, chooses one of the claims the
-        // relation holds: what it binds is of the claim's type, as a bare
-        // read's is ([`super::view::bound_types`] reads it so too).
-        if let Some(inner) = super::elected_variable(value) {
             return bind(inner, kind, optional, known);
         }
         match (value, kind) {
