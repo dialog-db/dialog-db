@@ -322,6 +322,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 if set == "assert" {
                     conclusion_layer(&fact, member, core.kind)?;
                 }
+                // A primitive fact names the attribute it writes in full:
+                // one a concept derives into is refused as a write
+                // through its claim is. Its retract is let through: it is
+                // how a fact an older release stored under the attribute
+                // is taken away.
+                if matches!(role, Role::Write)
+                    && set == "assert"
+                    && let super::primitive::The::Attribute(attribute) = &fact.the
+                    && let Some(error) = relations.derived_write(attribute, &member.form)
+                {
+                    return Err((member.written(&[]), error));
+                }
                 into.push(fact);
                 continue;
             }
@@ -1368,6 +1380,24 @@ fn resolved(
             (None, _) => Syntax::Blank,
         }
     };
+    // A concept is read and never written: a write of the attribute a
+    // concept or a view derives into is refused here, where the author
+    // can act on it, naming the relations it reads, which are what is
+    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // channel:…`, is not refused: a page's host checks a handler's send
+    // again each time it fires, so refusing it would break a handler
+    // accepted before the concept was defined. A read of the relation in
+    // no layer sees the send for the round it holds, a recursive
+    // concept's own premise among them (to confirm: refusing the concept
+    // instead where a handler sends into its claim).
+    let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
+        || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
+    if matches!(role, Role::Write | Role::Retract)
+        && !channel
+        && let Some(error) = relations.derived_write(&claim.the, form)
+    {
+        return Err((member.written(&relation_at), error));
+    }
     // A read that elects, `(?t :todo/label* (min ?label))`, reads the
     // relation's least or greatest value of its subject: one value a
     // subject, whatever the claim holds.

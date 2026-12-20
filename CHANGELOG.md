@@ -14,6 +14,87 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a document that writes a concept's relation is refused at the check
+
+[#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
+finding 4 of #1097, the coordinator's call on its question 2, to
+confirm).
+
+A concept derives its relation from the relations its body reads. A
+document could still assert or retract a fact of that relation,
+`(assert (todo:1 :todo/home {:name "Away"}))`, or a rule could write
+one, and the concept then answered the written fact beside what it
+derives. Such a write is now refused at the check, naming the concept
+by its relation and the relations its body reads, which are what a
+document writes instead.
+
+What this changes for you:
+
+- A write of the attribute a concept or a view derives into is refused,
+  `Error::Derived` ("`:todo/home`, a concept: a concept is read and
+  never written; write the relations it reads instead, `:todo/name`,
+  `:todo/where`"), however the document names it:
+  - an asserted or retracted fact;
+  - an `assert` or `retract` rule's head, with or without `:in` (but
+    into the channel, below);
+  - a primitive fact asserting the attribute in full;
+  - a second claim declared over the attribute;
+  - a retract by pattern, `(retract (i:1 :item/card _))`.
+  The attribute is derived whether the concept's claim is inferred or
+  declared, a `view/html`'s included; of two claims of one name, only
+  the one the concept derives into. The check applies whether the write
+  comes before or after the definition. A rule retracting the concept
+  and a concept defining it anew in one document leave it derived.
+  Nothing of the document is kept. Write the relations the concept
+  reads.
+- A `deduce` that concludes into a concept's relation is accepted, as
+  before, and so is a write of it into the channel, `(:item/card!
+  {…})` or `:in channel:…`: a page's host checks a handler's send again
+  each time it fires, so refusing it would break a handler accepted
+  before the concept was defined. A read of the relation in no layer
+  sees the send for the round it holds, a recursive concept's own
+  premise among them (to confirm: refusing the concept instead where a
+  handler sends into its claim).
+- A concept defined and its rule retracted in one document leaves the
+  relation a plain claim's.
+- The check knows a concept from the documents the analyzer has
+  checked. An analyzer opened fresh over a branch holding only the
+  concept's stored rule, and a rule written through `dialog-query`'s
+  Rust API, do not meet it. Nor does a primitive assert whose `:the` is
+  a variable; and in form-by-form checking, a concept refused after it
+  was analyzed is still taken as deriving its attribute.
+
+Why: a concept is derived, like a relation a Datalog rule derives or a
+SQL view that is not updatable. A fact written under it answers beside
+the derivation and is never taken back by it. Writing through a concept
+can be added later without breaking a document; refusing it later
+would break documents that rely on it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and nothing new is written: an older
+  release reads what this one writes. A fact of a concept's relation an
+  older release, or a peer, wrote is still read, and is not re-checked.
+  The replica opens and unrelated reads answer as before. For the
+  subject it is of, such a fact can stand in place of the row the
+  concept derives until it is retracted: a value the record does not
+  hold hides the row (pinned as a finding,
+  `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`). The
+  same holds of a fact this release wrote under a declared claim before
+  a concept was defined over it.
+- An inductive rule already stored on a branch that writes a concept's
+  relation keeps firing: what is stored is not re-checked. That holds of
+  one an older release kept, one a session that never checked the
+  concept kept, and one this session kept before the concept was
+  defined over its claim (to confirm: refusing the concept there
+  instead).
+- Such a fact can be taken away by a primitive retract naming the
+  attribute in full, `(induce {:retract #{(:memory claim/one {:the
+  :xyz.item/card :of i:2 :is …})}})`, which is let through; a retract
+  through the concept's claim is refused. That a stored fact of a
+  concept's relation is set aside and reported, not answered beside
+  the derivation, is not built (to confirm).
+
 ### `(retract (s :a _))` retracts every fact it matches
 
 [#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,

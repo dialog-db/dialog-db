@@ -204,6 +204,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused.extend(defined);
     let (trees, held) = hold(&trees, |_| true);
     refused.extend(held);
+    relations.begin_declaration();
     refused.extend(declare_with(&trees, relations, &rules, &mut Vec::new()));
     refused
 }
@@ -394,6 +395,7 @@ fn declare_with(
     let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
+        relations.begin_pass();
         said = infer(trees, &deriving, relations, &prior, rules);
         if *relations == before {
             break;
@@ -444,7 +446,11 @@ fn infer(
         for core in &cores {
             let declared = owned(&claims, core);
             let own = declared.is_none();
-            match declare_concept(tree, core, declared, relations) {
+            let concept = declare_concept(tree, core, declared, relations);
+            if let Ok(found) = &concept {
+                keep_derived(core, found.as_ref(), relations);
+            }
+            match concept {
                 // Every definition of a concept that infers its claim gives
                 // its head the same members.
                 Ok(Some(claim)) if own => {
@@ -505,6 +511,54 @@ fn infer(
     }
     relations.infer(inferred);
     refused
+}
+
+/// Keep in `relations` that the concept `core` defines derives into
+/// its claim's attribute, `found` the claim it infers or `None` for one
+/// a document declares, with the relations its body reads, each once in
+/// the order read: a write of the attribute is refused, naming them
+/// ([`Relations::derived_write`]).
+fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+    if core.kind != super::core::Kind::Deduce {
+        return;
+    }
+    let Some(name) = core.key("name").and_then(Syntax::as_label) else {
+        return;
+    };
+    let attribute = match found {
+        Some(claim) => claim.the.clone(),
+        // A claim the document declares: the one whose record the
+        // concept's fits, as `declare_concept` found it, of the claims of
+        // its name, which may be several.
+        None => {
+            let when: Vec<_> = core
+                .when
+                .iter()
+                .filter_map(|member| resolve::premise(member, relations).ok())
+                .map(|(premise, _)| premise)
+                .collect();
+            let Some(head) = core.assert.first() else {
+                return;
+            };
+            let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+            match relations.concept_claim(name, &Type::Record(members)) {
+                Some(claim) => claim.the.clone(),
+                None => return,
+            }
+        }
+    };
+    let mut reads: Vec<String> = Vec::new();
+    for member in &core.when {
+        let Some((_, relation, _)) = super::fact_parts(&member.form) else {
+            continue;
+        };
+        if let Some(read) = relation.as_label().map(|name| format!(":{name}"))
+            && !reads.contains(&read)
+        {
+            reads.push(read);
+        }
+    }
+    relations.derive(attribute, name.to_string(), reads);
 }
 
 /// The claim the rule `core`, of the form `tree`, derives into, as
