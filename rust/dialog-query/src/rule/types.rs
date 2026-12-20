@@ -160,8 +160,12 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
-        // The variables a read whose whole value may be missing binds.
-        let mut missing: HashSet<String> = HashSet::new();
+        // The variables a read whose whole value may be missing binds: each
+        // read of them meets the others in one number type only, whichever
+        // comes first. Dialog-DB reads such a read through the type of the
+        // read beside it, so across number types it would match through
+        // that type's lens and not by value.
+        let missing = Self::missing_reads(premises);
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -203,6 +207,7 @@ impl TypeEnv {
                         field.content_type(),
                         &mut records,
                         optional,
+                        &missing,
                     )?;
                     continue;
                 }
@@ -225,14 +230,6 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
-                // A read whose whole value may be missing meets every other
-                // read of its variable in one number type only, whichever
-                // comes first: Dialog-DB reads it through the other read's
-                // type, so across number types it would match through that
-                // type's lens and not by value.
-                if slot_kind.is_optional() {
-                    missing.insert(var_name.to_string());
-                }
                 let unified = if missing.contains(var_name) {
                     ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
                 } else {
@@ -510,6 +507,21 @@ impl TypeEnv {
         Ok(())
     }
 
+    /// The variables an optional attribute read of `premises` binds its
+    /// value to, a read whose whole value may be missing
+    /// (`OptionalAttributeQuery`). A negated premise types nothing.
+    fn missing_reads(premises: &[Premise]) -> HashSet<String> {
+        premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::OptionalAttribute(read)) => {
+                    read.is().name().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The variables a premise of `premises` binds in a slot whose
     /// content type admits `Nothing`: an optional attribute's value, or a
     /// concept's optional field.
@@ -557,6 +569,7 @@ impl TypeEnv {
         slot: Option<&Kind>,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
@@ -572,7 +585,7 @@ impl TypeEnv {
                 reason: reason.to_string(),
             });
         }
-        Self::infer_leaves(ctx, pattern, records, optional)
+        Self::infer_leaves(ctx, pattern, records, optional, missing)
     }
 
     fn infer_leaves(
@@ -580,6 +593,7 @@ impl TypeEnv {
         pattern: &Pattern,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let leaf = |ctx: &mut Context, term: &Term<Any>| {
             let Some(name) = term.name() else {
@@ -587,7 +601,12 @@ impl TypeEnv {
             };
             let kind = term.kind().unwrap_or_else(|| Kind::from(Primitive::ALL));
             let var = ctx.var_for_name(name);
-            ctx.unify_values(&lift(&kind), &Inferred::Variable(var))
+            let unified = if missing.contains(name) {
+                ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            } else {
+                ctx.unify_values(&lift(&kind), &Inferred::Variable(var))
+            };
+            unified
                 .map(|_| ())
                 .map_err(|reason| InferenceError::Conflict {
                     variable: name.to_string(),
@@ -620,14 +639,14 @@ impl TypeEnv {
                                 },
                             )?;
                         }
-                        _ => Self::infer_leaves(ctx, part, records, optional)?,
+                        _ => Self::infer_leaves(ctx, part, records, optional, missing)?,
                     }
                 }
                 Self::infer_remainder(ctx, map.rest(), records, leaf)
             }
             Pattern::List(list) => {
                 for part in list.items() {
-                    Self::infer_leaves(ctx, part, records, optional)?;
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
                 Self::infer_remainder(ctx, list.run(), records, leaf)
             }
