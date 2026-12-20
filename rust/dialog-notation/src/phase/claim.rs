@@ -1071,13 +1071,10 @@ pub struct Relations {
     /// it is named by and the relations its definitions read, each once:
     /// a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
-    derived: BTreeMap<String, (String, Vec<String>)>,
-    /// The attributes a concept of the document being read derives into,
-    /// as the pass of its declaration under way found them.
-    derived_now: std::collections::BTreeSet<String>,
+    derived: Uncompared<BTreeMap<String, (String, Vec<String>)>>,
     /// What [`derived`](Self::derived) held before the document being
     /// read: each pass of its declaration starts from it.
-    derived_before: Option<BTreeMap<String, (String, Vec<String>)>>,
+    derived_before: Uncompared<Option<BTreeMap<String, (String, Vec<String>)>>>,
     /// The head and the equalities of each clause of a concept an
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
@@ -1234,7 +1231,6 @@ impl Relations {
     /// Keep that a concept or a view of `name` derives into `attribute`,
     /// reading `reads`; the reads of each definition are kept, each once.
     pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
-        self.derived_now.insert(attribute.clone());
         let kept = self
             .derived
             .entry(attribute)
@@ -1247,14 +1243,8 @@ impl Relations {
     }
 
     /// Forget that a concept derives into `attribute`: no rule kept
-    /// derives into it any more, and no concept of the document last read
-    /// does.
+    /// derives into it any more.
     pub(crate) fn underive(&mut self, attribute: &str) {
-        // A concept the document being read defines derives into it,
-        // whatever rule the same document retracts.
-        if self.derived_now.contains(attribute) {
-            return;
-        }
         self.derived.remove(attribute);
     }
 
@@ -1303,26 +1293,23 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
-        self.derived_now.clear();
-        self.derived_before = Some(self.derived.clone());
+        self.begin_declaration();
     }
 
-    /// Declare outside a document read: no pass resets what is derived.
-    pub(crate) fn outside_document(&mut self) {
-        self.derived_before = None;
-        self.derived_now.clear();
+    /// Begin declaring a document's forms: each pass of the declaration
+    /// starts from what is derived now ([`begin_pass`](Self::begin_pass)).
+    pub(crate) fn begin_declaration(&mut self) {
+        self.derived_before = Uncompared(Some(self.derived.0.clone()));
     }
 
     /// Begin a pass of the document's declaration: what its concepts
     /// derive into is found again, from what was derived before the
     /// document, so a pass that typed a concept's record before every
-    /// premise was leaves nothing behind. Outside a document
-    /// ([`outside_document`](Self::outside_document)) nothing is reset.
+    /// premise was leaves nothing behind.
     pub(crate) fn begin_pass(&mut self) {
-        if let Some(before) = &self.derived_before {
-            self.derived = before.clone();
+        if let Some(before) = &self.derived_before.0 {
+            self.derived = Uncompared(before.clone());
         }
-        self.derived_now.clear();
     }
 
     /// The clauses the document last read kept, each with the tree of
@@ -1589,5 +1576,31 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
         ]),
         name: "entity/from".into(),
         output: entity.clone(),
+    }
+}
+
+/// A part of [`Relations`] its equality leaves out: what the declaration's
+/// fixpoint compares, pass to pass, is the claims, and what is derived is
+/// found from the claims a pass starts with, so once they hold still it
+/// holds still too ([`Relations::begin_pass`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Uncompared<T>(pub(crate) T);
+
+impl<T> PartialEq for Uncompared<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> std::ops::Deref for Uncompared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Uncompared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
     }
 }

@@ -590,6 +590,24 @@ async fn it_refuses_a_write_of_a_concept_retracted_and_defined_anew() -> Result<
     Ok(())
 }
 
+/// A concept defined and its rule retracted in one document leaves no
+/// concept: a write of the relation in a later document is accepted, a
+/// plain claim's.
+#[dialog_common::test]
+async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -> Result<()> {
+    let mut notebook = notebook(&[]).await?;
+    let rules = identities(PAIR);
+    notebook
+        .submit(&format!("{PAIR}\n(retract {})", rules[0]))
+        .await?;
+    notebook
+        .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .await?;
+    let (rows, _) = notebook.submit(CIRCLE).await?;
+    assert_eq!(rows, ["(p:2 :x/pair {:a 5 :b 5})"]);
+    Ok(())
+}
+
 /// Finding 4's class: one variable tied to one number however each tie
 /// writes it, directly, through a chain of variables, in either order,
 /// below zero, and `0` with `-0.0`, is one value, and the select answers

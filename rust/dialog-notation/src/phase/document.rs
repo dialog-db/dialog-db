@@ -204,7 +204,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused.extend(defined);
     let (trees, held) = hold(&trees, |_| true);
     refused.extend(held);
-    relations.outside_document();
+    relations.begin_declaration();
     refused.extend(declare_with(&trees, relations, &rules, &mut Vec::new()));
     refused
 }

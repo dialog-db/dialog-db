@@ -4321,11 +4321,12 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
 ///   declares, the usual way a view is written;
 /// - a primitive fact naming the attribute in full;
 /// - a second claim declared over the concept's attribute;
-/// - a send of the relation into the channel, `!`;
+/// - a retract by pattern, `(retract (i:1 :item/card _))`;
 /// - a write placed in the document before the concept's definition.
 ///
 /// Of two claims of one name, only the one the concept derives into is
-/// refused. A deduction concluding into the relation is accepted.
+/// refused. A deduction concluding into the relation is accepted, and so
+/// is a send of it into the channel, `!`, which the concept never reads.
 ///
 /// Nothing of a refused document is kept. A primitive retract of the
 /// attribute is let through, to take away a fact an older release
@@ -4385,9 +4386,18 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             "{write}"
         );
     }
-    // A send of the concept's relation into the channel, `!`, is a
-    // write of its attribute too.
-    let refused = notebook.submit(r#"(:item/card! {:name "two"})"#).await;
+    // A send of the concept's relation into the channel, `!`, holds for
+    // one round where the concept never reads: it is accepted, so a
+    // handler that sent it before the concept was defined still runs,
+    // and the concept answers as before.
+    notebook.submit(r#"(:item/card! {:name "two"})"#).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card,
+        "a send leaves the derivation as it was"
+    );
+    // A retract by pattern of the attribute is a write of it.
+    let refused = notebook.submit("(retract (i:1 :item/card _))").await;
     assert!(
         matches!(
             refused
@@ -4575,6 +4585,45 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
         report(&mut notebook, "(select (?t :todo/name ?n))").await?,
         vec![r#"(todo:1 :todo/name "Tea")"#],
         "what the concept reads is there"
+    );
+    Ok(())
+}
+
+/// A fact a peer wrote of a concept's relation, hiding the row the
+/// concept derives of its subject
+/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
+/// taken away by a primitive retract naming the attribute in full, which
+/// the check lets through, and the row answers again.
+#[dialog_common::test]
+async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    notebook
+        .submit(
+            r#"(induce {:retract #{(:memory claim/one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the row answers again"
     );
     Ok(())
 }

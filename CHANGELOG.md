@@ -38,7 +38,7 @@ What this changes for you:
   - an `assert` or `retract` rule's head, with or without `:in`;
   - a primitive fact asserting the attribute in full;
   - a second claim declared over the attribute;
-  - a send of the relation into the channel, `(:item/card! {…})`.
+  - a retract by pattern, `(retract (i:1 :item/card _))`.
   The attribute is derived whether the concept's claim is inferred or
   declared, a `view/html`'s included; of two claims of one name, only
   the one the concept derives into. The check applies whether the write
@@ -47,7 +47,11 @@ What this changes for you:
   Nothing of the document is kept. Write the relations the concept
   reads.
 - A `deduce` that concludes into a concept's relation is accepted, as
-  before.
+  before, and so is a send of it into the channel, `(:item/card!
+  {…})`: a send holds for one round where the concept never reads, so a
+  view's handler that sent it before the concept was defined still runs.
+- A concept defined and its rule retracted in one document leaves the
+  relation a plain claim's.
 - The check knows a concept from the documents the analyzer has
   checked. An analyzer opened fresh over a branch holding only the
   concept's stored rule, and a rule written through `dialog-query`'s
@@ -74,8 +78,11 @@ would break documents that rely on it.
   same holds of a fact this release wrote under a declared claim before
   a concept was defined over it.
 - An inductive rule already stored on a branch that writes a concept's
-  relation, kept by an older release or by a session that never checked
-  the concept, keeps firing: what is stored is not re-checked.
+  relation keeps firing: what is stored is not re-checked. That holds of
+  one an older release kept, one a session that never checked the
+  concept kept, and one this session kept before the concept was
+  defined over its claim (to confirm: refusing the concept there
+  instead).
 - Such a fact can be taken away by a primitive retract naming the
   attribute in full, `(induce {:retract #{(:memory claim/one {:the
   :xyz.item/card :of i:2 :is …})}})`, which is let through; a retract

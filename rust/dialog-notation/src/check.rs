@@ -312,6 +312,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
         }
+        trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -786,6 +787,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             }
         }
     }
+    analyzer.settle_derived();
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
             for step in steps {

@@ -1268,15 +1268,6 @@ fn resolved(
             };
             (member.written(&inside), error)
         })?;
-    // A concept is read and never written: a write of the attribute a
-    // concept or a view derives into is refused here, where the author
-    // can act on it, naming the relations it reads, which are what is
-    // written.
-    if matches!(role, Role::Write | Role::Retract)
-        && let Some(error) = relations.derived_write(&claim.the, form)
-    {
-        return Err((member.written(&relation_at), error));
-    }
     let at_value = || member.written(&value_at);
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;
@@ -1331,6 +1322,20 @@ fn resolved(
             (None, _) => Syntax::Blank,
         }
     };
+    // A concept is read and never written: a write of the attribute a
+    // concept or a view derives into is refused here, where the author
+    // can act on it, naming the relations it reads, which are what is
+    // written. A send into the channel, `(:item/card! {…})`, is not
+    // refused: it holds for one round where the concept never reads, so
+    // a handler sending it before the concept was defined still runs.
+    let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
+        || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
+    if matches!(role, Role::Write | Role::Retract)
+        && !channel
+        && let Some(error) = relations.derived_write(&claim.the, form)
+    {
+        return Err((member.written(&relation_at), error));
+    }
     // A read that elects, `(?t :todo/label* (min ?label))`, reads the
     // relation's least or greatest value of its subject: one value a
     // subject, whatever the claim holds.
