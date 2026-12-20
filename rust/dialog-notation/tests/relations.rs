@@ -37,7 +37,7 @@ const CLAIMS: &str = r#"
   {:the :demo.grocery/card :cardinality :one})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
-(command (:grocery/pick {:item entity})
+(claim (:grocery/pick {:item entity})
   {:the :demo.grocery/pick})
 "#;
 
@@ -70,7 +70,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (?item :grocery/done true)
   :name :grocery/mark-picked
 
-  (_ :grocery/pick {:item ?item}))
+  (_ :grocery/pick! {:item ?item}))
 "#,
         )
         .await?;
@@ -95,7 +95,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .0,
         [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
-    notebook.submit("(:grocery/pick {:item item:1})").await?;
+    notebook.submit("(:grocery/pick! {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
@@ -136,11 +136,11 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
           :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(assert (?item :grocery/done true)
-       (_ :grocery/pick {:item ?item})
+       (_ :grocery/pick! {:item ?item})
        (?item :grocery/name ?name))";
     let agreed_assert = "(assert (?item :grocery/done true)
        :name :grocery/mark-picked
-       (_ :grocery/pick {:item ?item})
+       (_ :grocery/pick! {:item ?item})
        (?item :grocery/name ?name))";
     let older = rules(CLAIMS, older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
@@ -220,7 +220,7 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // A fact with no entity in a premise reads the relation of any
     // subject, of any claim, a command's or not (C34): `(:grocery/card
     // {:title "x"})` reads as `(_ :grocery/card {:title "x"})`, as a
-    // command's reads as `(_ :grocery/pick {:item item:1})`
+    // command's reads as `(_ :grocery/pick! {:item item:1})`
     // (`tests/star.rs`).
     assert!(
         refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?.is_empty()
@@ -236,7 +236,8 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         )?
     );
     assert!(
-        refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?.is_empty()
+        refusals("(assert (item:1 :grocery/done true) (:grocery/pick! {:item item:1}))")?
+            .is_empty()
     );
     let refused = refusals("(assert (item:1 :grocery/card {:note \"x\"}))")?;
     assert!(
@@ -508,8 +509,8 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (142, "accepted"), // claim :todo/page
             (145, "accepted"), // view :todo/page, a handler in its markup
             (155, "accepted"), // list:home's name
-            (157, "accepted"), // send :todo/create
-            (158, "accepted"), // send :todo/create
+            (157, "accepted"), // send :todo/create!
+            (158, "accepted"), // send :todo/create!
         ]
     );
     assert!(

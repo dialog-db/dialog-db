@@ -1654,13 +1654,15 @@ pub fn selector_range(
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
 /// `dialog.rule/error`, `dialog.rule/set-aside`) are reports the engine
 /// answers or writes of the rules a branch holds.
-pub const RULE_STORAGE: [&str; 6] = [
+pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
     "dialog.rule/derives",
     "dialog.rule/reads",
     "dialog.rule/induces",
     "dialog.rule/on",
+    "dialog.rule/name",
+    "dialog.rule/trigger",
 ];
 
 /// Whether `the` is one of the attributes a rule is stored as

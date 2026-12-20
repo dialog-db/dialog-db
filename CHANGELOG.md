@@ -105,6 +105,179 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### `(retract (s :a _))` retracts every fact it matches
+
+[#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
+migration step 5).
+
+A retraction at the top level with no premise may hold `_` as its entity
+or as a value: it retracts every stored fact the pattern matches. `(retract
+(todo:1 :todo/tag _))` retracts every tag of `todo:1`, `(retract (_
+:todo/tag "a"))` the tag `"a"` from every entity, and `(retract (_ :todo/tag
+_))` every tag there is. Each field of the fact is retracted on its own, so
+an entity holding one field and not another has the one it holds
+retracted, and every claim of a field is retracted, not the one a read of
+one value elects, as a retract with premises already does.
+
+What this changes for you:
+
+- A top-level `retract` with `_` and no premise is taken; it was refused,
+  "a write with no premise needs a value" or "needs its entity".
+- The core form takes it the same way: an `induce` with no premise whose
+  `:retract` holds `_` retracts by pattern.
+- Refused at the check, `Error::Refused`, each until it is decided: a `_`
+  inside a value (`{:x 1 :y _}`); `_` as the entity with more than one
+  field, which would retract each field of every entity rather than the
+  fields of the entities holding all of them; a concept, which holds no
+  stored fact to take (a relation another rule deduces into is not yet
+  told apart and is taken as a no-op, as a retract of one value of it
+  already was, #1137); and a retract by pattern
+  beside another write in one `induce`, which would read what that write
+  stages. Taking any of them later is additive.
+- A variable in a `retract` with no premise is still refused: `_` is the
+  pattern.
+- `_` as a layer, `:in _`, is still refused, `Error::Unplaced`.
+- An entry of a collection with its key or value left out, `{"N1" _}`,
+  is still refused: what it retracts is not decided.
+
+Why: cleaning up after a gesture, such as a drag, retracted each value by
+a rule of its own, where a pattern retracts them in one write (the
+migration measured nine such rules in `layered-todo.clj` that five would
+replace). It is also the shape revoking an effect by its trigger and name
+is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
+later change builds.
+
+### `command` is gone: a command is a claim, sent by its `!` name
+
+Milestone 1.2, C1 (R46–R48 in `design/notation-requirements.md`). The
+`command` form of the prelude is removed. A command is declared as any
+claim, `(claim (:todo/add {:title text}) :app.todo/add)`, and sent and
+read in the channel as `(:todo/add! {…})`, the shorthand of the previous
+entry.
+
+What this changes for you:
+
+- `(command (:todo/add! {…}) :app.todo/add)` is refused as an unknown
+  form, `Error::Unknown`. Write `(claim (:todo/add {…}) :app.todo/add)`:
+  the name without `!`, no `:in`.
+- A command declared without `!` in its name, `(command (:grocery/toggle
+  {…}) …)`, was sent `(:grocery/toggle {…})`. Its sends and reads are
+  now written `(:grocery/toggle! {…})`; the bare name is the claim in
+  the layer the fact names, or, unmarked, where an unmarked fact goes.
+- A command's relation is no longer held to the channel: it may be
+  written into any layer by its bare name, `(?i :mail/relay {…} :in
+  :memory)`. A `!` fact naming a layer is refused, `Error::Sent`; a send
+  into a named channel is written without `!`, `:in channel:outbox`.
+- A rule that read a command declared without `!` by its bare name,
+  `(_ :grocery/toggle {…})`, now reads that claim in the layer its read
+  names, not the channel, so ported as written it never hears a send.
+  Nothing refuses it: rewrite its reads as `(_ :grocery/toggle! {…})`. A
+  page's handler posting the bare name is refused at the check.
+- `check`'s declarations report a command as the claim it now is:
+  `todo/add`, in no layer, where they reported `todo/add!` in the
+  channel. Code reading `Declaration::Claim` names or layers sees the
+  bare name.
+- `command` is no rule name of the prelude: a document may name a rule
+  `:command`.
+
+Why: the agreed notation has one declaration form; where a fact is
+kept is said by the fact, not by the kind of claim.
+
+#### Compatibility and migration
+
+- Nothing stored changes. The claim keeps the attribute the command
+  gave it, so rules reading or writing it in the channel keep their
+  identities. A document written with `command` no longer checks:
+  rewrite each declaration as above.
+
+### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
+
+[#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the
+`effect` form that writes it follows).
+
+An inductive rule written as an effect is found again, to revoke it, by
+the attribute it fires on and the name it was given. `InductiveRule::labeled`
+takes both, a `Label` of a `name` and a `trigger`, each a relation's
+name, `domain/name`. They are part of the rule's body and so of its
+identity: the same body under another name is another rule. The rule is
+stored with them beside its body, as `dialog.rule/name` and
+`dialog.rule/trigger`, each a symbol, which a branch derives from the body
+as it does `dialog.rule/on` and the engine writes as its own. One a peer
+wrote that the body does not hold is withdrawn by the next commit that
+settles the rule's entity, such as one retracting the rule; what finds
+an effect by its name reads the name its body holds. A rule written
+without them is encoded, and so identified, as before.
+
+What this changes for you:
+
+- `InductiveRule::labeled(Label)` and `InductiveRule::label()` are new,
+  and `Induce` has a `label` field.
+- `InductiveRule::labeled` refuses a trigger no premise of the rule reads
+  where it must hold, and a name or trigger that is no relation's name,
+  as `TypeError::TypeInference` and `TypeError::InvalidAttributeSyntax`.
+- `dialog_corpus::tree::RULE_STORAGE` holds `dialog.rule/name` and
+  `dialog.rule/trigger`, so the engine writes them as its own; an
+  application's write of either is refused as any write under `dialog.`
+  is (R39), `DialogCorpusError::ReservedRelation`.
+- A trigger or a name that is no relation's name is refused as
+  `TypeError::InvalidAttributeSyntax` before the trigger is checked as
+  one the rule reads.
+
+Why: revoking an effect by its trigger and name (`(retract (effect
+:app.todo/toggle :name :app/flip))`, decided 2026-12-16, OQ7) needs both
+stored where a writer can find them, and stored so that a peer cannot
+name a rule what it is not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: every rule a replica holds is written
+  without a name or a trigger and keeps its body, bytes and identity.
+- v0.5.0 reads no body of this release's format, labeled or not, as
+  before. A build of this unreleased line from before this change cannot
+  read the body of a rule written with a name or a trigger (its body has
+  keys that build does not know): it sets the rule aside as
+  `dialog.rule/invalid`, and every other rule and fact answers as
+  before. So does this release a body a peer wrote whose label no rule
+  it labels holds, such as a trigger the rule does not read. Nothing
+  need be run.
+
+### `(:name! …)` is the claim `:name` in the channel, whatever declares it
+
+Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
+declared in no layer, `(claim (:todo/add {:title text}) :app.todo/add)`,
+is sent and read as `(:todo/add! {…})`: `!` is shorthand for `:in
+:channel`. A `!` fact names no other layer. A send into a named channel
+is written without `!`, `(?i :todo/add {…} :in channel:outbox)`.
+
+What this changes for you:
+
+- A claim needs no `command` to be sent from a handler, a rule or data:
+  `(:name! …)` resolves to the claim `:name`, kept in the channel.
+- `Error::Sent` is new: a `!` fact that also says `:in` is refused at
+  the check, the document writes nothing.
+- `command` still declares a claim under its `!` name, and that claim
+  comes first: the shorthand reads only a `!` name nothing declares. A
+  concept named as a claim's `!` name, `(concept (?t :x/y! {…}) …)`
+  beside `(claim (:x/y …))`, takes the name in either order the two are
+  declared, as it did before. A concept's own relation has no `!` form.
+- A starred claim's channel name is `:x/y*!`; `:x/y!*` is refused as
+  misnamed, naming `:x/y*!`.
+- A claim redeclared into a layer, `(claim (:x/y … :in :session) …)`,
+  has no `!` form any more: a later `(:x/y! …)` is refused as misnamed.
+  Claims lose `:in` in the next C1 step.
+
+Why: the agreed notation drops `command` (C1); the channel is a layer a
+fact names, not a kind of claim.
+
+#### Compatibility and migration
+
+- Nothing stored changes: a `!` name resolves to the attribute of the
+  claim it names, the attribute a `command` gave it when declared under
+  the same attribute, so a rule reading or writing the channel keeps its
+  identity. A document accepted before is accepted now, with the same
+  meaning: a `!` name a document declared, by `command` or a concept,
+  is read as declared.
+
 ### Breaking: the older notation is gone, and a formula has one spelling
 
 [#1097](https://github.com/dialog-db/dialog-db/pull/1097) (milestone 1.2,

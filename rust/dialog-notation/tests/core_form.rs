@@ -36,8 +36,8 @@ const ITEMS: &str = r#"
 (claim (:item/fresh text) :xyz.item/fresh)
 (claim (:item/named text) :xyz.item/named)
 (claim (:item/known text) :xyz.item/known)
-(command (:item/add {:name text}) :xyz.item/add)
-(command (:item/retag {:item entity :from text :to text}) :xyz.item/retag)
+(claim (:item/add {:name text}) :xyz.item/add)
+(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)
 "#;
 
 /// The rules of the example, written with the forms over `do`: adding
@@ -49,7 +49,7 @@ fn rules(retag: &str) -> String {
     format!(
         r#"
 (assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
-  (_ :item/add {{:name ?n}})
+  (_ :item/add! {{:name ?n}})
   ({{:name ?n}} entity/from ?i))
 (derive (?i :item/fresh ?n)
   (?i :item/name ?n)
@@ -63,11 +63,11 @@ fn rules(retag: &str) -> String {
 
 /// Retagging, in the shape of `fixtures/core-form.clj`.
 const RETAG_EFFECTS: &str = r#"(do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
-     :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
+     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#;
 
 /// Retagging, in the shape of `fixtures/core-form-keys.clj`.
 const RETAG_KEYS: &str = r#"(do {:assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}
-     :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
+     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#;
 
 /// The primitive core forms `text` comes to, as text, after `ITEMS`:
 /// each `induce` and `deduce` of the items, every fact written
@@ -239,7 +239,7 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
     );
     let rules = expanded(
         &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
-        r#"(assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add {:name ?n}) ({:name ?n} entity/from ?i))"#,
+        r#"(assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
     )?;
     assert_eq!(
         rules,
@@ -270,7 +270,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             .submit(&format!("{ITEMS}\n{shape}\n{}", rules(retag)))
             .await?;
         assert!(said.is_empty(), "{said:?}");
-        notebook.submit(r#"(:item/add {:name "Milk"})"#).await?;
+        notebook.submit(r#"(:item/add! {:name "Milk"})"#).await?;
         let (named, _) = notebook.submit("(select (?i :item/name ?n))").await?;
         assert_eq!(named.len(), 1, "{named:?}");
         assert!(named[0].ends_with(r#":item/name "Milk")"#), "{named:?}");
@@ -300,7 +300,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
         let before = edition(&notebook);
         notebook
             .submit(&format!(
-                r#"(:item/retag {{:item {entity} :from "new" :to "old"}})"#
+                r#"(:item/retag! {{:item {entity} :from "new" :to "old"}})"#
             ))
             .await?;
         let after = edition(&notebook);

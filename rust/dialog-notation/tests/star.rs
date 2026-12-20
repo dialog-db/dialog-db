@@ -123,43 +123,30 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
     Ok(())
 }
 
-/// A command's attribute may follow its head bare, and its layer end its
-/// head in place of the channel; either way it is a claim of one value
-/// an invocation, as any claim with no star is, and the claim written
-/// out in full in the channel is the same claim.
+/// A command is a claim like any other: its attribute may follow its
+/// head bare or under `:the`, the same claim either way, one value an
+/// invocation as any claim with no star is; its `!` name is that claim
+/// in the channel (R46). A claim declared in a layer has no `!` name.
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
-        "(command (:todo/toggle! {:item entity}) :app.todo/toggle)",
+        "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     let mapped = the_claim(
-        "(command (:todo/toggle! {:item entity}) {:the :app.todo/toggle})",
+        "(claim (:todo/toggle {:item entity}) {:the :app.todo/toggle})",
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
     assert!(bare.in_channel());
     assert_eq!(bare.layer.as_deref(), Some("channel"));
     assert_eq!(bare.selector(), phase::Selector::One);
-    let layered = the_claim(
-        "(command (:todo/toggle! {:item entity} :in :memory) :app.todo/toggle)",
-        "todo/toggle!",
-    )?;
-    assert_eq!(layered.layer.as_deref(), Some("memory"));
-    assert!(!layered.in_channel());
-    // A claim written as a claim in the channel is the command's claim.
-    let claimed = the_claim(
-        "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :channel})",
-        "todo/toggle!",
-    )?;
-    assert_eq!(claimed.signature(), bare.signature());
-    assert_eq!(
-        (
-            claimed.the.as_str(),
-            claimed.layer.as_deref(),
-            claimed.selector()
-        ),
-        (bare.the.as_str(), bare.layer.as_deref(), bare.selector())
+    assert!(
+        declared(
+            "(claim (:todo/toggle {:item entity} :in :memory) :app.todo/toggle)",
+            "todo/toggle!",
+        )?
+        .is_empty()
     );
     Ok(())
 }
@@ -230,7 +217,7 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
     // A command's claim, which the notation writes many with no star, is
     // not refused: each invocation is a fact.
     assert!(
-        refusals("(command (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
+        refusals("(claim (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
         "a command is declared"
     );
     Ok(())
@@ -245,7 +232,7 @@ fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
     for text in [
         "(claim (:todo/tag* text) :app.todo/tag*)",
         "(claim (:todo/tag* text) {:the :app.todo/tag*})",
-        "(command (:todo/ping {:n text}) :app.todo/ping*)",
+        "(claim (:todo/ping {:n text}) :app.todo/ping*)",
     ] {
         let refused = refusals(text)?;
         assert!(
@@ -304,8 +291,8 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .submit(
             "(claim (:todo/title text :in :memory) :app.todo/title)
              (claim (:todo/tag* text :in :memory) :app.todo/tag)
-             (command (:todo/retitle! {:todo entity :title text}) :app.todo/retitle)
-             (command (:todo/label! {:todo entity :tag text}) :app.todo/label)
+             (claim (:todo/retitle {:todo entity :title text}) :app.todo/retitle)
+             (claim (:todo/label {:todo entity :tag text}) :app.todo/label)
              (assert (?todo :todo/title ?title)
                (_ :todo/retitle! {:todo ?todo :title ?title}))
              (assert (?todo :todo/tag* ?tag)
@@ -384,7 +371,7 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let claims = "(claim (:todo/status [:todo :done] :in :memory) :app.todo/status)
-                  (command (:todo/done! {:todo entity}) :app.todo/done)";
+                  (claim (:todo/done {:todo entity}) :app.todo/done)";
     let bare = "(assert (?todo :todo/status :done) (:todo/done! {:todo ?todo}))";
     let blank = "(assert (?todo :todo/status :done) (_ :todo/done! {:todo ?todo}))";
     let relations = {

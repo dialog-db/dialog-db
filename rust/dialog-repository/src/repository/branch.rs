@@ -133,6 +133,8 @@ mod derived_optional_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
+mod effect_label_tests;
+#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod head_type_tests;
