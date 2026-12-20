@@ -58,6 +58,24 @@ pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Err
     }
 }
 
+/// What working the formula `name` out over `input` walks, for the fuel
+/// it burns ([`crate::pattern::burn`]): `input` once, and for
+/// `syntax/bound` once more for each field of the head's record it may
+/// put a list in, each field compared with the others. Counted no
+/// further than past `most`.
+pub(crate) fn cost(name: &str, input: &Syntax, most: usize) -> usize {
+    let size = crate::pattern::bulk_upto(input, most);
+    let fields = match (name, part(input, "head")) {
+        (BOUND, Some(Syntax::Application(_, parts))) => match parts.items.get(1) {
+            Some(Syntax::Map(entries)) => entries.len(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    size.saturating_mul(1 + fields)
+        .saturating_add(fields.saturating_mul(fields))
+}
+
 /// Whether `name` is a formula over syntax.
 pub(crate) fn is_formula(name: &str) -> bool {
     FORMULAS.contains(&name)
@@ -140,11 +158,22 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
             ));
         }
         let given = BTreeMap::from([(variable.to_string(), list.clone())]);
+        // What is made burns fuel as it is made: the list is copied into
+        // every place the variable is written, so what a body of `k`
+        // premises each naming it makes is `k` lists. Out of fuel, the
+        // formula gives up, and its caller refuses the form.
+        if !burn_put(&value, variable, &list) {
+            return Ok(None);
+        }
         value = crate::view::shape::filled(&value, &given);
-        body = body
-            .iter()
-            .map(|premise| put(premise, variable, &list, &binding))
-            .collect::<Result<_, _>>()?;
+        let mut put_in = Vec::with_capacity(body.len());
+        for premise in &body {
+            if !burn_put(premise, variable, &list) {
+                return Ok(None);
+            }
+            put_in.push(put(premise, variable, &list, &binding)?);
+        }
+        body = put_in;
         changed = true;
     }
     if !changed {
@@ -201,6 +230,43 @@ pub(crate) fn bound_at(
         }
         _ => Ok(None),
     }
+}
+
+/// Burn what putting `list` where `variable` is written in `tree` makes
+/// ([`crate::pattern::burn`]): `tree` copied, and `list` copied for each
+/// place `variable` is written in it. `false` where the fuel ran out.
+fn burn_put(tree: &Syntax, variable: &str, list: &Syntax) -> bool {
+    crate::pattern::burn_with(|most| {
+        let copy = crate::pattern::copy_upto(tree, most);
+        if copy > most {
+            return copy;
+        }
+        let mut places = 0;
+        let mut open = vec![tree];
+        while let Some(tree) = open.pop() {
+            match tree {
+                Syntax::Variable(name) => places += usize::from(name == variable),
+                Syntax::Application(operator, operand) => {
+                    open.push(operator);
+                    open.extend(operand.items.iter());
+                    open.extend(operand.terms.values());
+                }
+                Syntax::Tuple(items) => open.extend(items.iter()),
+                Syntax::Map(entries) => {
+                    for (key, value) in entries {
+                        open.push(key);
+                        open.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if places == 0 {
+            return copy;
+        }
+        let each = crate::pattern::copy_upto(list, most);
+        copy.saturating_add(places.saturating_mul(each))
+    })
 }
 
 /// Whether `variable` is written anywhere in `tree`.

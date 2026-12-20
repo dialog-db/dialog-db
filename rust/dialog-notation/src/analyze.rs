@@ -336,10 +336,21 @@ impl Analyzer {
     /// first, and what neither defines is analyzed without them: which
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
-        // The document's forms are bounded together, each within its own
-        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        // Each form is judged apart: a guaranteed base of its own and a
+        // burst pool the forms share, both lasting every pass. A walk
+        // taken again in a later pass does no work and is not charged
+        // again, but gives the pool its surplus once a pass, so what the
+        // passes may burn grows with them: one pass's grants for each,
+        // linear in the passes, as the pass loop's own cost is (#1141;
+        // `phase::expand::FORM_WORK`). The document's bound holds what no
+        // walk of a form does.
+        let _forget = crate::phase::expand::forget_walks();
         crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
-            self.analyze_forms_within(trees)
+            crate::pattern::apart(
+                crate::phase::expand::FORM_WORK,
+                crate::phase::expand::DOCUMENT_WORK,
+                || self.analyze_forms_within(trees),
+            )
         })
         .0
     }
@@ -357,6 +368,7 @@ impl Analyzer {
             _ => None,
         };
         loop {
+            crate::pattern::next_pass();
             let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {

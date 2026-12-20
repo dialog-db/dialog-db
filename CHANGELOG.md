@@ -75,45 +75,142 @@ elements made where a page draws them.
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
 
-### A rule about syntax whose set pattern would work past a bound is refused at the check
+### A rule about syntax that would burn past a bound of fuel is refused at the check
 
 [#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
 "Macros as data", delivery (a): a peer's looping macro is refused at each
 use).
 
-A set pattern, `#{?a ?b … (:wanted ?x)}`, takes a form's members by
-trying them. A pattern of `k` members can try every way to take `k` of a
-set's `n`, and each try copies what is bound so far. A document's or a
-peer's rule about syntax could therefore keep a check running long past
-any time it is given. Now each expansion of a form, every rule and step
-of it, may spend at most 4,194,304 units of work matching patterns. A
-match pays one unit and the parts of the pattern it walks at every place
-it is tried, and a try of a set's member pays too for the parts of the
-member and of the bindings it copies, as does a rest for the members left
-to it and a map pattern for each key it compares. A form past that is refused as `Error::Endless`, naming the rules
-it went through. The forms of a document are bounded together too: a
-check may spend eight times that bound, enough for every walk the check
-makes of one form, and 8,192 units more for each walk of a form it makes.
-So a short use of a costly rule repeated through a document spends a
-little more per walk, not a whole bound per use, and a document's
-legitimate forms (at most 4,952 units a walk in this crate's tests) are
-never refused for the document's bound. A form refused because the
-document's work ran out, not its own, says so.
+A document's or a peer's rule about syntax could keep a check running
+long past any time it is given: a set pattern, `#{?a ?b … (:wanted ?x)}`,
+tries every way to take a set's members, a pattern or a member can be
+made as large as its author likes, and a template can copy what a repeat
+binds again and again. Now matching a rule's pattern and filling its
+template burn fuel: one count of the steps they take, as a virtual
+machine meters the instructions it runs. Each part of a pattern or a
+template reached burns one; each turn of every loop over parts, members,
+entries, names or rules burns one; a comparison of two trees burns one
+for each pair of parts it compares and one for each byte of the lesser
+leaf; and a copy burns eight for each part it allocates and one for each
+byte of a name or a constant. So the time a check spends on rules about
+syntax is its fuel times a small constant, whatever the rule. Each walk
+of a form, every rule and step of it, may burn 4,194,304. A document may
+burn 33,554,432, and for each walk of a form its check makes 8,192 more
+and 48 more for each part of the form, a leaf one part however long its
+name or constant. A walk may also burn 8 for each byte of its form's
+leaves, of its own: burnt first, and never given back to the document, so
+a macro can copy the long strings its form carries while a long string
+funds no other form. The allowance funds any work of its own walk, so a
+form holding 512 KiB of string may burn a whole walk's bound; that is
+linear in the bytes written, about 0.02 seconds more a MiB. Checked form
+by form, each form instead has a guaranteed base of 524,288 of its own
+and the same grants for each of its walks, and once that is spent draws on a shared burst pool of
+33,554,432. Base and pool last every pass of the check: a walk of
+either spelling taken again of the same form by the same rules in force,
+every definition of them, is given again, burning and doing nothing; one
+whose rules differ is taken again and charged. Forms, parts and rules
+are known by their full text, each kept once a check. A built-in macro
+may now be asked fewer times, since walks are given again. A form within
+its base is never starved by the others; a lone form has its base and
+the whole pool, so it gets one verdict checked whole or form by form;
+and a heavy form that needs the pool can be starved by forms that drain
+it, as it would be checked whole. The prelude's own rules burn none.
+A form that runs out is refused as `Error::Endless`, naming the rule,
+with the advice to name a set's wanted members first; a form refused
+because the document's fuel ran out says so.
+
+Measured 2026-12-20 in the dev profile: a walk in this crate's `phases`
+tests burns at most 49,384, and the documents of its `deep_chain` and
+`layered_todo` tests, which write no rule about syntax, burn none. A
+macro of thirty-one conclusions used a hundred times burns at most 7,162
+a walk, and `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one
+members used a thousand times at most 7,071; both are taken. Each attack
+the reviews of #1108 found that is refused is refused in 0.02 to 0.87
+seconds more than its document takes to check without the rule: two
+thousand uses of a rule padded with a hundred thousand parts in 0.78 to
+0.87 seconds, a single form in at most 0.79, four hundred costly uses
+beside a string of four million bytes in 0.26, and a `syntax/bound`
+whose output would be quadratic in its input in 0.28. A thousand distinct
+costly uses take 2.2 seconds checked form by form, against 0.08 for the
+same forms no rule expands and 0.5 checked whole: each costs its base,
+and the pool is spent once.
 
 What this changes for you:
 
-- A form whose expansion would work past the bound is refused at the
-  check as `Endless`, where the check used to run on; so is every form
-  after the point where the document's work runs out.
+- A form whose expansion would burn past its bound is refused at the
+  check as `Endless`, where the check used to run on: a set pattern's
+  tries, a member pattern of many parts tried against each member, a map
+  pattern tried against a large set, a template that copies more than
+  its fuel. Once the document's fuel runs out, every use of a rule that
+  burns more than its grant a walk is refused, the first use included,
+  since each form is walked again after the others.
+- The older spelling's rules about syntax, `(rule … (expand …))`, burn
+  fuel the same way, each form they are asked about within a walk's
+  bound, and one that runs out is refused as `Endless`, naming its
+  pattern. Their matches used to run with no bound, and a match that
+  ran out of the document's bound was taken as one that does not apply.
 - Whether a set pattern finds its match within the bound can depend on
   the order the set's members are written in, since they are tried in
-  that order. A pattern whose specific members come last against a large
-  set may be refused where the same set, written in another order, is
-  matched. Put a set pattern's specific members first.
+  that order. Put a set pattern's specific members first:
+  `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one members
+  finds `[:id …]` at its first try, and a document may use it a thousand
+  times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
+  walk: a document that uses it fifteen times is taken, and of one that
+  uses it twenty times three uses are refused. Checked form by form,
+  each use is walked once a check and fits its base, so all twenty are
+  taken, and five such uses beside twenty forms refused for their fuel
+  are taken too, where checked whole all twenty-five are refused. A walk
+  draws on its grant first, then on its form's base, then on the pool,
+  and leaves what it does not burn of its grant to the pool, as checked
+  whole it leaves it to the document: a check form by form has at least
+  the fuel of the check whole, and its bases besides. So a document taken
+  whole has every form taken form by form, and where checked whole no
+  form is refused for its fuel, and neither check refuses a form as
+  defining what another form defines, every form refused whole is
+  refused form by form. Otherwise refusals that follow from those forms
+  may be lifted form by form; and in a document refused
+  whole, which forms run out follows the order of the walks, so form by
+  form may refuse other forms than whole does. Two hundred such
+  uses against thirty members beside a chain of eighty concepts, each
+  refused in a pass of its own, are checked form by form in 8.0 seconds,
+  against 8.0 for the same document whose rule names `[:id ?i]` first;
+  the pass loop itself is quadratic in such a chain
+  ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). The
+  older spelling's rules are kept the same way: two hundred selects
+  asked about by a warning whose set pattern burns much, beside such a
+  chain, are checked form by form in 18.9 seconds against 20.7 without
+  the warning; twenty-seven of them, which need the shared pool, are
+  refused once the others have drained it, where checked whole all two
+  hundred are refused. A `select` of two thousand
+  premises beside a string of a million bytes is checked form by form
+  in 14.2 seconds, against 16.0 checked whole.
+- A rule whose work grows with the form it walks is taken however often
+  a document uses it, within 48 fuel for each part of the form a walk:
+  `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
+  thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
+  against 7.8 for the document with no rule. A long string or name earns
+  the document no more than a short one, and its own walk an allowance
+  for its bytes: twenty uses of a macro each carrying a string of two
+  hundred thousand bytes are taken, checked whole or form by form.
+- A document's `syntax/bound` burns fuel for every list it puts, so one
+  whose output would be quadratic in its input is refused for its fuel
+  before it is made. The prelude's own `:bound` rule burns none, and a
+  `concept` written that way is still quadratic
+  ([#1132](https://github.com/dialog-db/dialog-db/issues/1132)).
+- Filling a template is linear in what it makes
+  ([#1123](https://github.com/dialog-db/dialog-db/issues/1123)): a
+  repeat's turn no longer copies every binding, and a set's members and
+  a map's keys are told apart by hashing, not by comparing each with
+  every one before it. `(app/q ?big ... ?x)` to `(app/r ... ?x)` at
+  twenty thousand items takes 0.15 seconds where it took 45.8, to
+  `(app/r #{... ?x})` 0.21 where it took 49.4, and a map's `{... ?r}` of
+  twenty thousand entries 0.51 where it took 5.1.
 - A match within the bound is unchanged.
 
 Why: what a check is given must end, whatever rule about syntax a
-document or a peer wrote.
+document or a peer wrote. Counting at the places a review found costly
+left other places uncounted, review after review; one meter that every
+step of the matcher and the filler burns leaves none.
 
 ### Breaking: a rule about syntax refuses with a code its author chooses
 
