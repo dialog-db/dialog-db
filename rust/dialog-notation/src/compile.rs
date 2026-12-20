@@ -1278,6 +1278,18 @@ fn site_length() -> usize {
 /// reference ([`Syntax::reference`]) re-encodes each node under its
 /// parent, a cost that grows with how deep the tree is, which every read
 /// naming a layer, `(:in … at: :memory)`, deepens.
+///
+/// A hash of the `Debug` form, not of the canonical encoding identities
+/// use: `Debug` is no stable format (a derive, a field name or the
+/// standard library can change it), which is acceptable only because a
+/// site never leaves the process. It names a laid relation
+/// (`dialog.n.report.*`, set aside if a peer concludes one) and a
+/// variable tag inside the same rule, both on the query or the session
+/// overlay; it is in no stored body, no identity, nothing synced, and
+/// no report a peer or another release compares. Should a site ever be
+/// stored or compared across processes, hash the canonical encoding
+/// instead. `Debug` of a tree is deterministic: `Syntax` holds boxes,
+/// vectors and a `BTreeMap`, and prints no address.
 fn site(form: &Syntax) -> String {
     let held = format!("{form:?}");
     dialog_corpus::Value::Bytes(held.into_bytes())
@@ -1285,8 +1297,8 @@ fn site(form: &Syntax) -> String {
         .to_string()
 }
 
-/// The namespace of the relations a report derives, each named by the
-/// reference of its site.
+/// The namespace of the relations a report derives, each named by a hash
+/// of its site.
 pub const REPORTED: &str = dialog_query::notation::REPORTED;
 
 /// The relation a write that runs once reads what it writes from.

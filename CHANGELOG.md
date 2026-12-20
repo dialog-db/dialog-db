@@ -70,8 +70,11 @@ What this changes for you:
   never stored or synced, is named by a one-pass hash of its rule's tree
   in place of the tree's content reference, which re-encoded each node
   under its parent and cost more the deeper the tree (every read naming
-  a layer deepens it): an unmarked concept or view select costs about
-  half the instructions it did.
+  a layer deepens it). Measured with callgrind per submit (check, apply,
+  select over 50 to-dos) against `feat/m1.2` before this change: an
+  unmarked concept select 88.75M → 44.90M instructions, an unmarked
+  view select 77.43M → 40.69M; the default layer alone had added
+  about 8% to each before the site was hashed once.
 - A concept, view or `deduce` whose every member names its own layer,
   `(concept (?t :todo/pinned {:title ?x}) (?t :todo/title ?x :in
   :session))`, read in a named layer (`:in :memory`, the default of an
