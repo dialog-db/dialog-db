@@ -1531,16 +1531,27 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 }
 
 /// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
-/// written on the value of the concept's premise elects alike.
+/// written on the value of the concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise
+/// reads, and elects alike: one row an account, the claim the head's
+/// elector chooses. Before, the member was typed `entity` and the
+/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
+/// over a listing waits for A2 and is pinned by the head's test; this
+/// one holds whichever they choose. A rule writing the elected value
+/// where text stands is still refused, `Error::Mistyped` (a guard: that
+/// write check typed the elected read before this fix too), and the
+/// concepts answer after it as they did before it.
 #[dialog_common::test]
-#[ignore = "finding: refused as `Error::Mistyped`, the head's field inferred `entity` where the premise reads the listed type; and it waits for A2 (ranked order)"]
 async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
-             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
+             (concept (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+             (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1549,14 +1560,110 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
             .submit(&format!("(assert (acct:1 :account/status* {status}))"))
             .await?;
     }
-    assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?a :account/standing {:status ?s}))"
+    notebook
+        .submit("(assert (acct:2 :account/status* :registered))")
+        .await?;
+    let elect = async |notebook: &mut Notebook, premise: &str, head: &str| -> Result<()> {
+        let elected = report(
+            notebook,
+            &format!("(select (?a :{premise} {{:status ?s}}))"),
         )
-        .await?,
-        vec!["(acct:1 :account/standing {:status :suspended})"]
+        .await?;
+        let chosen = report(notebook, &format!("(select (?a :{head} {{:status ?s}}))")).await?;
+        assert_eq!(elected.len(), 2, "one row an account: {elected:?}");
+        assert_eq!(
+            elected,
+            chosen
+                .iter()
+                .map(|row| row.replace(head, premise))
+                .collect::<Vec<_>>(),
+            "{premise} elects as {head} does"
+        );
+        assert!(
+            elected.contains(&format!("(acct:2 :{premise} {{:status :registered}})")),
+            "{elected:?}"
+        );
+        Ok(())
+    };
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    elect(&mut notebook, "account/topmost", "account/latest").await?;
+    let note = "(claim (:account/note text) :xyz.account/note)
+                (deduce (?a :account/note ?s) (?a :account/status* (min ?s)))";
+    let refused = notebook.submit(note).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Mistyped(mistyped)))
+                if mistyped.variable == "?s" && mistyped.declared == "text"
+        ),
+        "{refused:?}"
     );
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    Ok(())
+}
+
+/// An elector on a premise's value over a `keyword` claim, `(?a
+/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
+/// type does: the member is typed `keyword`, the claim's, where before it
+/// was taken for `entity` and the concept refused, `Error::Mistyped`.
+/// Each account answers once, with the claim the head's elector chooses.
+#[dialog_common::test]
+async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:badge/tag* keyword) :xyz.badge/tag)
+             (concept (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (concept (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for (account, tag) in [
+        ("acct:1", ":gold"),
+        ("acct:1", ":bronze"),
+        ("acct:2", ":silver"),
+    ] {
+        notebook
+            .submit(&format!("(assert ({account} :badge/tag* {tag}))"))
+            .await?;
+    }
+    let first = report(&mut notebook, "(select (?a :badge/first {:tag ?k}))").await?;
+    let least = report(&mut notebook, "(select (?a :badge/least {:tag ?k}))").await?;
+    assert_eq!(first.len(), 2, "one row an account: {first:?}");
+    assert_eq!(
+        first,
+        least
+            .iter()
+            .map(|row| row.replace("badge/least", "badge/first"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        first.contains(&"(acct:2 :badge/first {:tag :silver})".to_string()),
+        "{first:?}"
+    );
+    Ok(())
+}
+
+/// A member a read that elects binds and another read binds optionally,
+/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
+/// as before: the member's first read gives it, and the elected read
+/// only types a member nothing else does. A claim declaring it
+/// optional fits, and the concept is accepted.
+#[dialog_common::test]
+async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:pref/tag* text) :xyz.pref/tag)
+             (claim (:pref/note text) :xyz.pref/note)
+             (claim (:pref/first {:s (option text)}) :xyz.pref/first)
+             (concept (?a :pref/first {:s ?s})
+               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }
 

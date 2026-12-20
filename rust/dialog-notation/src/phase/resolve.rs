@@ -1693,9 +1693,44 @@ pub(crate) fn concept_members(
     written: &[Member],
     relations: &Relations,
 ) -> Vec<(String, Field)> {
-    let mut members = typed_members(head, when, claimed(written, relations));
+    // What the body's reads say first, as before; then what a read that
+    // elects says of its variable, so a member only an election reads is
+    // typed by the claim it elects among, where it was taken for
+    // `entity` (a listed type, `keyword`). A variable read otherwise
+    // keeps what that read says first, its optionality among it.
+    let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
+    let mut known = claimed(written, relations);
+    known.extend(claimed(&elected, relations));
+    let mut members = typed_members(head, when, known);
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
+}
+
+/// `member`, a fact whose value elects, `(?a :account/status* (min ?s))`,
+/// with the variable in the election's place, `(?a :account/status*
+/// ?s)`: a read that elects binds one of the claims the relation holds,
+/// so what it binds is of the claim's type, as a bare read's is. Only the
+/// value itself elects ([`super::elected_variable`]), as the read does;
+/// any other member is none.
+fn unelected(member: &Member) -> Option<Member> {
+    let (Some((Some(_), _, value)), Syntax::Application(head, operand)) =
+        (fact_parts(&member.form), &member.form)
+    else {
+        return None;
+    };
+    let inner = super::elected_variable(&value)?;
+    let mut items = operand.items.clone();
+    items[1] = inner.clone();
+    Some(Member {
+        form: Syntax::Application(
+            head.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: operand.terms.clone(),
+            },
+        ),
+        ..member.clone()
+    })
 }
 
 /// Of the record `head` concludes, each member whose variable the facts
