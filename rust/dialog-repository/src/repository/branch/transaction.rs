@@ -470,6 +470,7 @@ impl TransactionCommit<&Snapshot> {
         let view = View::at(Live::Snapshot(snapshot), Some(&previous));
         let operator = Identify.perform(env).await?;
         let composite = Composite::of(view.to_source());
+        batch::refuse_unwritable(self.changes.log().iter().map(|(_, _, change)| change))?;
         refuse_invalid_rules(&self.changes, &view.rule_cache())?;
         let mut changes = Box::pin(succession::settle(
             composite.clone(),

@@ -14,6 +14,53 @@ says how to cut a release.
 
 ## Unreleased
 
+### Decimal rules require an explicit choice when precision could be lost
+
+[#1050](https://github.com/dialog-db/dialog-db/pull/1050) · [Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
+
+The compiler checks exact decimal arithmetic against each result's
+scale. Reads through `decimal:2` round down to cents. Writes must already
+fit. A cardinality-one write of the observed amount preserves finer digits.
+
+What this changes for you:
+
+- Write `{"decimal:":"0.10"}` for an exact value. Use `decimal:` for all
+  finite numbers or `decimal:n` for at most n fractional places.
+- Use the four `decimal/` arithmetic formulas and `decimal-avg` for decimal
+  calculations. Specify `floor`, `nearest` or `truncate` when exact fit is
+  unproven. Existing `math/` formulas retain their machine arithmetic.
+- A decimal may have at most 271,291 places after the point
+  (`MAX_DECIMAL_PLACES`) for a decimal or integer read to see it. A
+  commit's own write of a decimal with more is refused, through a branch
+  or a snapshot (`InvalidValue`, or a field type error when written through
+  a typed field), and a rule holding such a constant does not compile.
+  Every read through a decimal or integer type omits such a number, whatever the type's places, so
+  every replica omits the same numbers. A `float:` read, a `number:` read
+  and a read with no type still see it. Infinity, which has no decimal,
+  is the other number a decimal read omits. A decimal formula or a
+  decimal sum or average leaves such an operand out rather than failing,
+  and a decimal formula whose arithmetic passes the work limit gives that
+  row no result. A fact a rule derives is not checked: a rule copying a
+  peer's such number commits it, and reads omit it as they omit a peer's.
+- Handle the new decimal variants in exhaustive Rust matches. Use
+  `ValueDataType::byte()` in place of an enum cast. Type names now return
+  `Cow<str>` to accommodate a declared scale.
+
+Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
+
+#### Compatibility and migration
+
+- Existing numeric keys retain their encoding. No rewrite or rule migration
+  is required. Upgrade readers before sharing decimal literals, declarations
+  or rules. Older readers do not know these forms and may approximate a
+  high-precision numeric key as a float.
+- A number with more than 271,291 places after the point that a replica
+  already holds stays stored and still decodes, and the replica reads
+  everything else as before. A decimal or integer read omits it (#1159
+  tracks reporting it as set aside). Nothing is rewritten. A release
+  without decimals reads it from the number band as before, possibly
+  approximated as a float.
+
 ### A push refuses to publish a head above content no store holds
 
 Pull request to come (branch `fix/push-closure-sole-remote`).

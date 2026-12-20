@@ -134,6 +134,13 @@ pub enum Aggregator {
     Max,
     /// `f64` mean of the present numeric values.
     Avg,
+    /// Exact accumulation followed by a single, explicitly rounded division.
+    DecimalAvg {
+        /// Number of fractional places in the answer.
+        places: u32,
+        /// How to round a non-integral number of units.
+        round: dialog_number::Rounding,
+    },
     /// The newest present value: the one bound from the fact standing
     /// greatest, as a cardinality-one read elects among a cell's
     /// claims.
@@ -164,6 +171,9 @@ impl Display for Aggregator {
             Aggregator::Min => "min",
             Aggregator::Max => "max",
             Aggregator::Avg => "avg",
+            Aggregator::DecimalAvg { places, round } => {
+                return write!(f, "decimal-avg({places},{round:?})");
+            }
             Aggregator::Last => "last",
             Aggregator::Top => "top",
             Aggregator::Distinct => "distinct",
@@ -197,6 +207,7 @@ impl Aggregator {
             Aggregator::Min
             | Aggregator::Max
             | Aggregator::Avg
+            | Aggregator::DecimalAvg { .. }
             | Aggregator::Last
             | Aggregator::Top => false,
         }
@@ -217,7 +228,8 @@ impl Aggregator {
             | Aggregator::Last
             | Aggregator::Top
             | Aggregator::Distinct => Primitive::ALL,
-            Aggregator::Sum | Aggregator::Avg => Primitive::NUMERIC,
+            Aggregator::Sum | Aggregator::DecimalAvg { .. } => Primitive::NUMBERS,
+            Aggregator::Avg => Primitive::NUMERIC,
             Aggregator::Min | Aggregator::Max => Primitive::COMPARABLE,
         };
         Type::from(primitive)
@@ -272,6 +284,9 @@ impl Aggregator {
                 if consumed.contains(ValueType::Float) {
                     band = band.union(Primitive::singleton(ValueType::Float));
                 }
+                if consumed.contains(ValueType::Decimal) {
+                    band = band.union(Primitive::singleton(ValueType::Decimal));
+                }
                 Type::from(band)
             }
             Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top => {
@@ -280,6 +295,10 @@ impl Aggregator {
                 } else {
                     consumed
                 }
+            }
+            Aggregator::DecimalAvg { places, .. } => {
+                let mean = Type::from(ValueType::DecimalPlaces(places));
+                if optional { mean.optional() } else { mean }
             }
             Aggregator::Avg => {
                 let mean = Type::from(ValueType::Float);
@@ -798,10 +817,49 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
         }
         Aggregator::Sum => fold_sum(entry, values).map(Some),
         Aggregator::Avg => fold_avg(entry, values),
+        Aggregator::DecimalAvg { places, round } => {
+            let values = decimal_inputs(values);
+            if values.is_empty() {
+                return Ok(None);
+            }
+            let count = dialog_number::Number::from(values.len() as u128);
+            let total = decimal_sum(entry, values)?;
+            Ok(Some(Value::decimal(
+                total.decimal_divide_rounded(&count, places, round)?,
+            )?))
+        }
         Aggregator::Min | Aggregator::Max | Aggregator::Last | Aggregator::Top => {
             unreachable!("a selective fold is folded by `choose`")
         }
     }
+}
+
+/// The values a decimal fold reads: a decimal past the place limit, a
+/// peer's, is left out, as every decimal read leaves it out (#1159).
+fn decimal_inputs(values: Vec<Value>) -> Vec<Value> {
+    values
+        .into_iter()
+        .filter(|v| !matches!(v, Value::Decimal(n) if n.exceeds_decimal_places()))
+        .collect()
+}
+
+fn decimal_sum(
+    entry: &ReduceEntry,
+    values: Vec<Value>,
+) -> Result<dialog_number::Number, EvaluationError> {
+    let mut numbers = decimal_inputs(values)
+        .into_iter()
+        .map(|v| {
+            v.number()
+                .ok_or_else(|| fault(entry, format!("non-numeric input {v:?}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    numbers.sort_unstable();
+    Ok(numbers
+        .into_iter()
+        .try_fold(dialog_number::Number::from(0i128), |sum, n| {
+            sum.decimal_add(&n)
+        })?)
 }
 
 /// Checked sum: integers in `i128`, and floats, or whole numbers mixed
@@ -809,6 +867,9 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
 /// Folds in sorted order so overflow behavior and float rounding are
 /// independent of row order.
 fn fold_sum(entry: &ReduceEntry, values: Vec<Value>) -> Result<Value, EvaluationError> {
+    if values.iter().any(|v| matches!(v, Value::Decimal(_))) {
+        return Ok(Value::decimal(decimal_sum(entry, values)?)?);
+    }
     let mut integers: Vec<i128> = Vec::new();
     let mut floats: Vec<f64> = Vec::new();
     for value in values {
@@ -878,6 +939,7 @@ fn fold_avg(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>, Ev
 /// each variant's natural order. `None` is an incomparable pair.
 fn order(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
+        (Value::Decimal(_), _) | (_, Value::Decimal(_)) => a.cmp_number(b),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
         (Value::Symbol(a), Value::Symbol(b)) => Some(a.cmp(b)),
         (Value::Bytes(a), Value::Bytes(b)) => Some(a.cmp(b)),
@@ -897,6 +959,55 @@ mod tests {
 
     use super::*;
     use futures_util::stream::iter;
+
+    #[dialog_common::test]
+    fn decimal_folds_keep_an_exact_sum_and_round_the_mean_once() {
+        let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+        let values = vec![decimal("0.1"), decimal("0.2"), decimal("0.7")];
+        let entry = |apply| ReduceEntry::new("answer", apply, Term::var("amount"));
+        let avg: Aggregator = serde_json::from_value(
+            serde_json::json!({"decimal-avg":{"round":"nearest","places":2}}),
+        )
+        .unwrap();
+        assert_eq!(
+            fold_values(&entry(Aggregator::Sum), values.clone()).unwrap(),
+            Some(decimal("1"))
+        );
+        assert_eq!(
+            fold_values(&entry(avg), values).unwrap(),
+            Some(decimal("0.33"))
+        );
+        assert_eq!(fold_values(&entry(avg), vec![]).unwrap(), None);
+        assert!(
+            serde_json::from_value::<Aggregator>(serde_json::json!({"decimal-avg":{"places":2}}))
+                .is_err()
+        );
+    }
+
+    /// A decimal fold leaves out a decimal past the place limit, a peer's,
+    /// as every decimal read does, rather than failing the group: the sum
+    /// and the mean are of the rest, and a mean of it alone is none.
+    #[dialog_common::test]
+    fn decimal_folds_leave_out_a_decimal_past_the_place_limit() {
+        let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+        let places = usize::try_from(dialog_number::MAX_DECIMAL_PLACES).unwrap() + 5;
+        let past = decimal(&format!("0.4{}1", "0".repeat(places - 2)));
+        let entry = |apply| ReduceEntry::new("answer", apply, Term::var("amount"));
+        let avg: Aggregator = serde_json::from_value(
+            serde_json::json!({"decimal-avg":{"round":"nearest","places":2}}),
+        )
+        .unwrap();
+        let values = vec![past.clone(), decimal("0.1"), decimal("0.2")];
+        assert_eq!(
+            fold_values(&entry(Aggregator::Sum), values.clone()).unwrap(),
+            Some(decimal("0.3"))
+        );
+        assert_eq!(
+            fold_values(&entry(avg), values).unwrap(),
+            Some(decimal("0.15"))
+        );
+        assert_eq!(fold_values(&entry(avg), vec![past]).unwrap(), None);
+    }
 
     /// A selection over owned rows, in the given order.
     fn selection(rows: Vec<Match>) -> impl Selection {

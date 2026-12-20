@@ -46,7 +46,7 @@ use super::{ConceptRef, NameShape, Primitive, Refinement, Type};
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 12] = [
+const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -54,6 +54,7 @@ const VARIANTS: [(&str, Option<ValueType>); 12] = [
     ("uint", Some(ValueType::UnsignedInt)),
     ("int", Some(ValueType::SignedInt)),
     ("float", Some(ValueType::Float)),
+    ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
     ("list", Some(ValueType::List)),
@@ -211,6 +212,7 @@ fn value_to_json(value: &Value) -> Json {
     match value {
         Value::UnsignedInt(n) => Json::Number((*n as u64).into()),
         Value::SignedInt(n) => Json::Number((*n as i64).into()),
+        Value::Decimal(n) => serde_json::json!({"decimal:":n.to_string()}),
         Value::Float(n) => serde_json::Number::from_f64(*n)
             .map(Json::Number)
             .unwrap_or(Json::Null),
@@ -352,6 +354,9 @@ fn json_to_value(json: &Json) -> Result<Value, WireError> {
             } else {
                 return Err(WireError::Malformed("bound: number"));
             }
+        }
+        Json::Object(o) if o.contains_key("decimal:") => {
+            serde_json::from_value(json.clone()).map_err(|_| WireError::Malformed("decimal"))?
         }
         Json::String(text) => Value::String(text.clone()),
         Json::Bool(flag) => Value::Boolean(*flag),

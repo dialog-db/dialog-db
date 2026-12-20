@@ -33,21 +33,23 @@ use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::{AnalysisError, TypeError};
 use crate::formula::FormulaQuery;
+use crate::formula::decimal::{bound, declaration};
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
 use crate::query::about_head;
-use crate::reduce::{ReduceEntry, ReduceSpec};
+use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
 use crate::rule::canonical::Identity;
 use crate::rule::types::TypeEnv;
 use crate::supplied::{ANALYZE, READ};
 use crate::term::Term;
+use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{Entity, Environment, Premise};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Variable-usage information for a single premise.
@@ -342,12 +344,19 @@ fn head_mismatch(
             ),
         ));
     }
-    let numbers = Primitive::NUMERIC;
+    // A scaled decimal read has already filtered non-finite values.
+    if declaration(declared) == Some(Decimal::Finite) && declaration(inferred).is_some() {
+        return None;
+    }
+    let numbers = Primitive::NUMBERS;
     if present.intersect(numbers) != Some(present) || target.intersect(numbers).is_none() {
         return None;
     }
     for shape in present.iter() {
-        if target.contains(shape) {
+        if target.contains(shape)
+            || (target.contains(ValueType::Decimal)
+                && matches!(shape, ValueType::UnsignedInt | ValueType::SignedInt))
+        {
             continue;
         }
         let reads = match shape {
@@ -382,8 +391,8 @@ fn head_mismatch(
 /// nothing it knows (an empty set) or something the field reads.
 fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
     let mut readable = target;
-    if target.intersect(Primitive::NUMERIC).is_some() {
-        readable = readable.union(Primitive::NUMERIC);
+    if target.intersect(Primitive::NUMBERS).is_some() {
+        readable = readable.union(Primitive::NUMBERS);
     }
     if present.is_empty() || present.intersect(readable).is_some() {
         return None;
@@ -414,7 +423,7 @@ fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
 ///    rule for that case.
 pub fn analyze_with(
     conclusion: ConceptDescriptor,
-    premises: Vec<Premise>,
+    mut premises: Vec<Premise>,
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
@@ -465,6 +474,33 @@ pub fn analyze_with(
             reason: err.to_string(),
         })?;
 
+    // Premises can be written in any order. A producer may establish
+    // a tighter bound for an intermediate after its consumer was seen.
+    // Only positive premises establish bounds for other premises.
+    let mut scales = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        let mut failure = None;
+        for premise in &mut premises {
+            if let Premise::Assert(Proposition::Formula(query)) = premise {
+                match query.check_decimal(&types, &head, &mut scales) {
+                    Ok(tighter) => changed |= tighter,
+                    Err(error) => failure = Some(error),
+                }
+            }
+        }
+        if !changed {
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            break;
+        }
+    }
+    for premise in &mut premises {
+        if let Premise::Unless(Negation(Proposition::Formula(query))) = premise {
+            query.check_decimal(&types, &[], &mut scales.clone())?;
+        }
+    }
     let mut entries = Vec::with_capacity(reduce.len());
     for (field, spec) in reduce {
         if !conclusion.with().keys().any(|name| name == field) {
@@ -487,6 +523,39 @@ pub fn analyze_with(
             None => spec.of.kind(),
         }
         .unwrap_or_else(|| Kind::from(Primitive::ALL));
+        let input_bound = spec
+            .of
+            .name()
+            .and_then(|name| scales.get(name).copied())
+            .map(Decimal::Places)
+            .unwrap_or_else(|| bound(&input_type));
+        let decimal_input = declaration(&input_type).is_some();
+        let target = head
+            .iter()
+            .find(|(name, _)| name == &field)
+            .map(|(_, kind)| kind);
+        let destination = target.map(bound).unwrap_or(Decimal::Finite);
+        let decimal_head = target.and_then(declaration).is_some();
+        let fail = |reason: String| AnalysisError::Inference {
+            reason: format!("decimal reduction {field}: {reason}"),
+        };
+        match spec.apply {
+            Aggregator::Avg if decimal_input || decimal_head => {
+                return Err(fail(
+                    "use decimal-avg with explicit places and rounding".into(),
+                ));
+            }
+            Aggregator::Sum if decimal_input || decimal_head => {
+                Expression::Sum(input_bound)
+                    .check(destination, None)
+                    .map_err(|e| fail(e.to_string()))?;
+            }
+            Aggregator::DecimalAvg { places, .. } if matches!(destination,Decimal::Places(n) if places > n) =>
+            {
+                return Err(fail("rounded mean exceeds the destination scale".into()));
+            }
+            _ => {}
+        }
         let entry =
             ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
                 .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;

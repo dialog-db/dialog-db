@@ -45,7 +45,7 @@ use crate::tokens::{Draft, TokenRead};
 /// What follows the type byte of a packed token, before its count.
 pub(crate) const MAGIC: &[u8] = &[0xFF, b'C', b'T', 1];
 
-const COMPOSITE: u8 = ValueDataType::Composite as u8;
+const COMPOSITE: u8 = ValueDataType::Composite.byte();
 
 /// How a packed token fails to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

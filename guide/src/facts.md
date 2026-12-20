@@ -89,11 +89,13 @@ An entity value is how facts link things together. If Bob adds `the demo.grocery
 
 Numbers in Dialog have one universal representation, and it can hold a number of any precision. There is no stored integer `2` next to a stored float `2.0`. There is the number two, and `2`, `2.0` and `+2` are three ways of writing it. NaN is not a number, and Dialog refuses it wherever a value comes in.
 
-Types like `integer:` and `float:` are not kinds of stored number. They are how an attribute chooses to interpret the numbers in its relation:
+Types like `integer:`, `decimal:` and `float:` say how an attribute reads the numbers in its relation.
 
 | Type | How it interprets a number |
 |---|---|
 | `number:` | as it is |
+| `decimal:` | as a finite decimal, including whole numbers, at full precision |
+| `decimal:2` | rounded down to two places after the decimal point |
 | `integer:` | as a whole number |
 | `natural:` | as a whole number that is not negative |
 | `float:` | as the nearest 64-bit float |
@@ -101,11 +103,68 @@ Types like `integer:` and `float:` are not kinds of stored number. They are how 
 
 A type has a range, and a number outside it does not fit the attribute's definition. For that attribute the number does not exist, even though it exists in the relation and another attribute over the same relation may read it. Through `natural:8`, a stored `300` or `-1` is simply not there.
 
-A number inside the range is viewed at the precision of the type. A relation holding `4.3` is observed as `4` by an attribute that reads it as `integer:`, and as `4.3` by one that reads it as `float:`. A fraction is always rounded down, so `-4.3` is observed as `-5`.
+A number inside the range is viewed at the precision of the type. A relation holding `4.3` is observed as `4` by an attribute that reads it as `integer:`, and as `4.3` by one that reads it as `float:`. An integer attribute rounds down, so it reads `-4.3` as `-5`.
 
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
 
 Dialog works this way so that apps using different lenses on the same relation can share it. An app with lower precision does not destroy detail that an app with higher precision cares about, because writing back what it read changes nothing. And the app with lower precision still observes the data at the level of precision it is able to handle, instead of failing on a number it did not expect.
+
+#### Decimal amounts
+
+Say Alice keeps track of what a litre of oat milk costs. The price at the corner shop this week is `4.369`. Alice wants to compare prices down to a tenth of a cent. Bob keeps a shopping list in dollars and cents.
+
+| the | of | is |
+|---|---|---|
+| `demo.grocery/price` | `item:1` | `4.369` |
+
+Alice's app reads the price as `decimal:` and gets `4.369`. Bob's reads it as `decimal:2` and gets `4.36`. The `2` counts places after the decimal point. It puts no limit on how many digits come before it. Bob's app rounds down, just as an app reading whole numbers does. It reads `-4.369` as `-4.37`.
+
+The price has cardinality one. If Bob writes back the `4.36` he read, Alice still sees `4.369`. If he changes the price to `4.50`, both see the new price. And if he tries to assert `4.369` himself, Dialog refuses the assertion. He can only assert a price in whole cents.
+
+A decimal type reads every finite number with up to 271,291 places after the point. `decimal:` reads it as it is, and `decimal:2` rounds it down to two places. Two kinds of number are not there for an attribute declared `decimal:` or `decimal:2`, the way `300` is not there through `natural:8`. One is infinity, which has no decimal. The other is a number with more places than that. Dialog refuses to commit one an app writes, so it arrives from a peer, or from a rule that copies a peer's, and every decimal app reads it the same way: as not there. An attribute that reads the price as `integer:` leaves it out too, while one that reads it as `float:` sees it.
+
+> ℹ️ In JSON, Alice can write the price as `{"decimal:": "4.369"}`. That way the digits reach Dialog without a JSON reader first rounding the number to a float.
+
+#### Dividing a price
+
+Say the shop sells eight eggs for a dollar. A [rule](./queries.md#rules) that works out the price of one egg divides `1` by `8` and gets `0.125`. That fits `decimal:3` exactly. At `decimal:2` the rule has a choice to make. Is an egg worth `0.12` or `0.13`?
+
+Now say the shop sells three eggs for a dollar. However many places the rule keeps, there is always another `3`. And if the rule reads the number of eggs from a fact, Dialog cannot tell ahead of time which division it will have to do. In either case, as with the half cent above, Dialog refuses to compile the rule until it says how to round.
+
+Here is the part of a rule that works out the price of an egg when three cost two dollars. The rule declares `price` as `decimal:2`, so it already says *where* to round. The division says *how*.
+
+```json
+{
+  "assert": "decimal/quotient",
+  "where": {
+    "of": 2,
+    "by": 3,
+    "round": "nearest",
+    "is": { "?": { "name": "price" } }
+  }
+}
+```
+
+The price comes to `0.67`. With `"floor"` it would come to `0.66`. The difference between rounding down and dropping the extra digits shows up when the number is negative.
+
+| How to round | `0.125` to cents | `-0.125` to cents |
+|---|---|---|
+| `"nearest"`, with ties away from zero | `0.13` | `-0.13` |
+| `"floor"`, down | `0.12` | `-0.13` |
+| `"truncate"`, toward zero | `0.12` | `-0.12` |
+
+A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
+
+| Formula | Computes | Second number |
+|---|---|---|
+| `decimal/sum` | `of` + `with` | `with` |
+| `decimal/difference` | `of` − `subtract` | `subtract` |
+| `decimal/product` | `of` × `times` | `times` |
+| `decimal/quotient` | `of` ÷ `by` | `by` |
+
+Where Dialog can prove the exact result fits, the rule needs no rounding. Adding two `decimal:2` prices fits `decimal:2`, and their product fits `decimal:4`. Where the field is plain `decimal:`, it says nothing about where to round, so a rule that rounds into it gives `"places"` as well as `"round"`.
+
+A query that uses `decimal-avg` to find the average price adds up the prices exactly and rounds just once, when it divides by the count. It gives both choices together, as in `"apply": {"decimal-avg": {"places": 2, "round": "nearest"}}`.
 
 ## Saying things: assert and retract
 
