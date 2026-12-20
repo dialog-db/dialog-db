@@ -3865,9 +3865,9 @@ impl<'a> QueryEnv<'a> {
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
+            let kind = field.content_type();
             for on in derives_keys(&attribute) {
                 let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let kind = field.content_type();
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
@@ -3987,7 +3987,10 @@ impl<'a> QueryEnv<'a> {
     /// every concept referenced (transitively) by a resolved rule's
     /// concept premises contributes its own resolved rules, so
     /// cycles that span concepts — including ones closed entirely by
-    /// durable rules — are visible.
+    /// durable rules — are visible. A concept is walked once per node
+    /// ([`ProgramAnalysis::node`]): a relation read under each type it is
+    /// read under, each with the rules a read of that type evaluates, so
+    /// a walk rooted anywhere on a cycle meets every rule of it.
     ///
     /// Per-concept rule discovery is head-cached
     /// ([`durable_rules`](Self::durable_rules)), so the walk is
@@ -4110,7 +4113,7 @@ impl<'a> QueryEnv<'a> {
         {
             let hidden = cache.hidden();
             for (entity, _, bundle) in entries.iter_mut() {
-                if hidden.contains(entity) {
+                if hidden.contains(&ProgramAnalysis::relation_of(entity)) {
                     let unseen: Vec<Quarantine> = bundle
                         .installed()
                         .iter()

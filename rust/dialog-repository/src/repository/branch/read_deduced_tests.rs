@@ -28,6 +28,7 @@ use serde_json::{Value as Json, json};
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{Branch, Stack, session_layer};
+use dialog_storage::provider::storage::VolatileSpace;
 
 /// The relation a rule deduces into.
 const DEDUCED: &str = "probe.read/deduced";
@@ -758,20 +759,23 @@ async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_filesystem_b
     tombstone_scenario(&session, &peer).await
 }
 
-/// A relation derived on a cycle of rules is read by its fixpoint, whose
-/// rows keep no layer or deduction: an attribute read of it that asks
-/// whether a fact was deduced is refused, and one that asks nothing
-/// reads it as a concept premise does. Pinned as it stands. Volatile
-/// only: it reads no storage path; the refusal is the evaluator's.
-#[dialog_common::test]
-async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()> {
+/// The rules of a cycle through `DEDUCED` and `SOURCE`, the rule back to
+/// `SOURCE` reading `DEDUCED` under no type when `untyped`, else as text,
+/// with `loop` written under `SOURCE`, on a fresh volatile branch.
+async fn cycle_through_deduced(
+    untyped: bool,
+) -> Result<(Branch, Peer<VolatileSpace, Session>, Peer<VolatileSpace>)> {
     let (session, peer) = test_session_with_peer().await;
     let repository = test_repo(&session, &peer).await;
     let branch = repository.branch("main").open().perform(&session).await?;
     install(&branch, &session, &deduction("many", None)?).await?;
+    let mut read = json!({ "the": DEDUCED, "cardinality": "many" });
+    if !untyped {
+        read["as"] = json!("text:");
+    }
     let back: DeduceDescriptor = serde_json::from_value(json!({
         "when": [{
-            "assert": { "with": { "value": { "the": DEDUCED, "as": "text:", "cardinality": "many" } } },
+            "assert": { "with": { "value": read } },
             "where": { "this": variable("this"), "value": variable("value") }
         }],
         "deduce": [{
@@ -787,6 +791,19 @@ async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()>
         vec![claim(SOURCE, &entity("a"), "loop", Cardinality::Many)],
     )
     .await?;
+    Ok((branch, session, peer))
+}
+
+/// A relation derived on a cycle of rules is read by its fixpoint, whose
+/// rows keep no layer or deduction: an attribute read of it, which reads
+/// the relation under no type, is on the cycle where a rule of the cycle
+/// reads the relation under no type too, and asking whether a fact was
+/// deduced is refused there, while one that asks nothing reads it as a
+/// concept premise does. Pinned as it stands. Volatile only: it reads no
+/// storage path; the refusal is the evaluator's.
+#[dialog_common::test]
+async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()> {
+    let (branch, session, _peer) = cycle_through_deduced(true).await?;
     let asked = branch_rows(
         &branch,
         &session,
@@ -807,6 +824,38 @@ async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()>
         )
         .await?,
         vec!["loop".to_string()]
+    );
+    Ok(())
+}
+
+/// The same cycle with the rule back to `SOURCE` reading `DEDUCED` as
+/// text: the cycle runs through the text read of `DEDUCED`, and the
+/// attribute read, under no type, is no member of it. It evaluates the
+/// rule deducing `DEDUCED` itself, whose premise the cycle answers, so
+/// it keeps whether each fact was deduced and answers that it was.
+/// Volatile only, as the test above.
+#[dialog_common::test]
+async fn it_answers_whether_a_fact_was_deduced_beside_a_cycle_through_a_typed_read() -> Result<()> {
+    let (branch, session, _peer) = cycle_through_deduced(false).await?;
+    assert_eq!(
+        branch_rows(
+            &branch,
+            &session,
+            attribute_read(Cardinality::Many, Term::blank(), Term::from(true)),
+            &["value"]
+        )
+        .await?,
+        vec!["loop".to_string()]
+    );
+    assert_eq!(
+        branch_rows(
+            &branch,
+            &session,
+            attribute_read(Cardinality::Many, Term::blank(), Term::from(false)),
+            &["value"]
+        )
+        .await?,
+        Vec::<String>::new()
     );
     Ok(())
 }

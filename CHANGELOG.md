@@ -49,6 +49,17 @@ What this changes for you:
   walks from it, so a rule of another type set aside (for a cycle, say)
   leaves it answering. Where a peer's rule of another type was set aside
   as `unlike`, the rule of the read's own type now answers it.
+- The program analysis and the recursive fixpoint take a relation read
+  under a type as a node of its own (`ProgramAnalysis::node` is
+  `on:<domain>/<name>@<type>` for it; a read declaring no type is
+  `on:<domain>/<name>` as before), whose rules are those the read
+  evaluates. Two types of one relation meet only where a rule of one
+  reads the other: a cycle closed through a rule of another type is
+  found from whichever read enters it, one that only taking two types
+  for one made is no longer reported, and a recursion reading a
+  sibling type's rule evaluates that rule. A rule set aside, its cycle
+  and `dialog.rule/quarantined` are still reported by relation. New:
+  `ProgramAnalysis::relation` and `ProgramAnalysis::relation_of`.
 - A cardinality-one read declaring no type elects one value among the
   rules of every type, as it elects one among stored facts of every
   type (until C5-3 makes the cell per type).

@@ -480,6 +480,9 @@ pub fn join(
 struct SplitRule {
     rule: DeductiveRule,
     occurrences: Vec<ConceptQuery>,
+    /// The node of each occurrence ([`ProgramAnalysis::node`]): the
+    /// table it reads, worked out once.
+    nodes: Vec<Entity>,
     /// For each occurrence, whether it reads the relation the rule
     /// derives: a cell it binds is one the conclusion may displace
     /// ([`displaced_by`]).
@@ -492,6 +495,8 @@ struct SplitRule {
 /// attribute concept over a keyed collection.
 struct Member {
     descriptor: ConceptDescriptor,
+    /// Its node ([`ProgramAnalysis::node`]): the table it writes.
+    node: Entity,
     rules: Vec<SplitRule>,
     key_operand: String,
 }
@@ -709,6 +714,7 @@ where
         let mut rules = Vec::new();
         for rule in bundle.rules() {
             let mut occurrences = Vec::new();
+            let mut nodes = Vec::new();
             let mut own = Vec::new();
             let mut base = Vec::new();
             for premise in rule.analysis().premises() {
@@ -718,13 +724,16 @@ where
                         // premise's spelling; the table holds the
                         // concept's rows under its canonical one.
                         let query = query.canonical();
-                        let target = ProgramAnalysis::node(&query.predicate);
-                        own.push(
-                            target == entity
-                                && query.predicate.attribute_field().is_some()
-                                && descriptor.attribute_field().is_some(),
-                        );
+                        // The cell is the relation's, whatever type each
+                        // reads it under.
+                        let read = query
+                            .predicate
+                            .attribute_field()
+                            .map(|(_, field)| field.the());
+                        let ours = descriptor.attribute_field().map(|(_, field)| field.the());
+                        own.push(read.is_some() && read == ours);
                         queue.push(query.predicate.clone());
+                        nodes.push(ProgramAnalysis::node(&query.predicate));
                         occurrences.push(query);
                     }
                     None => base.push(premise.clone()),
@@ -733,6 +742,7 @@ where
             rules.push(SplitRule {
                 rule: rule.clone(),
                 occurrences,
+                nodes,
                 own,
                 base,
             });
@@ -742,9 +752,10 @@ where
             .map(|(name, _)| The::key_operand(name))
             .unwrap_or_default();
         members.insert(
-            entity,
+            entity.clone(),
             Member {
                 descriptor,
+                node: entity,
                 rules,
                 key_operand,
             },
@@ -865,7 +876,7 @@ where
             return Err(EvaluationError::Planning {
                 message: format!(
                     "premises of a recursive rule for {} cannot be bound",
-                    ProgramAnalysis::node(&member.descriptor)
+                    member.node
                 ),
             });
         }
@@ -972,16 +983,12 @@ where
                 // fires.
                 let mut derived = Vec::new();
                 let totals: Vec<Vec<&Answer>> = split
-                    .occurrences
+                    .nodes
                     .iter()
-                    .map(|occurrence| {
-                        table.total_rows(&ProgramAnalysis::node(&occurrence.predicate))
-                    })
+                    .map(|node| table.total_rows(node))
                     .collect();
                 for delta_index in 0..split.occurrences.len() {
-                    let delta = table.delta_rows(&ProgramAnalysis::node(
-                        &split.occurrences[delta_index].predicate,
-                    ));
+                    let delta = table.delta_rows(&split.nodes[delta_index]);
                     if delta.is_empty() {
                         continue;
                     }
@@ -990,9 +997,8 @@ where
                             .await?,
                     );
                 }
-                let node = ProgramAnalysis::node(&member.descriptor);
                 for answer in derived {
-                    table.insert(&node, answer);
+                    table.insert(&member.node, answer);
                 }
             }
         }
@@ -1108,7 +1114,7 @@ where
             };
             for matched in results {
                 table.insert(
-                    &ProgramAnalysis::node(&member.descriptor),
+                    &member.node,
                     Answer::new(
                         project(&member.descriptor, &matched),
                         standing_of(&member.descriptor, &matched),
@@ -1425,13 +1431,8 @@ where
                 for (seed_match, seed_scope) in seeds {
                     // Occurrences read the retained totals: the new
                     // fact is the delta position.
-                    let choices: Vec<Vec<Answer>> = split
-                        .occurrences
-                        .iter()
-                        .map(|occurrence| {
-                            table.total(&ProgramAnalysis::node(&occurrence.predicate))
-                        })
-                        .collect();
+                    let choices: Vec<Vec<Answer>> =
+                        split.nodes.iter().map(|node| table.total(node)).collect();
                     for combination in Combinations::new(choices.iter().map(Vec::len).collect()) {
                         let mut matched = seed_match.clone();
                         let mut scope = seed_scope.clone();
@@ -1464,7 +1465,7 @@ where
                         )
                         .await?;
                         for answer in rows {
-                            table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                            table.insert(&member.node, answer);
                         }
                     }
                 }
@@ -1616,8 +1617,8 @@ where
             if patterns.is_empty() {
                 continue;
             }
-            let entity = ProgramAnalysis::node(&member.descriptor);
-            for Answer { row, .. } in table.total(&entity) {
+            let entity = &member.node;
+            for Answer { row, .. } in table.total(entity) {
                 let suspect = patterns.iter().any(|pattern| {
                     pattern
                         .iter()
@@ -1645,15 +1646,14 @@ where
                 }
                 for delta_index in 0..split.occurrences.len() {
                     let choices: Vec<Vec<Answer>> = split
-                        .occurrences
+                        .nodes
                         .iter()
                         .enumerate()
-                        .map(|(index, occurrence)| {
-                            let target = ProgramAnalysis::node(&occurrence.predicate);
+                        .map(|(index, target)| {
                             if index == delta_index {
                                 // Suspicion follows rows, not standings.
                                 frontier
-                                    .get(&target)
+                                    .get(target)
                                     .map(|rows| {
                                         rows.values()
                                             .map(|row| Answer::new(row.clone(), None))
@@ -1661,7 +1661,7 @@ where
                                     })
                                     .unwrap_or_default()
                             } else {
-                                table.total(&target)
+                                table.total(target)
                             }
                         })
                         .collect();
@@ -1696,11 +1696,11 @@ where
                             descent,
                         )
                         .await?;
-                        let entity = ProgramAnalysis::node(&member.descriptor);
+                        let entity = &member.node;
                         for Answer { row, .. } in rows {
                             let key = row_key(&row);
                             let known = suspects
-                                .get(&entity)
+                                .get(entity)
                                 .is_some_and(|rows| rows.contains_key(&key));
                             if !known {
                                 suspects
@@ -1728,14 +1728,14 @@ where
     loop {
         let mut rederived = false;
         for member in members.values() {
-            let entity = ProgramAnalysis::node(&member.descriptor);
-            let Some(rows) = suspects.get(&entity) else {
+            let entity = &member.node;
+            let Some(rows) = suspects.get(entity) else {
                 continue;
             };
             let mut survived: Vec<Vec<u8>> = Vec::new();
             for (key, row) in rows {
                 if let Some(answer) = derivable(member, row, table, env, descent).await? {
-                    table.insert(&entity, answer);
+                    table.insert(entity, answer);
                     survived.push(key.clone());
                     rederived = true;
                 }
@@ -1744,7 +1744,7 @@ where
                 // Promote the survivors immediately so this pass's
                 // later checks (and the next pass) see them.
                 table.advance();
-                let bucket = suspects.get_mut(&entity).expect("bucket exists");
+                let bucket = suspects.get_mut(entity).expect("bucket exists");
                 for key in survived {
                     bucket.remove(&key);
                 }
@@ -1796,11 +1796,7 @@ where
             continue;
         }
 
-        let choices: Vec<Vec<Answer>> = split
-            .occurrences
-            .iter()
-            .map(|occurrence| table.total(&ProgramAnalysis::node(&occurrence.predicate)))
-            .collect();
+        let choices: Vec<Vec<Answer>> = split.nodes.iter().map(|node| table.total(node)).collect();
         let combinations: Vec<Vec<usize>> = if split.occurrences.is_empty() {
             vec![Vec::new()]
         } else {

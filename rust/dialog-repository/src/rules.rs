@@ -1410,8 +1410,8 @@ mod tests {
         let entity = ancestor.this();
         let rules = builtin(&entity);
         assert_eq!(rules.len(), 2, "the base rule and the inductive step");
-        // The analysis keys an attribute concept by its relation, where
-        // every read of it meets.
+        // The analysis keys an attribute concept by its relation and the
+        // type it is read under.
         let node = ProgramAnalysis::node(ancestor);
         let bundle = assemble(ancestor, rules, PlanCache::default());
         let analysis = ProgramAnalysis::analyze([(&node, &bundle)]);

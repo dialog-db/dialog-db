@@ -1,7 +1,7 @@
 use super::dependencies::{AggregationViolation, ProgramAnalysis};
 use crate::Entity;
 use crate::EvaluationError;
-use crate::attribute::The;
+use crate::attribute::{AttributeDescriptor, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
@@ -353,30 +353,66 @@ impl RuleRegistry {
         if let Some(analysis) = self.analysis.read().map_err(poisoned)?.as_ref() {
             return Ok(analysis.clone());
         }
-        // Every derived attribute is a node with its own bundle; the
-        // concepts those bundles' bodies reference join the graph
-        // through their selecting edges.
-        let keys: Vec<Entity> = self
-            .heads
-            .read()
-            .map_err(poisoned)?
-            .keys()
-            .cloned()
-            .collect();
-        let derived = self.derived()?;
-        let mut entries: Vec<(Entity, ConceptRules)> = Vec::with_capacity(keys.len());
-        for key in keys {
-            let index = self.heads.read().map_err(poisoned)?;
-            let Some(rules) = index.get(&key) else {
+        // Every node a read reaches has its own bundle: the rules of its
+        // relation whose head the node's type reads, as
+        // [`bundle`](Self::bundle) assembles for a read of it. Seeded by
+        // each derived relation read under no type and under each head's
+        // own type, and grown by what those rules' bodies read, and by the
+        // fields of the concepts they read, whose selecting rules read
+        // each derived attribute through its attribute concept.
+        let relations = self.derived()?;
+        let index = self.heads.read().map_err(poisoned)?;
+        let mut pending: Vec<ConceptDescriptor> = Vec::new();
+        for rules in index.values() {
+            for rule in rules {
+                if let Some((_, field)) = rule.conclusion().attribute_field() {
+                    let untyped = AttributeDescriptor::over(
+                        field.the().clone(),
+                        "",
+                        field.cardinality(),
+                        None,
+                    );
+                    pending.push(ConceptDescriptor::of_attribute(
+                        &ConceptFieldDescriptor::required(untyped),
+                    ));
+                }
+                pending.push(rule.conclusion().clone());
+            }
+        }
+        let mut seen: HashSet<Entity> = HashSet::new();
+        let mut entries: Vec<(Entity, ConceptRules)> = Vec::new();
+        while let Some(descriptor) = pending.pop() {
+            let node = ProgramAnalysis::node(&descriptor);
+            if !seen.insert(node.clone()) {
+                continue;
+            }
+            let Some((_, field)) = descriptor.attribute_field() else {
+                for (_, field) in descriptor.with().iter() {
+                    if relations.contains(&relation_key(field)) {
+                        pending.push(ConceptDescriptor::of_attribute(field));
+                    }
+                    pending.extend(field.conforms().cloned());
+                }
                 continue;
             };
-            let Some(first) = rules.first() else { continue };
-            let mut bundle = ConceptRules::new(first.conclusion());
-            for rule in rules {
-                bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
+            let Some(rules) = index.get(&relation_key(field)) else {
+                continue;
+            };
+            let read = field.content_type();
+            let mut bundle = ConceptRules::new(&ConceptDescriptor::of_attribute(field));
+            for rule in rules.iter().filter(|rule| rule.concludes_for(read)) {
+                let reading = reading_derived(rule, &relations)?;
+                pending.extend(ProgramAnalysis::read_targets(&reading));
+                bundle.install_at(reading, self.installed(rule)?);
             }
-            entries.push((key, bundle));
+            if !bundle.installed().is_empty() {
+                entries.push((node, bundle));
+            }
         }
+        drop(index);
+        // The nodes some rule derives: what a concept the walk never
+        // resolved reads through.
+        let derived: HashSet<Entity> = entries.iter().map(|(node, _)| node.clone()).collect();
         let analysis = Arc::new(ProgramAnalysis::analyze_with(
             entries.iter().map(|(entity, bundle)| (entity, bundle)),
             derived,

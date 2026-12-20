@@ -76,9 +76,17 @@ use crate::proposition::shaped::{Selected, Shaped};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
-use crate::types::Any;
+use crate::types::{Any, Type};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
+
+/// What separates a typed node's relation from its type
+/// ([`ProgramAnalysis::node`]): `on:<domain>/<name>@<type>`. A relation's
+/// domain and name hold no `@` (a symbol is lowercase letters, digits,
+/// `-` and `.`; a position is ASCII alphanumeric), and a type's spelling
+/// always holds a `:`. Every byte of the node is one an entity keeps as
+/// written, so it is taken without a URL parse, as an `on:` entity is.
+const TYPED: &str = "@";
 
 /// Polarity of a dependency edge: whether the rule body references
 /// the concept positively (an ordinary premise), under `unless`,
@@ -421,11 +429,17 @@ fn decides(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> bool {
         });
     };
     let this = query.terms.get("this").and_then(named);
-    let node = ProgramAnalysis::node(&query.predicate);
+    // The cell is the relation's, whatever type the read declares.
+    let read = query
+        .predicate
+        .attribute_field()
+        .map(|(_, field)| field.the());
     let rewrites = this.as_deref() == Some("this")
-        && rule.conclusion().with().iter().any(|(_, field)| {
-            ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)) == node
-        });
+        && rule
+            .conclusion()
+            .with()
+            .iter()
+            .any(|(_, field)| Some(field.the()) == read);
     if rewrites {
         return false;
     }
@@ -578,13 +592,14 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
 #[derive(Clone, Debug, Default)]
 pub struct ProgramAnalysis {
     /// Adjacency: node -> the nodes its rules reference. An attribute
-    /// concept's node is its relation (see [`ProgramAnalysis::node`]),
-    /// and a keyed collection analysed by its entries holds a node per
-    /// concluded entry and one for variable-key conclusions.
+    /// concept's node is its relation read under its type (see
+    /// [`ProgramAnalysis::node`]), and a keyed collection analysed by its
+    /// entries holds a node per concluded entry and one for variable-key
+    /// conclusions.
     edges: HashMap<Node, Vec<(Node, Polarity)>>,
     /// The node of every concept the analysis saw, by the concept's
     /// own entity, so a question asked by concept entity reaches the
-    /// relation's node.
+    /// node of the relation under the type it reads.
     aliases: HashMap<Entity, Entity>,
     /// Concepts whose strongly connected component is non-trivial
     /// (more than one member, or a self-edge).
@@ -732,13 +747,18 @@ impl<'a> Entries<'a> {
     /// `node`, concludes: the entry its head names, the any node of a
     /// rule concluding entries at a key it binds, or `Node::Concept(node)`.
     /// A concept's `implicit` rule concludes `Node::Concept(node)`.
+    ///
+    /// The collection is the bundle's own node, read under the type its
+    /// read declares, which a head of another type the read admits
+    /// concludes entries of too.
     fn concludes(&mut self, node: &Entity, rule: &DeductiveRule, implicit: bool) -> Node {
-        let Some(whole) = self.collection(rule.conclusion()) else {
-            return Node::Concept(node.clone());
-        };
-        if implicit || whole != *node {
+        if implicit || self.collection(rule.conclusion()).is_none() || self.whole.contains(node) {
             return Node::Concept(node.clone());
         }
+        if ProgramAnalysis::relation(rule.conclusion()) != ProgramAnalysis::relation_of(node) {
+            return Node::Concept(node.clone());
+        }
+        let whole = node.clone();
         let key = rule.origin().and_then(|origin| origin.key.as_ref());
         let (entries, any) = self.concluded.entry(whole.clone()).or_default();
         match Self::entry(rule.conclusion(), key) {
@@ -813,6 +833,9 @@ impl<'a> Entries<'a> {
                 .half()
                 .and_then(|half| half.on_entity())
         {
+            // The collection read under the type this read declares, whose
+            // entry under the relation's name is the relation.
+            let whole = ProgramAnalysis::typed(whole, field.content_type());
             // A relation with rules of its own runs them when read, and the
             // entry under its name is the same relation: it reads both.
             let own = own_rules.contains(&node);
@@ -825,9 +848,10 @@ impl<'a> Entries<'a> {
             }
             if self.concluded.contains_key(&whole) {
                 if own {
-                    out.push((Node::Concept(node.clone()), polarity));
+                    out.push((Node::Concept(node), polarity));
                 }
-                self.push_entry_reads(whole, node, polarity, out);
+                let entry = ProgramAnalysis::relation(target);
+                self.push_entry_reads(whole, entry, polarity, out);
                 return;
             }
         }
@@ -1289,16 +1313,21 @@ impl ProgramAnalysis {
             let concept = rules
                 .iter()
                 .find(|edges| edges.rule.as_ref() == Some(&rule))
-                .map(|edges| edges.bundle.clone())
+                .map(|edges| Self::relation_of(&edges.bundle))
                 .expect("the chosen rule is one of the program's");
+            // Reported by relation, whatever type each node reads it
+            // under, so a rule set aside reads the same from every root.
             let tested = test.and_then(|test| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
                     by: test.owner,
-                    target: test.target.shown(),
+                    target: Self::relation_of(&test.target.shown()),
                 })
             });
-            let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
+            let mut cycle: Vec<Entity> = cycle
+                .iter()
+                .map(|node| Self::relation_of(&node.shown()))
+                .collect();
             cycle.sort();
             cycle.dedup();
             quarantined.push(Quarantine {
@@ -1454,12 +1483,13 @@ impl ProgramAnalysis {
             })
             .map(|(rule, installed, id)| (reads_cycle(rule), installed.clone(), id, rule))
             .max_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)))
-            .map(|(_, installed, id, rule)| (id, Self::node(rule.conclusion()), installed))?;
+            .map(|(_, installed, id, rule)| (id, Self::relation(rule.conclusion()), installed))?;
         // Named as the analysis names a cycle: a relation's attribute
-        // concept by the relation, whatever a read spelled it as.
+        // concept by the relation, whatever a read spelled it as and
+        // whatever type it read it under.
         let mut cycle: Vec<Entity> = cycle
             .iter()
-            .map(|concept| nodes.get(concept).unwrap_or(concept).clone())
+            .map(|concept| Self::relation_of(nodes.get(concept).unwrap_or(concept)))
             .collect();
         cycle.sort();
         cycle.dedup();
@@ -1487,15 +1517,72 @@ impl ProgramAnalysis {
     }
 
     /// The node a concept is analysed as: an attribute concept is its
-    /// relation, `on:<domain>/<name>`, whatever type or cardinality it
-    /// reads the relation under, since every rule deriving the relation
-    /// and every read of it meet there; any other concept is itself.
+    /// relation read under the type it declares, any other concept is
+    /// itself.
+    ///
+    /// A read of a relation declaring no type is the relation's own
+    /// `on:<domain>/<name>` entity, and finds every rule deriving the
+    /// relation. A read declaring a type is a node of its own beside it,
+    /// `on:<domain>/<name>@<type>`, and finds the rules whose head that
+    /// type reads ([`DeductiveRule::concludes_for`]): each node's rules
+    /// are exactly those a read of it evaluates, so every edge drawn from
+    /// a premise to the node it reads is a dependency evaluation has, and
+    /// two types of one relation meet in the graph only where a rule of
+    /// one reads the other. A rule whose head several reads admit (its
+    /// own type, another number type, no type) is a rule of each of their
+    /// nodes. Cardinality and listed values do not split a node: every
+    /// read under one type evaluates the same rules.
     pub fn node(concept: &ConceptDescriptor) -> Entity {
+        let Some((_, field)) = concept.attribute_field() else {
+            return concept.this();
+        };
+        let reach = Reach::of(field.the());
+        let node = match (field.content_type(), &reach) {
+            (None, _) => reach.on_entity(),
+            (Some(kind), Reach::Relation(the)) => {
+                format!("on:{the}{TYPED}{}", kind.uri()).parse().ok()
+            }
+            (kind, Reach::Domain { .. }) => reach.on_entity().map(|on| Self::typed(on, kind)),
+        };
+        node.unwrap_or_else(|| concept.this())
+    }
+
+    /// The node of the relation or collection whose `on:` entity is `on`,
+    /// read under `kind` ([`node`](Self::node)).
+    fn typed(on: Entity, kind: Option<Type>) -> Entity {
+        match kind {
+            None => on,
+            Some(kind) => format!("{}{TYPED}{}", on.as_str(), kind.uri())
+                .parse()
+                .unwrap_or(on),
+        }
+    }
+
+    /// The relation a concept reads: an attribute concept's relation,
+    /// `on:<domain>/<name>`, whatever type or cardinality it reads it
+    /// under, and any other concept itself. What every node of a relation
+    /// ([`node`](Self::node)) shares: the stored cell, and the name a
+    /// cycle and a rule set aside are reported by.
+    pub fn relation(concept: &ConceptDescriptor) -> Entity {
         match concept.attribute_field() {
             Some((_, field)) => Reach::of(field.the())
                 .on_entity()
                 .unwrap_or_else(|| concept.this()),
             _ => concept.this(),
+        }
+    }
+
+    /// The relation of a node ([`node`](Self::node)): a typed node's
+    /// relation, and any other node itself.
+    pub fn relation_of(node: &Entity) -> Entity {
+        let uri = node.as_str();
+        let typed = uri
+            .strip_prefix("on:")
+            .and_then(|_| uri.rfind(TYPED))
+            .filter(|at| uri[at + TYPED.len()..].contains(':'));
+        match typed {
+            Some(at) => uri[..at].parse().unwrap_or_else(|_| node.clone()),
+            None => node.clone(),
         }
     }
 
@@ -1571,6 +1658,13 @@ impl ProgramAnalysis {
             }
         }
         reads
+    }
+
+    /// The concepts `rule`'s body reads, as the analysis draws an edge
+    /// to each ([`rule_edges`]): concept premises' concepts, and the
+    /// attribute concepts attribute premises read through.
+    pub(crate) fn read_targets(rule: &DeductiveRule) -> impl Iterator<Item = ConceptDescriptor> {
+        rule_edges(rule).into_iter().map(|(target, _, _)| target)
     }
 
     /// Whether some premise of `rule` reads a relation as an attribute
@@ -1659,6 +1753,16 @@ impl ProgramAnalysis {
             }
             order.push(node.clone());
             if !self.edges.contains_key(&node) {
+                // A typed read of a relation no rule reads under its type
+                // and no head concludes it under: its rules are some of
+                // those every read of the relation evaluates, so the
+                // relation's closure holds its own.
+                if descriptor.attribute_field().is_some() {
+                    let relation = Node::Concept(Self::relation(&descriptor));
+                    if relation != node && seen.insert(relation.clone()) {
+                        order.push(relation);
+                    }
+                }
                 for (target, _) in selecting_edges(&descriptor, &self.derived) {
                     structural.push_back(target);
                 }
@@ -1764,6 +1868,9 @@ fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
 
 /// The node an attribute read of `the` meets the rules deriving it at:
 /// its relation's attribute concept, for a relation named by a constant.
+/// An attribute read reads that concept declaring no type
+/// ([`AttributeQuery::relation_read`](crate::AttributeQuery)), so it
+/// meets every rule deriving the relation.
 fn relation_node(the: &Term<Relation>) -> Option<Entity> {
     match the {
         Term::Constant(crate::Value::Symbol(name)) => on_entity(name),
@@ -2184,18 +2291,19 @@ mod tests {
         registry.register(closing.clone()).unwrap();
 
         let analysis = registry.analysis().unwrap();
-        let mut cycle = vec![ProgramAnalysis::node(&a), ProgramAnalysis::node(&b)];
+        // Reported by relation, whatever type each node reads it under.
+        let mut cycle = vec![ProgramAnalysis::relation(&a), ProgramAnalysis::relation(&b)];
         cycle.sort();
         assert_eq!(
             analysis.quarantined(),
             &[Quarantine {
                 rule: closing.this(),
-                concept: ProgramAnalysis::node(&a),
+                concept: ProgramAnalysis::relation(&a),
                 reason: QuarantineReason::Cycle {
                     cycle,
                     tested: Some(Tested {
                         by: Some(negating.this()),
-                        target: ProgramAnalysis::node(&a),
+                        target: ProgramAnalysis::relation(&a),
                         absence: Absence::Negated,
                     }),
                 },
@@ -2408,5 +2516,213 @@ mod tests {
             both.sort();
             assert_eq!(found(&registry, None), both);
         }
+    }
+
+    /// `relation` read under `kind` (none for `None`), every value, as
+    /// the field `name`.
+    fn attribute(relation: &str, kind: Option<Type>) -> ConceptDescriptor {
+        ConceptDescriptor::try_from(vec![(
+            "name",
+            AttributeDescriptor::new(
+                relation.parse().expect("valid selector"),
+                "",
+                Cardinality::Many,
+                kind,
+            ),
+        )])
+        .expect("concept builds")
+    }
+
+    /// A rule concluding `head` whose `name` is that of `base`, read of
+    /// `?this`, where each of `positive` holds of `?this` and none of
+    /// `negative` does.
+    fn joined(
+        head: &ConceptDescriptor,
+        base: &ConceptDescriptor,
+        positive: &[&ConceptDescriptor],
+        negative: &[&ConceptDescriptor],
+    ) -> DeductiveRule {
+        let this = || {
+            let mut terms = Parameters::new();
+            terms.insert("this".to_string(), Term::<Entity>::var("this").into());
+            terms
+        };
+        let mut terms = this();
+        terms.insert("name".to_string(), Term::<Any>::var("name"));
+        let mut premises = vec![Premise::Assert(Proposition::Concept(ConceptQuery {
+            terms,
+            predicate: base.clone(),
+        }))];
+        for target in positive {
+            premises.push(Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms: this(),
+                predicate: (*target).clone(),
+            })));
+        }
+        for target in negative {
+            premises.push(Premise::Unless(Negation(Proposition::Concept(
+                ConceptQuery {
+                    terms: this(),
+                    predicate: (*target).clone(),
+                },
+            ))));
+        }
+        DeductiveRule::new(head.clone(), premises).expect("rule compiles")
+    }
+
+    /// "A read declaring a type is a node of its own beside the
+    /// relation's": the node of a typed read differs from the relation's
+    /// and from another type's, cardinality does not split it, and every
+    /// node maps back to its relation.
+    #[dialog_common::test]
+    fn it_keys_a_typed_read_by_its_relation_and_type() {
+        let untyped = attribute("x/v", None);
+        let integer = attribute("x/v", Some(Type::SignedInt));
+        let text = attribute("x/v", Some(Type::String));
+        let one = concept("x");
+        let relation = ProgramAnalysis::relation(&integer);
+        assert_eq!(ProgramAnalysis::node(&untyped), relation);
+        assert_ne!(ProgramAnalysis::node(&integer), relation);
+        assert_ne!(
+            ProgramAnalysis::node(&integer),
+            ProgramAnalysis::node(&text)
+        );
+        assert_eq!(
+            ProgramAnalysis::node(&one),
+            ProgramAnalysis::node(&collection("x")),
+            "cardinality does not split a node"
+        );
+        for read in [&untyped, &integer, &text] {
+            assert_eq!(
+                ProgramAnalysis::relation_of(&ProgramAnalysis::node(read)),
+                relation
+            );
+        }
+        let concept = concept("x").this();
+        assert_eq!(ProgramAnalysis::relation_of(&concept), concept);
+    }
+
+    /// A recursion through `x/v` as an integer and `y/w`, beside a text
+    /// rule of `x/v` a rule of `y/w` reads: the text read is no member of
+    /// the recursion, and the integer read and `y/w` are.
+    #[dialog_common::test]
+    fn it_keeps_a_sibling_type_out_of_a_recursion_it_feeds() {
+        let integers = attribute("x/n", Some(Type::SignedInt));
+        let texts = attribute("x/s", Some(Type::String));
+        let integer = attribute("x/v", Some(Type::SignedInt));
+        let text = attribute("x/v", Some(Type::String));
+        let w = attribute("y/w", Some(Type::SignedInt));
+        let mut registry = RuleRegistry::new();
+        for rule in [
+            joined(&integer, &integers, &[], &[]),
+            joined(&integer, &integers, &[&w], &[]),
+            joined(&w, &integers, &[&integer], &[]),
+            joined(&text, &texts, &[], &[]),
+            joined(&w, &integers, &[&text], &[]),
+        ] {
+            registry.register(rule).unwrap();
+        }
+        let analysis = registry.analysis().unwrap();
+        assert!(analysis.quarantined().is_empty());
+        let node = ProgramAnalysis::node;
+        assert!(analysis.in_same_cycle(&node(&w), &node(&integer)));
+        assert!(!analysis.is_recursive(&node(&text)));
+        assert!(registry.acquire(&w).unwrap().recursion().is_some());
+        assert!(registry.acquire(&text).unwrap().recursion().is_none());
+    }
+
+    /// Two programs whose cycles depend on telling two types of `x/v`
+    /// apart, registered in both orders: one stratified only because the
+    /// types differ sets nothing aside, and one whose negative cycle runs
+    /// through the text rules alone, entered from the integer read, sets
+    /// one of them aside.
+    #[dialog_common::test]
+    fn it_finds_the_cycles_two_types_of_a_relation_make_and_no_others() {
+        let integers = attribute("x/n", Some(Type::SignedInt));
+        let texts = attribute("x/s", Some(Type::String));
+        let flags = attribute("x/b", Some(Type::Boolean));
+        let integer = attribute("x/v", Some(Type::SignedInt));
+        let text = attribute("x/v", Some(Type::String));
+        let q = attribute("x/q", Some(Type::Boolean));
+
+        let stratified = [
+            joined(&text, &texts, &[], &[&q]),
+            joined(&q, &flags, &[&integer], &[]),
+            joined(&integer, &integers, &[], &[]),
+        ];
+        for reversed in [false, true] {
+            let mut registry = RuleRegistry::new();
+            let mut rules = stratified.to_vec();
+            if reversed {
+                rules.reverse();
+            }
+            for rule in rules {
+                registry.register(rule).unwrap();
+            }
+            let analysis = registry.analysis().unwrap();
+            assert!(
+                analysis.quarantined().is_empty(),
+                "{:?}",
+                analysis.quarantined()
+            );
+            assert!(analysis.absences().is_empty());
+            assert_eq!(analysis.check(&text).unwrap(), Closure::Acyclic);
+        }
+
+        let gated = joined(&integer, &integers, &[&q], &[]);
+        let closing = joined(&q, &flags, &[&text], &[]);
+        let negating = joined(&text, &texts, &[], &[&q]);
+        for reversed in [false, true] {
+            let mut registry = RuleRegistry::new();
+            let mut rules = vec![gated.clone(), closing.clone(), negating.clone()];
+            if reversed {
+                rules.reverse();
+            }
+            for rule in rules {
+                registry.register(rule).unwrap();
+            }
+            let analysis = registry.analysis().unwrap();
+            let aside: Vec<Entity> = analysis
+                .quarantined()
+                .iter()
+                .map(|quarantine| quarantine.rule.clone())
+                .collect();
+            assert!(
+                aside == vec![closing.this()] || aside == vec![negating.this()],
+                "{aside:?}"
+            );
+            let QuarantineReason::Cycle { cycle, .. } = &analysis.quarantined()[0].reason;
+            let mut expected = vec![
+                ProgramAnalysis::relation(&text),
+                ProgramAnalysis::relation(&q),
+            ];
+            expected.sort();
+            assert_eq!(cycle, &expected, "the cycle is reported by relation");
+            assert!(!analysis.is_recursive(&ProgramAnalysis::node(&integer)));
+        }
+    }
+
+    /// A cycle closed through a read of `x/v` declaring no type: an
+    /// integer rule negating `x/q` is a rule of the untyped node `x/q`
+    /// reads, so the cycle is found and a rule of it set aside.
+    #[dialog_common::test]
+    fn it_finds_a_cycle_closed_through_an_untyped_read() {
+        let integers = attribute("x/n", Some(Type::SignedInt));
+        let flags = attribute("x/b", Some(Type::Boolean));
+        let integer = attribute("x/v", Some(Type::SignedInt));
+        let untyped = attribute("x/v", None);
+        let q = attribute("x/q", Some(Type::Boolean));
+        let negating = joined(&integer, &integers, &[], &[&q]);
+        let closing = joined(&q, &flags, &[&untyped], &[]);
+        let mut registry = RuleRegistry::new();
+        registry.register(closing.clone()).unwrap();
+        registry.register(negating.clone()).unwrap();
+        let analysis = registry.analysis().unwrap();
+        let aside: Vec<Entity> = analysis
+            .quarantined()
+            .iter()
+            .map(|quarantine| quarantine.rule.clone())
+            .collect();
+        assert_eq!(aside, vec![negating.this()], "the newest rule of the cycle");
     }
 }
