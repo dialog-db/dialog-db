@@ -1005,7 +1005,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            match crate::expand::closure::closed_definition(tree) {
+            let closing = match tree.applies() {
+                Some("deduce") => crate::expand::closure::closed_deduce,
+                _ => crate::expand::closure::closed_definition,
+            };
+            match closing(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),

@@ -695,3 +695,46 @@ async fn it_concludes_a_tied_number_alike_in_a_rule_and_a_deduce() -> Result<()>
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A `deduce` tying a variable read as `float` to a whole number keeps the
+/// tie, so it compares the stored float with the number by its value and
+/// concludes the one stored float that is it, `3.0` and not `3.5`, as the
+/// select answers: a number written into the read would match through
+/// its own lens (#1145). Through a chain of ties and into an `any` claim
+/// alike.
+#[dialog_common::test]
+async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (at, (claim, body)) in [
+        ("float", "(?p :a/f ?x) (?x = 3)"),
+        ("any", "(?p :a/f ?x) (?x = 3)"),
+        ("float", "(?p :a/f ?x) (?y = 3) (?x = ?y)"),
+        ("float", "(?p :a/f ?x) (3 = ?x)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut notebook = notebook(&facts()).await?;
+        let (_, said) = notebook
+            .submit(&format!("(claim (:k{at}/v {claim}) :xyz.k{at}/v)"))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
+        let document = format!("(deduce (?p :k{at}/v ?x) {body})");
+        match notebook.submit(&document).await {
+            Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
+            other => {
+                wrong.push(format!("{document}: {:?}", other.map(|(_, said)| said)));
+                continue;
+            }
+        }
+        let concluded = answered(&mut notebook, &format!("(select (?p :k{at}/v ?v))")).await?;
+        if selected != set(&["x:1"]) || concluded != selected {
+            wrong.push(format!(
+                "{document}: select {selected:?}, deduce {concluded:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

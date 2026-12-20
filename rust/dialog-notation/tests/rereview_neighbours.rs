@@ -595,9 +595,10 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
 
 /// A definition one variable of which is tied to one number written two
 /// ways is one definition, whichever order the ties are written in, and
-/// concludes the number: a `deduce` and a concept as the tie without a
-/// point does, both closed over their equalities
-/// (`crate::expand::closure`, #1078); `1` and `1.0` are one number.
+/// concludes the number: a `deduce` as the first tie writes it, as it
+/// keeps the ties of a number (`crate::expand::closure::closed_deduce`),
+/// and a concept as the tie without a point does
+/// (`crate::expand::closure`); `1` and `1.0` are one number.
 #[dialog_common::test]
 async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result<()> {
     let rule = |ties: &str| format!("(deduce (?p :dst/any ?h) (?p :app/title ?t) {ties})");
@@ -613,7 +614,7 @@ async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(e:1 :dst/any 1)"]);
+    assert_eq!(rows, ["(e:1 :dst/any 1.0)"]);
     let mut notebook = self::notebook(&[
         &concept("(?h = 1.0) (?h = 1)"),
         "(assert (e:1 :app/title \"t\"))",
