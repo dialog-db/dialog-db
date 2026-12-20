@@ -75,7 +75,7 @@ elements made where a page draws them.
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
 
-### A rule about syntax that would burn past a bound of fuel is refused at the check
+### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
 
 [#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
 "Macros as data", delivery (a): a peer's looping macro is refused at each
@@ -167,10 +167,11 @@ What this changes for you:
   whole has every form taken form by form, and where checked whole no
   form is refused for its fuel, and neither check refuses a form as
   defining what another form defines, every form refused whole is
-  refused form by form. Otherwise refusals that follow from those forms
-  may be lifted form by form; and in a document refused
-  whole, which forms run out follows the order of the walks, so form by
-  form may refuse other forms than whole does. Two hundred such
+  refused form by form. Where checked whole a form runs out of fuel, or
+  either check refuses a form as such a twin, a refusal that follows
+  from that form may be lifted form by form. And in a document refused
+  whole for fuel, which forms run out follows the order of the walks, so
+  form by form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
   against 8.0 for the same document whose rule names `[:id ?i]` first;
