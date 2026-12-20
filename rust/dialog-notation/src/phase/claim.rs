@@ -1,7 +1,7 @@
 //! Claims: what a short name refers to. A `claim` declares a qualified
 //! relation: the short name a document uses, its value's type, its
 //! layer, and the attribute its facts are kept under (`:the`). Its head
-//! is the short name applied to the type, the shape of a `command`'s,
+//! is the short name applied to the type, the shape of a command's,
 //! and may end with the layer; the attribute follows it bare, or in a
 //! map with the layer:
 //!
@@ -28,10 +28,11 @@
 //! `view` written in full declares for itself is the one exception
 //! ([`Relations::concept`]).
 //!
-//! A command is a claim like any other: `(command (:todo/create {…})
-//! :app.todo/create)` expands to `(claim (:todo/create {…} :in :channel)
-//! :app.todo/create)` (`prelude.clj`), one value a subject as any claim
-//! with no star, each send the fact of its own invocation. A fact of any
+//! A command is a claim like any other, `(claim (:todo/create {…})
+//! :app.todo/create)`, sent and read in the channel by its `!` name,
+//! `(:todo/create! {…})` for `(:todo/create {…} :in :channel)` (R46,
+//! [`Relations::sent`]): one value a subject as any claim with no star,
+//! each send the fact of its own invocation. A fact of any
 //! claim may be written with no subject, `(:todo/create {…})`, the fact
 //! of the entity its relation and value derive ([`invocation`]), and a
 //! premise may read one so, `(:todo/create {…})` for `(_ :todo/create
@@ -566,7 +567,7 @@ impl Claim {
     }
 
     /// Read a `(claim …)` a document declares, written or expanded from
-    /// a `command` or a rule about syntax: its head `(:grocery/done
+    /// a rule about syntax: its head `(:grocery/done
     /// boolean)`.
     ///
     /// A relation named in full in its head, `(:demo.grocery/done
@@ -624,8 +625,8 @@ impl Claim {
             format!(
                 "{tree} is no claim: a claim is `(claim (:name type :in :layer) \
                  :domain.name/name)`, its short name applied to its value's type, its layer and \
-                 the attribute its facts are kept under, and a command is declared `(command \
-                 (:name {{…}}) :domain.name/name)`"
+                 the attribute its facts are kept under; a command is a claim, sent as \
+                 `(:name! {{…}})`"
             )
         };
         let operand = tree
@@ -702,7 +703,8 @@ impl Claim {
                     format!(
                         "{tree} is of {operator}: a claim's head is its short name applied to \
                          its value's type, `(claim (:todo/title text) :app.todo/title)`; a \
-                         command is declared `(command (:todo/create {{…}}) :app.todo/create)`"
+                         command is a claim, `(claim (:todo/create {{…}}) :app.todo/create)`, \
+                         sent as `(:todo/create! {{…}})`"
                     ),
                 ));
             }
@@ -1061,7 +1063,8 @@ pub struct Relations {
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
     /// from [`claims`](Self::claims) whenever it changes; a claim
-    /// declared under the `!` name itself, a `command`'s, comes first.
+    /// declared under the `!` name itself, `(claim (:x/y! … :in :channel))`,
+    /// comes first.
     channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold

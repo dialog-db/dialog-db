@@ -23,7 +23,7 @@
   (?c :channel/name ?name :channel/head ?head)
   (?view = [:ul {:class "chat-channels"}
              ... #{[:li {:class "chat-channel"}
-                     [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
+                     [:a {:onclick (:chat/open! {:page ?p :channel ?c})} "#" ?name]
                      [:span {:class "chat-count"} ?head]]}]))
 
 ; CHANGED: the old page posted from a form whose submit read the text, the

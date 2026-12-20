@@ -241,7 +241,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
 async fn serving_changes_only_the_unread_warning() -> Result<()> {
     let text = format!(
         "{CLAIMS}
-         (command (:counter/reset! {{:counter entity}}) :xyz.counter/reset)
+         (claim (:counter/reset {{:counter entity}}) :xyz.counter/reset)
          (:counter/reset! {{:counter counter:a}})
          (deduce (?x :u/name ?a) (?x :t/name ?a))
          (assert (x:9 :t/name \"Z\"))"
