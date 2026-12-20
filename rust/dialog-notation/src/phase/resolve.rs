@@ -2254,7 +2254,12 @@ pub(crate) fn read_as_disjoint_types(
             .collect();
         for (name, word, _) in typed_reads(&members, relations) {
             let optional = whole.contains(&name);
-            if !required.contains(&find(&root, &name)) {
+            // A value only facts that may be missing read is compared only
+            // for number types: reads of no common type match where all
+            // are missing (#1077), but two number types would meet through
+            // a lens (below).
+            let must = required.contains(&find(&root, &name));
+            if !must && !optional {
                 continue;
             }
             let Some(read) = primitives(&word) else {
@@ -2264,6 +2269,9 @@ pub(crate) fn read_as_disjoint_types(
                 .entry(find(&root, &name))
                 .or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
+                if !must {
+                    continue;
+                }
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
                 let (first, was, _, there, _) = reads

@@ -2539,6 +2539,7 @@ fn it_builds_two_records_of_two_rows_apart_only_in_an_absent_member() {
 fn it_refuses_a_read_that_may_be_missing_beside_a_member_of_another_number_type() {
     use crate::attribute::query::AttributeQuery;
     use crate::corpus::Type as ValueType;
+    use crate::error::InferenceError;
     use crate::optional::OptionalAttributeQuery;
     use crate::rule::types::TypeEnv;
     let natural = Kind::from(ValueType::UnsignedInt);
@@ -2566,7 +2567,10 @@ fn it_refuses_a_read_that_may_be_missing_beside_a_member_of_another_number_type(
         vec![member(), optional.clone()],
     ] {
         assert!(
-            TypeEnv::infer(&premises).is_err(),
+            matches!(
+                TypeEnv::infer(&premises),
+                Err(InferenceError::Conflict { variable, .. }) if variable == "y"
+            ),
             "{premises:?} is refused"
         );
     }

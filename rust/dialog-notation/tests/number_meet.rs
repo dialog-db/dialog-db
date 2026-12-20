@@ -21,7 +21,8 @@ use session::Notebook;
 const CLAIMS: &str = r#"
 (claim (:a/n natural) :xyz.a/n)
 (claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)"#;
+(claim (:a/f float) :xyz.a/f)
+(claim (:a/t text) :xyz.a/t)"#;
 
 /// The subjects of `rows`, each once.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
@@ -550,6 +551,8 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         "(?q :a/n ?y) (?q :a/f (option ?z)) (?y = ?z)",
         "(?q :a/f (option ?z)) (?q :a/n ?y) (?z = ?y)",
         "(?q :a/i ?y) (?q :a/f (option ?z)) (?z = ?y)",
+        "(?q :a/t ?t) (?q :a/n (option ?y)) (?q :a/f (option ?y))",
+        "(?q :a/t ?t) (?q :a/f (option ?y)) (?q :a/i (option ?y))",
     ]
     .into_iter()
     .enumerate()
