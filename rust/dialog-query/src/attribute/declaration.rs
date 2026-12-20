@@ -86,17 +86,18 @@ pub fn description_attr() -> CorpusRelation {
 /// would.
 ///
 /// ```no_run
-/// # use dialog_query::attribute::{AttributeDescriptor, Declaration};
-/// # use dialog_query::{Cardinality, Type};
+/// # use dialog_query::attribute::{AttributeDescriptor, Declaration, Relation};
+/// # use dialog_query::{Cardinality, Entity, Type};
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let relation: Relation = "note/title".parse()?;
 /// let title = AttributeDescriptor::new(
-///     "note/title".parse()?,
+///     relation,
 ///     "The note's title",
 ///     Cardinality::One,
 ///     Some(Type::String),
 /// );
 /// let declaration = Declaration::of(&title)?;
-/// assert_eq!(declaration.entity(), &title.into());
+/// assert_eq!(declaration.entity(), &Entity::from(title));
 /// # Ok(())
 /// # }
 /// ```

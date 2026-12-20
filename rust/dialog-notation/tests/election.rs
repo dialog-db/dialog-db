@@ -1349,18 +1349,28 @@ fn unordered(error: &anyhow::Error) -> bool {
     })
 }
 
-/// An open decision, pinned as it stands (`design/notation-integration.md`
-/// §5, "A deduction citing two unordered layers, read `:in ?l`"): a
-/// deduced relation whose premises read facts written in two layers no
+/// A deduced relation whose premises read facts written in two layers no
 /// stack orders, `memory:a` and `memory:b`, read `:in ?l` with `?l` bound
-/// by another premise, is accepted at the check, and the select of it
-/// and a view's subscription over it fail when they run, with the
+/// by another premise to `memory:a`.
+///
+/// Its premises name no layer, so it is evaluated within `memory:a` (a
+/// deduced relation read `:in` a layer is evaluated within that layer,
+/// taken by agents 2026-12-19, to confirm): the rank is not there,
+/// so the select answers nothing and the view's subscription polls, where
+/// both failed with `EvaluationError::UnorderedLayers` before; with a rank
+/// written in `memory:a` too, the select answers the card. The same
+/// relation read with no `:in` answers the card across the layers.
+///
+/// An open decision, pinned as it stands (`design/notation-integration.md`
+/// §5, "A deduction citing two unordered layers, read `:in ?l`"): the
+/// same deduction with each premise naming its own layer, the two
+/// unordered, is not evaluated within the read's layer, and the select of
+/// it `:in ?l` and a view's subscription over it are accepted at the
+/// check and fail when they run, with the
 /// engine's `EvaluationError::UnorderedLayers`, which names the relation
-/// by Dialog-DB's name and no remedy. The same relation read with no
-/// `:in` answers. What the check accepts must run, and data must not
-/// fail a subscription: this test flips when the maintainer decides
-/// whether such a row is set aside and reported, or the read refused
-/// at the check.
+/// by Dialog-DB's name and no remedy. What the check accepts must run:
+/// this flips when the maintainer decides whether such a row is set aside
+/// and reported, or the read refused at the check.
 #[dialog_common::test]
 async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs()
 -> Result<()> {
@@ -1368,12 +1378,19 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
         r#"(claim (:todo/title text) :app.todo/title)
 (claim (:todo/rank integer) :app.todo/rank)
 (claim (:todo/card {:title text :rank integer}) :app.todo/card)
+(claim (:todo/placed-card {:title text :rank integer}) :app.todo/placed-card)
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
+(claim (:todo/placed-page {:html any}) :app.todo/placed-page)
 (deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(deduce (?t :todo/placed-card {:title ?title :rank ?r})
+  (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
 (view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
-  (?t :todo/card {:title ?title} :in ?l))"#,
+  (?t :todo/card {:title ?title} :in ?l))
+(view/html (?t :todo/placed-page [:p ?title])
+  (cfg:main :app/layer ?l)
+  (?t :todo/placed-card {:title ?title} :in ?l))"#,
     )
     .await?;
     replica
@@ -1389,15 +1406,39 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
             .await?,
         [r#"(t:1 :todo/card {:rank 1 :title "A"})"#]
     );
+    assert_eq!(
+        replica
+            .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
+            .await?,
+        Vec::<String>::new(),
+        "evaluated within memory:a, which holds no rank"
+    );
+    let mut page = replica.watch("(select (?t :todo/page {:html ?h}))")?;
+    page.poll(&replica).await?;
+    assert_eq!(
+        page.value(),
+        "",
+        "the subscription polls, and holds no page"
+    );
+    replica
+        .write(r#"(assert (t:1 :todo/rank 2 :in memory:a))"#)
+        .await?;
+    assert_eq!(
+        replica
+            .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
+            .await?,
+        ["(cfg:main :app/layer memory:a)"],
+        "memory:a holds a card once it holds a rank: the select answers its row"
+    );
     let selected = replica
-        .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
+        .rows("(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
         .await;
     assert!(
         selected.as_ref().is_err_and(unordered),
         "accepted at check, fails when asked: {selected:?}"
     );
-    let mut page = replica.watch("(select (?t :todo/page {:html ?h}))")?;
-    let polled = page.poll(&replica).await;
+    let mut placed = replica.watch("(select (?t :todo/placed-page {:html ?h}))")?;
+    let polled = placed.poll(&replica).await;
     assert!(
         polled.as_ref().is_err_and(unordered),
         "accepted at check, the subscription fails at its poll: {polled:?}"
@@ -1408,7 +1449,9 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
 /// concept `:todo/placed` fail whenever they run, with the engine's
-/// `EvaluationError::UnorderedLayers` (pinned by
+/// `EvaluationError::UnorderedLayers`: they read `:in ?l` a deduction
+/// each of whose premises names its own layer, the two unordered (pinned
+/// by
 /// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs`).
 /// Beside them, in one document, a view of other markup over the same
 /// facts, `:todo/plain`, is subscribed alone. Commits that would make
@@ -1425,7 +1468,8 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed {:title text}) :app.todo/placed)
-(deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(deduce (?t :todo/card {:title ?title :rank ?r})
+  (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
 (view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
   (?t :todo/card {:title ?title} :in ?l))

@@ -3112,7 +3112,7 @@ impl QueryEnv<'_> {
                 });
             }
         }
-        let bundle = bundle.without(&learned);
+        let bundle = bundle.without(&learned).with_program(analysis.clone());
         let bundle = if analysis.is_recursive(&ProgramAnalysis::node(input)) {
             bundle.with_recursion(analysis)
         } else {

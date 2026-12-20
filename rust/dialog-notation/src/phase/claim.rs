@@ -1070,6 +1070,14 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
+    /// Each attribute a concept or a view derives into, with the relation
+    /// it is named by and the relations its definitions read, each once:
+    /// a write of it is refused ([`crate::Error::Derived`]), whichever
+    /// claim, or primitive fact, names it.
+    derived: Uncompared<DerivedMap>,
+    /// What [`derived`](Self::derived) held before the document being
+    /// read: each pass of its declaration starts from it.
+    derived_before: Uncompared<Option<DerivedMap>>,
     /// The head and the equalities of each clause of a concept an
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
@@ -1223,6 +1231,48 @@ impl Relations {
             .collect()
     }
 
+    /// Keep that a concept or a view of `name` derives into `attribute`,
+    /// reading `reads`; the reads of each definition are kept, each once.
+    pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
+        let kept = self
+            .derived
+            .entry(attribute)
+            .or_insert_with(|| (name, Vec::new()));
+        for read in reads {
+            if !kept.1.contains(&read) {
+                kept.1.push(read);
+            }
+        }
+    }
+
+    /// Forget that a concept derives into `attribute`: no rule kept
+    /// derives into it any more.
+    pub(crate) fn underive(&mut self, attribute: &str) {
+        self.derived.remove(attribute);
+    }
+
+    /// The refusal of `write`, a write of `attribute`, where a concept or a
+    /// view derives into it ([`derive`](Self::derive)): what it names to
+    /// write instead leaves out a relation that is itself derived.
+    pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
+        let (name, reads) = self.derived.get(attribute)?;
+        let derived = |read: &str| {
+            let short = read.trim_start_matches(':');
+            self.claims(short)
+                .iter()
+                .any(|claim| self.derived.contains_key(&claim.the))
+        };
+        Some(crate::Error::Derived(Box::new(crate::Derived {
+            write: write.to_string(),
+            relation: format!(":{name}"),
+            reads: reads
+                .iter()
+                .filter(|read| !derived(read))
+                .cloned()
+                .collect(),
+        })))
+    }
+
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
@@ -1246,6 +1296,23 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
+        self.begin_declaration();
+    }
+
+    /// Begin declaring a document's forms: each pass of the declaration
+    /// starts from what is derived now ([`begin_pass`](Self::begin_pass)).
+    pub(crate) fn begin_declaration(&mut self) {
+        self.derived_before = Uncompared(Some(self.derived.0.clone()));
+    }
+
+    /// Begin a pass of the document's declaration: what its concepts
+    /// derive into is found again, from what was derived before the
+    /// document, so a pass that typed a concept's record before every
+    /// premise was leaves nothing behind.
+    pub(crate) fn begin_pass(&mut self) {
+        if let Some(before) = &self.derived_before.0 {
+            self.derived = Uncompared(before.clone());
+        }
     }
 
     /// The clauses the document last read kept, each with the tree of
@@ -1443,6 +1510,13 @@ impl Relations {
     /// premise binds its subject, as much as the value a group's fold
     /// gives, typed `any`.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
+        self.concept_claim(name, value).is_some()
+    }
+
+    /// The claim of `name` a concept whose record is `value` derives into,
+    /// as [`has_concept`](Self::has_concept) finds it: the first declared
+    /// claim whose value fits.
+    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -1462,7 +1536,7 @@ impl Relations {
         }
         self.declared(name)
             .iter()
-            .any(|claim| fits(&claim.value, value))
+            .find(|claim| fits(&claim.value, value))
     }
 }
 
@@ -1505,5 +1579,35 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
         ]),
         name: "entity/from".into(),
         output: entity.clone(),
+    }
+}
+
+/// Each attribute a concept derives into, with the relation it is named
+/// by and the relations its definitions read ([`Relations::derive`]).
+pub(crate) type DerivedMap = BTreeMap<String, (String, Vec<String>)>;
+
+/// A part of [`Relations`] its equality leaves out: what the declaration's
+/// fixpoint compares, pass to pass, is the claims, and what is derived is
+/// found from the claims a pass starts with, so once they hold still it
+/// holds still too ([`Relations::begin_pass`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Uncompared<T>(pub(crate) T);
+
+impl<T> PartialEq for Uncompared<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> std::ops::Deref for Uncompared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Uncompared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
     }
 }
