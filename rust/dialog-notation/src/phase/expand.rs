@@ -195,15 +195,19 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// it to the document; a walk given again gives the pool its surplus
 /// again ([`crate::pattern::Kept`]). So a check form by form has at
 /// least the fuel the check whole has, and its bases besides, and what
-/// holds is: where a document checked whole is taken, every form of it
-/// is taken form by form; and no form refused whole for a reason other
-/// than its fuel is taken form by form. Both are tested over documents
-/// mixed at random. Where the document checked whole is refused, which
-/// forms run out of fuel follows the order the walks draw on what is
-/// shared, so the forms form by form refuses may differ from those the
-/// check whole refuses, and that it refuses only those is not claimed.
-/// It may take more: a document of many costly forms can be taken form
-/// by form, each with its base, where checked whole it is refused.
+/// holds is: (a) where a document checked whole is taken, every form of
+/// it is taken form by form; and (c) where checked whole no form is
+/// refused for its fuel, every form the check whole refuses is refused
+/// form by form, since the first pass makes the same walks and its
+/// refusals stick. Where checked whole forms are refused for their fuel,
+/// refusals that follow from them may be lifted form by form, as form by
+/// form may take more. Both are tested over documents mixed at random.
+/// Where the document checked whole is refused, which forms run out of
+/// fuel follows the order the walks draw on what is shared, so the
+/// forms form by form refuses may differ from those the check whole
+/// refuses, and that it refuses only those is not claimed. It may take
+/// more: a document of many costly forms can be taken form by form,
+/// each with its base, where checked whole it is refused.
 pub(crate) const FORM_WORK: usize = WORK / 8;
 
 /// How much fuel each walk of a form grants the document, beyond

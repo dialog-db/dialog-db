@@ -103,10 +103,12 @@ What this changes for you:
   and leaves what it does not burn of its grant to the pool, as checked
   whole it leaves it to the document: a check form by form has at least
   the fuel of the check whole, and its bases besides. So a document taken
-  whole has every form taken form by form, and no form refused whole for
-  a reason other than its fuel is taken form by form. In a document
-  refused whole, which forms run out follows the order of the walks, and
-  form by form may refuse other forms than whole does. Two hundred such
+  whole has every form taken form by form, and where checked whole no
+  form is refused for its fuel, every form refused whole is refused form
+  by form. Where forms are refused whole for their fuel, refusals that
+  follow from them may be lifted form by form; and in a document refused
+  whole, which forms run out follows the order of the walks, so form by
+  form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
   against 8.0 for the same document whose rule names `[:id ?i]` first;

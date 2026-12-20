@@ -785,8 +785,7 @@ fn it_charges_an_older_rule_once_however_many_passes() -> Result<()> {
 /// where checked whole it is refused: each form has its base, and its
 /// walks are taken once a check. The other way round is guarded by
 /// [`it_takes_form_by_form_every_form_of_a_document_taken_whole`]. Five
-/// uses of a
-/// pattern that names its member last, against sixty-one members,
+/// uses of a pattern that names its member last, against sixty-one members,
 /// beside twenty forms refused for their fuel: checked whole, the twenty
 /// spend the document's fuel and all twenty-five are refused; form by
 /// form the five are taken.
@@ -933,25 +932,41 @@ fn it_tries_an_older_rule_once_however_many_passes() -> Result<()> {
     Ok(())
 }
 
-/// The forms `refused` says are refused, each by its place in the
-/// document, and those of them refused as `Endless`.
-fn refused_forms(
-    checked: &dialog_notation::Checked,
-) -> (
-    std::collections::BTreeSet<usize>,
-    std::collections::BTreeSet<usize>,
-) {
-    let mut all = std::collections::BTreeSet::new();
-    let mut endless = std::collections::BTreeSet::new();
+/// What a check refused: the forms refused, each by its place in the
+/// document; those of them refused for their fuel; and what was refused
+/// with no place in the document, by what it says.
+struct Refused {
+    forms: std::collections::BTreeSet<usize>,
+    fuel: std::collections::BTreeSet<usize>,
+    unplaced: std::collections::BTreeSet<String>,
+}
+
+/// What `checked` refused ([`Refused`]). A form is refused for its fuel
+/// where it is refused as `Endless` past the fuel of its walk, its form
+/// or its document, as the refusal says; `Endless` past the rewrites a
+/// form may take, or the size it may grow to, is no refusal for fuel.
+fn refused_forms(checked: &dialog_notation::Checked) -> Refused {
+    let mut refused = Refused {
+        forms: std::collections::BTreeSet::new(),
+        fuel: std::collections::BTreeSet::new(),
+        unplaced: std::collections::BTreeSet::new(),
+    };
     for diagnostic in checked.refusals() {
-        if let Some(Segment::Item(at)) = diagnostic.path.first() {
-            all.insert(*at);
-            if matches!(diagnostic.refusal, Some(Error::Endless(_))) {
-                endless.insert(*at);
+        let fuel = matches!(&diagnostic.refusal, Some(Error::Endless(endless))
+            if endless.past.contains("fuel"));
+        match diagnostic.path.first() {
+            Some(Segment::Item(at)) => {
+                refused.forms.insert(*at);
+                if fuel {
+                    refused.fuel.insert(*at);
+                }
+            }
+            _ => {
+                refused.unplaced.insert(diagnostic.message.clone());
             }
         }
     }
-    (all, endless)
+    refused
 }
 
 /// The rules the mixed documents use: a concept a padded select reads,
@@ -1023,17 +1038,10 @@ fn refusal_chain(links: usize) -> Vec<String> {
         .collect()
 }
 
-/// What checking `text` whole and form by form gave, by the forms
-/// refused, and those refused as `Endless`.
+/// What checking `text` whole and form by form gave ([`Refused`]).
 struct Verdicts {
-    whole: (
-        std::collections::BTreeSet<usize>,
-        std::collections::BTreeSet<usize>,
-    ),
-    forms: (
-        std::collections::BTreeSet<usize>,
-        std::collections::BTreeSet<usize>,
-    ),
+    whole: Refused,
+    forms: Refused,
 }
 
 /// What checking `text` whole and form by form gives ([`Verdicts`]).
@@ -1045,26 +1053,34 @@ fn verdicts(text: &str) -> Result<Verdicts> {
 
 impl Verdicts {
     /// What breaks the guarantees of a check form by form, if anything:
-    /// where the document checked whole is taken, every form is taken
-    /// form by form; and no form refused whole for a reason other than
-    /// its fuel is taken form by form.
+    /// (a) where the document checked whole is taken, every form is taken
+    /// form by form, and nothing is refused with no place either; (c)
+    /// where checked whole no form is refused for its fuel, every form
+    /// and every refusal with no place refused whole is refused form by
+    /// form. Where forms are refused whole for their fuel, what follows
+    /// from them may be taken form by form, where they were not refused
+    /// ([`it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole`]),
+    /// so nothing is asserted of those.
     fn broken(&self) -> Option<String> {
-        if self.whole.0.is_empty() && !self.forms.0.is_empty() {
+        let taken = |refused: &Refused| refused.forms.is_empty() && refused.unplaced.is_empty();
+        if taken(&self.whole) && !taken(&self.forms) {
             return Some(format!(
-                "whole took every form, form by form refused {:?}",
-                self.forms.0
+                "whole took every form, form by form refused {:?} and {:?}",
+                self.forms.forms, self.forms.unplaced
             ));
         }
-        let lost: Vec<&usize> = self
-            .whole
-            .0
-            .difference(&self.whole.1)
-            .filter(|at| !self.forms.0.contains(at))
-            .collect();
-        if !lost.is_empty() {
-            return Some(format!(
-                "refused whole for a reason other than fuel, taken form by form: {lost:?}"
-            ));
+        if self.whole.fuel.is_empty() {
+            let lost: Vec<&usize> = self.whole.forms.difference(&self.forms.forms).collect();
+            let unplaced: Vec<&String> = self
+                .whole
+                .unplaced
+                .difference(&self.forms.unplaced)
+                .collect();
+            if !lost.is_empty() || !unplaced.is_empty() {
+                return Some(format!(
+                    "whole refused none for fuel, form by form took {lost:?} and {unplaced:?}"
+                ));
+            }
         }
         None
     }
@@ -1091,7 +1107,7 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
         text.push_str(&heavy(at));
     }
     let found = verdicts(&text)?;
-    assert!(found.whole.0.is_empty(), "{:?}", found.whole.0);
+    assert!(found.whole.forms.is_empty(), "{:?}", found.whole.forms);
     assert!(found.broken().is_none(), "{:?}", found.broken());
     Ok(())
 }
@@ -1101,15 +1117,21 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
 /// checked form by form, where each form has its base too, the order
 /// differs: four selects a costlier warning is asked about, nine costly
 /// set uses and four light selects. Checked whole, the first select is
-/// taken and the rest refused; form by form, the first select runs dry
+/// taken and later ones refused; form by form, the first select runs dry
 /// where whole a later one did, and the light selects' surplus goes to
-/// another. So no form by form check promises to refuse only what the
-/// check whole refuses: what it promises is that a document taken whole
-/// has every form taken, and that every form it refuses for its fuel
-/// stands in a document the check whole refuses.
+/// another. So a check form by form does not promise to refuse only what
+/// the check whole refuses: it promises that a document taken whole has
+/// every form taken, and that where no form is refused whole for its
+/// fuel, every form refused whole is refused form by form.
 #[dialog_common::test]
 fn it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole() -> Result<()> {
-    let mut text = MIXED.to_string();
+    let mut text = String::from(
+        "(concept (app/z ?e v: ?v) (xyz.z ?e v: ?v))\n\
+         (concept (app/u ?e tags: ?x) (xyz.u ?e tags: ?x))\n\
+         (rule (warning \"ho\") (expand (app/u ?e tags: #{?a ?b ?c ?d ?f (:never ?h)})))\n\
+         (deduce {:when #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))} \
+         :assert #{(syntax (assert (app:x :app/slow true)))} :name :app/slow})",
+    );
     for at in [102, 104, 105, 130] {
         text.push_str(&format!(
             "\n(select (app/u ?e tags: #{{1 2 3 4 5 6 {}}}))",
@@ -1127,7 +1149,60 @@ fn it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole() -> Resul
         text.push_str(&light(at, 4_000));
     }
     let found = verdicts(&text)?;
-    assert!(!found.whole.0.is_empty());
+    // The first select, the fifth form.
+    assert!(
+        found.forms.fuel.contains(&4) && !found.whole.forms.contains(&4),
+        "whole refused {:?}, form by form {:?}",
+        found.whole.forms,
+        found.forms.forms
+    );
+    assert!(found.broken().is_none(), "{:?}", found.broken());
+    Ok(())
+}
+
+/// What follows from a form refused whole for its fuel may be taken form
+/// by form, where that form is paid from its base: a rule writes a
+/// concept, the use of it runs dry checked whole beside twenty costly set
+/// uses, and the select of the concept is then refused for a relation no
+/// claim declares. Form by form, the use and the select are taken.
+#[dialog_common::test]
+fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<()> {
+    let fields = (0..60)
+        .map(|at| format!("[:f{at} {at}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut text = format!(
+        "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
+         (deduce {{:when #{{(expand (mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
+         :assert #{{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
+         (mk :memo/note #{{[:id \"x\"] {fields}}})\n\
+         (select (?t :memo/note ?x))"
+    );
+    for at in 0..20 {
+        text.push_str(&format!(
+            "\n(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})",
+            1000 + at
+        ));
+    }
+    let found = verdicts(&text)?;
+    let whole = {
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, &text)
+            .refusals()
+            .filter(|diagnostic| diagnostic.path.first() == Some(&Segment::Item(4)))
+            .filter_map(|diagnostic| diagnostic.refusal.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(found.whole.fuel.contains(&3), "{:?}", found.whole.fuel);
+    assert!(
+        matches!(whole.as_slice(), [Error::Undeclared(relation)] if relation == ":memo/note"),
+        "{whole:?}"
+    );
+    assert!(
+        !found.forms.forms.contains(&3) && !found.forms.forms.contains(&4),
+        "{:?}",
+        found.forms.forms
+    );
     assert!(found.broken().is_none(), "{:?}", found.broken());
     Ok(())
 }
@@ -1138,13 +1213,21 @@ fn it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole() -> Resul
 /// first, a chain of refused concepts through the document, a rule
 /// defined again halfway, and in some documents costly set uses refused
 /// for fuel, forms no rule expands and selects of the refused concepts;
-/// in some, the heavy forms come before the light ones. Each seed gives
+/// in some, the heavy forms come before the light ones, and in some the
+/// light ones, with their spare grants, before the heavy. Each seed gives
 /// one document, and a failure names its seed, so it can be made again.
-/// The documents taken whole must be taken form by form; for every
-/// document, no refusal for a reason other than fuel may be lost form by
+/// It asserts (a) and (c) of [`Verdicts::broken`]: the documents taken
+/// whole are taken form by form, and where checked whole no form is
+/// refused for its fuel, every form refused whole is refused form by
 /// form. That form by form refuses only what whole refuses is not
 /// claimed: in a document refused whole, which forms run dry follows the
-/// order of the walks ([`it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole`]).
+/// order of the walks
+/// ([`it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole`]),
+/// and what follows from a form run dry whole may be taken form by form
+/// ([`it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole`]).
+/// It passes on the head before a walk's unused grant went to the pool
+/// as well: only [`it_takes_form_by_form_every_form_of_a_document_taken_whole`]
+/// guards that bug.
 #[dialog_common::test]
 fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
     // A small generator of numbers, so each seed gives one document on
@@ -1170,7 +1253,8 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
             _ => 2 + numbers.next(8),
         };
         let redefine = numbers.next(3) == 0;
-        let heavy_first = numbers.next(2) == 0;
+        // The heavy forms first, the light first, or as they come.
+        let order = numbers.next(3);
         let mut forms: Vec<(u8, String)> = Vec::new();
         for at in 0..count {
             let pick = match clean {
@@ -1201,8 +1285,10 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
             };
             forms.push(form);
         }
-        if heavy_first {
-            forms.sort_by_key(|(rank, _)| *rank);
+        match order {
+            0 => forms.sort_by_key(|(rank, _)| *rank),
+            1 => forms.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank)),
+            _ => {}
         }
         let mut rest: Vec<String> = forms.into_iter().map(|(_, form)| form).collect();
         if redefine {
@@ -1233,7 +1319,7 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
     let mut taken = 0;
     for seed in SEEDS {
         let found = verdicts(&document(*seed))?;
-        if found.whole.0.is_empty() {
+        if found.whole.forms.is_empty() && found.whole.unplaced.is_empty() {
             taken += 1;
         }
         assert!(
