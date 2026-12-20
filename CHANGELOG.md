@@ -60,12 +60,12 @@ What this changes for you:
   the primary's title. Read the definition itself `:in _` for the
   election across every layer.
 - A fold read directly, `(count …)` or `(distinct …)` in a select or in
-  a rule's premise, naming no layer folds what the primary holds, as the
-  read does; the fold's relation, named by a hash of what it reads,
-  includes the layer, so its name changes. A fold in a definition's body
-  folds where the definition is read, as before. A fold in an `effect`'s
-  premise is lifted as one in an `induce`'s is; it was refused at the
-  check as a fold standing where none may.
+  a map-form `induce`'s premise, naming no layer folds what the primary
+  holds, as the read does; the fold's relation, named by a hash of what
+  it reads, includes the layer, so its name changes. A fold in a
+  definition's body folds where the definition is read, as before. A
+  fold in an `effect`'s premise is still refused at the check, as it was
+  since #1154 (pinned by `it_refuses_a_fold_in_an_effects_premise`).
 - A select's report relation, a relation of the notation's own that is
   never stored or synced, is named by a one-pass hash of its rule's tree
   in place of the tree's content reference, which re-encoded each node
@@ -114,7 +114,8 @@ What this changes for you:
   now written `:in :channel` on the fact, or sent by its `!` name.
 - A claim declared under a `!` name, `(claim (:demo/go! …) …)`, is
   refused at the check, `Error::BangClaim`, a new variant naming the
-  remedy: declare `:demo/go` and send `(:demo/go! …)`. It was the claim
+  remedy: declare `:demo/go` and send `(:demo/go! …)`; `:demo/go!*`
+  likewise, declaring `:demo/go*`. It was the claim
   the `!` name read, kept in the channel by its `:in :channel`; saying no
   layer, it would have kept its facts in the primary. A concept may still
   be named `:x/y!`: it derives and is never written.
@@ -161,11 +162,14 @@ R48 agreed claims lose `:in`).
   primary, and both fire on the same trigger. Where the session holds a
   value the primary does not, the two read different values in one
   firing, and an unstarred head can be written twice with two values.
-  Retract the old rules before submitting again: list what a branch
-  stores, `(claim (:rule/source any) :dialog.rule/source) (select (?r
-  :rule/source _ :in _))` (or keep the entities a submission reports as
-  installed, `Did::Installed`), and retract each old inductive rule of
-  the document by its entity, `(retract rule:…)`. `Branch::upgrade_rules`
+  Retract the old rules before submitting again: the entities a
+  submission reports as installed, `Did::Installed` (an inductive rule's
+  marked `Installation::Induction`), are the document's rules, so keep
+  them from the earlier submission and retract each old inductive one by
+  its entity, `(retract rule:…)`. Failing that, `(claim (:rule/source
+  any) :dialog.rule/source) (select (?r :rule/source _ :in _))` lists
+  every rule the branch stores, deductions included, each as its encoded
+  body, not by the document that wrote it. `Branch::upgrade_rules`
   does not do it: a blank premise is a rule an author may still mean, and
   nothing stored says which document wrote it. A helper that retracts the
   rules a document replaces is open.

@@ -105,10 +105,6 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises
         word if display(word) => Some(Premises::Items(1)),
         // A write with premises: what it writes, then what must hold.
         "assert" | "retract" if operand.items.len() > 1 => Some(Premises::Items(1)),
-        // An effect, `(effect head :name … premise… (assert …))`: its head
-        // is a premise, and so is each part after its name; its `:name`
-        // and its writes fold nothing, and are kept as they are.
-        super::document::EFFECT => Some(Premises::Items(0)),
         _ => None,
     }
 }
@@ -348,10 +344,12 @@ pub(crate) fn lift(
     // A fold a read evaluated directly folds, a `select`'s or a rule's
     // premise, reads the primary where the read names no layer, as the
     // read does (decision A', taken by agents 2026-12-20, to confirm);
-    // one in a definition's body reads where the definition is read.
+    // one in a definition's body reads where the definition is read. A
+    // fold in an `effect`'s premise is not lifted (it is refused where it
+    // is compiled); named here, it would read the primary once it is.
     let direct = matches!(
         tree.applies(),
-        Some("select" | "induce" | "assert" | "retract" | super::document::EFFECT)
+        Some("select" | "induce" | super::document::EFFECT)
     );
     let operand = tree.operand().cloned().unwrap_or_default();
     let base = Path::new();

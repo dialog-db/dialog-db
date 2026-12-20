@@ -174,6 +174,20 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
         .is_empty(),
         "nothing is written"
     );
+    // A `!` before the star is a `!` name too: declare the plain starred
+    // name, `:demo/go*`.
+    let errors: Vec<Error> = check(
+        &mut Analyzer::new()?,
+        "(claim (:demo/go!* text) :demo.go/go)",
+    )
+    .refusals()
+    .filter_map(|said| said.refusal.clone())
+    .collect();
+    assert!(
+        matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
+            if name == ":demo/go!*" && plain == ":demo/go*"),
+        "{errors:?}"
+    );
     let checked = check(
         &mut Analyzer::new()?,
         "(claim (:demo/go {:n text}) :demo.go/plain)

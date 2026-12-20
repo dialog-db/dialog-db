@@ -521,47 +521,48 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
     Ok(())
 }
 
-/// A fold in an `effect`'s premise folds as one in an `induce`'s does:
-/// it is lifted to the fold's relation, and naming no layer it folds what
-/// the primary holds. It was refused at the check as a fold standing
-/// where none may, though it is the term of a read in a premise.
+/// A fold in an `effect`'s premise is refused at the check, saying a fold
+/// stands only in a head that derives or as the term of a read in a
+/// premise, and nothing of the document is written: an effect's premises
+/// are not lifted to a fold's relation (#1154). A fold in a map-form
+/// `induce`'s premise is, and reads the primary where it names no layer
+/// (`it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer`).
 #[dialog_common::test]
-async fn it_folds_in_an_effects_premise_what_the_primary_holds() -> Result<()> {
-    let tags = r#"(claim (:todo/tag* text) :app.todo/tag)
+async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
+    let document = r#"(claim (:todo/tag* text) :app.todo/tag)
         (claim (:todo/poke {:item entity}) :app.todo/poke)
         (claim (:todo/counted natural) :app.todo/counted)
-        (claim (:todo/tagged any) :app.todo/tagged)
+        (claim (:todo/note text) :app.todo/note)
+        (assert (todo:9 :todo/note "beside"))
         (effect (_ :todo/poke! {:item ?t}) :name :app.todo/count
           (?t :todo/tag* (count ?n))
-          (assert (?t :todo/counted ?n)))
-        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/gather
-          (?t :todo/tag* (distinct ?s))
-          (assert (?t :todo/tagged ?s)))"#;
+          (assert (?t :todo/counted ?n)))"#;
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        document,
+    );
+    assert!(
+        checked.refusals().any(|refused| matches!(
+            &refused.refusal,
+            Some(Error::Refused(why)) if why.starts_with("(count …) is a fold")
+        )),
+        "{:?}",
+        checked.diagnostics()
+    );
     let mut notebook = titled().await?;
-    notebook
-        .submit(&format!(
-            r#"{tags}
-               (assert (todo:1 :todo/tag* "mtag"))
-               (assert (todo:1 :todo/tag* "stag" :in :session))"#
-        ))
-        .await?;
-    notebook
-        .submit(&format!("{tags} (:todo/poke! {{:item todo:1}})"))
-        .await?;
-    let mut rows = notebook
-        .submit(&format!(
-            "{tags} (select (todo:1 :todo/counted ?n :in _)) (select (todo:1 :todo/tagged ?s :in _))"
-        ))
+    let refused = notebook
+        .submit(document)
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&refused, Err(Ok(Error::Refused(why))) if why.starts_with("(count …) is a fold")),
+        "{refused:?}"
+    );
+    let held = notebook
+        .submit("(claim (:todo/note text) :app.todo/note) (select (?t :todo/note ?x :in _))")
         .await?
         .0;
-    rows.sort();
-    assert_eq!(
-        rows,
-        [
-            "(todo:1 :todo/counted 1)",
-            r#"(todo:1 :todo/tagged #{"mtag"})"#
-        ]
-    );
+    assert!(held.is_empty(), "nothing is written: {held:?}");
     Ok(())
 }
 
