@@ -101,7 +101,7 @@ pub struct Transaction<L: Line> {
     pinned: L::Pin,
     /// The durable writes, held so reading them is a range read (see
     /// [`Staged`]); exported to a [`Changes`] batch once, at commit.
-    changes: Staged,
+    pub(super) changes: Staged,
     transients: Staged,
     /// The stack this transaction commits through, if one: its layers,
     /// which its reads and its induction see, and which take the writes

@@ -412,7 +412,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (?todo :todo/title "Buy oat milk") (list:home :list/item {"a" ?todo}))"#,
+        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})}
+                    :assert #{(?todo :todo/title "Buy oat milk")}})"#,
     )
     .await?;
     let edits = page.frame(branch, operator).await?;
@@ -430,7 +431,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (?todo :todo/status :done) (list:home :list/item {"b" ?todo}))"#,
+        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})}
+                    :assert #{(?todo :todo/status :done)}})"#,
     )
     .await?;
     page.frame(branch, operator).await?;

@@ -28,7 +28,8 @@ const NOTEBOOK: &str = r#"
 (claim (:item/title text) :app.item/title)
 (claim (:item/done boolean) :app.item/done)
 (claim (:item/rename {:item entity :title text}) :app.item/rename)
-(assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
+(induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
+         :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
 
 (view/html (app:main :app/list ?html)
@@ -336,7 +337,8 @@ const DROPPABLE: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (claim (:item/rename {:item entity :title text}) :app.item/rename)
-(assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
+(induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
+         :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
 
 (view/html (app:main :app/page ?html)

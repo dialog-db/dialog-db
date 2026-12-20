@@ -54,8 +54,7 @@
 ; and goes under the `induce`'s `:unless` (the `unless` rule below). Its
 ; name and trigger are part of what the rule is, and it is revoked by
 ; them, `(retract (effect :todo/toggle! :name :app.todo/flip))`, every
-; effect on the trigger by `:name _`. A premised `assert` or `retract`
-; written with `:on` and `:name` is an effect as well.
+; effect on the trigger by `:name _`.
 (deduce {:when   #{(expand (effect ?head :name ?name ... {?key ?value} ... ?body))
                    (:fact ?head) (:keyword ?name)
                    ({:head ?head :body [... ?body]} syntax/effect
@@ -81,8 +80,11 @@
          :assert #{(refusal (effect ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
          :name   :effect})
 
-; Asserting a fact when the premises come to hold. What follows the
-; head is its attributes, then its premises.
+; Asserting a fact, once. What follows the head is its attributes. A
+; top-level write with premises is retired (R58): what is written when
+; a fact comes to hold is an effect, and one with premises is refused,
+; `Error::PremisedWrite`, before any rule here takes it
+; (`expand.rs`, `premised_write`), so `... ?premise` takes nothing.
 (deduce {:when   #{(expand (assert ?head ... {?key ?value} ... ?premise))
                    (:fact ?head)}
          :assert #{(syntax (induce {:when   #{... ?premise}
@@ -90,7 +92,7 @@
                                     ... {?key ?value}}))}
          :name   :assert})
 
-; Retracting a fact when the premises come to hold.
+; Retracting a fact, once.
 (deduce {:when   #{(expand (retract ?head ... {?key ?value} ... ?premise))
                    (:fact ?head)}
          :assert #{(syntax (induce {:when    #{... ?premise}
@@ -98,24 +100,24 @@
                                     ... {?key ?value}}))}
          :name   :retract})
 
-; Asserting several facts over one body: the heads in a list.
+; Asserting several facts, once: the heads in a list.
 (deduce {:when   #{(expand (assert* [... ?head] ... {?key ?value} ... ?premise))}
          :assert #{(syntax (induce {:when   #{... ?premise}
                                     :assert #{... ?head}
                                     ... {?key ?value}}))}
          :name   :assert*})
 (deduce {:when   #{(expand (assert* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `assert*` not in a list: `(assert* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :assert #{(refusal ?head "is a head of `assert*` not in a list: `(assert* [(a:1 :rel v) (b:1 :rel v)])` takes its heads in a list")}
          :name   :assert*})
 
-; Retracting several facts over one body.
+; Retracting several facts, once.
 (deduce {:when   #{(expand (retract* [... ?head] ... {?key ?value} ... ?premise))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :retract #{... ?head}
                                     ... {?key ?value}}))}
          :name   :retract*})
 (deduce {:when   #{(expand (retract* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `retract*` not in a list: `(retract* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :assert #{(refusal ?head "is a head of `retract*` not in a list: `(retract* [(a:1 :rel v) (b:1 :rel v)])` takes its heads in a list")}
          :name   :retract*})
 
 ; Deducing a fact while the premises hold: the short form of `deduce`.

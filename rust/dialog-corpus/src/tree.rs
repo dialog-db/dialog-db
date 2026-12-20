@@ -1689,9 +1689,34 @@ const ENGINE_WRITTEN: [&str; 9] = [
     "dialog.layer/type",
 ];
 
+/// The attributes an attribute's declaration is stored as, on the
+/// attribute's entity (`the:<reference>`): its identifier (the relation,
+/// or a collection's domain and key kind), its type, its cardinality,
+/// the values it lists, and its description. The engine writes them as
+/// machinery, past every statement, when an attribute is declared through
+/// its API (`Transaction::declare` in `dialog-repository`): no statement
+/// writes them as the engine's own ([`is_engine_written`]), so an
+/// application's write of one, plain or recorded, is refused
+/// ([`is_reserved`]).
+pub const ATTRIBUTE_STORAGE: [&str; 5] = [
+    "dialog.attribute/identifier",
+    "dialog.attribute/type",
+    "dialog.attribute/cardinality",
+    "dialog.attribute/among",
+    "dialog.attribute/description",
+];
+
+/// Whether `the` is one of the attributes an attribute's declaration is
+/// stored as ([`ATTRIBUTE_STORAGE`]).
+pub fn is_attribute_storage(the: &str) -> bool {
+    ATTRIBUTE_STORAGE.contains(&the)
+}
+
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. A cell of any other
+/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
+/// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
@@ -1714,7 +1739,8 @@ const DECLARED_DOMAIN: &str = "dialog.site.param/";
 
 /// Whether `the` is an attribute an application may not write: any under
 /// `dialog.`, the namespace the engine keeps for what it writes itself
-/// (rule storage and the reports of rules, concept markers, layers and
+/// (rule storage and the reports of rules, attribute declarations,
+/// concept markers, layers and
 /// their pointers, command and provider rows, revision and delegation
 /// records). The engine writes them through [`CorpusExt::record`], a
 /// [`WriteScope::Machinery`] stream, or a statement that writes them as

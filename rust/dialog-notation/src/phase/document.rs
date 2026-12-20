@@ -853,6 +853,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |_| true);
     refused.extend(held);
+    // A top-level write with premises is retired (R58): refused as
+    // written, before a fold or a closure of its premises says anything
+    // of them ([`super::expand::premised_write`]).
+    for (at, tree) in written.iter().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        if let Some(error) = super::expand::premised_write(tree) {
+            trees[at] = Syntax::Blank;
+            refused.push((at, (Path::new(), error)));
+        }
+    }
     // A read folding in its term reads the relation a rule of its own
     // derives, declared here so what reads it is typed by it. It is
     // lifted before a spread is read, so `{_ (distinct ?b)}` among
@@ -902,8 +914,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     }
     // A list among a form's premises that would hold itself is refused
     // as a concept's closure refuses it, in a select, a `deduce`, an
-    // `assert` or `retract` with premises and a display macro's view as
-    // much as in a concept: none of them ever matches
+    // `induce`, an effect and a display macro's view as much as in a
+    // concept: none of them ever matches
     // (`crate::expand::closure::self_held`). A read of a concept this
     // document defines is read with the bindings of its body
     // ([`inlined_bindings`]), so a list it would hold through the
@@ -935,6 +947,26 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 if operand.items.first().is_some_and(is_fact) =>
             {
                 operand.items.get(1..).unwrap_or_default().to_vec()
+            }
+            // An effect's head is a premise, and so is each part of its
+            // body but its attributes and its writes, `(assert …)` and
+            // `(retract …)`.
+            Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
+                let Some((head, mut rest)) = operand.items.split_first() else {
+                    continue;
+                };
+                while let [key, _, after @ ..] = rest
+                    && key.as_label().is_some()
+                {
+                    rest = after;
+                }
+                std::iter::once(head.clone())
+                    .chain(
+                        rest.iter()
+                            .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
+                            .cloned(),
+                    )
+                    .collect()
             }
             // The map form, `(deduce {:when #{…} :assert #{…}})`: the
             // members of its `:when`.

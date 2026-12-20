@@ -25,11 +25,17 @@ const CONCEPT: &str = r#"(claim (:r/o text) :xyz.r/o)
 (claim (:r/s text) :abc.r/s)
 (claim (:r/drop {:subject entity}) :xyz.r/drop)
 (claim (:r/set {:subject entity :to text}) :xyz.r/set)
-(retract (?t :r/o ?v) (_ :r/drop! {:subject ?t}) (?t :r/o ?v))
-(retract (?t :r/m* ?v) (_ :r/drop! {:subject ?t}) (?t :r/m* ?v))
-(retract (?t :r/s ?v) (_ :r/drop! {:subject ?t}) (?t :r/s ?v))
-(assert* [(?t :r/o ?v) (?t :r/m* ?v) (?t :r/s ?v)]
-  (_ :r/set! {:subject ?t :to ?v}))"#;
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/o ?v)}
+         :retract #{(?t :r/o ?v)}})
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/m* ?v)}
+         :retract #{(?t :r/m* ?v)}})
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/s ?v)}
+         :retract #{(?t :r/s ?v)}})
+(induce {:when   #{(_ :r/set! {:subject ?t :to ?v})}
+         :assert #{(?t :r/o ?v) (?t :r/m* ?v) (?t :r/s ?v)}})"#;
 
 /// Each relation: its short name, and whether it is under `:one`.
 const FIELDS: [(&str, bool); 3] = [(":r/o", true), (":r/m*", false), (":r/s", true)];

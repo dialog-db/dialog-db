@@ -35,7 +35,8 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
     assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
     notebook
         .submit(
-            "(assert (?x :n/w ?v) (?x :n/v ?v))
+            "(induce {:when   #{(?x :n/v ?v)}
+                      :assert #{(?x :n/w ?v)}})
              (assert (x:1 :n/v 6))",
         )
         .await?;

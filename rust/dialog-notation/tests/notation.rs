@@ -47,12 +47,12 @@ const TODO: &str = r#"
     (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
     ; Adding a to-do opens it.
-    (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-      (_ :todo/add! {:todo ?t :list ?l :text ?x}))
+    (induce {:when   #{(_ :todo/add! {:todo ?t :list ?l :text ?x})}
+             :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
 
     ; Completing one writes its state alone.
-    (assert (?t :todo/state :done)
-      (_ :todo/complete! {:todo ?t}))
+    (induce {:when   #{(_ :todo/complete! {:todo ?t})}
+             :assert #{(?t :todo/state :done)}})
 "#;
 
 /// A concept is defined, the facts it reads written by a rule a command
@@ -117,8 +117,8 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
     let (rows, diagnostics) = notebook
         .submit(
             r#"(:todo/add! {:todo todo:1 :list list:home :text "Buy milk"})
-               (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-                 (_ :todo/add! {:todo ?t :list ?l :text ?x}))
+               (induce {:when   #{(_ :todo/add! {:todo ?t :list ?l :text ?x})}
+                        :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
                (select (?t :todo/text ?x))
                (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
@@ -165,9 +165,9 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
-               (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-                 (_ :todo/add! {:list ?l :text ?x})
-                 ({:list ?l :text ?x} entity/from ?t))"#,
+               (induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
+                                  ({:list ?l :text ?x} entity/from ?t)}
+                        :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -267,9 +267,9 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(claim (:move/to entity) :xyz.move/to)
                (claim (:move/at text) :xyz.move/at)
                (concept (?x :block/placed* {:at ?p}) (?b :notebook/entry* {?p ?x}))
-               (assert (?b :notebook/entry* {?p ?x})
-                 (?x :move/to ?b)
-                 (?x :move/at ?p))
+               (induce {:when   #{(?x :move/to ?b)
+                                  (?x :move/at ?p)}
+                        :assert #{(?b :notebook/entry* {?p ?x})}})
                (assert (block:c :move/to notebook:1))
                (assert (block:c :move/at "N3"))"#,
         )
@@ -341,12 +341,12 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(
             r#"(claim (:block/place {:subject entity :notebook entity :key text})
                  :xyz.block/place)
-               (assert (?n :notebook/entry* {?k ?b})
-                 (_ :block/place! {:subject ?b :notebook ?n :key ?k}))
-               (retract (?n :notebook/entry* {?old ?b})
-                 (_ :block/place! {:subject ?b :notebook ?n :key ?k})
-                 (?n :notebook/entry* {?old ?b})
-                 (unless (?old = ?k)))"#,
+               (induce {:when   #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})}
+                        :assert #{(?n :notebook/entry* {?k ?b})}})
+               (induce {:when    #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})
+                                   (?n :notebook/entry* {?old ?b})
+                                   (unless (?old = ?k))}
+                        :retract #{(?n :notebook/entry* {?old ?b})}})"#,
         )
         .await?;
     notebook
@@ -487,9 +487,9 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
             r#"{COLLECTIONS}
                (claim (:block/insert {{:block entity :notebook entity :after text :before text}})
                  :xyz.block/insert)
-               (assert (?b :notebook/entry* {{?at ?x}})
-                 (_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
-                 ({{:member ?x :after ?lo :before ?hi}} dialog/position ?at))
+               (induce {{:when   #{{(_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
+                                    ({{:member ?x :after ?lo :before ?hi}} dialog/position ?at)}}
+                        :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
                (concept (?x :block/between* {{:at ?k}})
                  (?b :notebook/entry* {{?k ?x}})
                  (?b :notebook/entry* {{?lo block:a}})
@@ -567,8 +567,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
                (claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/tag text) :xyz.todo/tag)
                (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
-               (assert (?c :todo/list ?l :todo/text ?x)
-                 (?c :todo/add! {:list ?l :text ?x}))"#,
+               (induce {:when   #{(?c :todo/add! {:list ?l :text ?x})}
+                        :assert #{(?c :todo/list ?l :todo/text ?x)}})"#,
         )
         .await?;
     notebook
@@ -579,9 +579,9 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
     // The command's entity is what its attribute and payload derive.
     notebook
         .submit(
-            r#"(assert (?t :todo/tag "made")
-                 ({:relation :xyz.todo/add :payload {:list list:home :text "Buy milk"}}
-                  entity/from ?t))"#,
+            r#"(induce {:when   #{({:relation :xyz.todo/add :payload {:list list:home :text "Buy milk"}}
+                                   entity/from ?t)}
+                        :assert #{(?t :todo/tag "made")}})"#,
         )
         .await?;
     let tagged = report(&mut notebook, "(select (?t :todo/tag ?g))").await?;
@@ -617,7 +617,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
     notebook
         .submit(
             r#"(claim (:todo/request entity) :xyz.todo/request)
-                       (assert (?t :todo/add! {:list ?l :text "fourth"}) (?t :todo/request ?l))
+                       (induce {:when   #{(?t :todo/request ?l)}
+                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}})
                        (assert (todo:9 :todo/request list:home))"#,
         )
         .await?;
@@ -653,7 +654,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
         (claim (:todo/request {:list entity :text text} :in :channel) :xyz.todo/add)
         (claim (:todo/stored {:list entity :text text}) :xyz.todo/add)
-        (assert (?c :todo/text ?x) (?c :todo/add! {:list _ :text ?x}))
+        (induce {:when   #{(?c :todo/add! {:list _ :text ?x})}
+                 :assert #{(?c :todo/text ?x)}})
         (assert (todo:1 :todo/list list:home))"#,
         )
         .await?;
@@ -663,7 +665,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
             "direct",
         ),
         (
-            r#"(assert (?t :todo/request {:list ?l :text "rule"}) (?t :todo/list ?l))
+            r#"(induce {:when   #{(?t :todo/list ?l)}
+                        :assert #{(?t :todo/request {:list ?l :text "rule"})}})
              (assert (todo:9 :todo/list list:work))"#,
             "rule",
         ),
@@ -835,7 +838,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     assert_eq!(notebook.branch.revision(), before, "nothing is installed");
     // An induction says where it writes: into a named channel, it runs.
     let (_, diagnostics) = notebook
-        .submit("(assert (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))")
+        .submit(
+            "(induce {:when   #{(?d :doc/title ?t)}
+                          :assert #{(?d :mail/body ?t :in channel:outbox)}})",
+        )
         .await?;
     assert!(
         diagnostics.iter().all(|d| d.refusal.is_none()),
@@ -871,12 +877,16 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
         .await?;
     for (text, variable, bound) in [
         (
-            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = ?r))",
+            "(induce {:when   #{(?t :k/raw ?r)
+                                (?l = ?r)}
+                      :assert #{(?t :k/lvl ?l)}})",
             "?l",
             "keyword",
         ),
         (
-            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) ({:relation :xyz.k/raw :payload ?r} entity/from ?l))",
+            "(induce {:when   #{(?t :k/raw ?r)
+                                ({:relation :xyz.k/raw :payload ?r} entity/from ?l)}
+                      :assert #{(?t :k/lvl ?l)}})",
             "?l",
             "entity",
         ),
@@ -905,7 +915,11 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     }
     // Tied to a listed case: taken.
     notebook
-        .submit("(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = :mid))")
+        .submit(
+            "(induce {:when   #{(?t :k/raw ?r)
+                                    (?l = :mid)}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await?;
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Tied to a variable read through the listing: taken.
@@ -918,7 +932,10 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     );
     // The type mismatch says its article.
     let mistyped = notebook
-        .submit("(assert (?t :k/ref ?n) (?t :k/name ?n))")
+        .submit(
+            "(induce {:when   #{(?t :k/name ?n)}
+                          :assert #{(?t :k/ref ?n)}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -1287,18 +1304,18 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
     let replace = r#"(claim (:todo/finish {:subject entity}) :xyz.todo/finish)
         (claim (:todo/rename {:subject entity :title text}) :xyz.todo/rename)
-        (retract (?t :todo/title ?title :todo/state ?s :todo/list ?l)
-          (_ :todo/finish! {:subject ?t})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (assert (?t :todo/title ?title :todo/state :done :todo/list ?l)
-          (_ :todo/finish! {:subject ?t})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (retract (?t :todo/title ?title :todo/state ?s :todo/list ?l)
-          (_ :todo/rename! {:subject ?t :title ?new})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (assert (?t :todo/title ?new :todo/state ?s :todo/list ?l)
-          (_ :todo/rename! {:subject ?t :title ?new})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))"#;
+        (induce {:when    #{(_ :todo/finish! {:subject ?t})
+                            (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :retract #{(?t :todo/title ?title :todo/state ?s :todo/list ?l)}})
+        (induce {:when   #{(_ :todo/finish! {:subject ?t})
+                           (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :assert #{(?t :todo/title ?title :todo/state :done :todo/list ?l)}})
+        (induce {:when    #{(_ :todo/rename! {:subject ?t :title ?new})
+                            (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :retract #{(?t :todo/title ?title :todo/state ?s :todo/list ?l)}})
+        (induce {:when   #{(_ :todo/rename! {:subject ?t :title ?new})
+                           (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :assert #{(?t :todo/title ?new :todo/state ?s :todo/list ?l)}})"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(&format!("{DROPPABLE} {replace}")).await?;
     notebook.submit("(:todo/finish! {:subject todo:1})").await?;
@@ -1338,12 +1355,12 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
             r#"(claim (:item/title text) :xyz.item/title)
                (claim (:item/tag* text) :xyz.item/tag)
                (claim (:item/retag {:subject entity :from text :to text}) :xyz.item/retag)
-               (retract (?t :item/title ?title :item/tag* ?from)
-                 (_ :item/retag! {:subject ?t :from ?from :to ?to})
-                 (?t :item/title ?title :item/tag* ?from))
-               (assert (?t :item/title ?title :item/tag* ?to)
-                 (_ :item/retag! {:subject ?t :from ?from :to ?to})
-                 (?t :item/title ?title :item/tag* ?from))
+               (induce {:when    #{(_ :item/retag! {:subject ?t :from ?from :to ?to})
+                                   (?t :item/title ?title :item/tag* ?from)}
+                        :retract #{(?t :item/title ?title :item/tag* ?from)}})
+               (induce {:when   #{(_ :item/retag! {:subject ?t :from ?from :to ?to})
+                                  (?t :item/title ?title :item/tag* ?from)}
+                        :assert #{(?t :item/title ?title :item/tag* ?to)}})
                (assert (item:1 :item/title "One" :item/tag* "x"))
                (assert (item:1 :item/title "One" :item/tag* "y"))"#,
         )
@@ -1388,8 +1405,8 @@ async fn it_retracts_one_field_through_the_attributes_relation() -> Result<()> {
     ruled
         .submit(&format!(
             "{DROPPABLE}
-             (retract (?t :todo/state :open)
-               (_ :todo/drop! {{:subject ?t}}))"
+             (induce {{:when    #{{(_ :todo/drop! {{:subject ?t}})}}
+                      :retract #{{(?t :todo/state :open)}}}})"
         ))
         .await?;
     ruled.submit("(:todo/drop! {:subject todo:1})").await?;
@@ -1417,11 +1434,11 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                (claim (:todo/add {:todo entity :list entity :title text}) :xyz.todo/add)
                (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
-               (assert (?i :todo/list ?l :todo/title ?t :todo/state :open)
-                 (_ :todo/add! {:todo ?i :list ?l :title ?t}))
+               (induce {:when   #{(_ :todo/add! {:todo ?i :list ?l :title ?t})}
+                        :assert #{(?i :todo/list ?l :todo/title ?t :todo/state :open)}})
 
-               (assert (?i :todo/state :done)
-                 (_ :todo/complete! {:todo ?i}))"#,
+               (induce {:when   #{(_ :todo/complete! {:todo ?i})}
+                        :assert #{(?i :todo/state :done)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1830,7 +1847,10 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
         (claim (:x/out text) :xyz.out/v)";
     for text in [
         format!("{claims} (concept (?t :x/shown {{:v ?z}}) (?t :x/in ?w))"),
-        format!("{claims} (assert (?t :x/out ?z) (?t :x/in ?w))"),
+        format!(
+            "{claims} (induce {{:when   #{{(?t :x/in ?w)}}
+                                :assert #{{(?t :x/out ?z)}}}})"
+        ),
     ] {
         let mut notebook = Notebook::open().await?;
         let said = match notebook.submitted(&text).await {
@@ -1969,10 +1989,10 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
 const COUNTER: &str = "
     (claim (:counter/count natural) :xyz.counter/count)
     (claim (:counter/increment {:counter entity}) :xyz.counter/increment)
-    (assert (?c :counter/count ?m)
-      (_ :counter/increment! {:counter ?c})
-      (?c :counter/count ?n)
-      ({:of ?n :with 1} math/sum ?m))";
+    (induce {:when   #{(_ :counter/increment! {:counter ?c})
+                       (?c :counter/count ?n)
+                       ({:of ?n :with 1} math/sum ?m)}
+             :assert #{(?c :counter/count ?m)}})";
 
 /// `:counter/increment!` is declared, and sent it is issued: the rule
 /// that reads it fires, and the count it asserts stays.
@@ -2073,7 +2093,8 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
         .submit(
             "(claim (:job/done text :in :channel) :xyz.job/done)
              (claim (:job/run {:job entity}) :xyz.job/run)
-             (assert (?j :job/done \"yes\") (_ :job/run! {:job ?j}))
+             (induce {:when   #{(_ :job/run! {:job ?j})}
+                      :assert #{(?j :job/done \"yes\")}})
              (:job/run! {:job job:1})",
         )
         .await?;
@@ -2331,8 +2352,8 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                (claim (:shop/restock {:item entity :count natural}) :shop.restock/item)
 
                ; Restocking sets the count.
-               (assert (?i :stock/count ?n)
-                 (_ :shop/restock! {:item ?i :count ?n}))
+               (induce {:when   #{(_ :shop/restock! {:item ?i :count ?n})}
+                        :assert #{(?i :stock/count ?n)}})
 
                (concept (?i :shop/dear {:name ?n})
                  (?i :item/name ?n :item/price ?p)
@@ -2377,11 +2398,11 @@ async fn it_asserts_and_retracts_from_two_rules_of_one_head() -> Result<()> {
     notebook
         .submit(&format!(
             "{MOVE}
-             (assert (?t :todo/list ?to)
-               (_ :todo/move! {{:todo ?t :list ?to}}))
-             (retract (?t :todo/list ?from)
-               (_ :todo/move! {{:todo ?t :list ?to}})
-               (?t :todo/list ?from))
+             (induce {{:when   #{{(_ :todo/move! {{:todo ?t :list ?to}})}}
+                      :assert #{{(?t :todo/list ?to)}}}})
+             (induce {{:when    #{{(_ :todo/move! {{:todo ?t :list ?to}})
+                                   (?t :todo/list ?from)}}
+                      :retract #{{(?t :todo/list ?from)}}}})
              (assert (todo:1 :todo/list list:home))"
         ))
         .await?;
@@ -2429,10 +2450,10 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
              (concept (?t :todo/moving* {{:to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
-             (assert (?t :todo/list ?to)
-               (?t :todo/moving* {{:to ?to}}))
-             (retract (?t :todo/list ?from)
-               (?t :todo/moving* {{:from ?from}}))
+             (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
+                      :assert #{{(?t :todo/list ?to)}}}})
+             (induce {{:when    #{{(?t :todo/moving* {{:from ?from}})}}
+                      :retract #{{(?t :todo/list ?from)}}}})
              (assert (todo:1 :todo/list list:home))"
         ))
         .await?;
@@ -2512,9 +2533,9 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
         .submit(&format!(
             "{TODO}
              (claim (:list/archive {{:list entity}}) :xyz.list/archive)
-             (assert (:todo/complete! {{:todo ?t}})
-               (_ :list/archive! {{:list ?l}})
-               (?t :todo/list ?l))"
+             (induce {{:when   #{{(_ :list/archive! {{:list ?l}})
+                                  (?t :todo/list ?l)}}
+                      :assert #{{(:todo/complete! {{:todo ?t}})}}}})"
         ))
         .await?;
     assert!(diagnostics.is_empty());
@@ -2555,14 +2576,17 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
         .submit(
             r#"(claim (:note/text text) :xyz.note/text)
                (claim (:note/jot {:text text}) :xyz.note/jot)
-               (assert (?n :note/text ?x)
-                 (_ :note/jot! {:text ?x})
-                 ({:text ?x} entity/from ?n))"#,
+               (induce {:when   #{(_ :note/jot! {:text ?x})
+                                  ({:text ?x} entity/from ?n)}
+                        :assert #{(?n :note/text ?x)}})"#,
         )
         .await?;
     notebook.submit(r#"(:note/jot! {:text "hi"})"#).await?;
     notebook
-        .submit(r#"(assert (?n :note/text "hi") ({:text "hi"} entity/from ?n))"#)
+        .submit(
+            r#"(induce {:when   #{({:text "hi"} entity/from ?n)}
+                            :assert #{(?n :note/text "hi")}})"#,
+        )
         .await?;
     notebook.submit(r#"(:note/jot! {:text "ho"})"#).await?;
 
@@ -2759,8 +2783,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     notebook
         .submit(
             "(claim (:signed/by text) :xyz.signed/by)
-             (assert (?n :signed/by ?who)
-               (?n :note/about {:author ?who}))",
+             (induce {:when   #{(?n :note/about {:author ?who})}
+                      :assert #{(?n :signed/by ?who)}})",
         )
         .await?;
     assert_eq!(
@@ -2795,10 +2819,10 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     let rules = "(claim (:name/referent entity) :xyz.name/referent)
                  (claim (:name/first {:name entity}) :xyz.name.first/name)
                  (claim (:name/second {:name entity}) :xyz.name.second/name)
-                 (assert (?n :name/referent concept:a)
-                   (_ :name/first! {:name ?n}))
-                 (assert (?n :name/referent concept:b)
-                   (_ :name/second! {:name ?n}))";
+                 (induce {:when   #{(_ :name/first! {:name ?n})}
+                          :assert #{(?n :name/referent concept:a)}})
+                 (induce {:when   #{(_ :name/second! {:name ?n})}
+                          :assert #{(?n :name/referent concept:b)}})";
     let first = "(:name/first! {:name name:todo})";
     let second = "(:name/second! {:name name:todo})";
     let every = "(select (_ claim/many {:the :xyz.name/referent :of ?n :is ?r}))";
@@ -3379,9 +3403,9 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
                  (?t :todo/list ?l)
                  (?t :todo/n ?n))
                (claim (:todo/add {:list entity :n integer}) :xyz.todo/add)
-               (assert (?t :todo/list ?l :todo/n ?n)
-                 (_ :todo/add! {:list ?l :n ?n})
-                 ({:list ?l :n ?n} entity/from ?t))"#,
+               (induce {:when   #{(_ :todo/add! {:list ?l :n ?n})
+                                  ({:list ?l :n ?n} entity/from ?t)}
+                        :assert #{(?t :todo/list ?l :todo/n ?n)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -3574,8 +3598,8 @@ const NOTEBOOK_REWRITES: [(&str, &str); 3] = [
     // The fields the premise binds, retracted by value rather than each
     // field's every claim: both are of one value a block.
     (
-        "(retract (?b :block/notebook _ :block/source _)",
-        "(retract (?b :block/notebook ?n :block/source ?s)",
+        ":retract #{(?b :block/notebook _ :block/source _)}",
+        ":retract #{(?b :block/notebook ?n :block/source ?s)}",
     ),
 ];
 
@@ -3953,12 +3977,14 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
                   (claim (:anything/v integer) :dialog.anything/v)";
     for (text, attribute) in [
         (
-            "(assert (?t :meta/description ?n) (?t :t/n ?n))",
+            "(induce {:when   #{(?t :t/n ?n)}
+                      :assert #{(?t :meta/description ?n)}})",
             "dialog.meta/description",
         ),
         ("(retract (x:1 :anything/v 1))", "dialog.anything/v"),
         (
-            "(retract (?t :meta/description ?n) (?t :t/n ?n))",
+            "(induce {:when    #{(?t :t/n ?n)}
+                      :retract #{(?t :meta/description ?n)}})",
             "dialog.meta/description",
         ),
         (
@@ -3982,7 +4008,8 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         // into the session is an induction's.
         (
             "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
-             (assert (?t :rule/aside* ?n) (?t :t/n ?n))",
+             (induce {:when   #{(?t :t/n ?n)}
+                      :assert #{(?t :rule/aside* ?n)}})",
             "dialog.rule/set-aside",
         ),
     ] {
@@ -4106,7 +4133,8 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
         r#"(assert (rule:1 :rule/source "not a rule"))"#,
         "(assert (rule:1 :rule/source 7))",
         r#"(retract (rule:1 :rule/source "not a rule"))"#,
-        "(assert (?t :rule/source ?n) (?t :t/n ?n))",
+        "(induce {:when   #{(?t :t/n ?n)}
+                  :assert #{(?t :rule/source ?n)}})",
         "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
         "(deduce (?t :rule/source ?n) (?t :t/n ?n))",
         r#"(claim (:rule/sent {:text text} :in :channel) :dialog.rule/source)
@@ -4171,10 +4199,13 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     let lvl = "(select (x:1 :k/lvl ?v))";
     for text in [
         "(assert (x:1 :k/lvl :huge))",
-        "(assert (?t :k/lvl :huge) (?t :k/lvl :low))",
-        "(assert (?t :k/lvl :huge) (_ :k/bump! {:subject ?t}))",
+        "(induce {:when   #{(?t :k/lvl :low)}
+                  :assert #{(?t :k/lvl :huge)}})",
+        "(induce {:when   #{(_ :k/bump! {:subject ?t})}
+                  :assert #{(?t :k/lvl :huge)}})",
         "(:k/set! {:subject x:1 :to :huge})",
-        "(assert (:k/set! {:subject ?t :to :huge}) (_ :k/bump! {:subject ?t}))",
+        "(induce {:when   #{(_ :k/bump! {:subject ?t})}
+                  :assert #{(:k/set! {:subject ?t :to :huge})}})",
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(claims).await?;
@@ -4200,7 +4231,10 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Through a variable read as an entity: refused at the check.
     let passed = notebook
-        .submit("(assert (?t :k/lvl ?l) (_ :k/pass! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -4213,13 +4247,17 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     // invocation a rule about syntax makes of it: the form the rule
     // rewrote, as its author wrote it.
     let sent = notebook
-        .submit("(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(:k/set! {:subject ?t :to ?l})}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
         matches!(&sent, Err(Ok(Error::Unlisted(unlisted)))
             if unlisted.write
-                == "(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))"
+                == "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(:k/set! {:subject ?t :to ?l})}})"
                 && unlisted.variable == "?l" && unlisted.bound == "entity"),
         "{sent:?}"
     );
@@ -4233,7 +4271,10 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     );
     // Through a variable read through the listing: taken.
     notebook
-        .submit("(assert (?t :k/lvl ?l) (_ :k/set! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/set! {:subject ?t :to ?l})}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await?;
     notebook
         .submit("(:k/set! {:subject x:1 :to :high})")
@@ -4562,7 +4603,8 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
     for (text, says) in [
         ("(select (?t :out/m (sum ?v)) (?t :c/v* ?v))", "is a fold"),
         (
-            "(assert (?t :out/m (max ?v)) (?t :c/v* ?v))",
+            "(induce {:when   #{(?t :c/v* ?v)}
+                      :assert #{(?t :out/m (max ?v))}})",
             "folds its value, in a rule that writes",
         ),
     ] {
@@ -4610,9 +4652,10 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
     for write in [
         r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
         r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
-        r#"(assert (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
-        r#"(retract (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
-        r#"(assert (?t :todo/home {:name ?n} :in :memory) (?t :todo/name ?n))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-set (assert (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-unset (retract (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-memo (assert (?t :todo/home {:name ?n} :in :memory)))"#,
+        r#"(induce {:when #{(?t :todo/name ?n)} :assert #{(?t :todo/home {:name ?n})}})"#,
     ] {
         let refused = notebook
             .submit(&format!("(assert (todo:2 :todo/name \"kept?\"))\n{write}"))

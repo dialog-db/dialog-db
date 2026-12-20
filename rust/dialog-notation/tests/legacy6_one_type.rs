@@ -417,7 +417,10 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
                 vec![("x:2", 2), ("x:3", least + 1)],
             ),
             (
-                "(assert (?p :wrote/v ?r) (?p :s/v ?x) ({:of ?x :with 1} math/sum ?r))".to_string(),
+                "(induce {:when   #{(?p :s/v ?x)
+                                    ({:of ?x :with 1} math/sum ?r)}
+                          :assert #{(?p :wrote/v ?r)}})"
+                    .to_string(),
                 "(select (?p :wrote/any ?v))",
                 vec![("x:2", 2), ("x:3", least + 1)],
             ),

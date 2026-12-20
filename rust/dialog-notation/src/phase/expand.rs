@@ -12,9 +12,10 @@
 //! |---|---|---|
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(effect head :name name attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation :name name attribute…})`, the head's relation its trigger (`syntax/effect`); no head, no `:name` or no write, refused | `effect` |
-//! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
-//! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
+//! | `(assert head attribute…)` | `(induce {:when #{} :assert #{head} attribute…})`, a write made once | `assert` |
+//! | `(retract head attribute…)` | `(induce {:when #{} :retract #{head} …})`, a write made once | `retract` |
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
+//! | any of those four with premises after its attributes | refused, `Error::PremisedWrite`: retired once `effect` landed (R58), before any rule takes it ([`premised_write`]) | |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
@@ -195,6 +196,33 @@ pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
             .is_some_and(crate::phase::claim::attribute_shape),
         _ => false,
     }
+}
+
+/// The refusal of `form` where it is a top-level write with premises,
+/// `(assert (?todo :todo/status ?next) (?c :todo/toggle! {:item ?todo})
+/// …)`, or an `assert*`, `retract` or `retract*` so written, retired once
+/// `effect` landed (R58): a top-level write writes once, and a rule that
+/// writes when a fact comes to hold is an effect,
+/// [`Error::PremisedWrite`]. What follows the head is its attributes,
+/// each a keyword and its value, then its premises, as the prelude read
+/// it; one with no premise writes once and is no refusal. Asked of each
+/// form a step is taken at, a form a rule about syntax writes as much as
+/// one written, so no template brings the retired form back.
+pub(crate) fn premised_write(form: &Syntax) -> Option<Error> {
+    let word = form
+        .applies()
+        .filter(|word| matches!(*word, "assert" | "retract" | "assert*" | "retract*"))?;
+    let operand = form.operand()?;
+    let (head, mut rest) = operand.items.split_first()?;
+    while let [key, _, after @ ..] = rest
+        && key.as_label().is_some()
+    {
+        rest = after;
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    Some(Error::PremisedWrite(format!("({word} {head} …)")))
 }
 
 /// What one form may grow to on its way to its core form: no deeper than
@@ -1140,6 +1168,12 @@ impl Rules {
                     path,
                     builtin: true,
                 }));
+            }
+            // A top-level write with premises is retired: refused before
+            // any rule takes it, a document's own as much as the
+            // prelude's.
+            if let Some(error) = premised_write(site) {
+                return Err(refused(site, error));
             }
             let mut applied = None;
             for rule in &self.rules {

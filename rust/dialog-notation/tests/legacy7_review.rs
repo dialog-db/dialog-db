@@ -180,6 +180,15 @@ const OPS: [Op; 4] = [
     ("/", "math/quotient", ":by", |a, b| a / b, |a, b| a / b),
 ];
 
+/// `body` written as a rule of `kind`, concluding or writing `head`: a
+/// `deduce` in short, or the core `induce` that asserts or retracts it.
+fn written(kind: &str, head: &str, body: &str) -> String {
+    match kind {
+        "deduce" => format!("(deduce {head} {body})"),
+        write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
+    }
+}
+
 /// F1. Each `float32` operation of a `float32` read of a peer's wider
 /// float and a whole number, compared with a `float32` read, answers the
 /// row holding the `float32` result, and `unless` of it the other row:
@@ -411,7 +420,7 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
         ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
-            let document = format!("({kind} {head} {body})");
+            let document = written(kind, head, body);
             let refused = refusals(&document);
             if !refused_at_check(&refused) {
                 wrong.push(format!("{document}: {refused:?}"));
@@ -494,7 +503,7 @@ fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
         ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
-            let document = format!("({kind} {head} {body})");
+            let document = written(kind, head, body);
             let refused = refusals(&document);
             if !refused.is_empty() {
                 wrong.push(format!("{document}: {refused:?}"));
@@ -606,7 +615,9 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))";
+    let rule = "(induce {:when   #{(?p :a/n8 ?x)
+                                   ({:of ?x :with 100} math/sum ?r)}
+                         :assert #{(?p :c/n8 ?r)}})";
     let refused = refusals(rule);
     anyhow::ensure!(refused.is_empty(), "{rule}: {refused:?}");
     notebook.submit(rule).await?;
