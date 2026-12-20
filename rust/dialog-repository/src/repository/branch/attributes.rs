@@ -281,9 +281,9 @@ pub(crate) struct Declarations(Option<Box<Pending>>);
 /// anything: boxed, so a transaction that declares nothing, nearly every
 /// one, carries a pointer and nothing more.
 #[derive(Clone, Debug, Default)]
-struct Pending {
-    declared: Vec<Declaration>,
-    withdrawn: Vec<Declaration>,
+pub(crate) struct Pending {
+    pub(crate) declared: Vec<Declaration>,
+    pub(crate) withdrawn: Vec<Declaration>,
 }
 
 impl Declarations {
@@ -292,7 +292,7 @@ impl Declarations {
         self.0.is_none()
     }
 
-    fn pending(&mut self) -> &mut Pending {
+    pub(crate) fn pending(&mut self) -> &mut Pending {
         self.0.get_or_insert_with(Box::default)
     }
 
@@ -351,7 +351,8 @@ impl<L: Line> Transaction<L> {
     /// or through `Update::record`, into the primary or a layer, is refused
     /// at the commit with [`DialogCorpusError::ReservedRelation`].
     pub fn declare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
-        self.declarations
+        self.changes
+            .declarations_mut()
             .pending()
             .declared
             .push(Declaration::of(attribute)?);
@@ -362,7 +363,8 @@ impl<L: Line> Transaction<L> {
     /// every description held on its entity, whichever writer left it.
     /// The attribute is then neither listed nor set aside.
     pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
-        self.declarations
+        self.changes
+            .declarations_mut()
             .pending()
             .withdrawn
             .push(Declaration::of(attribute)?);

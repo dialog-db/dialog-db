@@ -42,6 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::Revision;
 use crate::repository::branch::ReadSettlement;
+use crate::repository::branch::attributes::Declarations;
 use crate::rules::{conclusion_attr, is_rule_attribute};
 
 mod electing;
@@ -92,6 +93,11 @@ struct State {
     /// The layer this store's own facts are read as (`in:`), when it
     /// holds one layer's share; the primary's writes have none.
     layer: Option<Entity>,
+    /// The attributes the transaction declares and withdraws
+    /// (`Transaction::declare`): staged with its writes so they commit
+    /// with them, and written at the commit as machinery, never as one of
+    /// the writes above, which a read or an export sees.
+    declarations: Declarations,
 }
 
 /// A settlement of a store's writes under one observation of the lines.
@@ -305,6 +311,17 @@ impl Staged {
         &self.0.log
     }
 
+    /// The attributes the transaction declares and withdraws.
+    pub(crate) fn declarations(&self) -> &Declarations {
+        &self.0.declarations
+    }
+
+    /// The declarations, to stage one more: a write, so a store shared
+    /// with a reader detaches its own copy first.
+    pub(crate) fn declarations_mut(&mut self) -> &mut Declarations {
+        &mut Arc::make_mut(&mut self.0).declarations
+    }
+
     /// The writes into layers (`in:`), by layer, in the order the layers
     /// were first written.
     pub(crate) fn shares(&self) -> &[(Entity, Changes)] {
@@ -366,7 +383,10 @@ impl Staged {
 
     /// Whether nothing was written.
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.log.is_empty() && !self.0.assets.has_assets() && self.0.shares.is_empty()
+        self.0.log.is_empty()
+            && !self.0.assets.has_assets()
+            && self.0.shares.is_empty()
+            && self.0.declarations.is_empty()
     }
 
     /// The held facts a selector matches, in the store's own key order.
