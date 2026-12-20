@@ -477,6 +477,38 @@ impl Analyzer {
         self.stored.push((rules, tree.clone()));
     }
 
+    /// The rules kept on a branch through this analyzer that `step`
+    /// retracts: the one a rule's retraction names, and the effects a
+    /// revoke takes, each an `induce` kept firing on its trigger under
+    /// its name, or under any name for `:name _`. A revoke of a rule this
+    /// analyzer never saw finds it where the document is applied
+    /// (`crate::apply`). Any other step retracts none.
+    pub(crate) fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
+        use crate::phase::Kind;
+        use crate::phase::primitive::Definition;
+        match step {
+            crate::Step::Unrule(rule) => vec![rule.clone()],
+            crate::Step::Revoke { trigger, name } => self
+                .stored
+                .iter()
+                .filter(|(_, tree)| {
+                    Definition::read(tree).is_ok_and(|definition| {
+                        let key = |key: &str| {
+                            definition
+                                .key(key)
+                                .and_then(crate::syntax::Syntax::as_label)
+                        };
+                        definition.kind == Kind::Induce
+                            && key("on") == Some(trigger.as_str())
+                            && name.as_deref().is_none_or(|name| key("name") == Some(name))
+                    })
+                })
+                .flat_map(|(rules, _)| rules.iter().cloned())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Forget the rule kept on a branch that was installed as `rule`, now
     /// retracted: it reads nothing stored any more, and a clause of a
     /// concept no rule kept installs any more no longer refuses a read

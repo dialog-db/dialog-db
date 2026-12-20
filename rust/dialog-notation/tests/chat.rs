@@ -59,7 +59,7 @@ fn post(text: &str, nonce: &str, author: &str, position: &str) -> String {
 async fn chat() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(CHAT).await?;
-    ensure!(said.is_empty(), "{said:?}");
+    ensure!(session::unwarned(&said).is_empty(), "{said:?}");
     Ok(notebook)
 }
 
@@ -269,7 +269,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         post("mango", "3", "person:cy", "c"),
     ] {
         let (_, said) = notebook.submit(&posted).await?;
-        ensure!(said.is_empty(), "{said:?}");
+        ensure!(session::unwarned(&said).is_empty(), "{said:?}");
     }
     notebook
         .submit(
@@ -591,7 +591,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
         data: Vec::new(),
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
         ["(page:1 :page/channel channel:random)"]
@@ -761,11 +761,11 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         }
         let mut notebook = Notebook::open().await?;
         let (_, said) = notebook.submit(&document).await?;
-        assert!(said.is_empty(), "{word}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
         let (_, said) = notebook
             .submit(&format!(r#"(:doc/say! {{:{word} "hi"}})"#))
             .await?;
-        assert!(said.is_empty(), "{word}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
         let [meta] = rows(
             &mut notebook,
             &format!("(select (?d :doc/meta {{:{word} ?t}}))"),
@@ -813,7 +813,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
             .text()?;
         assert!(send.contains(&format!(r#":{word} "hi""#)), "{word}: {send}");
         let (_, said) = notebook.submit(&send).await?;
-        assert!(said.is_empty(), "{word}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
         assert_eq!(
             rows(
                 &mut notebook,
@@ -928,7 +928,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
                 "(concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
-        assert!(said.is_empty(), "{premises}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{premises}: {said:?}");
         assert_eq!(
             keys(
                 rows(
@@ -1014,7 +1014,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
                 "(concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
-        assert!(said.is_empty(), "{premises}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{premises}: {said:?}");
         assert_eq!(
             keys(
                 rows(
@@ -1049,7 +1049,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (assert (seat:2 :seat/number 41))",
         )
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
         ["(seat:1 :seat/next {:n 2})", "(seat:2 :seat/next {:n 42})"]

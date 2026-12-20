@@ -99,6 +99,107 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
+
+[#1140](https://github.com/dialog-db/dialog-db/pull/1140) (target notation
+C4, notation side; R58 to R61, OQ7, and the coordinator's Q7 and Q8
+readings of 2026-12-19, to confirm). It writes what
+[#1125](https://github.com/dialog-db/dialog-db/pull/1125) lets the engine
+store.
+
+`(effect (?c :todo/toggle! {:item ?todo}) :name :app.todo/flip premise…
+(assert FACT) (retract FACT))` is a prelude word. It expands to the core
+`induce` with its head among the premises, its writes under `:assert`
+and `:retract`, and two keys: `:on`, the head's relation, and `:name`.
+Each write is one fact, with its layer inside the fact, `(assert
+(?todo :todo/status ?next :in :session))`. What must not hold is written
+among the premises, `(unless (?todo :todo/done true))`, and goes under
+the `induce`'s `:unless`. The core `induce` takes `:on` and `:name`
+written by hand too, and so does a premised `(assert head :on :todo/toggle!
+:name :app.todo/flip premise…)`: that also makes a stored effect.
+
+The check resolves `:on` through the claims to the attribute that the
+premise reading it reads, `:todo/toggle!` to `:app.todo/toggle`. The
+rule is labeled with that attribute and the name
+(`InductiveRule::labeled`), so it is stored with `dialog.rule/trigger`
+and `dialog.rule/name` beside its body.
+
+`(retract (effect :todo/toggle! :name :app.todo/flip))` revokes every
+effect stored firing on the trigger whose body holds that name, and
+`:name _` every effect on the trigger. A revoke resolves the trigger by
+its name alone, through the claims of that name. The effect's head
+resolves it further, choosing among claims of one name by the fields,
+layer and types of its value. A short name whose claims keep their facts
+under several attributes is refused in a revoke, `Error::Ambiguous`; such
+an effect is revoked by the attribute written in full, `(retract (effect
+:app.x/a :name _))`. Effects are found by the `dialog.rule/trigger` index
+and told by the label their body holds, never by a `dialog.rule/name`
+fact.
+
+What this changes for you:
+
+- `effect` is a new un-namespaced core word (R40, OQ6). A document that
+  defined its own rule about syntax for `(effect …)` now meets the
+  prelude's rules first. A malformed `effect` is refused at the check as
+  `Error::Refused`, saying which way: no head, no `:name` after the head,
+  a name that is no keyword, a body with no `(assert …)` or `(retract …)`,
+  a write of several facts or none, `:in` after the fact instead of
+  inside it, or an `assert*` or `retract*` in the body.
+- An `induce` with `:on` is refused at the check when no `:when` premise
+  reads the trigger, `Error::Untriggered`; when `:on` or its `:name` is
+  no relation's name, `Error::Unnamed`; and when its premises read a
+  short `:on` as two attributes, `Error::Ambiguous`. A `deduce` with
+  `:on` is `Error::Untriggerable`.
+- A `(retract rule:…)` of a rule that an earlier form of the same
+  document has retracted already, by a revoke or another retraction, is
+  refused at the check, `Error::Unruled`. Before, it failed at apply as
+  `ApplyError::NotARule`.
+- `Error::Untriggered`, `Unnamed`, `Untriggerable`, `Ambiguous` and
+  `Unruled` are new variants.
+- An `induce` with `:on` is a different rule from the same body without
+  it: its name and trigger are part of its identity.
+- An `induce` with no `:on` compiles to the rule it compiled to before,
+  with the same identity. That includes one with `:name` alone, such as
+  a premised `(assert … :name :grocery/flip …)`: there the name is still
+  a fact about the form, and nothing stores it. Such a rule is now
+  warned of at the check, a warning that names the rule and says how to
+  make it revocable: add `:on <trigger>`, or write it as an `effect`
+  (`dialog_notation::UNREVOCABLE` is the text it holds). A `deduce`'s
+  `:name`, a concept's relation, is taken as before.
+- `Step::Revoke { trigger, name }` is new. It is what a revoke compiles
+  to, and `apply` stages it.
+- `Did::Revoked { trigger, name, rules }` is new. A revoke reports what
+  it took, the list empty where nothing matched, which is no error.
+  `(retract rule:…)` across documents still refuses an entity that holds
+  no rule, `ApplyError::NotARule`.
+- `Did::Strayed(rule, Stray)` and `apply::Stray` are new. A revoke
+  reports what it finds under the trigger index that the rule's body
+  does not bear out: a `dialog.rule/name` the body does not hold, whether
+  or not it is a symbol (`Stray::Name`), a body that fires on another
+  trigger or on none (`Stray::Trigger`), and a body that does not decode
+  (`Stray::Undecodable`). None of these takes part in which effects are
+  revoked, and a rule reported so is left as it is.
+
+Why: an effect is declared apart from its cause and revoked by its
+trigger and its name (R57, R60, R61). Several effects on one relation
+act as a union (R59), and a name may hold several of them (Q8), so a
+revoke takes every effect that matches. A peer can leave index facts
+that a rule's body does not bear out, so the body decides what a rule
+is called and fires on. What is set aside is reported rather than
+trusted or silently skipped (design principles, "Data never breaks a
+working system"). What a check accepts runs, so a retraction that apply
+would refuse is refused at the check.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. Every rule a replica holds keeps its body
+  and identity, and every document without `:on` or `effect` compiles
+  to the rules it compiled to before.
+- An effect is stored as a labeled inductive rule, which #1125
+  describes. v0.5.0, and a build of this line from before #1125, cannot
+  read its body. They set it aside as `dialog.rule/invalid`, and every
+  other rule and fact answers as before. Nothing need be run.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;

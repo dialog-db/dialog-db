@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_query::rule::canonical::Label;
 
 use crate::Error;
 use crate::compile::Written;
@@ -37,9 +38,11 @@ use super::{keyword, member, option, typed};
 pub struct Compiled {
     /// The rules and facts, in order.
     pub steps: Vec<Step>,
-    /// The `:name` written after the head: a fact about the rule, kept
-    /// out of what it is, for a later step to bind. Nothing stores it
-    /// yet.
+    /// The `:name` written after the head. Of an effect, an `induce`
+    /// written with `:on`, it is part of what the rule is, and stored
+    /// beside it as `dialog.rule/name` ([`label`]); of any other rule it
+    /// is a fact about the rule, kept out of what it is: a concept's
+    /// `deduce` is named by its relation.
     pub name: Option<Syntax>,
     /// The `:description`.
     pub description: Option<String>,
@@ -115,7 +118,8 @@ pub(crate) fn compile_with(
     }
     singular(definition, functional)?;
     dialog_owned(definition)?;
-    let steps = rules(&sent(definition)?, description.as_deref())?;
+    let label = label(definition)?;
+    let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     Ok(Compiled {
         steps,
         name,
@@ -445,7 +449,11 @@ impl Keys {
 /// The one rule of one definition: every fact it writes or concludes a
 /// write of it, over all its premises ([`crate::compile::rule_of`]).
 /// With no premise it is a write made once.
-fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>, Error> {
+fn rules(
+    definition: &Definition,
+    description: Option<&str>,
+    label: Label,
+) -> Result<Vec<Step>, Error> {
     let form = definition.bare().form();
     let mut keys = Keys::default();
     let mut apart = |premise: &Premise| match premise {
@@ -491,7 +499,53 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
         Kind::Deduce => crate::compile::Kind::Deduce,
         Kind::Induce => crate::compile::Kind::Induce,
     };
-    crate::compile::rule_of(kind, description, when, unless, heads, &form)
+    crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
+}
+
+/// What an effect is called and the attribute it fires on, as
+/// `definition` says them, `:name` and `:on`: an `induce` written with
+/// `:on` is an effect, and both are part of what it is
+/// ([`dialog_query::InductiveRule::labeled`]), found again by them to
+/// revoke it (`(retract (effect :todo/toggle! :name :app.todo/flip))`).
+/// A rule written with no `:on` is labeled with nothing, and so is the
+/// rule it was before an effect could be: a `:name` alone is a fact
+/// about the rule, a concept's `deduce` is named by its relation, and
+/// neither is stored.
+///
+/// The trigger is the attribute, as the resolve phase gives it, which a
+/// premise under `:when` reads ([`Error::Untriggered`]); it and the name
+/// are each a relation's name, `domain/name` ([`Error::Unnamed`]); and a
+/// `deduce` fires on nothing ([`Error::Untriggerable`]).
+fn label(definition: &Definition) -> Result<Label, Error> {
+    let Some(on) = definition.key("on") else {
+        return Ok(Label::default());
+    };
+    if definition.kind == Kind::Deduce {
+        return Err(Error::Untriggerable(on.to_string()));
+    }
+    let relation = |key: &str, value: &Syntax| {
+        value
+            .as_label()
+            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+            .map(str::to_string)
+            .ok_or_else(|| Error::Unnamed(key.into(), value.to_string()))
+    };
+    let trigger = relation("on", on)?;
+    let name = definition
+        .key("name")
+        .map(|name| relation("name", name))
+        .transpose()?;
+    let read = definition.when.iter().any(|premise| {
+        matches!(premise, Premise::Fact(fact)
+            if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
+    });
+    if !read {
+        return Err(Error::Untriggered(on.to_string()));
+    }
+    Ok(Label {
+        name,
+        trigger: Some(trigger),
+    })
 }
 
 /// Whether `fact` is on the channel, a command's: the channel or a
