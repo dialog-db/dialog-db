@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a document that writes a concept's relation is refused at the check
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+[#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
 finding 4 of #1097, the coordinator's call on its question 2, to
 confirm).
 
