@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An inductive rule may be called by a name and fire on a trigger, both part of what it is
 
-[the pull request of C4's engine side] (target notation C4, OQ7; the
+[#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the
 `effect` form that writes it follows).
 
 An inductive rule written as an effect is found again, to revoke it, by
