@@ -27,7 +27,7 @@ const NOTEBOOK: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (claim (:item/done boolean) :app.item/done)
-(command (:item/rename! {:item entity :title text}) :app.item/rename)
+(claim (:item/rename {:item entity :title text}) :app.item/rename)
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 
@@ -335,7 +335,7 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
 const DROPPABLE: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
-(command (:item/rename! {:item entity :title text}) :app.item/rename)
+(claim (:item/rename {:item entity :title text}) :app.item/rename)
 (assert (?item :item/title ?title) (_ :item/rename! {:item ?item :title ?title}))
 (assert (app:main :app/name "Items"))
 

@@ -253,7 +253,7 @@ fn forms_of(form: &Syntax) -> Vec<Syntax> {
 
 /// `tree` traced through `rules` ([`Traced`]): which forms a built-in
 /// macro took, whether one refused, and, for each form it stood for at
-/// its last step, whether a macro or `command` made it. A step at one
+/// its last step, whether a macro made it. A step at one
 /// of `(all form…)` makes what it gives of that one; a step at the whole
 /// form makes what it gives of the whole.
 fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {

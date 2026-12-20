@@ -56,6 +56,49 @@ replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
 
+### `command` is gone: a command is a claim, sent by its `!` name
+
+Milestone 1.2, C1 (R46–R48 in `design/notation-requirements.md`). The
+`command` form of the prelude is removed. A command is declared as any
+claim, `(claim (:todo/add {:title text}) :app.todo/add)`, and sent and
+read in the channel as `(:todo/add! {…})`, the shorthand of the previous
+entry.
+
+What this changes for you:
+
+- `(command (:todo/add! {…}) :app.todo/add)` is refused as an unknown
+  form, `Error::Unknown`. Write `(claim (:todo/add {…}) :app.todo/add)`:
+  the name without `!`, no `:in`.
+- A command declared without `!` in its name, `(command (:grocery/toggle
+  {…}) …)`, was sent `(:grocery/toggle {…})`. Its sends and reads are
+  now written `(:grocery/toggle! {…})`; the bare name is the claim in
+  the layer the fact names, or, unmarked, where an unmarked fact goes.
+- A command's relation is no longer held to the channel: it may be
+  written into any layer by its bare name, `(?i :mail/relay {…} :in
+  :memory)`. A `!` fact naming a layer is refused, `Error::Sent`; a send
+  into a named channel is written without `!`, `:in channel:outbox`.
+- A rule that read a command declared without `!` by its bare name,
+  `(_ :grocery/toggle {…})`, now reads that claim in the layer its read
+  names, not the channel, so ported as written it never hears a send.
+  Nothing refuses it: rewrite its reads as `(_ :grocery/toggle! {…})`. A
+  page's handler posting the bare name is refused at the check.
+- `check`'s declarations report a command as the claim it now is:
+  `todo/add`, in no layer, where they reported `todo/add!` in the
+  channel. Code reading `Declaration::Claim` names or layers sees the
+  bare name.
+- `command` is no rule name of the prelude: a document may name a rule
+  `:command`.
+
+Why: the agreed notation has one declaration form; where a fact is
+kept is said by the fact, not by the kind of claim.
+
+#### Compatibility and migration
+
+- Nothing stored changes. The claim keeps the attribute the command
+  gave it, so rules reading or writing it in the channel keep their
+  identities. A document written with `command` no longer checks:
+  rewrite each declaration as above.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;

@@ -65,8 +65,8 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 (view/html (?list :list/view ?view)
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
-(command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
-(induce {:when    #{(_ :todo/remove {:list ?list :position ?position})
+(claim (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
+(induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}
          :retract #{(?list :list/item {?position ?todo})}})"#;
 

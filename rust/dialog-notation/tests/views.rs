@@ -111,7 +111,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li
                            [:input {:type "checkbox" :checked ?done
-                                    :on/change (grocery/toggle item: ?item)}]
+                                    :on/change (grocery/toggle! item: ?item)}]
                            ?name]))"#)
     );
     let core = phase::expand(&view)
@@ -125,7 +125,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
                   :assert      #{(?item :grocery/row
                                    {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle item: ?item)}]
+                                                    :on/change (grocery/toggle! item: ?item)}]
                                            ?name]})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -143,7 +143,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
                               {:the :demo.grocery/row :of ?item
                                :is {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle item: ?item)}]
+                                                    :on/change (grocery/toggle! item: ?item)}]
                                            ?name]}})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -211,7 +211,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
-                                                :on/change (grocery/toggle item: ?item)}]
+                                                :on/change (grocery/toggle! item: ?item)}]
                                        ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -233,7 +233,7 @@ async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
 
 /// The row view on a branch: two items, each row's markup exact, its
 /// handler the event a page posts, the toggle of that item, answered as
-/// an author writes it, `:onchange (:grocery/toggle {:item item:1})`. Drawn by
+/// an author writes it, `:onchange (:grocery/toggle! {:item item:1})`. Drawn by
 /// `dialog-html` on its wire host with no browser, the checkbox's
 /// handler crosses to the page as a binding of `change` with an id and
 /// nothing of the command; the event the page sends back, `Fired` of
@@ -253,8 +253,8 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
                (assert (item:2 :grocery/name "eggs" :grocery/done true))"#,
         )
         .await?;
-    let milk = r#"(item:1 :grocery/row {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle {:item item:1})}] "milk"]})"#;
-    let eggs = r#"(item:2 :grocery/row {:html [:li [:input {:type "checkbox" :checked true :onchange (:grocery/toggle {:item item:2})}] "eggs"]})"#;
+    let milk = r#"(item:1 :grocery/row {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle! {:item item:1})}] "milk"]})"#;
+    let eggs = r#"(item:2 :grocery/row {:html [:li [:input {:type "checkbox" :checked true :onchange (:grocery/toggle! {:item item:2})}] "eggs"]})"#;
     // The row read back is the tree the authored text reads to.
     assert_eq!(
         dialog_notation::parse(&row(&mut notebook, "item:1").await?)?,
@@ -328,7 +328,7 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
         data: Vec::new(),
     })?;
     let sent = command.text()?;
-    assert_eq!(sent, "(:grocery/toggle {:item item:1})");
+    assert_eq!(sent, "(:grocery/toggle! {:item item:1})");
     let (_, said) = notebook.submit(&sent).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
@@ -401,7 +401,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
         .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     // The toggle of item:1 as a handler record: its entity the invocation
-    // `(:grocery/toggle {:item item:1})` derives.
+    // `(:grocery/toggle! {:item item:1})` derives.
     let milk = "[:input {:onchange {:claim :one :in :channel :is {:item item:1} \
                 :of id:8mxMc9XuGYn9WACC6gLNrSrtaEJFjKDSqrfajAJafbSF :the :demo.grocery/toggle}}]";
     let [handler] = phase::handler::handlers(&one(milk))
@@ -444,8 +444,8 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(command (:grocery/check {:item entity})"));
-    assert!(renamed.contains(":onchange (:grocery/check {:item ?item})"));
+    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
+    assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)
             .map_err(|(_, error)| error)?
@@ -457,17 +457,17 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
         view.primitive
             .form()
             .to_string()
-            .contains(":on/change (grocery/check item: ?item)"),
+            .contains(":on/change (grocery/check! item: ?item)"),
         "{}",
         view.primitive.form()
     );
-    let before = resolve(GROCERY, &one("(:grocery/toggle {:item item:1})"))?;
-    let after = resolve(&renamed, &one("(:grocery/check {:item item:1})"))?;
+    let before = resolve(GROCERY, &one("(:grocery/toggle! {:item item:1})"))?;
+    let after = resolve(&renamed, &one("(:grocery/check! {:item item:1})"))?;
     assert_eq!(after.primitive.form(), before.primitive.form());
     assert!(
         uses(&after)
             .iter()
-            .any(|used| used.starts_with("{:name :grocery/check :refers claim:‹›")),
+            .any(|used| used.starts_with("{:name :grocery/check! :refers claim:‹›")),
         "{:?}",
         uses(&after)
     );
@@ -508,7 +508,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
             r#"(view/html (?item :grocery/listing ?view)
                  {outside}
                  (?item :grocery/name ?name)
-                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
+                 (?view = [:ul ... #{{[:li [:button {{:onclick (:grocery/toggle! {{:item ?item}})}}]
                                          ?name]}}]))"#
         )
     };
@@ -525,7 +525,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle item: ?item)}]
+                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! item: ?item)}]
                                                     ?name]}]})}
                   :name   :grocery/listing})"#
         )
@@ -659,9 +659,9 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let optional = "(command (:grocery/annotate! {:item entity :note (option text)}) \
+    let optional = "(claim (:grocery/annotate {:item entity :note (option text)}) \
                     :demo.grocery/annotate)";
-    let required = "(command (:grocery/annotate! {:item entity :note text}) \
+    let required = "(claim (:grocery/annotate {:item entity :note text}) \
                     :demo.grocery/annotate)";
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
@@ -738,7 +738,7 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let required = "(command (:grocery/annotate! {:item entity :note text}) \
+    let required = "(claim (:grocery/annotate {:item entity :note text}) \
                     :demo.grocery/annotate)";
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(refused.is_empty(), "{refused:?}");
@@ -786,14 +786,14 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
-            if message.contains("grocery/untoggle") && message.contains("no command declared")
+            if message.contains("grocery/untoggle") && message.contains("no claim in the channel")
                 && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
                                               Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"
     );
     // A fact written as the handler, naming the entity it writes, is no
     // event a page can post: the command is built where the event fires.
-    let refused = refusals(&view("(?item :grocery/toggle {:item ?item})"))?;
+    let refused = refusals(&view("(?item :grocery/toggle! {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
             if message.contains("a handler is a send") && *path == at),

@@ -18,7 +18,7 @@
 
 ; Toggling an item. A command: sent, its entity is derived from what
 ; it says, and it wakes rules and is not kept.
-(command (:grocery/toggle {:item entity})
+(claim (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle})
 
 ; An item of the list, as one record.
@@ -37,7 +37,7 @@
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (_ :grocery/toggle {:item ?item})
+  (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 
@@ -46,5 +46,5 @@
   (?item :grocery/item {:name ?name :done ?done})
   (?view = [:li
              [:input {:type "checkbox" :checked ?done
-                      :onchange (:grocery/toggle {:item ?item})}]
+                      :onchange (:grocery/toggle! {:item ?item})}]
              ?name]))

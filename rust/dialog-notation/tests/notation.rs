@@ -43,8 +43,8 @@ const TODO: &str = r#"
 
     ; Adding a to-do, and completing one: commands, held on the channel
     ; for one round.
-    (command (:todo/add! {:todo entity :list entity :text text}) :xyz.todo/add)
-    (command (:todo/complete! {:todo entity}) :xyz.todo/complete)
+    (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
+    (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
     ; Adding a to-do opens it.
     (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
@@ -120,7 +120,7 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
                (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
                  (_ :todo/add! {:todo ?t :list ?l :text ?x}))
                (select (?t :todo/text ?x))
-               (command (:todo/add! {:todo entity :list entity :text text}) :xyz.todo/add)
+               (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/list entity) :xyz.todo/list)
@@ -164,7 +164,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                (claim (:todo/state [:open :done]) :xyz.todo/state)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
-               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+               (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
                (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
                  (_ :todo/add! {:list ?l :text ?x})
                  ({:list ?l :text ?x} entity/from ?t))"#,
@@ -339,7 +339,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // out, as the notebook's rule does.
     notebook
         .submit(
-            r#"(command (:block/place! {:subject entity :notebook entity :key text})
+            r#"(claim (:block/place {:subject entity :notebook entity :key text})
                  :xyz.block/place)
                (assert (?n :notebook/entry* {?k ?b})
                  (_ :block/place! {:subject ?b :notebook ?n :key ?k}))
@@ -485,7 +485,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{COLLECTIONS}
-               (command (:block/insert! {{:block entity :notebook entity :after text :before text}})
+               (claim (:block/insert {{:block entity :notebook entity :after text :before text}})
                  :xyz.block/insert)
                (assert (?b :notebook/entry* {{?at ?x}})
                  (_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
@@ -566,7 +566,7 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
             r#"(claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/tag text) :xyz.todo/tag)
-               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+               (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
                (assert (?c :todo/list ?l :todo/text ?x)
                  (?c :todo/add! {:list ?l :text ?x}))"#,
         )
@@ -650,7 +650,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
         (claim (:todo/text text) :xyz.todo/text)
-        (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+        (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
         (claim (:todo/request {:list entity :text text} :in :channel) :xyz.todo/add)
         (claim (:todo/stored {:list entity :text text}) :xyz.todo/add)
         (assert (?c :todo/text ?x) (?c :todo/add! {:list _ :text ?x}))
@@ -982,15 +982,15 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// | old | new |
 /// |---|---|
 /// | no refusal | no refusal |
-/// | names and command flags `todo`, `todo/add`, `todo/complete`, `list/archive` | the seven declarations whole: claims `todo/list`, `todo/text`, `todo/state`, commands `todo/add!`, `todo/complete!`, `list/archive!` with `:in :channel`, concept `todo/pending` |
+/// | names and command flags `todo`, `todo/add`, `todo/complete`, `list/archive` | the seven declarations whole: claims `todo/list`, `todo/text`, `todo/state`, commands `todo/add`, `todo/complete`, `list/archive` (claims sent by their `!` names), concept `todo/pending` |
 /// | `todo` described "Something to do, on a list." | the claim `todo/list` carries that comment whole |
 /// | `todo` entity `t` | `todo/pending` entity `t` |
 /// | `todo` lines `xyz.todo/{list,text,state}`, one, no layer | the three claims' attribute, cardinality one, no layer, descriptor; `todo/pending` lines `xyz.todo/{text,state}` |
 /// | `todo` one descriptor | `todo/pending` one concept descriptor, `concept.todo/pending` |
-/// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add!` carries it |
+/// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add` carries it |
 /// | `todo/add` no entity | a command is a claim: its invocation's entity is derived, no head names one |
-/// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add!` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, layer channel |
-/// | `todo/add` one descriptor | `todo/add!` its attribute descriptor |
+/// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, sent as `todo/add!` in the channel |
+/// | `todo/add` one descriptor | `todo/add` its attribute descriptor |
 /// | a line described by the comment above it | `it_gives_a_concepts_optional_keyed_and_described_lines_as_data` |
 /// | a line with no cardinality written reads `many` | a line's cardinality is its claim's: a starred claim reads `many`, same test, the positional line |
 #[dialog_common::test]
@@ -1011,11 +1011,11 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(claim (:todo/list entity) :xyz.todo/list)", json!({"the": "xyz.todo/list", "as": "entity:"})),
         ("todo/text", "text", "xyz.todo/text", "", None, "(claim (:todo/text text) :xyz.todo/text)", json!({"the": "xyz.todo/text", "as": "text:"})),
         ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(claim (:todo/state [:open :done]) :xyz.todo/state)", json!({"the": "xyz.todo/state", "as": "entity:"})),
-        // A command's attribute is the channel's by its claim's layer,
-        // which the claim says; its descriptor names no layer.
-        ("todo/add!", "{:list entity :text text}", "xyz.todo/add", " :in :channel", Some("Adding a to-do, to a list."), "(command (:todo/add! {:list entity :text text}) :xyz.todo/add)", json!({"the": "xyz.todo/add"})),
-        ("todo/complete!", "{:list entity :text text}", "xyz.todo/complete", " :in :channel", Some("Completing one, found by its list and its text."), "(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)", json!({"the": "xyz.todo/complete"})),
-        ("list/archive!", "{:list entity}", "xyz.list/archive", " :in :channel", Some("Archiving a list."), "(command (:list/archive! {:list entity}) :xyz.list/archive)", json!({"the": "xyz.list/archive"})),
+        // A command is a claim in no layer, sent by its `!` name (R46);
+        // its descriptor names no layer.
+        ("todo/add", "{:list entity :text text}", "xyz.todo/add", "", Some("Adding a to-do, to a list."), "(claim (:todo/add {:list entity :text text}) :xyz.todo/add)", json!({"the": "xyz.todo/add"})),
+        ("todo/complete", "{:list entity :text text}", "xyz.todo/complete", "", Some("Completing one, found by its list and its text."), "(claim (:todo/complete {:list entity :text text}) :xyz.todo/complete)", json!({"the": "xyz.todo/complete"})),
+        ("list/archive", "{:list entity}", "xyz.list/archive", "", Some("Archiving a list."), "(claim (:list/archive {:list entity}) :xyz.list/archive)", json!({"the": "xyz.list/archive"})),
     ].into_iter().enumerate() {
         assert_eq!(source(at).span.and_then(|span| span.text(text)), Some(written_form));
         let canonical = format!("(claim (:{name} {kind}{layer}) :{attr})");
@@ -1238,7 +1238,7 @@ const DROPPABLE: &str = r#"(claim (:todo/title text) :xyz.todo/title)
       (?t :todo/title ?title)
       (?t :todo/state ?s)
       (?t :todo/list ?l))
-    (command (:todo/drop! {:subject entity}) :xyz.todo/drop)
+    (claim (:todo/drop {:subject entity}) :xyz.todo/drop)
     (assert (todo:1 :todo/title "A" :todo/state :open :todo/list list:1))
     (assert (todo:2 :todo/title "B" :todo/state :done :todo/list list:1))"#;
 
@@ -1285,8 +1285,8 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
 /// the to-do as it was.
 #[dialog_common::test]
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
-    let replace = r#"(command (:todo/finish! {:subject entity}) :xyz.todo/finish)
-        (command (:todo/rename! {:subject entity :title text}) :xyz.todo/rename)
+    let replace = r#"(claim (:todo/finish {:subject entity}) :xyz.todo/finish)
+        (claim (:todo/rename {:subject entity :title text}) :xyz.todo/rename)
         (retract (?t :todo/title ?title :todo/state ?s :todo/list ?l)
           (_ :todo/finish! {:subject ?t})
           (?t :todo/item {:title ?title :state ?s :list ?l}))
@@ -1337,7 +1337,7 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
         .submit(
             r#"(claim (:item/title text) :xyz.item/title)
                (claim (:item/tag* text) :xyz.item/tag)
-               (command (:item/retag! {:subject entity :from text :to text}) :xyz.item/retag)
+               (claim (:item/retag {:subject entity :from text :to text}) :xyz.item/retag)
                (retract (?t :item/title ?title :item/tag* ?from)
                  (_ :item/retag! {:subject ?t :from ?from :to ?to})
                  (?t :item/title ?title :item/tag* ?from))
@@ -1414,8 +1414,8 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                  (?i :todo/state ?s)
                  (?i :todo/list ?l))
 
-               (command (:todo/add! {:todo entity :list entity :title text}) :xyz.todo/add)
-               (command (:todo/complete! {:todo entity}) :xyz.todo/complete)
+               (claim (:todo/add {:todo entity :list entity :title text}) :xyz.todo/add)
+               (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
                (assert (?i :todo/list ?l :todo/title ?t :todo/state :open)
                  (_ :todo/add! {:todo ?i :list ?l :title ?t}))
@@ -1910,7 +1910,7 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
 }
 
 /// A name is a name: empty on either side of its `/`, or with two `/`,
-/// it declares no concept, command or deduced relation, and is refused
+/// it declares no concept, claim or deduced relation, and is refused
 /// naming it, `Error::InvalidRelation`; nothing is installed.
 #[dialog_common::test]
 async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
@@ -1918,7 +1918,7 @@ async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
     for name in ["a/", "/a", "a//b", "a/b/"] {
         for text in [
             format!("{claim} (concept (?t :{name} {{:v ?x}}) (?t :a/v ?x))"),
-            format!("(command (:{name} {{:subject entity}}) :xyz.go/subject)"),
+            format!("(claim (:{name} {{:subject entity}}) :xyz.go/subject)"),
             format!("{claim} (deduce (?t :{name} ?x) (?t :a/v ?x))"),
         ] {
             let mut notebook = Notebook::open().await?;
@@ -1968,7 +1968,7 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
 
 const COUNTER: &str = "
     (claim (:counter/count natural) :xyz.counter/count)
-    (command (:counter/increment! {:counter entity}) :xyz.counter/increment)
+    (claim (:counter/increment {:counter entity}) :xyz.counter/increment)
     (assert (?c :counter/count ?m)
       (_ :counter/increment! {:counter ?c})
       (?c :counter/count ?n)
@@ -1999,7 +1999,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
     // and said so.
     let (_, diagnostics) = notebook
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -2031,7 +2031,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
 async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()> {
     use dialog_notation::{Step, check};
     let declared = "(claim (:counter/count natural) :xyz.counter/count)
-        (command (:counter/increment! {:counter entity}) :xyz.counter/increment)";
+        (claim (:counter/increment {:counter entity}) :xyz.counter/increment)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!("{COUNTER} (assert (counter:a :counter/count 1))"))
@@ -2072,7 +2072,7 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
     let (_, said) = receipts
         .submit(
             "(claim (:job/done text :in :channel) :xyz.job/done)
-             (command (:job/run! {:job entity}) :xyz.job/run)
+             (claim (:job/run {:job entity}) :xyz.job/run)
              (assert (?j :job/done \"yes\") (_ :job/run! {:job ?j}))
              (:job/run! {:job job:1})",
         )
@@ -2102,7 +2102,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -2110,7 +2110,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/stop! {:counter entity}) :xyz.counter/stop)
+            "(claim (:counter/stop {:counter entity}) :xyz.counter/stop)
              (:counter/stop! {:counter counter:a})",
         )
         .await?;
@@ -2118,7 +2118,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/rest! {:counter entity}) :xyz.counter/rset)
+            "(claim (:counter/rest {:counter entity}) :xyz.counter/rset)
              (:counter/rest! {:counter counter:a})",
         )
         .await?;
@@ -2128,7 +2128,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
     let mut plain = Notebook::open().await?;
     let (_, said) = plain
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -2268,7 +2268,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
             "(claim (:todo/text text) :xyz.todo/text)
              (claim (:a/n text) :xyz.a/n)
              (claim (:seen/n text) :xyz.seen/n)
-             (command (:todo/snooze! {:todo entity}) :xyz.todo/snooze)",
+             (claim (:todo/snooze {:todo entity}) :xyz.todo/snooze)",
         )
         .await?;
     let (_, diagnostics) = notebook
@@ -2328,7 +2328,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
-               (command (:shop/restock! {:item entity :count natural}) :shop.restock/item)
+               (claim (:shop/restock {:item entity :count natural}) :shop.restock/item)
 
                ; Restocking sets the count.
                (assert (?i :stock/count ?n)
@@ -2364,7 +2364,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
 
 const MOVE: &str = "
     (claim (:todo/list entity) :xyz.todo/list)
-    (command (:todo/move! {:todo entity :list entity}) :xyz.todo/move)";
+    (claim (:todo/move {:todo entity :list entity}) :xyz.todo/move)";
 
 /// Moving a to-do writes where it is and takes back where it was: two
 /// rules of one head, each with the premises it needs. A tick reads
@@ -2412,7 +2412,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
     let concluded = notebook
         .submit(&format!(
             "{MOVE}
-             (command (:todo/moved! {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
+             (claim (:todo/moved {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
              (deduce (?t :todo/moved! {{:todo ?t :to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))"
@@ -2511,7 +2511,7 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(&format!(
             "{TODO}
-             (command (:list/archive! {{:list entity}}) :xyz.list/archive)
+             (claim (:list/archive {{:list entity}}) :xyz.list/archive)
              (assert (:todo/complete! {{:todo ?t}})
                (_ :list/archive! {{:list ?l}})
                (?t :todo/list ?l))"
@@ -2554,7 +2554,7 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:note/text text) :xyz.note/text)
-               (command (:note/jot! {:text text}) :xyz.note/jot)
+               (claim (:note/jot {:text text}) :xyz.note/jot)
                (assert (?n :note/text ?x)
                  (_ :note/jot! {:text ?x})
                  ({:text ?x} entity/from ?n))"#,
@@ -2793,8 +2793,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
 #[dialog_common::test]
 async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<()> {
     let rules = "(claim (:name/referent entity) :xyz.name/referent)
-                 (command (:name/first! {:name entity}) :xyz.name.first/name)
-                 (command (:name/second! {:name entity}) :xyz.name.second/name)
+                 (claim (:name/first {:name entity}) :xyz.name.first/name)
+                 (claim (:name/second {:name entity}) :xyz.name.second/name)
                  (assert (?n :name/referent concept:a)
                    (_ :name/first! {:name ?n}))
                  (assert (?n :name/referent concept:b)
@@ -3378,7 +3378,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
                (concept (?t :todo/item {:list ?l :n ?n})
                  (?t :todo/list ?l)
                  (?t :todo/n ?n))
-               (command (:todo/add! {:list entity :n integer}) :xyz.todo/add)
+               (claim (:todo/add {:list entity :n integer}) :xyz.todo/add)
                (assert (?t :todo/list ?l :todo/n ?n)
                  (_ :todo/add! {:list ?l :n ?n})
                  ({:list ?l :n ?n} entity/from ?t))"#,
@@ -3774,7 +3774,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz..n",
         ),
         (
-            "(command (:t/go! {:page entity}) :xyz.t/Go)",
+            "(claim (:t/go {:page entity}) :xyz.t/Go)",
             "invalid relation \"xyz.t/Go\": name must start with a lowercase letter",
             ":xyz.t/Go",
         ),
@@ -4165,9 +4165,9 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
 async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     use dialog_corpus::{Cardinality, Changes, Fact, Instruction};
     let claims = r#"(claim (:k/lvl [:low :mid :high]) :xyz.k/lvl)
-        (command (:k/set! {:subject entity :to [:low :mid :high]}) :xyz.k/set)
-        (command (:k/pass! {:subject entity :to entity}) :xyz.k/pass)
-        (command (:k/bump! {:subject entity}) :xyz.k/bump)"#;
+        (claim (:k/set {:subject entity :to [:low :mid :high]}) :xyz.k/set)
+        (claim (:k/pass {:subject entity :to entity}) :xyz.k/pass)
+        (claim (:k/bump {:subject entity}) :xyz.k/bump)"#;
     let lvl = "(select (x:1 :k/lvl ?v))";
     for text in [
         "(assert (x:1 :k/lvl :huge))",
