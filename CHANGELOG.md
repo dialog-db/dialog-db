@@ -16,8 +16,9 @@ says how to cut a release.
 
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 
-Milestone 1.2, C5-1 (R53 and R54 in `design/notation-requirements.md`;
-decision D2 in `design/notation-handoff/2026-12-19-c5/plan.md`).
+[#1150](https://github.com/dialog-db/dialog-db/pull/1150) (milestone 1.2,
+C5-1; R53 and R54 in `design/notation-requirements.md`; decision D2 in
+`design/notation-handoff/2026-12-19-c5/plan.md`).
 
 An attribute is an identifier, a type and a cardinality. Until now a
 branch stored none of them: the notation held the attributes a document
