@@ -42,6 +42,13 @@ pub enum DecimalError {
 // particular a requested scale must never become an unchecked allocation.
 const MAX_SHIFT: u32 = 4 * varint::MAX;
 
+/// The most places after the decimal point a number may have and still be
+/// read as a decimal. A commit refuses to write a number with more, and a
+/// read through a decimal or integer type omits one, a peer's included,
+/// whatever the type's places, so every peer omits the same numbers. It is
+/// one under the arithmetic work limit.
+pub const MAX_DECIMAL_PLACES: u64 = MAX_SHIFT as u64 - 1;
+
 fn power(shift: i64) -> Result<BigInt, DecimalError> {
     let shift = u32::try_from(shift).map_err(|_| DecimalError::Limit)?;
     if shift > MAX_SHIFT {
@@ -97,6 +104,14 @@ impl FromStr for Number {
 }
 
 impl Number {
+    /// Whether this is a finite number with more places than
+    /// [`MAX_DECIMAL_PLACES`]: one no commit writes, and one a read through
+    /// a decimal or integer type omits.
+    pub fn exceeds_decimal_places(&self) -> bool {
+        self.decimal_scale()
+            .is_some_and(|scale| scale > MAX_DECIMAL_PLACES)
+    }
+
     /// Fewest decimal places needed to express this value, ignoring trailing
     /// zeros. Non-finite numbers have no scale.
     pub fn decimal_scale(&self) -> Option<u64> {
@@ -250,10 +265,24 @@ impl Number {
         Self::from_parts(quotient, -i64::from(places))
     }
 
-    /// Round a finite decimal to a multiple of 10^-places. Never fails on
-    /// a finite number, however many places it has, since a read through
-    /// a decimal or integer view rounds with it.
+    /// Round a finite decimal to a multiple of 10^-places, as a read
+    /// through a decimal or integer view does. A number with more than
+    /// [`MAX_DECIMAL_PLACES`] places is refused whatever the target, so
+    /// every view omits the same numbers. A result past the key exponent
+    /// range, such as a floor of `-(10^135646 - 0.5)` to a whole number,
+    /// is refused as well.
     pub fn decimal_round(&self, places: u32, mode: Rounding) -> Result<Self, DecimalError> {
+        if self.exceeds_decimal_places() {
+            return Err(DecimalError::Limit);
+        }
+        self.decimal_round_result(places, mode)
+    }
+
+    /// Round an arithmetic result exactly, however many places it has: a
+    /// rounded formula rounds its exact result once, and the exact result
+    /// may have more places than [`MAX_DECIMAL_PLACES`] when the rounded
+    /// one does not.
+    pub fn decimal_round_result(&self, places: u32, mode: Rounding) -> Result<Self, DecimalError> {
         if self.decimal_scale().ok_or(DecimalError::NonFinite)? <= u64::from(places) {
             return Ok(self.clone());
         }
@@ -261,12 +290,13 @@ impl Number {
             .decimal_divide_rounded(&Self::from(1i128), places, mode)
     }
 
-    // Every mode rounds to `places` by the digits down to one base-100
-    // digit past the unit and by whether any digit below those is nonzero.
-    // Keep those and put a single low digit in place of the rest, so the
-    // rounding scales a short coefficient whatever the number's length.
-    // A number below the kept digits keeps its sign as that one digit at
-    // its own exponent, still under half a unit.
+    // The same number for rounding to `places`, in a few digits. Every mode
+    // rounds by the digits down to one base-100 digit past the unit and by
+    // whether any digit below those is nonzero, so keep those and put one
+    // low digit in place of the rest: the result is exact, and rounding
+    // scales a short coefficient whatever the number's length. A number
+    // below the kept digits keeps its sign as that one digit at its own
+    // exponent, still under half a unit.
     fn shortened(&self, places: u32) -> Self {
         let Repr::Finite {
             negative,

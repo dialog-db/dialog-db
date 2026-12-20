@@ -83,8 +83,9 @@ pub fn decode_value(value_type: ValueDataType, bytes: &[u8]) -> Option<(Value, &
         ValueDataType::Decimal | ValueDataType::DecimalPlaces(_) => {
             let (number, read) = dialog_number::Number::read(bytes).ok()?;
             let value = Value::decimal(number).ok()?;
-            value_type
-                .holds(&value)
+            // A stored `decimal:` past the place limit, a peer's, decodes;
+            // a read omits it (#1159).
+            (value_type == ValueDataType::Decimal || value_type.holds(&value))
                 .then_some((value, &bytes[read..]))?
         }
         // A sized number type's value is encoded as its storage type.

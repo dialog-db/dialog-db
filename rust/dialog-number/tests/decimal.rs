@@ -2,7 +2,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_number::{DecimalError, Number, Rounding};
+use dialog_number::{DecimalError, MAX_DECIMAL_PLACES, Number, Rounding};
 
 fn decimal(text: &str) -> Number {
     text.parse().expect("finite decimal")
@@ -100,26 +100,33 @@ fn it_rounds_the_ratio_once() {
     assert_eq!(read.decimal_round(2, Rounding::Floor), Ok(read));
 }
 
-/// Rounding a finite number never fails, whatever its length: a number
-/// with more places than any exact rescaling allows still rounds, in every
-/// mode, to what its leading digits and the sign of the rest say.
+/// A number with up to `MAX_DECIMAL_PLACES` places rounds exactly in
+/// every mode. One with more is refused whatever the target places, even
+/// places that would hold it, so every view omits the same numbers.
 #[dialog_common::test]
-fn it_rounds_a_number_of_any_length() {
-    let long = |sign: &str, digits: &str, fill: &str, tail: &str| {
-        decimal(&format!("{sign}0.{digits}{}{tail}", fill.repeat(300_000)))
+fn it_rounds_up_to_the_place_limit_and_refuses_past_it() {
+    let limit = usize::try_from(MAX_DECIMAL_PLACES).unwrap();
+    let long = |sign: &str, digits: &str, fill: &str, places: usize| {
+        let fill = fill.repeat(places - digits.len() - 1);
+        decimal(&format!("{sign}0.{digits}{fill}1"))
     };
     for (value, places, floor, truncate, nearest) in [
-        (long("", "333", "0", "1"), 2, "0.33", "0.33", "0.33"),
-        (long("-", "333", "0", "1"), 2, "-0.34", "-0.33", "-0.33"),
-        (long("", "125", "0", "1"), 2, "0.12", "0.12", "0.13"),
-        (long("-", "125", "0", "1"), 2, "-0.13", "-0.12", "-0.13"),
-        (long("", "124", "9", "9"), 2, "0.12", "0.12", "0.12"),
-        (long("-", "1249", "0", "1"), 3, "-0.125", "-0.124", "-0.125"),
-        (long("-", "5", "0", "1"), 0, "-1", "0", "-1"),
-        (long("", "000", "7", ""), 2, "0", "0", "0"),
-        (long("-", "000", "7", ""), 2, "-0.01", "0", "0"),
-        (decimal("-1e-135000"), 2, "-0.01", "0", "0"),
+        (long("", "333", "0", limit), 2, "0.33", "0.33", "0.33"),
+        (long("-", "333", "0", limit), 2, "-0.34", "-0.33", "-0.33"),
+        (long("", "125", "0", limit), 2, "0.12", "0.12", "0.13"),
+        (long("-", "125", "0", limit), 2, "-0.13", "-0.12", "-0.13"),
+        (long("", "124", "9", limit), 2, "0.12", "0.12", "0.12"),
+        (
+            long("-", "1249", "0", limit),
+            3,
+            "-0.125",
+            "-0.124",
+            "-0.125",
+        ),
+        (long("-", "5", "0", limit), 0, "-1", "0", "-1"),
+        (long("-", "000", "7", limit), 2, "-0.01", "0", "0"),
     ] {
+        assert_eq!(value.decimal_scale(), Some(MAX_DECIMAL_PLACES));
         for (mode, expected) in [
             (Rounding::Floor, floor),
             (Rounding::Truncate, truncate),
@@ -132,6 +139,30 @@ fn it_rounds_a_number_of_any_length() {
             );
         }
     }
+    let within = long("-", "333", "0", limit);
+    assert!(!within.exceeds_decimal_places());
+    let past = long("-", "333", "0", limit + 1);
+    assert!(past.exceeds_decimal_places());
+    for places in [0, 2, u32::MAX] {
+        for mode in [Rounding::Floor, Rounding::Truncate, Rounding::Nearest] {
+            assert_eq!(past.decimal_round(places, mode), Err(DecimalError::Limit));
+        }
+    }
+    // Arithmetic is exact past the limit. A read omits the result, and a
+    // formula that rounds it rounds it exactly.
+    let product = within.decimal_multiply(&within).expect("an exact product");
+    assert!(product.exceeds_decimal_places());
+    assert_eq!(
+        product.decimal_round(2, Rounding::Floor),
+        Err(DecimalError::Limit)
+    );
+    for mode in [Rounding::Floor, Rounding::Truncate, Rounding::Nearest] {
+        assert_eq!(product.decimal_round_result(2, mode), Ok(decimal("0.11")));
+    }
+    assert_eq!(
+        past.decimal_round_result(2, Rounding::Floor),
+        Ok(decimal("-0.34"))
+    );
 }
 
 #[dialog_common::test]

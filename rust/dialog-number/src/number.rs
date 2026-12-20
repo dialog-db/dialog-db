@@ -715,4 +715,4 @@ impl fmt::Debug for Number {
 }
 
 mod decimal;
-pub use decimal::{DecimalError, Rounding};
+pub use decimal::{DecimalError, MAX_DECIMAL_PLACES, Rounding};

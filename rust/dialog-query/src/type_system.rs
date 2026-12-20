@@ -996,6 +996,9 @@ impl Type {
     /// natural field sees an integer `5` as the natural `5`, and does not
     /// see `-3`. Every other value is admitted as it is or not at all.
     pub fn view(&self, value: Value) -> Option<Value> {
+        if self.omits_past_place_limit(&value) {
+            return None;
+        }
         let mut value = value;
         if let Type::Refined(_, refinement) = self {
             for view in refinement.views.iter() {
@@ -1029,6 +1032,15 @@ impl Type {
         }
     }
 
+    /// Whether `value` is a decimal past the place limit and this type reads
+    /// numbers only as decimals or integers, which omit it on every peer.
+    /// No commit writes one, so it is a peer's; a type that also reads
+    /// floats sees it. TODO(#1159): report it as set aside, not only omit it.
+    pub(crate) fn omits_past_place_limit(&self, value: &Value) -> bool {
+        matches!(value, Value::Decimal(n) if n.exceeds_decimal_places())
+            && !self.primitive_part().contains(ValueType::Float)
+    }
+
     /// Whether a variable of this type reads `value` at all: as it is,
     /// or through a number view. What [`Match::bind`] accepts for the
     /// variable, without binding it.
@@ -1043,7 +1055,8 @@ impl Type {
     /// value's data type is a member of the primitive part, and the
     /// refinement (if any) admits the value itself.
     pub fn admits(&self, value: &Value) -> bool {
-        if !self.primitive_part().contains(value.data_type()) {
+        if !self.primitive_part().contains(value.data_type()) || self.omits_past_place_limit(value)
+        {
             return false;
         }
         match self {

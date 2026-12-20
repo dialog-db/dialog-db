@@ -54,7 +54,12 @@ impl Operation {
         ) else {
             return Ok(Vec::new());
         };
-        if a.decimal_scale().is_none() || b.decimal_scale().is_none() {
+        // An operand no decimal read sees, a non-finite number or a peer's
+        // past the place limit, gives this row no result (#1159).
+        if [&a, &b]
+            .iter()
+            .any(|n| n.decimal_scale().is_none() || n.exceeds_decimal_places())
+        {
             return Ok(Vec::new());
         }
         let policy = policy(bindings.terms()).map_err(|_| DecimalError::Syntax)?;
@@ -62,21 +67,27 @@ impl Operation {
             (Self::Quotient, (Some(n), Some(mode))) => a.decimal_divide_rounded(&b, n, mode),
             (Self::Quotient, (None, None)) => a.decimal_divide(&b),
             (Self::Quotient, _) => Err(DecimalError::Syntax),
-            (op, _) => {
-                let exact = match op {
-                    Self::Sum => a.decimal_add(&b),
-                    Self::Difference => a.decimal_subtract(&b),
-                    Self::Product => a.decimal_multiply(&b),
-                    Self::Quotient => unreachable!(),
-                }?;
-                match policy {
-                    (Some(n), Some(mode)) => exact.decimal_round(n, mode),
-                    (None, None) => Ok(exact),
-                    _ => Err(DecimalError::Syntax),
-                }
+            (op, _) => match op {
+                Self::Sum => a.decimal_add(&b),
+                Self::Difference => a.decimal_subtract(&b),
+                Self::Product => a.decimal_multiply(&b),
+                Self::Quotient => unreachable!(),
             }
+            .and_then(|exact| match policy {
+                // The exact result may pass the place limit when the
+                // rounded one does not.
+                (Some(n), Some(mode)) => exact.decimal_round_result(n, mode),
+                (None, None) => Ok(exact),
+                _ => Err(DecimalError::Syntax),
+            }),
         };
-        if result == Err(DecimalError::DivisionByZero) {
+        // No quotient, or one past the arithmetic work limit (operands far
+        // apart in magnitude): this row has no result, and the query's
+        // other rows still answer.
+        if matches!(
+            result,
+            Err(DecimalError::DivisionByZero | DecimalError::Limit)
+        ) {
             return Ok(Vec::new());
         }
         bindings.write("is", &Value::decimal(result?)?)?;

@@ -343,6 +343,52 @@ fn decimal_formulas_compute_exactly_after_a_wire_round_trip() -> anyhow::Result<
     Ok(())
 }
 
+/// A decimal formula gives a row no result, rather than failing the
+/// query, when an operand bound at run time is a peer's decimal past the
+/// place limit, and when the exact arithmetic would pass the work limit (a
+/// number at the place limit plus `1e1000`). The same operands as
+/// constants are refused when the formula is checked.
+#[dialog_common::test]
+fn decimal_formulas_give_no_result_for_operands_past_the_limits() -> anyhow::Result<()> {
+    use serde_json::json;
+    let places = usize::try_from(dialog_number::MAX_DECIMAL_PLACES)?;
+    let long = |places: usize| -> anyhow::Result<Value> {
+        Ok(Value::Decimal(
+            format!("0.4{}1", "0".repeat(places - 2)).parse()?,
+        ))
+    };
+    let (past, at) = (long(places + 5)?, long(places)?);
+    for (name, args, x, y) in [
+        (
+            "sum",
+            json!({"of":var("x"),"with":var("y")}),
+            past.clone(),
+            Value::UnsignedInt(1),
+        ),
+        (
+            "quotient",
+            json!({"of":var("x"),"by":var("y"),"round":"floor","places":2}),
+            past,
+            Value::UnsignedInt(3),
+        ),
+        (
+            "sum",
+            json!({"of":var("x"),"with":var("y")}),
+            at,
+            Value::Decimal("1e1000".parse()?),
+        ),
+    ] {
+        let mut op = json!({"assert":format!("decimal/{name}"),"where":args});
+        op["where"]["is"] = var("result");
+        let formula: FormulaQuery = serde_json::from_value(op)?;
+        let mut seed = Match::new();
+        seed.bind(&Term::<Any>::var("x"), x)?;
+        seed.bind(&Term::<Any>::var("y"), y)?;
+        assert!(formula.compute(seed)?.is_empty(), "{name}");
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn decimal_rules_derive_the_rounded_value_from_stored_data() -> anyhow::Result<()> {
     use serde_json::json;
@@ -380,8 +426,10 @@ async fn decimal_rules_derive_the_rounded_value_from_stored_data() -> anyhow::Re
 
 /// A read through `decimal:2` rounds down, toward negative infinity, as
 /// a read through `integer:` does: stored `4.369` reads as `4.36` and
-/// `-4.369` as `-4.37`, not `-4.36`. Infinity has no decimal and is the
-/// one number the read filters out.
+/// `-4.369` as `-4.37`, not `-4.36`. Infinity has no decimal, so the read
+/// filters it out. (The other number a decimal read omits, one past the
+/// place limit, a peer's, is pinned by dialog-repository's
+/// `place_limit_tests`.)
 #[dialog_common::test]
 async fn a_decimal_read_rounds_a_negative_value_down() -> anyhow::Result<()> {
     use serde_json::json;

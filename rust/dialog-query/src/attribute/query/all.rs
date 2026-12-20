@@ -446,11 +446,22 @@ impl AttributeQueryAll {
             // The key records the stored type; only the number band, which
             // does not record which number wrote it, is read to tell.
             Some(kind @ Kind::Primitive(primitive)) => {
+                // A stored decimal under a kind that reads numbers only as
+                // decimals or integers is read through the view, which
+                // omits one past the place limit, a peer's (#1159).
+                let decimal_only = !primitive.contains(Type::Float);
                 let admitted = match row.stored_type().map(Type::storage) {
+                    Some(Type::Decimal) if decimal_only => false,
                     Some(stored) if stored != Type::Number => primitive.contains(stored),
-                    _ => row
-                        .value_view()
-                        .map_or(true, |view| primitive.contains(view.data_type())),
+                    _ => row.value_view().map_or(true, |view| {
+                        primitive.contains(view.data_type())
+                            && !(decimal_only
+                                && matches!(
+                                    &view,
+                                    dialog_corpus::ValueView::Decimal(n)
+                                        if n.exceeds_decimal_places()
+                                ))
+                    }),
                 };
                 if !admitted {
                     // A number the kind reads through its view (a natural

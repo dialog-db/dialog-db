@@ -51,6 +51,6 @@ mod varint;
 
 pub use key::{encode, encode_f64, encode_i128, encode_u128};
 pub use number::{
-    DecimalError, DecodeError, Number, Rounding, Scalar, decode_f64, decode_i128, encoded_len,
-    read_exact_scalar, read_scalar,
+    DecimalError, DecodeError, MAX_DECIMAL_PLACES, Number, Rounding, Scalar, decode_f64,
+    decode_i128, encoded_len, read_exact_scalar, read_scalar,
 };

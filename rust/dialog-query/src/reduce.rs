@@ -818,6 +818,7 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
         Aggregator::Sum => fold_sum(entry, values).map(Some),
         Aggregator::Avg => fold_avg(entry, values),
         Aggregator::DecimalAvg { places, round } => {
+            let values = decimal_inputs(values);
             if values.is_empty() {
                 return Ok(None);
             }
@@ -833,11 +834,20 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
     }
 }
 
+/// The values a decimal fold reads: a decimal past the place limit, a
+/// peer's, is left out, as every decimal read leaves it out (#1159).
+fn decimal_inputs(values: Vec<Value>) -> Vec<Value> {
+    values
+        .into_iter()
+        .filter(|v| !matches!(v, Value::Decimal(n) if n.exceeds_decimal_places()))
+        .collect()
+}
+
 fn decimal_sum(
     entry: &ReduceEntry,
     values: Vec<Value>,
 ) -> Result<dialog_number::Number, EvaluationError> {
-    let mut numbers = values
+    let mut numbers = decimal_inputs(values)
         .into_iter()
         .map(|v| {
             v.number()
@@ -972,6 +982,31 @@ mod tests {
             serde_json::from_value::<Aggregator>(serde_json::json!({"decimal-avg":{"places":2}}))
                 .is_err()
         );
+    }
+
+    /// A decimal fold leaves out a decimal past the place limit, a peer's,
+    /// as every decimal read does, rather than failing the group: the sum
+    /// and the mean are of the rest, and a mean of it alone is none.
+    #[dialog_common::test]
+    fn decimal_folds_leave_out_a_decimal_past_the_place_limit() {
+        let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+        let places = usize::try_from(dialog_number::MAX_DECIMAL_PLACES).unwrap() + 5;
+        let past = decimal(&format!("0.4{}1", "0".repeat(places - 2)));
+        let entry = |apply| ReduceEntry::new("answer", apply, Term::var("amount"));
+        let avg: Aggregator = serde_json::from_value(
+            serde_json::json!({"decimal-avg":{"round":"nearest","places":2}}),
+        )
+        .unwrap();
+        let values = vec![past.clone(), decimal("0.1"), decimal("0.2")];
+        assert_eq!(
+            fold_values(&entry(Aggregator::Sum), values.clone()).unwrap(),
+            Some(decimal("0.3"))
+        );
+        assert_eq!(
+            fold_values(&entry(avg), values).unwrap(),
+            Some(decimal("0.15"))
+        );
+        assert_eq!(fold_values(&entry(avg), vec![past]).unwrap(), None);
     }
 
     /// A selection over owned rows, in the given order.

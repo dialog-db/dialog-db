@@ -181,6 +181,15 @@ impl Value {
         if self.data_type().is_number() && kind == ValueDataType::Decimal {
             let n = self.number()?;
             n.decimal_scale()?;
+            // No commit writes a number past the place limit, so one here
+            // is a peer's. Every decimal and integer read omits it (the
+            // integer arms and `decimal:N` through `decimal_round`, which
+            // refuses it), so no peer reads it as a different number.
+            // TODO(#1159): report such a row as set aside once replicas
+            // report data set aside, instead of omitting it silently.
+            if n.exceeds_decimal_places() {
+                return None;
+            }
             return Value::decimal(n).ok();
         }
         Some(match (self, kind) {
@@ -404,12 +413,17 @@ impl Value {
     /// were tagged) may name the right value under the wrong type; a slot
     /// that declares its type conforms it.
     pub fn conform(self, kind: ValueDataType) -> Value {
+        // A decimal the view holds, read through it. One it does not hold,
+        // such as a peer's past the place limit, is left as it is.
         if matches!(
             kind,
             ValueDataType::Decimal | ValueDataType::DecimalPlaces(_)
-        ) && kind.holds(&self)
+        ) && let Some(viewed) = self
+            .clone()
+            .viewed_as(kind)
+            .filter(|viewed| self.data_type().is_number() && viewed.same_number(&self))
         {
-            return self.viewed_as(kind).expect("a value the view holds");
+            return viewed;
         }
         match (self, kind.storage()) {
             (Value::Entity(entity), ValueDataType::String) => Value::String(entity.to_string()),
@@ -921,7 +935,13 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
                     .map_err(|e| DialogCorpusError::InvalidValue(e.to_string()))?;
                 let decimal = Value::decimal(n)
                     .map_err(|e| DialogCorpusError::InvalidValue(e.to_string()))?;
-                if !value_data_type.holds(&decimal) {
+                // `Value::decimal` refused a non-finite number. A stored
+                // decimal past the place limit, which no `decimal:` read
+                // holds, is a peer's and still decodes, so the replica
+                // holding it reads the rest (#1159).
+                if matches!(value_data_type, ValueDataType::DecimalPlaces(_))
+                    && !value_data_type.holds(&decimal)
+                {
                     return Err(DialogCorpusError::InvalidValue(
                         "invalid decimal payload".into(),
                     ));
@@ -2471,6 +2491,59 @@ mod encoding_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+
+    /// A decimal past the place limit, from the bytes a peer stored, still
+    /// decodes. Every decimal and integer view omits it, `decimal:N` with
+    /// room for all its places included, so no view reads it as another
+    /// number, and a float view still sees it. A decimal at the limit reads
+    /// exactly. `place_limit_tests` in dialog-repository pins the same
+    /// through a replica's reads.
+    #[dialog_common::test]
+    fn a_decimal_past_the_place_limit_decodes_and_reads_as_omitted() {
+        let limit = usize::try_from(dialog_number::MAX_DECIMAL_PLACES).unwrap();
+        let stored = |places: usize| {
+            let number: Number = format!("-0.4{}1", "0".repeat(places - 2)).parse().unwrap();
+            Value::try_from((ValueDataType::Decimal, number.to_bytes())).expect("decodes")
+        };
+        let past = stored(limit + 1);
+        for kind in [
+            ValueDataType::Decimal,
+            ValueDataType::DecimalPlaces(2),
+            ValueDataType::DecimalPlaces(u32::MAX),
+            ValueDataType::SignedInt,
+            ValueDataType::UnsignedInt,
+            ValueDataType::I64,
+        ] {
+            assert_eq!(past.clone().viewed_as(kind), None, "{kind:?}");
+        }
+        assert_eq!(
+            past.clone().viewed_as(ValueDataType::Float),
+            Some(Value::Float(-0.4))
+        );
+        let at = stored(limit);
+        assert_eq!(
+            at.clone().viewed_as(ValueDataType::DecimalPlaces(2)),
+            Some(Value::Decimal(Decimal {
+                number: Box::new("-0.41".parse().unwrap()),
+                places: Some(2),
+            }))
+        );
+        assert_eq!(
+            at.clone().viewed_as(ValueDataType::SignedInt),
+            Some(Value::SignedInt(-1))
+        );
+        assert_eq!(at.clone().viewed_as(ValueDataType::Decimal), Some(at));
+        // Conforming one to `decimal:`, as a rule or query constant does,
+        // leaves it as it is rather than failing.
+        assert_eq!(past.clone().conform(ValueDataType::Decimal), past);
+        // Its order-preserving encoding, as a key or a composite holds it,
+        // decodes too.
+        let encoded = crate::encode_value_owned(&past);
+        assert_eq!(
+            crate::decode_value(ValueDataType::Decimal, &encoded).map(|(value, _)| value),
+            Some(past.clone())
+        );
+    }
 
     #[dialog_common::test]
     fn decimal_keys_and_wire_values_keep_every_digit() {
