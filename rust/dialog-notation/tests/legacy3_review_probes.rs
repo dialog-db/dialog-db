@@ -256,8 +256,10 @@ async fn it_refuses_a_quotient_of_a_subject_or_of_text_written_out() -> Result<(
             "?p",
         ),
         (
+            // A deduce is closed over its `=` (#1078), so the refusal names
+            // what `?t` is tied to (#1147).
             r#"(deduce (?p :dst/f ?r) (?p :src/n _) (?t = "a") ({:of ?t :by 2} math/quotient ?r))"#,
-            "?t",
+            "\"a\"",
         ),
     ] {
         let refused = refusals(document);

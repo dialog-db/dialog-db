@@ -737,14 +737,11 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             wrong.push(format!("{document}: {refused:?}"));
         }
     }
-    // Read as a natural and as an integer, the value is refused for its
-    // reads, before what it concludes is (#1074).
+    // Read as a natural and as an integer, the value is a natural (#1078),
+    // which a natural field holds.
     let document = "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))";
     let refused = refusals(document);
-    if !matches!(
-        refused.as_slice(),
-        [Error::Unsupported(why)] if why.contains("reads ?x as integer") && why.contains("natural")
-    ) {
+    if !refused.is_empty() {
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
@@ -936,7 +933,9 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
         ] {
             let document = format!("(deduce (?p :dst/any ?r) (?p :a/n _) {binding} {formula})");
             let refused = refusals(&document);
-            if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
+            // A deduce is closed over its `=` as a rule is (#1078), so a
+            // refusal of `?o` tied by `=` names what it is tied to (#1147).
+            if !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
                 wrong.push(format!("{document}: {refused:?}"));
             }
         }

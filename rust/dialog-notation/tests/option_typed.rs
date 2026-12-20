@@ -83,9 +83,8 @@ async fn answered(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
 }
 
 /// An `option` read whose type no other read of the value holds is
-/// refused at the check: text and natural as `Refused`, no value being
-/// both; natural and integer as `Unsupported`, the number pair #1076
-/// refuses until #1078. In a select and a rule, joined by one variable or
+/// refused at the check as `Refused`, no value being both (a natural and
+/// an integer meet at the naturals, #1078). In a select and a rule, joined by one variable or
 /// by `=`, with the option read before or after the other. Before, the
 /// check skipped the option read: by one variable the engine refused the
 /// pair naming a variable of its own (`c0`) and its type bits; tied by
@@ -100,14 +99,6 @@ fn it_refuses_an_option_read_disjoint_from_another_read() {
         (
             "(?p :a/t ?t) (?p :a/n (option ?v)) (?q :b/t ?w) (?v = ?w)",
             "refused",
-        ),
-        (
-            "(?p :a/t ?t) (?p :a/n (option ?v)) (?q :a/i ?v)",
-            "unsupported",
-        ),
-        (
-            "(?q :a/i ?v) (?p :a/t ?t) (?p :a/n (option ?v))",
-            "unsupported",
         ),
     ] {
         for document in [
