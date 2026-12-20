@@ -1495,7 +1495,8 @@ fn it_may_take_form_by_form_what_follows_from_a_twin_refused_otherwise_whole() -
     let whole = placed(&check(&mut Analyzer::new()?, text));
     let forms = placed(&check_forms(&mut Analyzer::new()?, text));
     assert!(
-        whole.iter().any(|(at, _)| *at == 3)
+        whole.iter().any(|(at, refusal)| *at == 3
+            && matches!(refusal, Some(Error::Refused(why)) if why.contains("list/count")))
             && whole
                 .iter()
                 .any(|(at, refusal)| *at == 5 && matches!(refusal, Some(Error::Ambiguous(..))))
@@ -1506,9 +1507,11 @@ fn it_may_take_form_by_form_what_follows_from_a_twin_refused_otherwise_whole() -
     );
     assert!(
         !forms.iter().any(|(at, _)| *at == 3)
-            && forms
-                .iter()
-                .any(|(at, refusal)| *at == 5 && matches!(refusal, Some(Error::Twice(..)))),
+            && [4, 5].iter().all(|form| {
+                forms
+                    .iter()
+                    .any(|(at, refusal)| at == form && matches!(refusal, Some(Error::Twice(..))))
+            }),
         "{forms:?}"
     );
     Ok(())
