@@ -1477,11 +1477,9 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// `(retract rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
-/// The primitive head a stored effect's revoke expands to, `(dialog.n.revoke
-/// :app.todo/toggle :app.todo/flip)`, or `_` for every name: a word of an
-/// expansion under the notation's namespace, as [`UNRULED`] is, no
-/// relation.
-pub(crate) const REVOKED: &str = "dialog.n.revoke";
+/// The primitive head a stored effect's revoke expands to
+/// ([`dialog_query::notation::REVOKED`]).
+pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(

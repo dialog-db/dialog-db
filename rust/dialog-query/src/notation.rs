@@ -69,6 +69,11 @@ pub const LIVE_DERIVES: &str = "dialog.n.live/derives";
 /// expansion, no relation.
 pub const UNRULED: &str = "dialog.n.unrule";
 
+/// The primitive head a stored effect's revoke expands to, `(dialog.n.revoke
+/// :app.todo/toggle :app.todo/flip)`, or `_` for every name: a word of an
+/// expansion under the notation's namespace, as [`UNRULED`] is, no relation.
+pub const REVOKED: &str = "dialog.n.revoke";
+
 /// What a step that gave several forms holds them in: a word of an
 /// expansion, no relation.
 pub const SEVERAL: &str = "dialog.n.several";
