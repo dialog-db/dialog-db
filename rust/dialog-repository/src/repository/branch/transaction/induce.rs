@@ -102,6 +102,7 @@ use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::archive::erased;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
@@ -110,6 +111,7 @@ use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
+use dormancy::Dormancy;
 use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
@@ -160,6 +162,7 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
+    declarations: &Declarations,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
@@ -249,6 +252,9 @@ where
     // is dispatched as the primary's is, and what the session layers
     // hold is scanned once here.
     let dispatch = Dispatch::over(view.clone(), composite, env).await?;
+    // Which effects sleep, their triggers revoked: read once a trigger,
+    // and only for a rule that has one.
+    let mut dormancy = Dormancy::new(declarations);
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -485,6 +491,11 @@ where
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
+            // An effect whose trigger's claim is revoked is dormant: kept,
+            // and firing on nothing (`dialog.rule/dormant` reports it).
+            if dormancy.sleeps(&rule, &dispatch.view, env).await? {
+                continue;
+            }
             // A rule needing a relation derived that no rule here
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
@@ -2911,6 +2922,8 @@ mod oracle {
         Ok(())
     }
 }
+
+mod dormancy;
 
 #[cfg(test)]
 mod subject_tests;
@@ -5352,6 +5365,7 @@ mod tests {
             &mut changes,
             transients,
             None,
+            &crate::repository::branch::attributes::Declarations::none(),
             &operator,
         )
         .await?;

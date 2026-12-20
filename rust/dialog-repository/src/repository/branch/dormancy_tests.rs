@@ -1,0 +1,603 @@
+//! Dormancy: an effect whose trigger's claim is revoked is kept and fires
+//! on nothing, is reported under `dialog.rule/dormant`, and wakes when the
+//! claim is declared again, its identity unchanged and nothing written
+//! while it slept fired on wake.
+//!
+//! - An effect on an attribute never declared fires: a missing
+//!   declaration is not a revocation.
+//! - Revoking the claim (`Transaction::revoke`) puts the effects firing on
+//!   it to sleep, from the commit that revokes it on, that commit's own
+//!   writes included; a rule with no trigger beside it fires as before.
+//! - Declaring it again wakes them, from that commit on, without firing on
+//!   what was written while they slept; withdrawing the declaration
+//!   (`undeclare`) wakes them too, to the state of a claim never declared.
+//! - No rule is written or moves its identity on a revoke or a wake.
+//! - An application's write of `dialog.attribute/revoked` is refused, and
+//!   so is a revoke of an attribute under `dialog.`; neither writes.
+//! - A peer's revocation, reassertion, and malformed revocations and
+//!   declarations arrive through a pull, in either order with the rules:
+//!   the branch opens and commits, unrelated rules and reads answer as
+//!   before, and what names no identifier is set aside and reported.
+//!
+//! Each runs on the volatile and the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::declaration::{identifier_attr, revoked_attr};
+use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError};
+use dialog_query::rule::canonical::Label;
+use dialog_query::{InductiveRule, Type};
+use futures_util::TryStreamExt as _;
+use serde_json::json;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{arrive, test_repo};
+use crate::{Branch, CommitError, Revoked, SetAsideDeclaration};
+
+/// A rule writing `head`'s text from a document's title.
+fn from_title(head: &str) -> InductiveRule {
+    serde_json::from_value(json!({
+        "assert!": {
+            "with": { "tag": { "the": head, "as": "text:" } }
+        },
+        "when": [{
+            "assert": {
+                "with": { "title": { "the": "doc/title", "as": "text:" } }
+            },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "title": { "?": { "name": "tag" } }
+            }
+        }]
+    }))
+    .expect("the rule compiles")
+}
+
+/// The effect under test: `derived/tag` from a title, called `app/flip`
+/// and firing on `doc/title`.
+fn effect() -> Result<InductiveRule> {
+    Ok(from_title("derived/tag").labeled(Label {
+        name: Some("app/flip".into()),
+        trigger: Some("doc/title".into()),
+    })?)
+}
+
+/// A rule with no trigger beside it, reading what the effect reads.
+fn plain() -> InductiveRule {
+    from_title("derived/plain")
+}
+
+/// `doc/title`'s claim, the effect's trigger.
+fn title() -> Result<AttributeDescriptor> {
+    Ok(AttributeDescriptor::new(
+        "doc/title".parse()?,
+        "",
+        Cardinality::One,
+        Some(Type::String),
+    ))
+}
+
+/// What `branch` holds of `the` under `of`.
+async fn values<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    of: &Entity,
+) -> Result<Vec<Value>> {
+    branch.refresh(session).await?;
+    let facts: Vec<dialog_corpus::Fact> = branch
+        .claims()
+        .select(Selector::new().the(the.parse()?).of(of.clone()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
+}
+
+/// The effects `branch` reports dormant, each with its trigger, sorted,
+/// as `dialog.rule/dormant` answers them through a query.
+async fn dormant<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(Entity, Value)>> {
+    use dialog_query::concept::query::ConceptQuery;
+    use dialog_query::query::Output as _;
+    use dialog_query::{Any, Parameters, Term};
+    branch.refresh(session).await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::<Any>::var("this"));
+    terms.insert("trigger".into(), Term::<Any>::var("trigger"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "trigger": { "the": "dialog.rule/dormant", "as": "symbol:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut found = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                row.get::<Entity>("this")?,
+                Value::Symbol(row.get::<dialog_corpus::Relation>("trigger")?),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
+/// Pull `remote` into `local`, the branch named `main` of `repo`, and
+/// open it again.
+async fn pulled<S: PeerSpace>(
+    repo: &crate::Repository<dialog_credentials::Credential>,
+    local: &Branch,
+    remote: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Branch> {
+    local
+        .pull(crate::Download::MinimalRanges)
+        .from(remote)
+        .perform(session)
+        .await?;
+    Ok(repo.branch("main").open().perform(session).await?)
+}
+
+fn symbol(name: &str) -> Value {
+    Value::Symbol(name.parse().expect("a relation's name"))
+}
+
+/// Write `doc`'s title.
+async fn titled<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    doc: &str,
+) -> Result<Entity> {
+    let entity: Entity = doc.parse()?;
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(entity.clone())
+                .is(format!("title of {doc}")),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    Ok(entity)
+}
+
+/// Whether the effect tagged `doc`.
+async fn tagged<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    doc: &Entity,
+) -> Result<bool> {
+    Ok(!values(branch, session, "derived/tag", doc)
+        .await?
+        .is_empty())
+}
+
+/// Whether the rule with no trigger wrote for `doc`.
+async fn plained<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    doc: &Entity,
+) -> Result<bool> {
+    Ok(!values(branch, session, "derived/plain", doc)
+        .await?
+        .is_empty())
+}
+
+/// A revoke puts the effect to sleep, a declaration wakes it, and its
+/// identity holds throughout.
+async fn revoke_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let effect = effect()?;
+    let rule = effect.this();
+    branch
+        .transaction()
+        .assert(effect.clone())
+        .assert(plain())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let body = values(&branch, session, "dialog.rule/source", &rule).await?;
+
+    // Never declared, the trigger is not revoked: the effect fires.
+    let first = titled(&branch, session, "doc:1").await?;
+    assert!(tagged(&branch, session, &first).await?);
+    assert!(dormant(&branch, session).await?.is_empty());
+    assert_eq!(
+        branch.attributes().revoked(session).await?,
+        Revoked::default()
+    );
+
+    // Revoked, it sleeps, and says so; the rule beside it fires.
+    branch
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        dormant(&branch, session).await?,
+        vec![(rule.clone(), symbol("doc/title"))]
+    );
+    assert_eq!(
+        branch.attributes().revoked(session).await?.identifiers,
+        vec!["doc/title".parse()?]
+    );
+    let second = titled(&branch, session, "doc:2").await?;
+    assert!(
+        !tagged(&branch, session, &second).await?,
+        "a dormant effect fires on nothing"
+    );
+    assert!(
+        plained(&branch, session, &second).await?,
+        "a rule with no trigger fires"
+    );
+    assert_eq!(
+        values(&branch, session, "dialog.rule/source", &rule).await?,
+        body,
+        "the effect is kept, as stored"
+    );
+
+    // Revoking it again writes nothing.
+    let before = branch.revision();
+    branch
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        branch.revision(),
+        before,
+        "a revoked claim revoked again writes nothing"
+    );
+
+    // Declared again, it wakes: it fires on what is written from then
+    // on, and not on what was written while it slept.
+    branch
+        .transaction()
+        .declare(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(dormant(&branch, session).await?.is_empty());
+    assert_eq!(
+        branch.attributes().revoked(session).await?,
+        Revoked::default()
+    );
+    assert!(
+        !tagged(&branch, session, &second).await?,
+        "what was written while it slept does not fire on wake"
+    );
+    let third = titled(&branch, session, "doc:3").await?;
+    assert!(
+        tagged(&branch, session, &third).await?,
+        "a woken effect fires"
+    );
+
+    // A revoke in the commit writing a trigger stops that commit's firing;
+    // a declaration in the commit writing one lets it fire.
+    let fourth: Entity = "doc:4".parse()?;
+    branch
+        .transaction()
+        .revoke(&title()?)?
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(fourth.clone())
+                .is("four".to_owned()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(!tagged(&branch, session, &fourth).await?);
+    assert!(plained(&branch, session, &fourth).await?);
+    let fifth: Entity = "doc:5".parse()?;
+    branch
+        .transaction()
+        .declare(&title()?)?
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(fifth.clone())
+                .is("five".to_owned()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(tagged(&branch, session, &fifth).await?);
+
+    // Withdrawing the declaration of a revoked claim leaves it as one
+    // never declared: the effect fires.
+    branch
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(dormant(&branch, session).await?.len(), 1);
+    branch
+        .transaction()
+        .undeclare(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(dormant(&branch, session).await?.is_empty());
+    let sixth = titled(&branch, session, "doc:6").await?;
+    assert!(tagged(&branch, session, &sixth).await?);
+
+    // No identity moved: the rule is the one installed, stored as it was.
+    assert_eq!(effect.this(), rule);
+    assert_eq!(
+        values(&branch, session, "dialog.rule/source", &rule).await?,
+        body
+    );
+    assert_eq!(
+        values(&branch, session, "dialog.rule/trigger", &rule).await?,
+        vec![symbol("doc/title")]
+    );
+    Ok(())
+}
+
+/// An application does not write a revocation, and no attribute under
+/// `dialog.` is revoked: each is refused before anything is written.
+async fn refusal_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    titled(&branch, session, "doc:1").await?;
+    let before = branch.revision();
+
+    let mut changes = Changes::new();
+    changes.associate(
+        revoked_attr(),
+        Entity::from(title()?),
+        Value::String("doc/title".into()),
+        Cardinality::Many,
+    );
+    let refused = branch
+        .transaction()
+        .assert(changes)
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                if said == "dialog.attribute/revoked"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    let engine =
+        AttributeDescriptor::new("dialog.rule/trigger".parse()?, "", Cardinality::Many, None);
+    let refused = branch.transaction().revoke(&engine).map(|_| ());
+    assert!(
+        matches!(&refused, Err(DeclarationError::Reserved(said)) if said == "dialog.rule/trigger"),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+    assert_eq!(
+        branch.attributes().revoked(session).await?,
+        Revoked::default()
+    );
+    Ok(())
+}
+
+/// A peer's revocation, malformed revocations, an effect arriving after
+/// the revocation, a malformed declaration, and the peer's reassertion
+/// arrive through pulls.
+async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    let effect = effect()?;
+    let rule = effect.this();
+    local
+        .transaction()
+        .assert(effect.clone())
+        .assert(plain())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let first = titled(&local, session, "doc:1").await?;
+    assert!(tagged(&local, session, &first).await?);
+    let remote = repo.branch("remote").open().perform(session).await?;
+    // The peer revokes the claim, and writes revocations that name no
+    // identifier: a value that is not text, text naming no relation, and
+    // an identifier under `dialog.`.
+    let entity = Entity::from(title()?);
+    let mut changes = Changes::new();
+    changes.associate(
+        revoked_attr(),
+        entity.clone(),
+        Value::String("doc/title".into()),
+        Cardinality::Many,
+    );
+    let odd: [(Entity, Value); 3] = [
+        ("the:odd-1".parse()?, Value::UnsignedInt(7)),
+        ("the:odd-2".parse()?, Value::String("no relation".into())),
+        (
+            "the:odd-3".parse()?,
+            Value::String("dialog.rule/source".into()),
+        ),
+    ];
+    for (of, is) in &odd {
+        changes.associate(revoked_attr(), of.clone(), is.clone(), Cardinality::Many);
+    }
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+
+    // The branch opens and reads; the effect sleeps, the rule beside it
+    // fires, and what names no identifier is set aside and reported.
+    assert!(
+        tagged(&local, session, &first).await?,
+        "what was read reads"
+    );
+    let revoked = local.attributes().revoked(session).await?;
+    assert_eq!(revoked.identifiers, vec!["doc/title".parse()?]);
+    let mut aside = revoked.set_aside.clone();
+    aside.sort_by(|a, b| a.entity.cmp(&b.entity));
+    assert!(
+        matches!(
+            aside.as_slice(),
+            [
+                SetAsideDeclaration {
+                    reason: DeclarationError::NotText { .. },
+                    ..
+                },
+                SetAsideDeclaration {
+                    reason: DeclarationError::Identifier(_),
+                    ..
+                },
+                SetAsideDeclaration {
+                    reason: DeclarationError::Reserved(_),
+                    ..
+                },
+            ]
+        ),
+        "{aside:?}"
+    );
+    assert_eq!(
+        dormant(&local, session).await?,
+        vec![(rule.clone(), symbol("doc/title"))]
+    );
+    let second = titled(&local, session, "doc:2").await?;
+    assert!(!tagged(&local, session, &second).await?);
+    assert!(plained(&local, session, &second).await?);
+
+    // An effect arriving after the revocation sleeps as it arrives.
+    let late = from_title("derived/late").labeled(Label {
+        name: Some("app/late".into()),
+        trigger: Some("doc/title".into()),
+    })?;
+    let mut changes = Changes::new();
+    late.clone().assert(&mut changes);
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+    let mut expected = vec![
+        (rule.clone(), symbol("doc/title")),
+        (late.this(), symbol("doc/title")),
+    ];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(dormant(&local, session).await?, expected);
+    let third = titled(&local, session, "doc:3").await?;
+    assert!(
+        values(&local, session, "derived/late", &third)
+            .await?
+            .is_empty()
+    );
+
+    // A declaration under the identifier that does not decode declares
+    // nothing: the claim stays revoked.
+    let mut changes = Changes::new();
+    let partial: Entity = "the:partial".parse()?;
+    changes.associate(
+        identifier_attr(),
+        partial,
+        Value::String("doc/title".into()),
+        Cardinality::Many,
+    );
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+    assert_eq!(dormant(&local, session).await?.len(), 2);
+    let fourth = titled(&local, session, "doc:4").await?;
+    assert!(!tagged(&local, session, &fourth).await?);
+
+    // The peer declares the claim again, beside the revocation it holds:
+    // a declaration standing wakes both effects, and neither fires on
+    // what was written while they slept.
+    let mut changes = Changes::new();
+    Declaration::of(&title()?)?.assert_into(&mut changes);
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+    assert!(dormant(&local, session).await?.is_empty());
+    assert!(!tagged(&local, session, &fourth).await?);
+    let fifth = titled(&local, session, "doc:5").await?;
+    assert!(tagged(&local, session, &fifth).await?);
+    assert!(
+        !values(&local, session, "derived/late", &fifth)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(effect.this(), rule, "no identity moved");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_puts_an_effect_to_sleep_and_wakes_it_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    revoke_scenario(&session, &peer).await
+}
+
+/// [`revoke_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_puts_an_effect_to_sleep_and_wakes_it_on_a_volatile_branch`
+/// runs the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_puts_an_effect_to_sleep_and_wakes_it_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    revoke_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_revocation_an_application_writes_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    refusal_scenario(&session, &peer).await
+}
+
+/// [`refusal_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_refuses_a_revocation_an_application_writes_on_a_volatile_branch`
+/// runs the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_revocation_an_application_writes_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    refusal_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_takes_a_peers_revocation_and_reassertion_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    peer_scenario(&session, &peer).await
+}
+
+/// [`peer_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_takes_a_peers_revocation_and_reassertion_on_a_volatile_branch`
+/// runs the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_takes_a_peers_revocation_and_reassertion_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    peer_scenario(&session, &peer).await
+}

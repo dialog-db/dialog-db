@@ -24,7 +24,8 @@ use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_query::attribute::declaration::{
-    among_attr, cardinality_attr, description_attr, identifier_attr, type_attr,
+    among_attr, cardinality_attr, description_attr, identifier_attr, revocation, revoked_attr,
+    type_attr,
 };
 use dialog_query::attribute::{
     AttributeDescriptor, Declaration, DeclarationError, DecodedDeclaration, The,
@@ -58,6 +59,21 @@ pub struct SetAsideDeclaration {
     pub entity: Entity,
     /// Why it is no attribute.
     pub reason: DeclarationError,
+}
+
+/// The claims a branch holds revoked, and the effects that are dormant for
+/// it: what [`BranchAttributes::revoked`] reads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Revoked {
+    /// Each identifier whose claim is revoked and under which no
+    /// declaration stands, ordered: the effects firing on it
+    /// (`dialog.rule/trigger`) are dormant. An identifier revoked and
+    /// declared again, whoever declared it, is not here.
+    pub identifiers: Vec<The>,
+    /// The revocations that name no identifier, a peer's or a newer
+    /// release's: each entity and why. None of them makes an effect
+    /// dormant, and none fails a read.
+    pub set_aside: Vec<SetAsideDeclaration>,
 }
 
 /// The attributes a branch declares, read from its committed tree.
@@ -184,6 +200,49 @@ impl BranchAttributes<'_> {
         Ok(read(declarations))
     }
 
+    /// The claims the branch holds revoked: each identifier a
+    /// `dialog.attribute/revoked` fact names under which no declaration
+    /// stands, which is what makes the effects firing on it dormant
+    /// (see [`Transaction::revoke`]), and each revocation set aside
+    /// because it names no identifier. An identifier never declared and
+    /// never revoked is in neither list: its effects fire.
+    pub async fn revoked<Env>(&self, env: &Env) -> Result<Revoked, DialogCorpusError>
+    where
+        Env: Provider<Get>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Holds
+            + ConditionalSync,
+    {
+        let mut revoked = Revoked::default();
+        let mut named: Vec<The> = Vec::new();
+        for fact in self.facts(Selector::new().the(revoked_attr()), env).await? {
+            match revocation(&fact.is) {
+                Ok(identifier) => {
+                    if !named.contains(&identifier) {
+                        named.push(identifier);
+                    }
+                }
+                Err(reason) => revoked.set_aside.push(SetAsideDeclaration {
+                    entity: fact.of,
+                    reason,
+                }),
+            }
+        }
+        for identifier in named {
+            if self.named(&identifier, env).await?.attributes.is_empty() {
+                revoked.identifiers.push(identifier);
+            }
+        }
+        revoked
+            .identifiers
+            .sort_by_key(|identifier| identifier.to_string());
+        Ok(revoked)
+    }
+
     /// The `dialog.attribute/*` facts stored on `entity`.
     async fn of<Env>(
         &self,
@@ -284,14 +343,26 @@ pub(crate) struct Declarations(Vec<Pending>);
 enum Pending {
     /// Declare it.
     Declare(Declaration),
-    /// Withdraw every declaration fact held on it.
+    /// Withdraw every declaration fact held on it, and its revocation.
     Withdraw(Entity),
+    /// Withdraw every declaration fact held on it and hold it revoked.
+    Revoke(Declaration),
+}
+
+/// What a transaction asks of the attributes under one identifier, as
+/// dormancy reads it (see [`Declarations::asks`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// An attribute under it is declared.
+    pub(crate) declares: bool,
+    /// An attribute under it is revoked.
+    pub(crate) revokes: bool,
 }
 
 impl Pending {
     fn entity(&self) -> &Entity {
         match self {
-            Pending::Declare(declaration) => declaration.entity(),
+            Pending::Declare(declaration) | Pending::Revoke(declaration) => declaration.entity(),
             Pending::Withdraw(entity) => entity,
         }
     }
@@ -306,6 +377,30 @@ impl Declarations {
     /// Whether the transaction declares and withdraws nothing.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether the transaction declares, withdraws or revokes anything on
+    /// `entity`: what it asks there replaces what the branch holds.
+    pub(crate) fn touches(&self, entity: &Entity) -> bool {
+        self.0.iter().any(|pending| pending.entity() == entity)
+    }
+
+    /// What the transaction asks of the attributes under `identifier`:
+    /// whether it declares one, and whether it revokes one.
+    pub(crate) fn asks(&self, identifier: &str) -> Asked {
+        let mut asked = Asked::default();
+        for pending in &self.0 {
+            match pending {
+                Pending::Declare(declaration) if declaration.identifier() == identifier => {
+                    asked.declares = true;
+                }
+                Pending::Revoke(declaration) if declaration.identifier() == identifier => {
+                    asked.revokes = true;
+                }
+                _ => {}
+            }
+        }
+        asked
     }
 
     /// Ask `pending` of its entity, replacing what was asked of it before:
@@ -338,6 +433,7 @@ impl Declarations {
     ) -> Result<Vec<Instruction>, CommitError> {
         let mut changes = Changes::new();
         let description = description_attr();
+        let revoked = revoked_attr();
         for pending in self.0 {
             let held: Vec<Fact> =
                 select_from_source(source, env, Selector::new().of(pending.entity().clone()))
@@ -346,12 +442,35 @@ impl Declarations {
                     .await?
                     .into_iter()
                     .filter_map(|row| row.to_owned().ok())
-                    .filter(|fact| ATTRIBUTE_STORAGE.contains(&fact.the.as_str()))
+                    .filter(|fact| {
+                        ATTRIBUTE_STORAGE.contains(&fact.the.as_str()) || fact.the == revoked
+                    })
                     .collect();
             match pending {
                 Pending::Withdraw(_) => {
                     for fact in held {
                         changes.dissociate(fact.the, fact.of, fact.is);
+                    }
+                }
+                Pending::Revoke(declaration) => {
+                    // The declaration goes, whoever wrote it, and the
+                    // revocation stands in its place, once.
+                    let marker = Value::String(declaration.identifier().to_owned());
+                    let mut marked = false;
+                    for fact in held {
+                        if fact.the == revoked && fact.is == marker {
+                            marked = true;
+                        } else {
+                            changes.dissociate(fact.the, fact.of, fact.is);
+                        }
+                    }
+                    if !marked {
+                        changes.associate(
+                            revoked.clone(),
+                            declaration.entity().clone(),
+                            marker,
+                            Cardinality::Many,
+                        );
                     }
                 }
                 Pending::Declare(declaration) => {
@@ -434,15 +553,64 @@ impl<L: Line> Transaction<L> {
 
     /// Withdraw the declaration of `attribute`: every `dialog.attribute/*`
     /// fact held on its entity, whichever writer left it (a peer's type
-    /// spelled another way, a description). The attribute is then neither
-    /// listed nor set aside. Withdrawing one never declared writes
-    /// nothing. Of a `declare` and an `undeclare` of one attribute in a
-    /// transaction, the later wins.
+    /// spelled another way, a description), its revocation among them.
+    /// The attribute is then neither listed nor set aside, and is as one
+    /// never declared: the effects firing on it fire, as they do on an
+    /// attribute no declaration names. To stop them, revoke it
+    /// ([`revoke`](Self::revoke)). Withdrawing one never declared writes
+    /// nothing. Of a `declare`, an `undeclare` and a `revoke` of one
+    /// attribute in a transaction, the last wins.
     pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
         let entity = Declaration::of(attribute)?.entity().clone();
         self.changes
             .declarations_mut()
             .ask(Pending::Withdraw(entity));
+        Ok(self)
+    }
+
+    /// Revoke the claim of `attribute`: withdraw its declaration, as
+    /// [`undeclare`](Self::undeclare) does, and hold it revoked, a
+    /// `dialog.attribute/revoked` fact naming its identifier on its
+    /// entity. While an identifier is revoked and no declaration under it
+    /// stands, every effect firing on it (an inductive rule whose
+    /// `dialog.rule/trigger` names it) is dormant: it is kept, and fires
+    /// on nothing, from this commit on, the commit's own writes included.
+    /// `dialog.rule/dormant` reports each one, and
+    /// [`BranchAttributes::revoked`] the identifiers. Declaring the
+    /// attribute again ([`declare`](Self::declare)) wakes them: they fire
+    /// on what is written from then on, not on what was written while
+    /// they slept, and no rule is written or changes its identity.
+    ///
+    /// A claim never stored can be revoked: a branch stores few
+    /// declarations, and a revocation is what says the claim is revoked,
+    /// not the declaration it withdraws. Revoking one already revoked
+    /// writes nothing. Refuses what [`declare`](Self::declare) refuses.
+    /// Of a `declare`, an `undeclare` and a `revoke` of one attribute in a
+    /// transaction, the last wins.
+    ///
+    /// ```no_run
+    /// # use dialog_query::attribute::AttributeDescriptor;
+    /// # use dialog_query::{Cardinality, Type};
+    /// # fn example(branch: &dialog_repository::Branch) -> anyhow::Result<()> {
+    /// let toggle = AttributeDescriptor::new(
+    ///     "app.todo/toggle".parse()?,
+    ///     "",
+    ///     Cardinality::Many,
+    ///     Some(Type::Entity),
+    /// );
+    /// // Committed, the effects firing on `app.todo/toggle` sleep...
+    /// let revoking = branch.transaction().revoke(&toggle)?;
+    /// // ...and committed, this wakes them.
+    /// let waking = branch.transaction().declare(&toggle)?;
+    /// # let _ = (revoking, waking);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn revoke(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        let declaration = Declaration::of(attribute)?;
+        self.changes
+            .declarations_mut()
+            .ask(Pending::Revoke(declaration));
         Ok(self)
     }
 }

@@ -1638,6 +1638,7 @@ where
             layers: &held,
             creates: through_stack,
         }),
+        written.declarations(),
         env,
     )
     .await?;
