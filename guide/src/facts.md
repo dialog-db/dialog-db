@@ -121,7 +121,7 @@ Alice's app reads the price as `decimal:` and gets `4.369`. Bob's reads it as `d
 
 The price has cardinality one. If Bob writes back the `4.36` he read, Alice still sees `4.369`. If he changes the price to `4.50`, both see the new price. And if he tries to assert `4.369` himself, Dialog refuses the assertion. He can only assert a price in whole cents.
 
-A decimal type reads every finite number, however many places it has. `decimal:` reads it as it is, and `decimal:2` rounds it down to two places. Infinity has no decimal, and it is the only number a decimal type does not read: for an attribute declared `decimal:` or `decimal:2`, an infinite price is simply not there, the way `300` is not there through `natural:8`.
+A decimal type reads every finite number with up to 271,291 places after the point. `decimal:` reads it as it is, and `decimal:2` rounds it down to two places. Two kinds of number are not there for an attribute declared `decimal:` or `decimal:2`, the way `300` is not there through `natural:8`. One is infinity, which has no decimal. The other is a number with more places than that. Dialog refuses to commit one an app writes, so it arrives from a peer, or from a rule that copies a peer's, and every decimal app reads it the same way: as not there. An attribute that reads the price as `integer:` leaves it out too, while one that reads it as `float:` sees it.
 
 > ℹ️ In JSON, Alice can write the price as `{"decimal:": "4.369"}`. That way the digits reach Dialog without a JSON reader first rounding the number to a float.
 
