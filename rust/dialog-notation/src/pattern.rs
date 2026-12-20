@@ -899,7 +899,9 @@ fn credit(fuel: usize) {
 /// check form by form has drawn on is at every point no more than the
 /// fuel a check of the document whole has burnt, and each form's base
 /// only adds to it: where the check whole never runs out, the first pass
-/// form by form never does, and a later pass only gives walks again.
+/// form by form never does. A later pass gives again the walks whose
+/// rules in force are the same, and takes again, charged as any walk is,
+/// those whose rules differ.
 #[derive(Clone)]
 pub(crate) struct Kept<T> {
     value: T,

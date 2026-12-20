@@ -104,9 +104,10 @@ What this changes for you:
   whole it leaves it to the document: a check form by form has at least
   the fuel of the check whole, and its bases besides. So a document taken
   whole has every form taken form by form, and where checked whole no
-  form is refused for its fuel, every form refused whole is refused form
-  by form. Where forms are refused whole for their fuel, refusals that
-  follow from them may be lifted form by form; and in a document refused
+  form is refused for its fuel or as defining what another form defines,
+  every form refused whole is refused form by form. Where forms are
+  refused whole for their fuel or as twins, refusals that follow from
+  them may be lifted form by form; and in a document refused
   whole, which forms run out follows the order of the walks, so form by
   form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each

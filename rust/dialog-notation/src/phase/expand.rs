@@ -197,11 +197,13 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// least the fuel the check whole has, and its bases besides, and what
 /// holds is: (a) where a document checked whole is taken, every form of
 /// it is taken form by form; and (c) where checked whole no form is
-/// refused for its fuel, every form the check whole refuses is refused
-/// form by form, since the first pass makes the same walks and its
-/// refusals stick. Where checked whole forms are refused for their fuel,
+/// refused for its fuel or as defining what another form defines, every
+/// form the check whole refuses is refused form by form: then the first
+/// pass makes the same walks as the check whole, and its refusals stick.
+/// Where checked whole forms are refused for their fuel, or as twins,
 /// refusals that follow from them may be lifted form by form, as form by
-/// form may take more. Both are tested over documents mixed at random.
+/// form may take more: a twin is skipped and the document checked again
+/// without either. Both are tested over documents mixed at random.
 /// Where the document checked whole is refused, which forms run out of
 /// fuel follows the order the walks draw on what is shared, so the
 /// forms form by form refuses may differ from those the check whole
