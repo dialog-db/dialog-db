@@ -52,6 +52,8 @@ use crate::proposition::shaped::Shaped;
 use crate::rule::compile_within;
 use crate::term::Term;
 use crate::types::Any;
+#[cfg(test)]
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// The variable the members of a rule rewritten [within a
@@ -100,7 +102,7 @@ impl DeductiveRule {
             return Ok(None);
         }
         #[cfg(test)]
-        if FAIL_WITHIN.with(std::cell::Cell::get) {
+        if FAIL_WITHIN.with(Cell::get) {
             return Err(TypeError::TypeInference {
                 reason: "a rewriting within a layer made to fail".to_string(),
             });
@@ -165,7 +167,7 @@ impl DeductiveRule {
 thread_local! {
     /// Whether this thread's rewritings within a layer fail, so a test
     /// can reach the error a reader is given for one.
-    static FAIL_WITHIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_WITHIN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `read` with every rewriting within a layer this thread makes
@@ -268,8 +270,11 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Relation};
     use crate::concept::query::ConceptRules;
     use crate::concept::query::PlanCache;
+    use crate::concept::query::adornment::Adornment;
+    use crate::environment::Environment;
+    use crate::optional::OptionalAttributeQuery;
     use crate::parameters::Parameters;
-    use crate::{Cardinality, Type};
+    use crate::{Cardinality, EvaluationError, Type, Write};
 
     /// A concept of one text field, `shown`, over `the`.
     fn concept(the: &str) -> ConceptDescriptor {
@@ -538,7 +543,7 @@ mod tests {
     fn it_binds_a_named_layer_before_any_member() -> anyhow::Result<()> {
         let memory: Entity = "memory:".parse()?;
         let flag = || {
-            crate::optional::OptionalAttributeQuery::new(
+            OptionalAttributeQuery::new(
                 Term::from("probe.within/flag".parse::<Relation>().expect("a relation")),
                 Term::<Entity>::var("this"),
                 Term::var("flag"),
@@ -650,15 +655,15 @@ mod tests {
             "each layer read is its own"
         );
         let operands = within.conclusion().sorted_operands();
-        let scope = crate::environment::Environment::new();
-        let adornment = crate::concept::query::adornment::Adornment::binding(&operands, &scope);
+        let scope = Environment::new();
+        let adornment = Adornment::binding(&operands, &scope);
         let mut planned = 0;
         for _ in 0..2 {
             let again = cache
                 .within_layer(&mixed(), &named, &[])?
                 .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
             assert_eq!(again.plan_key(), Some(key.clone()));
-            cache.get_or_plan(&again, adornment.clone(), || {
+            cache.get_or_plan(&again, adornment, || {
                 planned += 1;
                 again.plan(&scope)
             });
@@ -684,12 +689,12 @@ mod tests {
         };
         let source = DeductiveRule::deduce(
             vec![
-                crate::Write::new(
+                Write::new(
                     attribute("probe.within/shown"),
                     Term::<Any>::var("this"),
                     Term::<Any>::var("shown"),
                 ),
-                crate::Write::new(
+                Write::new(
                     attribute("probe.within/echo").in_layer(Term::Constant(session.clone().into())),
                     Term::<Any>::var("this"),
                     Term::<Any>::var("shown"),
@@ -735,7 +740,7 @@ mod tests {
         rules.install(mixed());
         let failed = with_failing_rewrite(async || rules.within_layer(&Within::Each)).await;
         assert!(
-            matches!(failed, Err(crate::EvaluationError::UnlayeredRule { .. })),
+            matches!(failed, Err(EvaluationError::UnlayeredRule { .. })),
             "{failed:?}"
         );
         assert!(rules.within_layer(&Within::Each).is_ok());

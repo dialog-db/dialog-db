@@ -4520,6 +4520,8 @@ mod tests {
     /// rewritten, the read answers what the primary derives.
     #[dialog_common::test]
     async fn it_fails_a_read_in_a_layer_a_rule_cannot_be_evaluated_within() -> anyhow::Result<()> {
+        use crate::rule::deductive::within::with_failing_rewrite;
+
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -4561,7 +4563,7 @@ mod tests {
             terms.insert(ConceptDescriptor::VALUE.into(), Term::var("what"));
             ConceptQuery { terms, predicate }
         };
-        let failed = crate::rule::deductive::within::with_failing_rewrite(async || {
+        let failed = with_failing_rewrite(async || {
             read()
                 .evaluate(Match::new().seed(), &source)
                 .try_vec()
