@@ -1354,8 +1354,8 @@ fn unordered(error: &anyhow::Error) -> bool {
 /// by another premise to `memory:a`.
 ///
 /// Its premises name no layer, so it is evaluated within `memory:a` (a
-/// read of a concept `:in` a layer evaluates the concept within that
-/// layer, taken by agents 2026-12-19, to confirm): the rank is not there,
+/// deduced relation read `:in` a layer is evaluated within that layer,
+/// taken by agents 2026-12-19, to confirm): the rank is not there,
 /// so the select answers nothing and the view's subscription polls, where
 /// both failed with `EvaluationError::UnorderedLayers` before; with a rank
 /// written in `memory:a` too, the select answers the card. The same

@@ -2422,7 +2422,13 @@ const ASKED: char = '~';
 /// the facts it was deduced from, and the layer inferred for it.
 ///
 /// This is the supervising session's decision, recorded for the
-/// maintainer: it is this function alone.
+/// maintainer: it is this function alone. For a read naming a layer it is
+/// superseded (taken by agents 2026-12-19, to confirm): the body is
+/// evaluated within the layer read ([`DeductiveRule::within_layer`]),
+/// and the deduction lies in that layer, so one split across layers
+/// answers in none. This function still places a deduction read naming
+/// no layer, or `:in _`, and one whose premises each name their own
+/// layer, which nothing rewrites.
 ///
 /// A fact read with no layer named cites standings carrying none, and
 /// its deduction is given none without consulting the table of layers.

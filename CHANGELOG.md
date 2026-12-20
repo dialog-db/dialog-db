@@ -14,57 +14,81 @@ says how to cut a release.
 
 ## Unreleased
 
-### A read of a concept `:in` a layer evaluates the concept within that layer
+### A deduced relation read `:in` a layer is evaluated within that layer
 
 Milestone 1.2. This decision was taken by agents on 2026-12-19, to
-confirm with the maintainer: option 1 of the concept-layer question,
-made in the engine.
+confirm with the maintainer: SPARQL's `GRAPH ?g { … }` semantics, made
+in the engine for every deduced relation, a concept or a `deduce`.
 
-A concept's rule is stored with no layer, so its body read each relation
-across every layer and elected one value before any reader asked: a read
-of the concept `:in` a layer only filtered that one value, which lay in
-the topmost layer its body cited. Now a read naming a layer, by a
-constant or a variable, evaluates the rule's body within that layer:
-each member of the body that names no layer is read in it, and a concept
-read in the body is read in it too, to any depth. A member naming its
-own layer keeps it, as SPARQL's inner `GRAPH` wins over an outer one. A
-bare read and `:in _` elect across every layer as before.
+A rule is stored with no layer, so its body read each relation across
+every layer and elected one value before any reader asked: a read of a
+deduced relation `:in` a layer only filtered that one value, which lay
+in the topmost layer its body cited, and failed with
+`EvaluationError::UnorderedLayers` where it cited two layers with no
+order. Now a read naming a layer, by a constant or a variable, evaluates
+the rule's body within that layer: each member of the body that names no
+layer is read in it, a deduced relation or concept read in the body is
+evaluated within it too, to any depth, and a member negated with
+`unless` is tested within it, as `FILTER NOT EXISTS` inside a `GRAPH`. A
+member naming its own layer keeps it, as SPARQL's inner `GRAPH` wins
+over an outer one. A bare read and `:in _` elect across every layer as
+before, and place a deduction in the topmost layer it cites.
 
 What this changes for you:
 
 - `(?t :todo/one {:title ?x} :in ?layer)`, with `?layer` free, answers a
   row a layer that holds the concept, with `?layer` bound to each, as the
   relation read `(?t :todo/title ?x :in ?layer)` does. It answered one
-  row, the value elected across every layer.
+  row, the value elected across every layer. A `deduce`'s relation read
+  the same way answers the same.
 - `:in :memory` answers the primary's value though the session holds one
   too; it answered nothing. `:in :session` answers the session's, as
   before.
+- A deduction whose facts are split across layers (a title in the
+  primary, a rank in the session) answers in no layer for a read naming
+  one; it answered in the topmost layer it cited. A bare read still
+  answers it.
+- Such a read of a body naming no layer no longer fails with
+  `EvaluationError::UnorderedLayers` where the facts lie in two layers
+  with no order: it answers in neither. A body whose premises each name
+  their own layer is not evaluated within the read's layer, and still
+  raises it.
+- A member negated with `unless` and naming no layer, read in a layer,
+  tests that layer alone: a block written in the session no longer hides
+  the deduction read `:in :memory`. A bare read tests every layer as
+  before.
+- A body member written `:in _` cannot be told from one naming no
+  layer, as both are stored as a blank: read in a layer, the outer layer
+  fills it. Telling them apart needs a change to what is stored, and is
+  open.
 - A concept that reads a member in a named layer, `(?t :todo/flag ?f :in
   :session)`, read `:in :memory` answers the primary's other members
   beside the session's flag; it answered nothing, since its one
   deduction lay in the session.
-- Read in a layer, a member negated with `unless` still tests every
-  layer, and a rule that folds is not evaluated within the layer: what
-  they take of the outer layer is not decided yet.
+- A rule that folds is not evaluated within the layer: what a fold takes
+  of the outer layer is not decided yet.
 - An optional read in a layer an earlier premise bound no longer fails
   with "Cannot assign variable" where the entity holds nothing in that
   layer: it answers the row with the value absent.
 
-Why: the notation's check already counts a concept read `:in ?layer` as
-many values a subject (R45, R11), and a relation read `:in` a layer
-answers that layer's value; a concept read of the same relation answered
-another thing, one value or none.
+Why: the notation's check already counts a deduced relation read `:in
+?layer` as many values a subject (R45, R11), and a relation read `:in` a
+layer answers that layer's value; a deduced read of the same relation
+answered another thing, one value, none, or an error the check could not
+foresee. The maintainer agreed on 2026-12-11 that reads narrow the
+inputs (`design/notation-integration.md`, "Which layer a deduced fact is
+in").
 
 #### Compatibility and migration
 
 - Nothing stored is rewritten, and no rule's identity changes: the rule
   evaluated within a layer is made from the stored rule as it is read,
-  never stored, and cached beside the branch's plans. A peer's concept
-  rule stored before this change answers per layer under its identity
+  never stored, and cached beside the branch's plans. A peer's rule
+  stored before this change answers per layer under its identity
   (pinned by `concept_layer_tests` in `dialog-repository`). No
   `Branch::upgrade_rules` is needed.
 - An older release reads what this one writes, as nothing new is
-  written; it answers a concept read `:in` a layer as it did, the one
+  written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
