@@ -896,13 +896,17 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
         match super::fold::lift(tree, &declared, &display) {
             Ok(Some(lifted)) => {
+                let fold = lifted.answers.first().map(|(fold, _, _)| fold.clone());
                 for (fold, domain, name) in lifted.answers {
                     relations.answer_fold(fold, domain, name);
                 }
                 for claim in &lifted.claims {
-                    match Claim::read(claim) {
-                        Ok(claim) => relations.declare(claim),
-                        Err(refusal) => refused.push((at, refusal)),
+                    match (Claim::read(claim), &fold) {
+                        (Ok(claim), Some(fold)) if lifted.transient => {
+                            relations.declare_transient(claim, fold.clone())
+                        }
+                        (Ok(claim), _) => relations.declare(claim),
+                        (Err(refusal), _) => refused.push((at, refusal)),
                     }
                 }
                 *tree = lifted.tree;

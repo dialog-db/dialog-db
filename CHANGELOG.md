@@ -45,31 +45,34 @@ What this changes for you:
   named subject, whether or not it holds a `:c/v*`, not the subjects
   whose greatest value is 3.
 - A head that elects what only it reads, `(select (?t :c/v* (max
-  ?v)))`, answers as before, and so does one whose value a comparison
-  only tests, `(0 < ?v)`. A comparison binds nothing; an equality binds
-  through one tie to a read or to a value written out in full (no
-  variable, no `_`). A select asking a supplied
-  formula, `syntax/read`, reads its head as before too: it is answered
-  on a path of its own. So does a select with a premise that is not a
-  read of one relation in no layer named and of no value it may miss, a
-  formula applied by name, or an equality of variables or of a variable
-  and a value written out in full, and whose equalities, comparisons
-  and computed formulas read only what another premise binds (a tie of
-  two variables nothing reads, `(?q = ?r)`, keeps the old reading): a
-  fact of several relations, infix
-  arithmetic, `:in`, `(option …)` and `unless` among them (to confirm:
-  widening the fold to them). And so does one whose head relation names
-  several claims, or is typed by a listing, `keyword`, `any`, a record
-  or a keyed collection: only a head typed by a word, `integer`,
-  `natural`, `float`, `text`, `entity` or `boolean`, folds. So does one
-  whose value only a premise's own fold, `(count ?n)`, binds, and one
-  of no subject, `(_ :rel (max ?v))`, which the old reading refuses as
-  a report of no entity, as it did before.
-- Refused at the check, where the fold applies (every premise plain,
-  as below, and one binding `?v`), each where the old reading was
-  accepted:
-  - a subject no read binds, a variable (an equality or a formula
-    does not bind it) or a constant, `Error::Refused`;
+  ?v)))`, answers as before, and so does one whose value only a
+  comparison names, `(0 < ?v)`, or only a premise under `unless`: a
+  comparison tests its sides and binds neither.
+- Otherwise a head that folds is never read as an election of its own
+  relation instead: what the fold cannot answer is refused at the
+  check, each where the old reading accepted it or refused it in other
+  words. Every premise beside a head fold is plain: a read of one
+  relation, in no layer it names and of no value it may miss, a
+  formula applied by name, or an equality of variables or of a
+  variable and a value written out in full, each reading only what
+  another premise binds (to confirm: widening the fold to more forms,
+  which turns these refusals into answers). Refused:
+  - a premise that is not plain, a fact of several relations, infix
+    arithmetic, `:in`, `(option …)`, `unless`, or a supplied formula,
+    `syntax/read`, `Error::Unsupported`, naming the premise and the
+    plain forms;
+  - a premise reading a variable no other premise binds, a tie of two
+    variables nothing reads, `(?q = ?r)`, or a comparison of them,
+    `Error::Unsupported`, naming the premise;
+  - a value no premise binds by a read, a formula the engine computes
+    or a tie to either, `Error::Unsupported`;
+  - a head typed by a listing, `keyword`, `any`, a record or a keyed
+    collection, `Error::Unsupported`: only a head typed by a word,
+    `integer`, `natural`, `float`, `text`, `entity` or `boolean`, folds
+    (to confirm: folding into the others);
+  - a subject that is neither a variable nor an entity,
+    `Error::Refused`; a subject no read binds, a variable (an equality
+    or a formula does not bind it) or a constant, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
@@ -79,12 +82,21 @@ What this changes for you:
   - a value arithmetic makes of a class the head's claim does not
     hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
     naming the head.
+- Refused as before, in the same words: a head relation no claim
+  declares, `Error::Undeclared`; one naming several claims,
+  `Error::Several`; a head of no subject, `(_ :rel (max ?v))`, as a
+  report of no entity.
+- The claim of a head fold's relation is declared for the document
+  that asks the select alone, and forgotten when the next is read: a
+  session running many distinct selects holds no more for them.
 - `sum`, `count` and the other folds in a select's head stay refused,
   as before.
 
 Why: a fold in a head means the same in a select as in a concept, and
 the old reading answered nothing for the select an author writes to
-ask for a maximum.
+ask for a maximum. A head that folds where it can and elects where it
+cannot would mean two things by the shape of its premises, so what it
+cannot fold is refused, never read another way.
 
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 

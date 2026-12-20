@@ -1976,4 +1976,45 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A select whose head folds declares the claim of its fold for the
+    /// document that asks it alone: a session running many selects, each
+    /// distinct, declares no more relations for them once the next
+    /// document is read, and the relations it holds are those it held
+    /// before them.
+    #[test]
+    fn it_forgets_a_head_folds_claim_when_the_next_document_is_read() -> Result<(), Error> {
+        let mut analyzer = Analyzer::new()?;
+        let claims = check(
+            &mut analyzer,
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:out/m integer) :xyz.out/m)",
+        );
+        assert!(
+            claims.refusals().next().is_none(),
+            "{:?}",
+            claims.diagnostics()
+        );
+        let _ = check(&mut analyzer, "");
+        let before = analyzer.relations().clone();
+        for at in 0..50 {
+            let select = check(
+                &mut analyzer,
+                &format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = {at}))"),
+            );
+            assert!(
+                select.refusals().next().is_none(),
+                "{:?}",
+                select.diagnostics()
+            );
+            assert_ne!(
+                analyzer.relations(),
+                &before,
+                "the select declares its fold"
+            );
+        }
+        let _ = check(&mut analyzer, "");
+        assert_eq!(analyzer.relations(), &before);
+        Ok(())
+    }
 }

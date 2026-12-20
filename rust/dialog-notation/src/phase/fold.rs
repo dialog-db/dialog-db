@@ -62,6 +62,9 @@ pub(crate) struct Lifted {
     /// reports it: by Dialog-DB's domain of the fold, the domain and the
     /// name of the relation folded, `app.board` and `score`.
     pub answers: Vec<(String, String, String)>,
+    /// Whether the fold is a select's head's, whose claim is declared for
+    /// the document being read alone ([`Relations::declare_transient`]).
+    pub transient: bool,
 }
 
 /// The aggregator a read's term applies and the variable it binds:
@@ -342,10 +345,12 @@ const HEAD_FOLDS: [&str; 2] = ["max", "min"];
 
 /// Of a select, its head, the fold its value applies, the variable it
 /// folds and the premises after the head, where the head's value folds a
-/// variable another premise binds: `(select (?t :out/m (max ?v)) (?t
-/// :c/v* ?v))`. `None` for any other form, a select whose head elects
-/// what the head itself reads, `(select (?t :c/v* (max ?v)))`, among
-/// them.
+/// variable a premise binds: `(select (?t :out/m (max ?v)) (?t :c/v*
+/// ?v))`. Whether the fold can be answered is [`lift_head`]'s to say, and
+/// it refuses what it cannot: a head that folds never reads its head as
+/// an election instead. `None` for any other form, a select whose head
+/// elects what the head itself reads, `(select (?t :c/v* (max ?v)))` or
+/// `(select (?t :c/v* (max ?v)) (0 < ?v))`, among them.
 fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])> {
     if tree.applies() != Some("select") {
         return None;
@@ -361,50 +366,44 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
             Some(Syntax::Variable(out)) => Some((*word, out.clone())),
             _ => None,
         })?;
-    // A select asking a supplied formula, `syntax/read`, is answered on a
-    // path of its own a laid rule cannot take: it reads its head as
-    // before.
-    let supplied = rest.iter().any(|premise| {
-        super::formula_parts(premise)
-            .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
-    });
-    (!supplied
-        && rest.iter().all(plain)
-        && rest.iter().all(|premise| settled(premise, rest))
-        && head_binds(&out, rest))
-    .then_some((head, word, out, rest))
+    named_by_a_premise(&out, rest).then_some((head, word, out, rest))
 }
 
-/// Whether what `premise`, a formula among `premises`, reads is bound by
-/// another premise, [`head_binds`]: each side of an equality or a
-/// comparison, and each input of a formula the engine computes. A rule
-/// derives only what its premises bind, so a laid rule holding `(?q =
-/// ?r)` with neither side read would be refused in its own words; such a
-/// select reads its head as before. Any other premise is settled.
-fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
-    let Some((input, name, output)) = super::formula_parts(premise) else {
-        return true;
-    };
-    let comparison = !name.chars().any(char::is_alphanumeric);
-    let engine = crate::compile::ENGINE_FORMULAS
-        .iter()
-        .any(|(known, _)| *known == name);
-    let mut read = Vec::new();
-    if comparison {
-        input.variables(&mut read);
-        output.variables(&mut read);
-    } else if engine {
-        input.variables(&mut read);
-    }
-    read.iter().all(|variable| head_binds(variable, premises))
+/// Whether a premise among `premises` names `variable` where it could
+/// bind it: anywhere but in a comparison, `(0 < ?v)`, which tests it, or
+/// under `unless`, which reads what holds no row.
+fn named_by_a_premise(variable: &str, premises: &[Syntax]) -> bool {
+    let named = Syntax::Variable(variable.to_string());
+    premises.iter().any(|premise| {
+        if premise.applies() == Some("unless") {
+            return false;
+        }
+        if let Some((_, name, _)) = super::formula_parts(premise)
+            && comparison(name)
+        {
+            return false;
+        }
+        mentions(premise, &named)
+    })
 }
+
+/// Whether `name`, a formula's, is a comparison, `<` or `!=`, which tests
+/// its sides and binds neither, as `=` may.
+fn comparison(name: &str) -> bool {
+    name != "=" && !name.chars().any(char::is_alphanumeric)
+}
+
+/// The forms a head fold's premises may take, as a refusal names them.
+const PLAIN: &str = "a read of one relation, in no layer it names and of no value it may \
+                     miss, a formula applied by name, or an equality of variables or of a \
+                     variable and a value written out in full";
 
 /// Whether `premise` is a form a head fold's laid rule takes as the
 /// select does: a read of one relation, in no layer it names and of no
 /// value it may miss, a formula applied by name, or an equality of two
-/// variables or of a variable and a value written out in full. A select
-/// with any other premise reads its head as before (to confirm: widening
-/// the fold to it). A primitive resolver fact, `(_ claim/one {…})`, has a
+/// variables or of a variable and a value written out in full. A head
+/// fold beside any other premise is refused (to confirm: widening the
+/// fold to it). A primitive resolver fact, `(_ claim/one {…})`, has a
 /// formula's shape and is plain too: both paths read it as a fact, and it
 /// binds nothing the fold counts ([`head_binds`]).
 fn plain(premise: &Syntax) -> bool {
@@ -423,6 +422,29 @@ fn plain(premise: &Syntax) -> bool {
     let mut bound = Vec::new();
     required(&value, &mut bound);
     relation.as_label().is_some() && applied_layer(premise).is_none() && all == bound
+}
+
+/// Whether what `premise`, a formula among `premises`, reads is bound by
+/// another premise, [`head_binds`]: each side of an equality or a
+/// comparison, and each input of a formula the engine computes. A rule
+/// derives only what its premises bind, so a laid rule holding `(?q =
+/// ?r)` with neither side read would not be one; a head fold beside such
+/// a premise is refused. Any other premise is settled.
+fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
+    let Some((input, name, output)) = super::formula_parts(premise) else {
+        return true;
+    };
+    let engine = crate::compile::ENGINE_FORMULAS
+        .iter()
+        .any(|(known, _)| *known == name);
+    let mut read = Vec::new();
+    if name == "=" || comparison(name) {
+        input.variables(&mut read);
+        output.variables(&mut read);
+    } else if engine {
+        input.variables(&mut read);
+    }
+    read.iter().all(|variable| head_binds(variable, premises))
 }
 
 /// Whether a premise among `premises` binds `variable` for a head fold: a
@@ -561,31 +583,82 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     let Some((Some(subject), relation_name, _)) = fact_parts(head) else {
         return Ok(None);
     };
-    // A head whose relation names one claim typed by a word folds; any
-    // other reads its head as before, its refusals as they were. A name
-    // of several claims is told apart by the value it holds, which a fold
-    // of the rows does not write; and only a head typed by a word,
-    // `integer`, `text`, `entity`, holds one value of a kind the rows'
-    // values are checked against here. A listing, `keyword`, `any`, a
-    // record or a keyed collection reads its head as before, and so does
-    // a relation no claim declares, or one named by a variable. So does a
-    // subject that is neither a variable nor an entity written out.
+    // A relation no claim declares, one naming several claims, and a
+    // head of no subject, `_`, are refused as before, by the head's
+    // reading: `Error::Undeclared`, `Error::Several`, and a report of no
+    // entity.
     let Some(named) = relation_name.as_label() else {
-        return Ok(None);
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds the select's rows into {relation_name}, which is no relation \
+             written out: name the relation the head folds into"
+        ))));
     };
     let claims = relations.claims(named);
     let Some(claim) = claims.first() else {
         return Ok(None);
     };
-    let worded = matches!(&claim.value, super::claim::Type::Word(_));
-    let subject_kind = matches!(
+    if claims.len() > 1 || matches!(subject, Syntax::Blank) {
+        return Ok(None);
+    }
+    // Only a head typed by a word, `integer`, `text`, `entity`, holds one
+    // value of a kind the rows' values are checked against here (to
+    // confirm: folding into a listing, `keyword`, `any`, a record or a
+    // keyed collection).
+    if !matches!(&claim.value, super::claim::Type::Word(word) if word != "any") {
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds the select's rows into {relation_name}, a claim of {}: a select's \
+             head folds into a claim of a word, `integer`, `natural`, `float`, `text`, \
+             `entity` or `boolean`",
+            claim.value.form()
+        ))));
+    }
+    if !matches!(
         subject,
         Syntax::Variable(_) | Syntax::Constant(dialog_corpus::Value::Entity(_))
-    );
-    // A head of no subject, `_`, keeps the old reading, which refuses a
-    // report of no entity.
-    if claims.len() > 1 || !worded || !subject_kind {
-        return Ok(None);
+    ) {
+        return Err(refuse(Error::Refused(format!(
+            "{head} folds the select's rows by {subject}, which is no entity: the rows are \
+             grouped by the head's subject, a variable or an entity"
+        ))));
+    }
+    // The premises are the laid rule's too: each one is a form both
+    // read alike, and reads only what another binds.
+    let blocking = |premise: &Syntax, why: &str| -> Refusal {
+        (
+            at_head(),
+            Error::Unsupported(format!(
+                "{head} folds the select's rows, and {premise} {why}: a head fold's premises \
+                 are each {PLAIN}"
+            )),
+        )
+    };
+    for premise in rest {
+        if super::formula_parts(premise)
+            .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+        {
+            return Err(blocking(premise, "asks a supplied formula"));
+        }
+        if !plain(premise) {
+            return Err(blocking(premise, "is none of these"));
+        }
+    }
+    if rest.iter().any(folds) {
+        return Err(refuse(Error::Unsupported(format!(
+            "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
+             and select the fold over the concept"
+        ))));
+    }
+    if let Some(premise) = rest.iter().find(|premise| !settled(premise, rest)) {
+        return Err(blocking(
+            premise,
+            "reads a variable no other premise binds, by a read, a formula or a tie to either",
+        ));
+    }
+    if !head_binds(&out, rest) {
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds ?{out}, which no premise binds by a read, a formula the engine \
+             computes, or a tie to either or to a value written out in full"
+        ))));
     }
     if applied_layer(head).is_some() {
         return Err(refuse(Error::Refused(format!(
@@ -637,12 +710,6 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         {
             return Err(refuse(error));
         }
-    }
-    if rest.iter().any(folds) {
-        return Err(refuse(Error::Unsupported(format!(
-            "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
-             and select the fold over the concept"
-        ))));
     }
     let framed = data::list([
         data::text("select"),
@@ -703,6 +770,7 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         claims: vec![fold_claim],
         rules: vec![rule],
         answers,
+        transient: true,
     }))
 }
 
@@ -738,6 +806,7 @@ pub(crate) fn lift(
         claims: Vec::new(),
         rules: Vec::new(),
         answers: Vec::new(),
+        transient: false,
     };
     let mut premises: Vec<Syntax> = Vec::new();
     // Each variable a fold binds, with the read that binds it.

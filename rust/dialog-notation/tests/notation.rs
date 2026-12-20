@@ -4425,13 +4425,6 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(select (?t :c/v* (max ?v)))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
         ),
-        // A tie of two variables no premise reads would leave the laid
-        // rule deriving what it does not bind: the select reads its head
-        // as before, an election of `:out/m`, which holds nothing.
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?q = ?r))",
-            vec![],
-        ),
         // A value read of `any` that the head's claim does not hold is
         // left out, as a rule writing it leaves it out: c:1's text.
         (
@@ -4464,7 +4457,12 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 
 /// A select whose head folds its rows is refused at the check, each with
 /// its own variant, where it cannot answer as the author means, and
-/// nothing is written:
+/// nothing is written; it is never read as an election of its head
+/// instead:
+/// - a premise a head fold does not take, `(option …)`, `unless`, a
+///   supplied formula, or a tie of variables no other premise binds,
+///   `Error::Unsupported`, naming the premise;
+/// - a head of a listing, `keyword` or `any`, `Error::Unsupported`;
 /// - a variable tied to two values, `Error::Refused`, as a select's own
 ///   premises are;
 /// - a relation naming several claims, `Error::Several`, as before (it
@@ -4493,17 +4491,96 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/two text) :xyz.out/two-text)
              (claim (:c/ref entity) :xyz.c/ref)
              (claim (:c/k natural) :xyz.c/k)
+             (claim (:c/kw keyword) :xyz.c/kw)
+             (claim (:out/level [:low :high]) :xyz.out/level)
              (assert (c:1 :c/v* 3))",
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 12] = [
-        // A tie of two variables no premise reads keeps the old reading,
-        // which refuses an elector over what only a premise binds, as
-        // before: not the laid rule's refusal of what it does not bind.
+    let cases: &[(&str, Matched)] = &[
+        // A tie of two variables no other premise reads would leave the
+        // laid rule deriving what it does not bind.
         (
             "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3) (?q = ?r))",
-            |error| matches!(error, Error::Refused(why) if why.contains("is a fold") && !why.contains("rule")),
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("(?q = ?r)") && why.contains("no other premise binds"))
+            },
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?q < ?r))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("(?q < ?r)") && why.contains("no other premise binds"))
+            },
+        ),
+        // A premise that is not plain is named, with the plain forms.
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("(?t :c/v* (option ?v)) is none of these")
+                    && why.contains("a read of one relation"))
+            },
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* (option ?x)) (?v = ?x))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains("(option ?x)")),
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains("(option ?t)")),
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v :in :session))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains(":in :session) is none of these"))
+            },
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v :c/name ?n))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains(":c/name ?n) is none of these"))
+            },
+        ),
+        (
+            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 : ?x)))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("?x)) is none of these"))
+            },
+        ),
+        (
+            "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v) (unless (c:1 :c/name _)))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("(unless") && why.contains("is none of these"))
+            },
+        ),
+        (
+            "(select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s)
+               ({:text ?s} syntax/read {:at ?k :tree ?t}))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("syntax/read") && why.contains("supplied formula"))
+            },
+        ),
+        // Only a head of a word folds.
+        ("(select (?t :out/level (max ?v)) (?t :c/kw ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
+        }),
+        ("(select (?t :out/any (max ?v)) (?t :c/v* ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains(":out/any") && why.contains("a claim of any"))
+        }),
+        // A `_` subject is refused by the head's reading, as before, on
+        // any head.
+        (
+            "(select (_ :out/any (max ?v)) (?t :c/v* ?v))",
+            |error| matches!(error, Error::Refused(why) if why.contains("reported of no entity")),
         ),
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
@@ -4560,61 +4637,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         );
         assert_eq!(notebook.branch.revision(), before, "{select}");
     }
-    // A select asking a supplied formula is answered on a path of its own
-    // and reads its head as before: the check does not refuse it.
-    let asked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
-        "(claim (:c/v* integer) :xyz.c/v)
-         (claim (:c/name text) :xyz.c/name)
-         (claim (:out/m integer) :xyz.out/m)
-         (select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s)
-           ({:text ?s} syntax/read {:at ?k :tree ?t}))",
-    );
-    assert!(
-        asked.refusals().next().is_none(),
-        "{:?}",
-        asked.diagnostics()
-    );
-    // A select with a premise that is not plain, read where it may be
-    // missing, `(option …)`, or under `unless`, reads its head as before,
-    // and so does one whose head is a listing.
-    let optional = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
-        "(claim (:c/v* integer) :xyz.c/v)
-         (claim (:out/m integer) :xyz.out/m)
-         (select (?t :out/m (max ?v)) (?t :c/v* (option ?x)) (?v = ?x))
-         (select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))
-         (claim (:c/ref entity) :xyz.c/ref)
-         (select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))
-         (claim (:c/name text) :xyz.c/name)
-         (select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))
-         (claim (:c/kw keyword) :xyz.c/kw)
-         (claim (:out/level [:low :high]) :xyz.out/level)
-         (select (?t :out/level (max ?v)) (?t :c/kw ?v))",
-    );
-    assert!(
-        optional.refusals().next().is_none(),
-        "{:?}",
-        optional.diagnostics()
-    );
-    // A `_` subject on an `any` head is not folded either: the head is
-    // read as before, which refuses a report of no entity, and not in the
-    // fold's words.
-    let blank = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
-        "(claim (:c/v* integer) :xyz.c/v)
-         (claim (:out/any any) :xyz.out/any)
-         (select (_ :out/any (max ?v)) (?t :c/v* ?v))",
-    );
-    let refusals: Vec<_> = blank.refusals().map(|found| &found.refusal).collect();
-    assert!(
-        matches!(
-            refusals.as_slice(),
-            [Some(Error::Refused(message))] if message.contains("reported of no entity")
-        ),
-        "{:?}",
-        blank.diagnostics()
-    );
     Ok(())
 }
 
