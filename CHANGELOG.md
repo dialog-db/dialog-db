@@ -32,17 +32,26 @@ greatest `?v` the premises bind for `c:1`.
 What this changes for you:
 
 - `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
-  binds `?v`, answer the greatest or least `?v` of each `S`, reported
-  as `:rel`. The head's relation is not read; its claim gives the
+  binds `?v` (a read, an equality, or a formula's output), answer the
+  greatest or least `?v` of each `S`, reported as `:rel`. The head's relation is not read; its claim gives the
   answer's type and must be declared, or the select is refused,
   `Error::Undeclared`. Through a select asked once and a select kept
   standing alike.
 - A head that elects what it reads itself, `(select (?t :c/v* (max
   ?v)))`, answers as before.
-- Refused at the check: a head fold of no subject, `(_ :rel (max ?v))`,
-  `Error::Refused`; a head fold beside a premise that folds too,
-  `Error::Unsupported`. `sum`, `count` and the other folds in a
-  select's head stay refused, as before.
+- Refused at the check, each where the old reading was accepted:
+  - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
+    The old reading elected across every subject (to confirm: a fold
+    across every row instead);
+  - a subject no premise binds, `Error::Refused`;
+  - a head fold naming a layer, `Error::Refused`;
+  - a value a premise reads optionally, `(?t :c/v* (option ?v))`,
+    `Error::Unsupported`;
+  - a head fold beside a premise that folds too, `Error::Unsupported`;
+  - a value the head's claim holds none of, `Error::Mistyped`, naming
+    the head.
+- `sum`, `count` and the other folds in a select's head stay refused,
+  as before.
 
 Why: a fold in a head means the same in a select as in a concept, and
 the old reading answered nothing for the select an author writes to

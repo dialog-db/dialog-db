@@ -362,7 +362,43 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
             _ => None,
         })?;
     let others: Vec<&Syntax> = rest.iter().collect();
-    bound_by(&out, &others).then_some((head, word, out, rest))
+    (bound_by(&out, &others) || made_by_a_formula(&out, &others)).then_some((head, word, out, rest))
+}
+
+/// Whether `variable` is the output of a formula among `others`, `(?x
+/// math/floor ?n)`, which binds it.
+fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
+    others.iter().any(|premise| {
+        super::formula_parts(premise).is_some_and(|(_, name, output)| {
+            name != "=" && matches!(output, Syntax::Variable(found) if found == variable)
+        })
+    })
+}
+
+/// Whether a read among `premises` binds `variable` where it may be
+/// missing, `(?t :c/v* (option ?v))`.
+fn read_optionally(variable: &str, premises: &[Syntax]) -> bool {
+    premises.iter().any(|premise| {
+        let Some((_, _, value)) = fact_parts(premise) else {
+            return false;
+        };
+        let mut optional = Vec::new();
+        collect_options(&value, &mut optional);
+        optional.iter().any(|name| name == variable)
+    })
+}
+
+/// The variables of `value` read under `option`, at any depth.
+fn collect_options(value: &Syntax, into: &mut Vec<String>) {
+    if let Some(inner) = wrapped(value, "option") {
+        inner.variables(into);
+        return;
+    }
+    if let Syntax::Map(entries) = value {
+        for (_, member) in entries {
+            collect_options(member, into);
+        }
+    }
 }
 
 /// A select whose head folds its rows, [`head_fold`], as a select of the
@@ -401,10 +437,38 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              layer; name the layer on the premises that read"
         ))));
     }
+    if let Syntax::Variable(name) = subject {
+        let others: Vec<&Syntax> = rest.iter().collect();
+        if !bound_by(name, &others) && !made_by_a_formula(name, &others) {
+            return Err(refuse(Error::Refused(format!(
+                "{head} folds the select's rows by ?{name}, which no premise binds: the rows \
+                 are grouped by the head's subject, so a premise reads it"
+            ))));
+        }
+    }
+    if read_optionally(&out, rest) {
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds ?{out}, which a premise reads where it may be missing: fold a \
+             value every row holds"
+        ))));
+    }
     let named = relation_name.as_label().unwrap_or_default();
     let Some(claim) = relations.claims(named).first() else {
         return Err(refuse(relations.undeclared(named)));
     };
+    // What the premises bind `out` to is what the head's relation holds,
+    // refused here in the author's terms as a rule's write would be.
+    let types = super::view::bound_types(rest, relations);
+    if let Some(bound) = types.get(&out)
+        && let Some(unfit) = super::view::unfit(&claim.value, bound)
+    {
+        return Err(refuse(Error::Mistyped(Box::new(crate::Mistyped {
+            write: head.to_string(),
+            variable: format!("?{out}"),
+            declared: claim.value.form().to_string(),
+            bound: unfit,
+        }))));
+    }
     if rest
         .iter()
         .any(|premise| folds(premise) || unless_folding(premise).is_some())
@@ -431,16 +495,20 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     // relation is the fold `max` or `min` of its values.
     let fold_claim =
         parsed(&format!("(claim (:{folded}* {kind}) :{attribute})")).map_err(refuse)?;
-    let mut rule = parsed(&format!("(deduce (?s :{folded}* ?{out}))")).map_err(refuse)?;
-    rule = placed(rule, "s", subject);
+    // The templates name only variables of their own, renamed to names
+    // an author cannot write before the author's are placed, so `?s` or
+    // `?o` written by an author is the author's.
+    let author = |tree: Syntax| -> Syntax {
+        let tree = renamed(tree, "s", "s[head]");
+        let tree = renamed(tree, "o", "o[head]");
+        let tree = placed(tree, "s[head]", subject);
+        placed(tree, "o[head]", &Syntax::Variable(out.clone()))
+    };
+    let mut rule = author(parsed(&format!("(deduce (?s :{folded}* ?o))")).map_err(refuse)?);
     if let Syntax::Application(_, operand) = &mut rule {
         operand.items.extend(rest.iter().cloned());
     }
-    let read = placed(
-        parsed(&format!("(?s :{folded}* ({word} ?{out}))")).map_err(refuse)?,
-        "s",
-        subject,
-    );
+    let read = author(parsed(&format!("(?s :{folded}* ({word} ?o))")).map_err(refuse)?);
     let mut answers = Vec::new();
     if let (Some((domain, name)), Some((fold_domain, _))) =
         (claim.the.split_once('/'), attribute.split_once('/'))
