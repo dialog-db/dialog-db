@@ -68,6 +68,9 @@ pub use markup::{
 };
 #[cfg(not(feature = "markup"))]
 pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template};
+/// The namespace a template's element is made in, which a display's
+/// [`policy::Policy`] accepts or refuses.
+pub use markup::{HTML_NAMESPACE, Namespace, SVG_NAMESPACE};
 
 use dialog_corpus::Value;
 
