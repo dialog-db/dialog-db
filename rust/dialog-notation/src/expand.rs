@@ -1743,14 +1743,18 @@ struct Asking {
     rules: Vec<u32>,
 }
 
+/// What tries of the rules about syntax gave, each by what was tried
+/// ([`Asking`]), kept with the surplus of its walk ([`crate::pattern::Kept`]).
+type Tries<T> = std::collections::HashMap<Asking, crate::pattern::Kept<T>>;
+
 thread_local! {
     /// What each try of the rules about syntax gave in the check form by
     /// form under way ([`Expander::ask`]), given again in a later pass.
-    static TRIED: std::cell::RefCell<std::collections::HashMap<Asking, crate::pattern::Kept<Tried>>> =
+    static TRIED: std::cell::RefCell<Tries<Tried>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// The warnings each form was found to have in the check form by form
     /// under way ([`Expander::diagnose`]), given again in a later pass.
-    static WARNED: std::cell::RefCell<std::collections::HashMap<Asking, crate::pattern::Kept<Warned>>> =
+    static WARNED: std::cell::RefCell<Tries<Warned>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
