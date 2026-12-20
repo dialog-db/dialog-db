@@ -1280,6 +1280,14 @@ impl Syntax {
                 Value::UnsignedInt(natural) => Form::Number(natural.to_string()),
                 Value::SignedInt(integer) => Form::Number(integer.to_string()),
                 Value::Float(float) => Form::Number(format!("{float:?}")),
+                // The notation has no decimal spelling: a number literal
+                // reads back as an integer or the nearest float. A decimal
+                // is written as the float that is the same number, and one
+                // no float is has no written form, as bytes have none.
+                Value::Decimal(_) => match written_decimal(value) {
+                    Some(float) => Form::Number(format!("{float:?}")),
+                    None => Form::Symbol(UNWRITTEN.into()),
+                },
                 Value::Entity(entity) => match entity.as_str().strip_suffix(':') {
                     Some(name) if !name.is_empty() && !name.contains(':') => {
                         Form::Label(name.to_string())
@@ -1341,9 +1349,20 @@ const UNWRITTEN: &str = "…";
 
 /// Whether `value` has no written form: bytes, or a map or a list that
 /// holds them.
+/// The float that is the same number as the decimal `value`, the one a
+/// number literal written for it reads back as, if there is one.
+pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
+    let Value::Decimal(decimal) = value else {
+        return None;
+    };
+    let float = decimal.to_f64();
+    Value::Float(float).same_number(value).then_some(float)
+}
+
 fn unwritable(value: &Value) -> bool {
     match value {
         Value::Bytes(_) | Value::Record(_) => true,
+        Value::Decimal(_) => written_decimal(value).is_none(),
         Value::Composite(composite) if composite.is_map() => composite
             .entries()
             .any(|(key, value)| unwritable(&key) || unwritable(&value)),
@@ -1360,7 +1379,9 @@ impl Syntax {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
                 Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
-                    "bytes have no written form, so a tree that holds them is not printed".into(),
+                    "bytes, and a decimal no number literal reads back as, have no written \
+                     form, so a tree that holds them is not printed"
+                        .into(),
                 )),
                 Syntax::Application(operator, operand) => {
                     check(operator)?;
@@ -2180,6 +2201,30 @@ mod tests {
                 crate::parse(text)
             );
         }
+        Ok(())
+    }
+
+    /// The notation has no decimal spelling. A decimal is printed as the
+    /// float that is the same number, which reads back as that number, and
+    /// a view shows it so. One that no float is, with more digits than a
+    /// float holds, has no written form, as bytes have none.
+    #[test]
+    fn it_prints_a_decimal_as_the_float_that_is_the_same_number() -> Result<(), Error> {
+        let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+        let price = decimal("4.369");
+        let printed = Syntax::Constant(price.clone()).printed()?;
+        assert_eq!(printed, "4.369");
+        match crate::parse(&printed)?.as_slice() {
+            [Syntax::Constant(read)] => assert!(read.same_number(&price), "{read:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::view::text(&price), "4.369");
+        let long = decimal("4.369000000000000000000000000001");
+        assert!(matches!(
+            Syntax::Constant(long.clone()).printed(),
+            Err(Error::Unsupported(_))
+        ));
+        assert_ne!(crate::view::text(&long), "4.369");
         Ok(())
     }
 

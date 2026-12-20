@@ -89,6 +89,12 @@ pub fn text(value: &Value) -> String {
         Value::UnsignedInt(number) => number.to_string(),
         Value::SignedInt(number) => number.to_string(),
         Value::Float(number) => number.to_string(),
+        // As the float that is the same number when there is one, and
+        // otherwise by every digit it has.
+        Value::Decimal(decimal) => match crate::syntax::written_decimal(value) {
+            Some(float) => float.to_string(),
+            None => decimal.to_string(),
+        },
         Value::Symbol(symbol) => symbol.to_string(),
         Value::Bytes(_) | Value::Record(_) | Value::Composite(_) => format!("{value:?}"),
     }

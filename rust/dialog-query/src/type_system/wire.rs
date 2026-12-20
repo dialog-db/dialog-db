@@ -76,7 +76,7 @@ use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinemen
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 12] = [
+const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -84,6 +84,7 @@ const VARIANTS: [(&str, Option<ValueType>); 12] = [
     ("uint", Some(ValueType::UnsignedInt)),
     ("int", Some(ValueType::SignedInt)),
     ("float", Some(ValueType::Float)),
+    ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
     ("list", Some(ValueType::List)),
@@ -966,7 +967,8 @@ fn bound_value(json: &Json) -> Result<Value, String> {
     match json {
         Json::Object(entries) if entries.len() == 1 => match entries.iter().next() {
             Some((tag, Json::String(digits))) => {
-                let value = match ValueType::named(tag).filter(|named| named.uri() == tag) {
+                let value = match ValueType::named(tag).filter(|named| named.uri() == tag.as_str())
+                {
                     Some(ValueType::UnsignedInt) => digits.parse().ok().map(Value::UnsignedInt),
                     Some(ValueType::SignedInt) => digits.parse().ok().map(Value::SignedInt),
                     _ => return tagged(),
@@ -1027,6 +1029,9 @@ fn json_to_value(json: &Json) -> Result<Value, WireError> {
             } else {
                 return Err(WireError::Malformed("bound: number"));
             }
+        }
+        Json::Object(o) if o.contains_key("decimal:") => {
+            serde_json::from_value(json.clone()).map_err(|_| WireError::Malformed("decimal"))?
         }
         Json::String(text) => Value::String(text.clone()),
         Json::Bool(flag) => Value::Boolean(*flag),

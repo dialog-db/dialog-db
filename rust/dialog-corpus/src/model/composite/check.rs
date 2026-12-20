@@ -143,7 +143,7 @@ fn body(bytes: &[u8], at: usize, atoms: usize, used: &mut Used, depth: usize) ->
                 used.mark(index);
                 (Some(index), end)
             }
-            kind if kind == ValueDataType::Composite as u8 => {
+            kind if kind == ValueDataType::Composite.byte() => {
                 (None, self::body(bytes, slot + 1, atoms, used, depth + 1)?)
             }
             _ => return None,
@@ -225,10 +225,10 @@ fn atom_canonical(atom: &[u8]) -> bool {
     let Some((&kind, payload)) = atom.split_first() else {
         return false;
     };
-    if kind > ValueDataType::Number as u8 {
+    if kind > ValueDataType::Number.byte() {
         return false;
     }
-    if kind == ValueDataType::String as u8
+    if kind == ValueDataType::String.byte()
         && let Some((&0, text)) = payload.split_last()
         && !text.contains(&0)
     {
