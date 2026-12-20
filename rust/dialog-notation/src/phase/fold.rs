@@ -453,7 +453,7 @@ fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
         folds(premise) && {
             let mut named = Vec::new();
             premise.variables(&mut named);
-            named.iter().any(|name| *name == out)
+            named.contains(&out)
         }
     });
     folding.then(|| {
