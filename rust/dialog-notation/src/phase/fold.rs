@@ -361,8 +361,110 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
             Some(Syntax::Variable(out)) => Some((*word, out.clone())),
             _ => None,
         })?;
-    let others: Vec<&Syntax> = rest.iter().collect();
-    (bound_by(&out, &others) || made_by_a_formula(&out, &others)).then_some((head, word, out, rest))
+    head_binds(&out, rest).then_some((head, word, out, rest))
+}
+
+/// Whether a premise among `premises` binds `variable` for a head fold: a
+/// read that does not fold naming it as its subject or in its value (not
+/// its layer), a formula making it, or an equality tying it to a value
+/// written out or to a variable such a read binds. An equality that only
+/// tests two variables nothing else binds binds neither.
+fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
+    let read = |variable: &str| {
+        premises.iter().any(|premise| {
+            if premise.applies() == Some("unless") || folds(premise) {
+                return false;
+            }
+            let Some((subject, _, value)) = fact_parts(premise) else {
+                return false;
+            };
+            let mut named = Vec::new();
+            value.variables(&mut named);
+            if let Some(subject) = subject {
+                subject.variables(&mut named);
+            }
+            named.iter().any(|name| name == variable)
+        })
+    };
+    if read(variable) {
+        return true;
+    }
+    let others: Vec<&Syntax> = premises.iter().collect();
+    if made_by_a_formula(variable, &others) {
+        return true;
+    }
+    premises.iter().any(|premise| {
+        let Some((left, "=", right)) = super::formula_parts(premise) else {
+            return false;
+        };
+        let tied = |this: &Syntax, other: &Syntax| {
+            matches!(this, Syntax::Variable(name) if name == variable)
+                && match other {
+                    Syntax::Variable(other) => read(other),
+                    _ => true,
+                }
+        };
+        tied(left, right) || tied(right, left)
+    })
+}
+
+/// Whether `tree` holds `part` anywhere in it.
+fn mentions(tree: &Syntax, part: &Syntax) -> bool {
+    if tree == part {
+        return true;
+    }
+    match tree {
+        Syntax::Application(operator, operand) => {
+            mentions(operator, part)
+                || operand.items.iter().any(|item| mentions(item, part))
+                || operand.terms.values().any(|term| mentions(term, part))
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| mentions(key, part) || mentions(value, part)),
+        Syntax::Tuple(items) => items.iter().any(|item| mentions(item, part)),
+        _ => false,
+    }
+}
+
+/// Of a select whose head elects, `(?t :out/m (max ?n))`, the refusal
+/// where only a premise's fold binds `?n`, `(?t :c/v* (count ?n))`: a fold
+/// of a fold is not folded, and reading the head as an election of its
+/// own relation would answer what its author did not ask.
+fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
+    if tree.applies() != Some("select") {
+        return None;
+    }
+    let operand = tree.operand()?;
+    let (head, rest) = operand.items.split_first()?;
+    let (Some(_), _, value) = fact_parts(head)? else {
+        return None;
+    };
+    let out = HEAD_FOLDS
+        .iter()
+        .find_map(|word| match wrapped(&value, word) {
+            Some(Syntax::Variable(out)) => Some(out.clone()),
+            _ => None,
+        })?;
+    if head_binds(&out, rest) {
+        return None;
+    }
+    let folding = rest.iter().any(|premise| {
+        folds(premise) && {
+            let mut named = Vec::new();
+            premise.variables(&mut named);
+            named.iter().any(|name| *name == out)
+        }
+    });
+    folding.then(|| {
+        (
+            vec![Segment::Item(0)],
+            Error::Unsupported(format!(
+                "{head} folds ?{out}, which only a premise's fold binds: fold the premise's \
+                 read in a concept, and select the fold over the concept"
+            )),
+        )
+    })
 }
 
 /// Whether `variable` is the output of a formula among `others`, `(?x
@@ -437,14 +539,15 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              layer; name the layer on the premises that read"
         ))));
     }
-    if let Syntax::Variable(name) = subject {
-        let others: Vec<&Syntax> = rest.iter().collect();
-        if !bound_by(name, &others) && !made_by_a_formula(name, &others) {
-            return Err(refuse(Error::Refused(format!(
-                "{head} folds the select's rows by ?{name}, which no premise binds: the rows \
-                 are grouped by the head's subject, so a premise reads it"
-            ))));
-        }
+    let unbound = match subject {
+        Syntax::Variable(name) => !head_binds(name, rest),
+        constant => !rest.iter().any(|premise| mentions(premise, constant)),
+    };
+    if unbound {
+        return Err(refuse(Error::Refused(format!(
+            "{head} folds the select's rows by {subject}, which no premise reads: the rows \
+             are grouped by the head's subject, so a premise reads it"
+        ))));
     }
     if read_optionally(&out, rest) {
         return Err(refuse(Error::Unsupported(format!(
@@ -536,6 +639,9 @@ pub(crate) fn lift(
     relations: &Relations,
     display: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Lifted>, Refusal> {
+    if let Some(refusal) = elects_a_fold(tree) {
+        return Err(refusal);
+    }
     if let Some(lifted) = lift_head(tree, relations)? {
         return Ok(Some(lifted));
     }

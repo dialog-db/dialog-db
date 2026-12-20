@@ -688,6 +688,33 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The refusal of `premises` that hold a list holding itself, read as
+/// they are and through the bindings of each concept a premise reads
+/// (`concepts`, [`inlined_bindings`]), each refusal saying the premise
+/// it came through; `None` where nothing holds itself.
+fn self_holding(premises: &[Syntax], concepts: &BTreeMap<String, Vec<Bindings>>) -> Option<Error> {
+    if let Err(error) = super::closure::self_held(premises) {
+        return Some(error);
+    }
+    for premise in premises {
+        for inlined in inlined_bindings(premise, concepts) {
+            let read = [premises.to_vec(), inlined].concat();
+            if let Err(error) = super::closure::self_held(&read) {
+                return Some(match error {
+                    Error::Circular(name, path) => {
+                        Error::Circular(name, [vec![premise.to_string()], path].concat())
+                    }
+                    Error::BoundTwice(name, first, second) => {
+                        Error::BoundTwice(name, format!("{premise}, through {first}"), second)
+                    }
+                    other => other,
+                });
+            }
+        }
+    }
+    None
+}
+
 /// Whether `tree` equates a list written out to a variable with the
 /// list on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
 /// [`equated_right`] rewrites, asked first so a tree with none, nearly
@@ -866,28 +893,24 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(error) = super::closure::self_held(&premises) {
+        if let Some(error) = self_holding(&premises, &concepts) {
             refused.push((at, (Vec::new(), error)));
+        }
+    }
+    // A select whose head folds its rows lays a rule holding the premises
+    // its author wrote ([`super::fold`]): they are refused as the select's
+    // own would be, in its place.
+    for (at, laid) in &folds {
+        if refused.iter().any(|(held, _)| held == at) {
             continue;
         }
-        let through = premises.iter().flat_map(|premise| {
-            inlined_bindings(premise, &concepts)
-                .into_iter()
-                .map(move |inlined| (premise, inlined))
-        });
-        for (premise, inlined) in through {
-            let read = [premises.clone(), inlined].concat();
-            if let Err(error) = super::closure::self_held(&read) {
-                let error = match error {
-                    Error::Circular(name, path) => {
-                        Error::Circular(name, [vec![premise.to_string()], path].concat())
-                    }
-                    Error::BoundTwice(name, first, second) => {
-                        Error::BoundTwice(name, format!("{premise}, through {first}"), second)
-                    }
-                    other => other,
-                };
-                refused.push((at, (Vec::new(), error)));
+        for rule in laid {
+            let premises = rule
+                .operand()
+                .map(|operand| operand.items.get(1..).unwrap_or_default().to_vec())
+                .unwrap_or_default();
+            if let Some(error) = self_holding(&premises, &concepts) {
+                refused.push((*at, (Vec::new(), error)));
                 break;
             }
         }
@@ -907,6 +930,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     for (at, tree) in trees.iter_mut().enumerate() {
         if !Rule::is(tree) && !refused.iter().any(|(held, _)| *held == at) && equates_left(tree) {
             *tree = equated_right(tree);
+        }
+    }
+    // And so is one among the premises a select's head fold laid.
+    for laid in folds.values_mut() {
+        for rule in laid.iter_mut() {
+            if equates_left(rule) {
+                *rule = equated_right(rule);
+            }
         }
     }
     // Each spread of rows a definition's value holds is read as the

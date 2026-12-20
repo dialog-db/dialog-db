@@ -4248,6 +4248,10 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(select (?t :out/m (max ?s)) (?t :c/v* ?s))",
             vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
         ),
+        (
+            "(select (?o :out/m (max ?v)) (?o :c/v* ?v))",
+            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+        ),
         // A value a formula makes is a value a premise binds.
         (
             "(select (?t :out/m (max ?n)) (?t :c/v* ?x) ({:of ?x :with 1} math/sum ?n))",
@@ -4285,7 +4289,12 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 /// its own variant, where it cannot answer as the author means, and
 /// nothing is written:
 /// - a head of no subject, `Error::Refused`;
-/// - a subject no premise binds, `Error::Refused`;
+/// - a subject no premise reads, a variable or a constant,
+///   `Error::Refused`;
+/// - a head electing a value only a premise's fold binds,
+///   `Error::Unsupported`;
+/// - premises holding a list that holds itself, `Error::BoundTwice`, as
+///   the select's own premises are refused;
 /// - a head naming a layer, `Error::Refused`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a value a premise reads optionally, `Error::Unsupported`;
@@ -4300,17 +4309,31 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "(claim (:c/v* integer) :xyz.c/v)
              (claim (:c/name text) :xyz.c/name)
              (claim (:out/m integer) :xyz.out/m)
+             (claim (:out/any any) :xyz.out/any)
              (assert (c:1 :c/v* 3))",
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 7] = [
-        ("(select (_ :out/m (max ?v)) (?t :c/v* ?v))", |error| {
-            matches!(error, Error::Refused(_))
-        }),
+    let cases: [(&str, Matched); 10] = [
+        (
+            "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
+            |error| matches!(error, Error::Refused(why) if why.contains("no subject")),
+        ),
+        (
+            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
+            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
+        ),
+        (
+            "(select (?t :out/m (max ?n)) (?t :c/v* (count ?n)))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains("only a premise's fold")),
+        ),
+        (
+            "(select (?p :out/any (max ?h)) (?p :c/name ?t) (?h = [1 ?t]) (?h = ?t))",
+            |error| matches!(error, Error::BoundTwice(..)),
+        ),
         (
             "(select (?t :out/m (max ?v)) (?x :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise binds")),
+            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
             "(select (?t :out/m (max ?v) :in :session) (?t :c/v* ?v))",
@@ -4325,7 +4348,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
-            |error| matches!(error, Error::Unsupported(_)),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("in a premise")),
         ),
         ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
             matches!(error, Error::Mistyped(mistyped)
