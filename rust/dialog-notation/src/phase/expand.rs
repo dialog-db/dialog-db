@@ -169,9 +169,14 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// The guaranteed base of fuel each form has, before its walks' grants
 /// ([`grant`]), where a document is checked form by form
 /// (`Analyzer::analyze_forms`). Each form burns its base and grants
-/// first, given afresh in each pass, and only then a burst pool of
-/// [`DOCUMENT_WORK`] that the forms share across every pass; with both
-/// spent, it is refused ([`crate::pattern::apart`]). So a form within its
+/// first, and only then a burst pool of [`DOCUMENT_WORK`] that the forms
+/// share; with both spent, it is refused ([`crate::pattern::apart`]).
+/// Base and pool last every pass of the check, and a walk taken in one
+/// pass under the same rules is given again in the next, burning nothing
+/// ([`Rules::walked`]), so what the passes burn together is bounded by
+/// the forms' bases, their walks' grants and the pool, however many
+/// passes there are. A form is known by its text, in the walks of both
+/// spellings ([`crate::pattern::account`]). So a form within its
 /// base is never starved by others, wherever it stands; a lone form has
 /// its base and the whole pool, at least what a document of it alone is
 /// given, and gets one verdict checked whole or form by form; and a
@@ -205,17 +210,50 @@ pub(crate) const WALK_GRANT: usize = 1 << 13;
 /// string grants no more than a short one, while copying or comparing it
 /// still burns its bytes: granted by bytes, a form holding a string of
 /// four million bytes granted the document 64 million a walk, which other
-/// forms' set patterns could burn. A rule whose match and fill burn no
-/// more than this for each part of the form they walk is not refused for
+/// forms' set patterns could burn. A long string is funded instead by
+/// the walk's own allowance for its bytes ([`BYTE_ALLOWANCE`]). A rule
+/// whose match and fill burn no more than this for each part of the form
+/// they walk, and that allowance for each byte, is not refused for
 /// how often a document uses it. Measured 2026-12-20: `{:a ?x :b ?y :c
 /// ?z ... ?r}` against maps of a thousand entries burns 38,879 a walk,
 /// and a document that uses it eight hundred times is taken.
 pub(crate) const PART_GRANT: usize = 48;
 
-/// The fuel a walk of `form` grants the document: [`WALK_GRANT`], and
-/// [`PART_GRANT`] for each of its parts.
-pub(crate) fn grant(form: &Syntax) -> usize {
-    WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(crate::pattern::parts_upto(form, WORK)))
+/// How much fuel a walk of a form may burn for each byte of the names
+/// and constants at its leaves, beyond its grant, of its own: burnt
+/// first, and what is left of it goes back to neither the document nor
+/// the form's account ([`crate::pattern::bounded_with`]). So a macro
+/// whose form carries a long string can copy and compare it however
+/// often a document uses it, while the string funds no other form's
+/// walk: granted to the document by bytes, a form holding a string of
+/// four million bytes granted 64 million a walk, which other forms' set
+/// patterns could burn.
+pub(crate) const BYTE_ALLOWANCE: usize = 8;
+
+/// The fuel a walk of `form` grants the document, [`WALK_GRANT`] and
+/// [`PART_GRANT`] for each of its parts, and the fuel the walk is given
+/// of its own for the bytes of its leaves ([`BYTE_ALLOWANCE`]).
+pub(crate) fn grant(form: &Syntax) -> (usize, usize) {
+    let parts = crate::pattern::parts_upto(form, WORK);
+    let bytes = crate::pattern::bytes_upto(form, WORK);
+    (
+        WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(parts)),
+        BYTE_ALLOWANCE.saturating_mul(bytes).min(WORK),
+    )
+}
+
+thread_local! {
+    /// The walks taken where the forms of a document are judged apart
+    /// ([`Rules::walked`]), by the form's text and the rules it was
+    /// walked by ([`forget_walks`]).
+    static WALKED: std::cell::RefCell<std::collections::HashMap<(u64, u64), Walk>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Forget the walks taken ([`Rules::walked`]): what a check form by form
+/// does before and after its passes, so no other check is given them.
+pub(crate) fn forget_walks() {
+    WALKED.with(|walked| walked.borrow_mut().clear());
 }
 
 /// How many steps one form may take to its core form. The prelude takes
@@ -761,6 +799,7 @@ struct Refused {
 /// Every step a form took on its way to its core form, and, where it was
 /// refused, why, and whether a built-in macro refused it
 /// ([`Rules::walked`]).
+#[derive(Clone)]
 pub(crate) struct Walk {
     /// The steps it took, in order.
     pub steps: Vec<Expansion>,
@@ -1448,9 +1487,12 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::walk(crate::pattern::account(form), WORK, grant(form), || {
-            self.once(form, form, &Bound::of(form))
-        })
+        crate::pattern::walk(
+            || crate::pattern::account(form),
+            WORK,
+            grant(form),
+            || self.once(form, form, &Bound::of(form)),
+        )
         .map_err(|refused| refused.0)
     }
 
@@ -1528,10 +1570,31 @@ impl Rules {
     /// [`walk`](Self::walk), saying too whether a built-in macro refused
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
-        // One form's expansion is bounded as a whole, every rule and step.
-        crate::pattern::walk(crate::pattern::account(form), WORK, grant(form), || {
-            self.walked_within(form)
-        })
+        // Where the forms are judged apart, a walk taken before under the
+        // same rules is given again, burning nothing: a check form by form
+        // walks the forms again in each pass, and a form's fuel lasts all
+        // of them (`crate::pattern::apart`).
+        if !crate::pattern::judged_apart() {
+            return crate::pattern::walk(|| 0, WORK, grant(form), || self.walked_within(form));
+        }
+        let key = (crate::pattern::account(form), self.fingerprint());
+        if let Some(walk) = WALKED.with(|walked| walked.borrow().get(&key).cloned()) {
+            return walk;
+        }
+        let walk = crate::pattern::walk(|| key.0, WORK, grant(form), || self.walked_within(form));
+        WALKED.with(|walked| walked.borrow_mut().insert(key, walk.clone()));
+        walk
+    }
+
+    /// What tells these rules from others a document's forms may be
+    /// walked by: the names of the rules it wrote, in order.
+    fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for rule in &self.rules[self.prelude..] {
+            rule.name.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

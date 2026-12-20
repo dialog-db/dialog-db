@@ -556,6 +556,12 @@ pub(crate) fn parts_upto(tree: &Syntax, most: usize) -> usize {
     parts
 }
 
+/// How many bytes the names and constants at `tree`'s leaves hold,
+/// labels among them, counted no further than past `most`.
+pub(crate) fn bytes_upto(tree: &Syntax, most: usize) -> usize {
+    weigh(tree, 0, most)
+}
+
 /// The bytes of `tree`'s own name or constant, where it is a leaf: what
 /// comparing or copying it walks past its one part.
 fn leaf(tree: &Syntax) -> usize {
@@ -729,10 +735,10 @@ thread_local! {
 /// of `pool` every form shares; with both spent, the form is refused. So
 /// a form within its base is never starved by the others, wherever it
 /// stands, a lone form has its base and the whole pool, and forms
-/// refused for their fuel cost their bases and the pool once. The pool
-/// lasts the whole of `run`; each form's base is given afresh in each
-/// pass ([`next_pass`]). Checking a document form by form judges each
-/// form so; checking it whole bounds its forms together.
+/// refused for their fuel cost their bases and the pool once. Each
+/// form's base and the pool last the whole of `run`, however many times
+/// it walks the forms again. Checking a document form by form judges
+/// each form so; checking it whole bounds its forms together.
 pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<Accounts>);
     impl Drop for Restore {
@@ -748,16 +754,6 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
         })
     }));
     run()
-}
-
-/// Give each form judged apart its base afresh ([`apart`]), for a pass
-/// that walks the forms again; the pool is as the passes before left it.
-pub(crate) fn next_pass() {
-    ACCOUNTS.with(|accounts| {
-        if let Some(accounts) = accounts.borrow_mut().as_mut() {
-            accounts.kept.clear();
-        }
-    });
 }
 
 /// Whether the forms of the document under way are judged apart
@@ -781,7 +777,16 @@ pub(crate) fn account(key: &impl std::fmt::Display) -> u64 {
 /// judged apart ([`apart`]), the walk burns the form's base and grant,
 /// then the shared pool, and leaves the document's fuel as it was;
 /// elsewhere it burns the document's.
-pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -> T) -> T {
+pub(crate) fn walk<T>(
+    key: impl FnOnce() -> u64,
+    limit: usize,
+    (grant, local): (usize, usize),
+    run: impl FnOnce() -> T,
+) -> T {
+    if !judged_apart() {
+        return bounded_with(limit, grant, local, run).0;
+    }
+    let key = key();
     let Some((own, pool)) = ACCOUNTS.with(|accounts| {
         accounts.borrow().as_ref().map(|accounts| {
             (
@@ -790,7 +795,7 @@ pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -
             )
         })
     }) else {
-        return bounded(limit, grant, run).0;
+        return bounded_with(limit, grant, local, run).0;
     };
     struct Restore {
         key: u64,
@@ -836,7 +841,7 @@ pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -
         spent: SPENT.with(|spent| spent.replace(false)),
         cut: cut(),
     };
-    bounded(limit, grant, run).0
+    bounded_with(limit, grant, local, run).0
 }
 
 /// What `run` gives, with at most `limit` fuel burnt by the patterns it
@@ -875,16 +880,33 @@ pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -
 /// per thread, and the outer bound is put back when `run` ends, a panic
 /// included.
 pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
+    bounded_with(limit, grant, 0, run)
+}
+
+/// [`bounded`], with `local` more fuel the run may burn that is its own:
+/// it is burnt first, and what is left of it goes back to no outer run.
+/// What a walk of a form is given for the bytes of its leaves, so a long
+/// string can be matched and copied by its own form's walk and funds no
+/// other ([`crate::phase::expand::grant`]).
+pub(crate) fn bounded_with<T>(
+    limit: usize,
+    grant: usize,
+    local: usize,
+    run: impl FnOnce() -> T,
+) -> (T, bool) {
     struct Restore {
         outer: Option<usize>,
         outer_spent: bool,
         outer_cut: bool,
         start: usize,
+        local: usize,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
-            let used = self.start.saturating_sub(left);
+            // The run's own fuel is burnt first; only past it is the
+            // outer run's taken.
+            let used = self.start.saturating_sub(left).saturating_sub(self.local);
             FUEL.with(|fuel| fuel.set(self.outer.map(|outer| outer.saturating_sub(used))));
             SPENT.with(|spent| spent.set(self.outer_spent));
             CUT.with(|cut| cut.set(self.outer_cut));
@@ -896,12 +918,13 @@ pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) ->
     let outer = FUEL
         .with(|fuel| fuel.get())
         .map(|left| left.saturating_add(grant));
-    let start = outer.map_or(limit, |left| limit.min(left));
+    let start = outer.map_or(limit, |left| limit.min(left.saturating_add(local)));
     let _restore = Restore {
         outer,
         outer_spent: exhausted(),
         outer_cut: cut(),
         start,
+        local,
     };
     FUEL.with(|fuel| fuel.set(Some(start)));
     SPENT.with(|spent| spent.set(false));

@@ -1944,6 +1944,11 @@ pub struct Expander {
     sites: BTreeMap<String, usize>,
     /// Which of them is being expanded.
     tree: usize,
+    /// What each tree being expanded is known by among the accounts of
+    /// forms judged apart ([`crate::pattern::account`]), by its index:
+    /// its text, as the agreed spelling's walks know it. Kept only where
+    /// the forms are judged apart.
+    accounts: BTreeMap<usize, u64>,
     /// For each primitive rule of the last document, which tree it came of.
     origin: Vec<usize>,
     /// Each tree of the last document a primitive rule of which is the same
@@ -2170,6 +2175,9 @@ impl Expander {
                     continue;
                 }
                 self.tree = at;
+                if crate::pattern::judged_apart() {
+                    self.accounts.insert(at, crate::pattern::account(tree));
+                }
                 self.misread.retain(|(read, _)| *read != at);
                 self.blame.clear();
                 self.sites.clear();
@@ -3456,7 +3464,12 @@ impl Expander {
         // walk of a form of the agreed spelling is
         // (`crate::phase::expand::WORK`).
         let tried = crate::pattern::walk(
-            crate::pattern::account(&format_args!("tree {}", self.tree)),
+            || {
+                self.accounts
+                    .get(&self.tree)
+                    .copied()
+                    .unwrap_or_else(|| crate::pattern::account(&said))
+            },
             crate::phase::expand::WORK,
             crate::phase::expand::grant(&said),
             || -> Result<(), Error> {
@@ -3703,7 +3716,12 @@ impl Expander {
             // their own, as it was when it was asked about
             // ([`ask`](Self::ask)).
             let warned = crate::pattern::walk(
-                crate::pattern::account(&format_args!("tree {tree}")),
+                || {
+                    self.accounts
+                        .get(&tree)
+                        .copied()
+                        .unwrap_or_else(|| crate::pattern::account(&form))
+                },
                 crate::phase::expand::WORK,
                 crate::phase::expand::grant(&form),
                 || -> Result<Vec<&String>, Error> {

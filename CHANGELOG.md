@@ -36,10 +36,14 @@ syntax is its fuel times a small constant, whatever the rule. Each walk
 of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
 and 48 more for each part of the form, a leaf one part however long its
-name or constant. Checked form by form, each form instead has a
+name or constant. A walk may also burn 8 for each byte of its form's
+leaves, of its own: burnt first, and never given back to the document, so
+a macro can copy the long strings its form carries while a long string
+funds no other form. Checked form by form, each form instead has a
 guaranteed base of 524,288 of its own and the same grants for each of its
-walks, given afresh in each pass, and once that is spent draws on a
-shared burst pool of 33,554,432 that lasts the whole check. A form within
+walks, and once that is spent draws on a shared burst pool of
+33,554,432. Base and pool last every pass of the check, a walk taken in
+one pass is given again in the next, and a form is known by its text. A form within
 its base is never starved by the others; a lone form has its base and
 the whole pool, so it gets one verdict checked whole or form by form;
 and a heavy form that needs the pool can be starved by forms that drain
@@ -86,16 +90,20 @@ What this changes for you:
   times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
   walk: a document that uses it fifteen times is taken, and of one that
   uses it twenty times three uses are refused. Checked form by form,
-  each use has its base and draws on the pool past it, and all twenty
-  are taken. Five such uses beside twenty forms that drain the pool are
-  refused both ways; five against thirty members, each within its base,
-  are taken checked form by form beside forty such forms.
+  each use is walked once a check and fits its base, so all twenty are
+  taken, and five such uses beside twenty forms refused for their fuel
+  are taken too, where checked whole all twenty-five are refused. Two
+  hundred such uses against thirty members beside a chain of eighty
+  concepts, each refused in a pass of its own, are checked form by form
+  in 8.3 seconds, against 3.2 for the same forms no rule expands.
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
   thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
   against 7.8 for the document with no rule. A long string or name earns
-  a walk no more than a short one.
+  the document no more than a short one, and its own walk an allowance
+  for its bytes: twenty uses of a macro each carrying a string of two
+  hundred thousand bytes are taken, checked whole or form by form.
 - A document's `syntax/bound` burns fuel for every list it puts, so one
   whose output would be quadratic in its input is refused for its fuel
   before it is made. The prelude's own `:bound` rule burns none, and a

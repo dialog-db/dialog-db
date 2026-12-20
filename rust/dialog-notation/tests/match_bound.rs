@@ -626,3 +626,76 @@ fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()
     assert!(forms.is_empty(), "{forms:?}");
     Ok(())
 }
+
+/// A macro whose form carries a long string is taken however often a
+/// document uses it: each walk may burn fuel of its own for the bytes of
+/// its form's leaves, which funds no other form. Twenty uses each with a
+/// string of two hundred thousand bytes are taken checked whole and form
+/// by form, and so is one use checked form by form. Granted by parts
+/// alone, fifteen of the twenty were refused, and the one use was refused
+/// form by form.
+#[dialog_common::test]
+fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
+    let uses = |count: usize| {
+        let mut text = String::from(
+            "(claim (:g/id text) :xyz.g/id)\n\
+             (deduce {:when #{(expand (app/doc ?e ?t))} \
+             :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})\n",
+        );
+        for at in 0..count {
+            text.push_str(&format!(
+                "(app/doc g:e{at} \"{}{at}\")\n",
+                "a".repeat(200_000)
+            ));
+        }
+        text
+    };
+    let many = uses(20);
+    assert!(refusals(&many)?.is_empty());
+    assert!(form_refusals(&many)?.is_empty());
+    assert!(form_refusals(&uses(1))?.is_empty());
+    Ok(())
+}
+
+/// Checked form by form, a form's fuel lasts every pass: a pass that
+/// walks the forms again is given the walks of the one before. A chain
+/// of forty concepts, each refused in a pass of its own, beside a
+/// hundred uses that each burn more than their grants, is checked in a
+/// small multiple of the time the same document takes with no rule
+/// about syntax, and every use is taken. With fuel given afresh in each
+/// pass, every pass burnt it again: forty-one times the work.
+///
+/// The verdict is checked on every platform; the time only natively, as
+/// a test in a browser has no clock here, and the native run covers it.
+#[dialog_common::test]
+fn it_checks_form_by_form_in_one_passs_fuel() -> Result<()> {
+    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    for at in 1..=40 {
+        chain.push_str(&format!(
+            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            at - 1
+        ));
+    }
+    let text = format!("{chain}{}", named_last(100, 30));
+    let control = text.replace("(rec g:", "(nop g:");
+    #[cfg(not(target_arch = "wasm32"))]
+    let start = std::time::Instant::now();
+    let refused = form_refusals(&text)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let took = start.elapsed();
+    assert!(!refuses_a_use(&refused), "{refused:?}");
+    assert_eq!(refused.len(), 41, "{refused:?}");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let start = std::time::Instant::now();
+        form_refusals(&control)?;
+        let without = start.elapsed();
+        assert!(
+            took < without * 6 + std::time::Duration::from_secs(1),
+            "{took:?} against {without:?}"
+        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = control;
+    Ok(())
+}

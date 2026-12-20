@@ -336,19 +336,22 @@ impl Analyzer {
     /// first, and what neither defines is analyzed without them: which
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
-        // Each form is judged apart: a guaranteed base of its own, given
-        // afresh in each pass, and a burst pool the forms share across
-        // every pass, so the passes together burn the pool once
-        // (`phase::expand::FORM_WORK`). The document's bound holds what
+        // Each form is judged apart: a guaranteed base of its own and a
+        // burst pool the forms share, both lasting every pass, and a walk
+        // taken in one pass is given again in the next, so the passes
+        // together burn no more than one would (`phase::expand::FORM_WORK`). The document's bound holds what
         // no walk of a form does.
-        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+        crate::phase::expand::forget_walks();
+        let analysis = crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
             crate::pattern::apart(
                 crate::phase::expand::FORM_WORK,
                 crate::phase::expand::DOCUMENT_WORK,
                 || self.analyze_forms_within(trees),
             )
         })
-        .0
+        .0;
+        crate::phase::expand::forget_walks();
+        analysis
     }
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
@@ -364,8 +367,6 @@ impl Analyzer {
             _ => None,
         };
         loop {
-            // Each form has its base afresh in each pass.
-            crate::pattern::next_pass();
             let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {
