@@ -1005,6 +1005,17 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
              (mark)",
             "(assert ",
         ),
+        (
+            "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+        (
+            "(deduce {:when   #{(expand (mark ?p))}
+                      :assert #{(syntax (assert (?todo :todo/seen true) ?p))}
+                      :name   :mark})
+             (mark (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
     ] {
         let refused = refusal(text)?;
         assert!(
@@ -1023,6 +1034,14 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
     assert!(
         checked.steps().is_empty(),
         "a refused document keeps nothing"
+    );
+    let refused = checked
+        .refusals()
+        .next()
+        .and_then(|refused| refused.refusal.clone());
+    assert!(
+        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(assert ")),
+        "{refused:?}"
     );
     assert!(desk.apply(text).await.is_err());
     assert_eq!(desk.branch.revision(), before, "nothing is written");

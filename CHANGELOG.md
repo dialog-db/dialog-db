@@ -87,7 +87,9 @@ principles, "What is accepted runs"), never later.
   fixtures' moved rules are the grocery list's flip (from
   `rule:Be38Z7rh…`), and the haiku todo list's add (from
   `rule:9yhyuf1e…`), mark-done (from `rule:Fhko5SJW…`) and retitle (from
-  `rule:CJ3yE9Cu…`).
+  `rule:CJ3yE9Cu…`), and the chat's five named rules (`:chat/message`,
+  `:chat/entry`, `:chat/create`, `:chat/open` and `:chat/scroll`), whose
+  identities no test pins.
 - An unnamed premised rule rewritten as the core `induce` it expanded to
   is the same rule, and needs nothing run.
 - An effect is a labeled inductive rule, as #1125 and #1140 store it.
