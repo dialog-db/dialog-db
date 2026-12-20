@@ -533,10 +533,24 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
+    // The relations the body reads, each once in the order read: what a
+    // document writes in place of the concept's own.
+    let mut reads: Vec<String> = Vec::new();
+    for member in &core.when {
+        let Some((_, relation, _)) = super::fact_parts(&member.form) else {
+            continue;
+        };
+        if let Some(read) = relation.as_label().map(|name| format!(":{name}"))
+            && !reads.contains(&read)
+        {
+            reads.push(read);
+        }
+    }
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {
                 claim.read_as = read_as;
+                claim.reads = reads;
                 Some(claim)
             })
             .map_err(|(_, error)| error),
@@ -551,6 +565,7 @@ fn declare_concept(
                 },
             );
             claim.read_as = read_as;
+            claim.reads = reads;
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }

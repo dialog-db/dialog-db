@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a document that writes a concept's relation is refused at the check
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+finding 4 of #1097, the coordinator's call on its question 2, to
+confirm).
+
+A concept derives its relation from the relations its body reads. A
+document could still assert or retract a fact of that relation,
+`(assert (todo:1 :todo/home {:name "Away"}))`, or a rule could write
+one, and the concept then answered the written fact beside what it
+derives. Such a write is now refused at the check, naming the concept
+by its relation and the relations its body reads, which are what a
+document writes instead.
+
+What this changes for you:
+
+- `(assert (e :concept/rel …))`, `(retract (e :concept/rel …))`, and an
+  `assert` or `retract` rule whose head writes a concept's relation,
+  with or without `:in`, are refused, `Error::Derived` ("`:todo/home`,
+  a concept: a concept is read and never written; write the relations
+  it reads instead, `:todo/name`, `:todo/where`"). Nothing of the
+  document is kept. Write the relations the concept reads.
+- A `deduce` that concludes into a concept's relation is unchanged.
+
+Why: a concept is derived, like a relation a Datalog rule derives or a
+SQL view that is not updatable. A fact written under it answers beside
+the derivation and is never taken back by it. Writing through a concept
+can be added later without breaking a document; refusing it later
+would break documents that rely on it.
+
+### Compatibility and migration
+
+- Nothing stored is rewritten. A fact of a concept's relation that an
+  older release, or a peer running one, wrote is still read: the
+  replica opens, the concept answers what it derives, and unrelated
+  reads answer as before (pinned for a fact a peer wrote). The check
+  applies to documents as they are submitted; what is stored is not
+  re-checked.
+- Such a fact cannot be retracted by a document either, since a retract
+  of the relation is refused too. Whether a retract should be let
+  through to clean up older facts is open, to confirm.
+
 ### Breaking: the older notation is gone, and a formula has one spelling
 
 [#1097](https://github.com/dialog-db/dialog-db/pull/1097) (milestone 1.2,

@@ -1256,6 +1256,19 @@ fn resolved(
             };
             (member.written(&inside), error)
         })?;
+    // A concept is read and never written: a write of its relation is
+    // refused here, where the author can act on it, naming the relations
+    // the concept reads, which are what is written.
+    if claim.concept && matches!(role, Role::Write | Role::Retract) {
+        return Err((
+            member.written(&relation_at),
+            Error::Derived(Box::new(crate::Derived {
+                write: form.to_string(),
+                relation: format!(":{name}"),
+                reads: claim.reads.clone(),
+            })),
+        ));
+    }
     let at_value = || member.written(&value_at);
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;

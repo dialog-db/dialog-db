@@ -4243,3 +4243,113 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
     );
     Ok(())
 }
+
+const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
+(claim (:todo/where text) :xyz.todo/where)
+(concept (?t :todo/home {:name ?n}) (?t :todo/name ?n) (?t :todo/where "home"))
+(assert (todo:1 :todo/name "Tea"))
+(assert (todo:1 :todo/where "home"))"#;
+
+/// A document that writes a concept's relation is refused at the check,
+/// `Error::Derived`, naming the concept by its relation and the relations
+/// its body reads, which are what a document writes instead: a fact
+/// asserted or retracted, and a rule that asserts or retracts it. A
+/// concept is read and never written (the coordinator's call on #1097's
+/// question 2, to confirm: as an IDB relation in Datalog, or a SQL view
+/// that is not updatable). Nothing of a refused document is kept, and
+/// the concept answers its deduction alone, as before. Before, each was
+/// accepted, and the concept answered the asserted fact beside what it
+/// derives.
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    let derived = vec![r#"(todo:1 :todo/home {:name "Tea"})"#];
+    assert_eq!(report(&mut notebook, select).await?, derived);
+    for write in [
+        r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
+        r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
+        r#"(assert (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
+        r#"(retract (?t :todo/home {:name ?n}) (?t :todo/name ?n))"#,
+        r#"(assert (?t :todo/home {:name ?n} :in :memory) (?t :todo/name ?n))"#,
+    ] {
+        let refused = notebook
+            .submit(&format!("(assert (todo:2 :todo/name \"kept?\"))\n{write}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(derived)))
+                    if derived.relation == ":todo/home"
+                        && derived.reads == [":todo/name", ":todo/where"]
+                        && write.contains(derived.write.as_str())
+            ),
+            "{write}: {refused:?}"
+        );
+        let said = format!("{:?}", refused.as_ref().err());
+        assert!(
+            said.contains("`:todo/name`, `:todo/where`"),
+            "the refusal says what to write: {said}"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+            vec![r#"(todo:1 :todo/name "Tea")"#],
+            "{write}: nothing of the document is kept"
+        );
+        assert_eq!(report(&mut notebook, select).await?, derived, "{write}");
+    }
+    // What the refusal says to write is accepted and runs.
+    notebook
+        .submit(r#"(assert (todo:2 :todo/name "Coffee")) (assert (todo:2 :todo/where "home"))"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![
+            r#"(todo:1 :todo/home {:name "Tea"})"#,
+            r#"(todo:2 :todo/home {:name "Coffee"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// A fact of a concept's relation a peer wrote, past the check that
+/// refuses it here (`it_refuses_a_write_of_a_concepts_relation`), as an
+/// older release accepted, does not stop the replica: the concept still
+/// answers what it derives, and an unrelated read answers as before.
+#[dialog_common::test]
+async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    notebook
+        .submit(r#"(claim (:note/body text) :xyz.note/body) (assert (note:a :note/body "kept"))"#)
+        .await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:9".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
+    assert!(
+        rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
+        "the concept answers what it derives: {rows:?}"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?n :note/body ?b))").await?,
+        vec![r#"(note:a :note/body "kept")"#],
+        "an unrelated read answers as before"
+    );
+    Ok(())
+}

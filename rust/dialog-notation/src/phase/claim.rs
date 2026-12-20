@@ -528,6 +528,10 @@ pub struct Claim {
     /// it as arithmetic of the variable is
     /// ([`super::view::arithmetic_misfit`]).
     pub(crate) read_as: BTreeMap<String, Vec<Type>>,
+    /// Of a concept, the relations its body reads, `:todo/name`, each
+    /// once in the order read: what a document writes in place of the
+    /// concept's relation ([`crate::Error::Derived`]).
+    pub(crate) reads: Vec<String>,
 }
 
 impl Claim {
@@ -932,6 +936,7 @@ impl Claim {
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
+            reads: Vec::new(),
         };
         Ok((claim, name_at))
     }
@@ -1005,6 +1010,7 @@ impl Claim {
             form,
             concept: true,
             read_as: BTreeMap::new(),
+            reads: Vec::new(),
         }
     }
 }
