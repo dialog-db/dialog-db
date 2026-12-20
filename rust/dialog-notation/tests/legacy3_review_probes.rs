@@ -111,11 +111,15 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
 async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Result<()> {
     let documents = [
         r#"(deduce (?p :x/rec {:a ?x :b "t"}) (?p :src/f ?x))"#,
-        r#"(assert (?p :x/rec {:a ?x :b "t"}) (?p :src/f64 ?x))"#,
+        r#"(induce {:when   #{(?p :src/f64 ?x)}
+                    :assert #{(?p :x/rec {:a ?x :b "t"})}})"#,
         r#"(deduce (?p :x/keyed {"k" ?x}) (?p :src/f64 ?x))"#,
         "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?y = ?x))",
         "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))",
-        "(assert (?p :dst/f32 ?y) (?p :src/f64 ?x) (?x = ?z) (?z = ?y))",
+        "(induce {:when   #{(?p :src/f64 ?x)
+                            (?x = ?z)
+                            (?z = ?y)}
+                  :assert #{(?p :dst/f32 ?y)}})",
         "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :with 1} math/sum ?y))",
         "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :subtract 1} math/difference ?y))",
         "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/modulo ?y))",
@@ -132,7 +136,9 @@ async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Resul
         "(concept (?p :c/v {:f ?x}) (?p :src/f ?x)) (deduce (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?y :t "a"})} "go"])
              (?p :src/f ?x) (?y = ?x))"#,
-        r#"(assert (?p :app/r! {:r ?y :t "a"}) (?p :src/f64 ?x) ({:of ?x :by 2} math/quotient ?y))"#,
+        r#"(induce {:when   #{(?p :src/f64 ?x)
+                              ({:of ?x :by 2} math/quotient ?y)}
+                    :assert #{(?p :app/r! {:r ?y :t "a"})}})"#,
     ];
     let mut wrong = Vec::new();
     for document in documents {
@@ -185,7 +191,9 @@ async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
         "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
         "(deduce (?p :dst/f32 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
         r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
-        r#"(assert (?p :x/keyed {"k" ?y}) (?p :src/n ?x) ({:of 1 :by ?x} math/quotient ?y))"#,
+        r#"(induce {:when   #{(?p :src/n ?x)
+                              ({:of 1 :by ?x} math/quotient ?y)}
+                    :assert #{(?p :x/keyed {"k" ?y})}})"#,
         "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) ({:of ?a :by 3} math/quotient ?y))",
         "(deduce (?p :dst/f32 ?x) (?p :src/any ?x))",
     ];
@@ -503,7 +511,9 @@ async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
         "(deduce (?p :hit/a 1) (?p :src/n ?n) (?n > 2))",
         "(deduce (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math/sum ?m))",
         r#"(deduce (?p :app/title ?t) (?p :src/t ?t) (unless (?p :src/n 3)))"#,
-        r#"(assert (?p :app/title "x") (?p :src/n ?n) (unless (?n = 4)))"#,
+        r#"(induce {:when   #{(?p :src/n ?n)
+                              (unless (?n = 4))}
+                    :assert #{(?p :app/title "x")}})"#,
         r#"(deduce (?p :x/keyed {"k" ?v}) (?p :src/f32 ?v))"#,
         "(deduce (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
     ] {

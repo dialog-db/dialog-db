@@ -287,7 +287,11 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(NUMBERS).await?;
-        let received = format!("(assert (?i :got/v* ?v) (?i {})", &send[1..]).replace("5.0", "?v");
+        let received = format!(
+            "(induce {{:when #{{(?i {}}} :assert #{{(?i :got/v* ?v)}}}})",
+            &send[1..]
+        )
+        .replace("5.0", "?v");
         let (_, said) = notebook.submit(&received).await?;
         assert!(said.is_empty(), "{received}: {said:?}");
         let (_, said) = notebook.submit(send).await?;
@@ -321,7 +325,8 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
             "integer",
         ),
         (
-            "(assert (?p :board/num* ?x) (?p :board/int ?x))",
+            "(induce {:when   #{(?p :board/int ?x)}
+                      :assert #{(?p :board/num* ?x)}})",
             "natural",
             "integer",
         ),
@@ -331,7 +336,8 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
             "float",
         ),
         (
-            "(assert (?p :board/flt ?x) (?p :board/int ?x))",
+            "(induce {:when   #{(?p :board/int ?x)}
+                      :assert #{(?p :board/flt ?x)}})",
             "float",
             "integer",
         ),
@@ -508,7 +514,10 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
             "integer",
         ),
         (
-            "(assert (?p :board/flt ?r) (?p :board/int ?y) (?p :board/flt ?x) ({:of ?y :times ?x} math/product ?r))",
+            "(induce {:when   #{(?p :board/int ?y)
+                                (?p :board/flt ?x)
+                                ({:of ?y :times ?x} math/product ?r)}
+                      :assert #{(?p :board/flt ?r)}})",
             "?x",
             "integer",
             "float",

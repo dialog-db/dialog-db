@@ -58,7 +58,8 @@ fn writes() -> [(&'static str, &'static str); 3] {
         ),
         (
             "a command's rule",
-            "(assert (?t :kept/v ?n) (?t :t/go! {:n ?n}))",
+            "(induce {:when   #{(?t :t/go! {:n ?n})}
+                      :assert #{(?t :kept/v ?n)}})",
         ),
     ]
 }

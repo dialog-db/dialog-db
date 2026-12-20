@@ -133,7 +133,9 @@ async fn it_keeps_a_number_reaching_a_float32_field_through_a_variable_as_its_ne
             ":dst/f32 0.10000000149011612)",
         ),
         (
-            "(assert (?p :dst/f32 ?k) (?p :app/title ?t) (?k = 0.1))",
+            "(induce {:when   #{(?p :app/title ?t)
+                                (?k = 0.1)}
+                      :assert #{(?p :dst/f32 ?k)}})",
             "0.1",
             ":dst/f32 0.10000000149011612)",
         ),

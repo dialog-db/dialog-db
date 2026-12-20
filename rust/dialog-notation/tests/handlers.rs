@@ -141,7 +141,8 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
             let (_, said) = notebook
                 .submit(&format!(
                     "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))
-                     (assert (?i :item/done ?d) (_ :item/check! {{:item ?i :done ?d}}))"
+                     (induce {{:when #{{(_ :item/check! {{:item ?i :done ?d}})}} \
+                               :assert #{{(?i :item/done ?d)}}}})"
                 ))
                 .await?;
             assert!(said.is_empty(), "{view}: {said:?}");

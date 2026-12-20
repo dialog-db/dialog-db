@@ -25,7 +25,7 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Update as _, Value};
+use dialog_corpus::{Entity, Statement as _, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::apply::{Installation, Stray};
 use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check};
@@ -79,6 +79,12 @@ const RENAME: &str = r#"(effect (?c :todo/rename! {:item ?todo :title ?title}) :
   (?todo :todo/status ?s)
   (retract (?todo :todo/title _))
   (assert (?todo :todo/title ?title)))"#;
+
+/// An `induce` called by a name and written with no trigger: its name is
+/// stored nowhere.
+const UNLABELED: &str = "(induce {:when   #{(?c :todo/toggle! {:item ?todo})}
+                                  :assert #{(?todo :todo/seen true)}
+                                  :name   :app.todo/x})";
 
 /// An analyzer that reads views as the notebook's does.
 fn analyzer() -> Result<Analyzer> {
@@ -197,16 +203,9 @@ fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
     let named = one_induced(&format!(
         "(induce {{:when {body} :assert #{{(?todo :todo/status ?next)}} :name :app.todo/flip}})"
     ))?;
-    let premised = one_induced(
-        "(assert (?todo :todo/status ?next)
-           (?c :todo/toggle! {:item ?todo})
-           (?todo :todo/status ?s)
-           (?s boolean/not ?next))",
-    )?;
     assert!(plain.label().is_empty());
     assert_eq!(named.this(), plain.this());
     assert_eq!(named.encode(), plain.encode());
-    assert_eq!(premised.this(), plain.this());
     let unlabeled = plain.clone().labeled(Label::default())?;
     assert_eq!(unlabeled.this(), plain.this());
     assert_eq!(unlabeled.encode(), plain.encode());
@@ -775,8 +774,7 @@ fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
 }
 
 /// What must not hold is written `(unless …)` among an effect's premises,
-/// and the effect fires only while it does not; and a premised `assert`
-/// with `:on` and `:name` is an effect too, labeled as `effect` labels.
+/// and the effect fires only while it does not.
 #[dialog_common::test]
 async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -801,16 +799,10 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
         rows,
         vec!["(todo:1 :todo/status true)", "(todo:2 :todo/status false)"]
     );
-    let premised = one_induced(
-        "(assert (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
-           (?c :todo/toggle! {:item ?todo}))",
-    )?;
-    assert_eq!(premised.label(), &label("app.todo/x", "app.todo/toggle"));
     Ok(())
 }
 
-/// A premised `assert` written with `:name` and no `:on`, as the fixtures
-/// write one, is taken, with a warning that names it and says how to
+/// An `induce` written with `:name` and no `:on` is taken, with a warning that names it and says how to
 /// make it revocable; a revoke by its name takes nothing, and says so, a
 /// `Did::Revoked` of no rule, and the rule fires on.
 #[dialog_common::test]
@@ -818,10 +810,7 @@ async fn a_name_without_a_trigger_is_warned_and_its_revoke_reports_nothing_taken
     let (operator, branch) = volatile().await?;
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
-    let checked = check(
-        &mut desk.analyzer.clone(),
-        "(assert (?todo :todo/seen true) :name :app.todo/x (?c :todo/toggle! {:item ?todo}))",
-    );
+    let checked = check(&mut desk.analyzer.clone(), UNLABELED);
     assert!(checked.refusals().next().is_none());
     let warnings: Vec<&str> = checked
         .diagnostics()
@@ -837,10 +826,7 @@ async fn a_name_without_a_trigger_is_warned_and_its_revoke_reports_nothing_taken
             && message.contains("or write it as an `effect`")),
         "{warnings:?}"
     );
-    desk.install(
-        "(assert (?todo :todo/seen true) :name :app.todo/x (?c :todo/toggle! {:item ?todo}))",
-    )
-    .await?;
+    desk.install(UNLABELED).await?;
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name :app.todo/x))")
         .await?;
@@ -961,4 +947,210 @@ async fn a_revoke_reports_what_is_set_aside_on_a_filesystem_branch() -> Result<(
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     reports_what_is_set_aside(operator, branch).await
+}
+
+/// `FLIP` as it was written before an effect could be, a top-level
+/// `assert` with premises, in the core `induce` it expanded to: no `:on`
+/// and no `:name` stored, so labeled with nothing.
+const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
+                   (?todo :todo/status ?s)
+                   (?s boolean/not ?next)}
+         :assert #{(?todo :todo/status ?next)}})"#;
+
+/// The entity `OLD_FLIP` is stored under, which the top-level `assert`
+/// with premises it was written as compiled to before it was retired
+/// (`an_unlabeled_induce_keeps_its_identity` pinned the two as one rule
+/// until then).
+const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
+
+/// A top-level write with premises is retired (R58): each spelling of it,
+/// `assert`, `retract`, `assert*` and `retract*`, with or without `:name`
+/// and `:on`, and one a document's own rule about syntax writes, is
+/// refused at the check, `Error::PremisedWrite`, saying to write an
+/// `effect`; a document holding one is refused whole and writes nothing.
+#[dialog_common::test]
+async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
+    for (text, word) in [
+        (
+            "(assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+        (
+            "(retract (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
+            "(retract ",
+        ),
+        (
+            "(assert* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
+            "(assert* ",
+        ),
+        (
+            "(retract* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
+            "(retract* ",
+        ),
+        (
+            "(assert (?todo :todo/seen true) :name :app.todo/x
+               (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+        (
+            "(assert (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
+               (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+        (
+            "(deduce {:when   #{(expand (mark))}
+                      :assert #{(syntax (assert (?todo :todo/seen true)
+                                          (?c :todo/toggle! {:item ?todo})))}
+                      :name   :mark})
+             (mark)",
+            "(assert ",
+        ),
+        (
+            "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+        (
+            "(deduce {:when   #{(expand (mark ?p))}
+                      :assert #{(syntax (assert (?todo :todo/seen true) ?p))}
+                      :name   :mark})
+             (mark (?c :todo/toggle! {:item ?todo}))",
+            "(assert ",
+        ),
+    ] {
+        let refused = refusal(text)?;
+        assert!(
+            matches!(&refused, Error::PremisedWrite(form) if form.starts_with(word)),
+            "{text}: {refused:?}"
+        );
+        assert!(refused.to_string().contains("(effect "), "{refused}");
+    }
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let before = desk.branch.revision();
+    let text = "(assert (todo:1 :todo/status false))
+                (assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
+    let checked = check(&mut desk.analyzer.clone(), text);
+    assert!(
+        checked.steps().is_empty(),
+        "a refused document keeps nothing"
+    );
+    let refused = checked
+        .refusals()
+        .next()
+        .and_then(|refused| refused.refusal.clone());
+    assert!(
+        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(assert ")),
+        "{refused:?}"
+    );
+    assert!(desk.apply(text).await.is_err());
+    assert_eq!(desk.branch.revision(), before, "nothing is written");
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert!(!desk.seen("todo:1").await?, "no rule was installed");
+    assert!(
+        desk.rows("(select (todo:1 :todo/status ?s))")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A top-level `assert` or `retract` with no premise writes once: it is
+/// taken, installs no rule, and a fact it wrote and one retracted later
+/// stays retracted however the commands it might have read are sent.
+#[dialog_common::test]
+async fn a_premise_free_top_level_write_writes_once() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let (did, _) = desk.apply("(assert (todo:1 :todo/seen true))").await?;
+    assert!(
+        !did.iter().any(|did| matches!(did, Did::Installed(..))),
+        "{did:?}"
+    );
+    assert!(desk.seen("todo:1").await?);
+    let (did, _) = desk.apply("(retract (todo:1 :todo/seen true))").await?;
+    assert!(
+        !did.iter().any(|did| matches!(did, Did::Installed(..))),
+        "{did:?}"
+    );
+    assert!(!desk.seen("todo:1").await?);
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert!(!desk.seen("todo:1").await?, "nothing writes it again");
+    Ok(())
+}
+
+/// A rule a peer stored in the form a top-level `assert` with premises
+/// compiled to before it was retired, the unlabeled `induce` of
+/// `OLD_FLIP`, arrived as a peer's data does, loads and answers: it fires
+/// on the toggle, beside an effect installed here, which fires as before.
+/// Nothing rewrites it. A revoke by the effect's name does not take it,
+/// as its name was never stored, and says so; retracting it by its
+/// entity and submitting the effect in its place migrates it.
+async fn an_old_form_rule_loads<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let old = one_induced(OLD_FLIP)?;
+    assert!(old.label().is_empty());
+    let entity = old.this();
+    assert_eq!(entity.to_string(), OLD_FLIP_RULE, "the rule stored before");
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    desk.install(SEEN).await?;
+    let mut changes = dialog_corpus::Changes::new();
+    old.assert(&mut changes);
+    dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
+    desk.branch.refresh(&desk.operator).await?;
+    assert_eq!(desk.stored(&entity, "source").await?.len(), 1);
+
+    desk.apply("(assert (todo:1 :todo/status false))").await?;
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert_eq!(
+        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        vec!["(todo:1 :todo/status true)"],
+        "the peer's rule fires"
+    );
+    assert!(desk.seen("todo:1").await?, "the effect beside it fires");
+
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! :name :app.todo/flip))")
+        .await?;
+    assert!(revoked(&did).is_empty(), "{did:?}");
+    assert_eq!(desk.stored(&entity, "source").await?.len(), 1, "kept");
+
+    let (did, _) = desk.apply(&format!("(retract {entity}) {FLIP}")).await?;
+    assert!(
+        did.iter()
+            .any(|did| matches!(did, Did::Installed(Installation::Induction, Some(_)))),
+        "{did:?}"
+    );
+    assert!(desk.stored(&entity, "source").await?.is_empty());
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert_eq!(
+        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        vec!["(todo:1 :todo/status false)"],
+        "the effect fires in its place"
+    );
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn an_old_form_rule_a_peer_stored_loads_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    an_old_form_rule_loads(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn an_old_form_rule_a_peer_stored_loads_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    an_old_form_rule_loads(operator, branch).await
 }

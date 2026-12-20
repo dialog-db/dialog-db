@@ -163,51 +163,51 @@
 ; YAML 399-404.
 
 ; Creates a sheet.
-(assert (?this :sheet/table ?table :sheet/name ?name :sheet/order ?order)
-  (?this :table/create-sheet! {:table ?table :name ?name :order ?order}))
+(induce {:when   #{(?this :table/create-sheet! {:table ?table :name ?name :order ?order})}
+         :assert #{(?this :sheet/table ?table :sheet/name ?name :sheet/order ?order)}})
 
 ; Renames a sheet.
-(assert (?sheet :sheet/name ?name)
-  (_ :table/rename-sheet! {:sheet ?sheet :name ?name}))
+(induce {:when   #{(_ :table/rename-sheet! {:sheet ?sheet :name ?name})}
+         :assert #{(?sheet :sheet/name ?name)}})
 
 ; Cell lifecycle. Created cells are the command's own entity; edits write
 ; the content in place. YAML 415-420.
 
 ; Sets a previously-empty cell.
-(assert (?this :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
-  (?this :table/create-cell! {:sheet ?sheet :at ?at :content ?content}))
+(induce {:when   #{(?this :table/create-cell! {:sheet ?sheet :at ?at :content ?content})}
+         :assert #{(?this :cell/sheet ?sheet :cell/at ?at :cell/content ?content)}})
 
 ; Replaces an edited cell's input.
-(assert (?cell :cell/content ?content)
-  (_ :table/edit-cell! {:cell ?cell :content ?content}))
+(induce {:when   #{(_ :table/edit-cell! {:cell ?cell :content ?content})}
+         :assert #{(?cell :cell/content ?content)}})
 
 ; Clearing retracts the content fact, the keystone whose absence unmatches
 ; the cell from `:table/cell` (its style may linger on the entity,
 ; harmlessly, until the address is written again).
 
 ; Empties a cleared cell.
-(retract (?cell :cell/content ?content)
-  (_ :table/clear-cell! {:cell ?cell})
-  (?cell :cell/content ?content))
+(induce {:when    #{(_ :table/clear-cell! {:cell ?cell})
+                    (?cell :cell/content ?content)}
+         :retract #{(?cell :cell/content ?content)}})
 
 ; Sizing lifecycle, same shape as cells: creates make the command's own
 ; entity, resizes write the one fact. YAML 443-462.
 
 ; Sizes a previously-default column.
-(assert (?this :column/sheet ?sheet :column/at ?at :column/width ?width)
-  (?this :table/create-column! {:sheet ?sheet :at ?at :width ?width}))
+(induce {:when   #{(?this :table/create-column! {:sheet ?sheet :at ?at :width ?width})}
+         :assert #{(?this :column/sheet ?sheet :column/at ?at :column/width ?width)}})
 
 ; Resizes a column.
-(assert (?column :column/width ?width)
-  (_ :table/resize-column! {:column ?column :width ?width}))
+(induce {:when   #{(_ :table/resize-column! {:column ?column :width ?width})}
+         :assert #{(?column :column/width ?width)}})
 
 ; Sizes a previously-default row.
-(assert (?this :row/sheet ?sheet :row/at ?at :row/height ?height)
-  (?this :table/create-row! {:sheet ?sheet :at ?at :height ?height}))
+(induce {:when   #{(?this :table/create-row! {:sheet ?sheet :at ?at :height ?height})}
+         :assert #{(?this :row/sheet ?sheet :row/at ?at :row/height ?height)}})
 
 ; Resizes a row.
-(assert (?row :row/height ?height)
-  (_ :table/resize-row! {:row ?row :height ?height}))
+(induce {:when   #{(_ :table/resize-row! {:row ?row :height ?height})}
+         :assert #{(?row :row/height ?height)}})
 
 ; Views: the data-row views that feed the element, the live grid and the
 ; directory, `(view table/sheet :directory …)`, `(view table :ui …)` and

@@ -53,7 +53,7 @@ fn analyzer() -> Result<Analyzer> {
 async fn todos() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&accepted()?).await?;
-    assert!(session::unwarned(&said).is_empty(), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
     Ok(notebook)
 }
 
@@ -254,7 +254,7 @@ async fn click(notebook: &mut Notebook, select: &str) -> Result<()> {
         data: Vec::new(),
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
-    assert!(session::unwarned(&said).is_empty(), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
     Ok(())
 }
 
