@@ -45,8 +45,13 @@ use sieve_cache::ShardedSieveCache as SieveCache;
 #[cfg(target_arch = "wasm32")]
 use sieve_cache::SieveCache;
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, OnceLock};
 #[cfg(target_arch = "wasm32")]
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 /// Capacity bound on distinct `(rule, adornment)` plan entries. SIEVE
 /// eviction reclaims the coldest entry past this point. Content
@@ -81,11 +86,16 @@ pub struct PlanCache {
     cache: Rc<RefCell<SieveCache<Key, Conjunction>>>,
     /// Each rule rewritten within a layer
     /// ([`DeductiveRule::within_layer`]), by its identity: compiled once
-    /// for every read of its concept `:in` a layer.
+    /// for every read of its concept `:in` a layer. Made on the first such
+    /// read, and shared by every clone: a cache is made and cloned for
+    /// reads that name no layer far more often than one names a layer, and
+    /// a clone of a sharded cache copies its shards.
     #[cfg(not(target_arch = "wasm32"))]
-    within: SieveCache<RuleKey, Within>,
+    within: Arc<OnceLock<SieveCache<RuleKey, Within>>>,
     #[cfg(target_arch = "wasm32")]
-    within: Rc<RefCell<SieveCache<RuleKey, Within>>>,
+    within: Rc<OnceCell<RefCell<SieveCache<RuleKey, Within>>>>,
+    /// How many rewritten rules [`Self::within`] holds once made.
+    within_capacity: usize,
 }
 
 impl fmt::Debug for PlanCache {
@@ -119,26 +129,40 @@ impl PlanCache {
             .expect("non-zero plan-cache capacity");
         #[cfg(target_arch = "wasm32")]
         let cache = SieveCache::new(capacity).expect("non-zero plan-cache capacity");
-        // A rule rewritten within a layer is one a rule, not one a rule
-        // and an adornment, and only the rules of concepts read `:in` a
-        // layer are: a sixteenth of the plans, so a cache made for every
-        // branch and every analysis costs little to make.
-        let rules = (capacity / 16).max(1);
-        #[cfg(not(target_arch = "wasm32"))]
-        let within = SieveCache::with_shards(rules, (rules / 128).clamp(1, 16))
-            .expect("non-zero plan-cache capacity");
-        #[cfg(target_arch = "wasm32")]
-        let within = SieveCache::new(rules).expect("non-zero plan-cache capacity");
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             cache,
             #[cfg(target_arch = "wasm32")]
             cache: Rc::new(RefCell::new(cache)),
             #[cfg(not(target_arch = "wasm32"))]
-            within,
+            within: Arc::default(),
             #[cfg(target_arch = "wasm32")]
-            within: Rc::new(RefCell::new(within)),
+            within: Rc::default(),
+            // A rule rewritten within a layer is one a rule, not one a
+            // rule and an adornment, and only the rules of concepts read
+            // `:in` a layer are: a sixteenth of the plans.
+            within_capacity: (capacity / 16).max(1),
         }
+    }
+
+    /// The cache of rules rewritten within a layer, made on first ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn within(&self) -> &SieveCache<RuleKey, Within> {
+        self.within.get_or_init(|| {
+            let rules = self.within_capacity;
+            SieveCache::with_shards(rules, (rules / 128).clamp(1, 16))
+                .expect("non-zero plan-cache capacity")
+        })
+    }
+
+    /// The cache of rules rewritten within a layer, made on first ask.
+    #[cfg(target_arch = "wasm32")]
+    fn within(&self) -> &RefCell<SieveCache<RuleKey, Within>> {
+        self.within.get_or_init(|| {
+            RefCell::new(
+                SieveCache::new(self.within_capacity).expect("non-zero plan-cache capacity"),
+            )
+        })
     }
 
     /// How many plans the cache may hold.
@@ -205,17 +229,17 @@ impl PlanCache {
         };
         let key = (identity, rule.spelling());
         #[cfg(not(target_arch = "wasm32"))]
-        let hit = self.within.get(&key);
+        let hit = self.within().get(&key);
         #[cfg(target_arch = "wasm32")]
-        let hit = self.within.borrow_mut().get(&key).cloned();
+        let hit = self.within().borrow_mut().get(&key).cloned();
         if let Some(hit) = hit {
             return hit;
         }
         let within = rule.within_layer().ok().flatten();
         #[cfg(not(target_arch = "wasm32"))]
-        self.within.insert(key, within.clone());
+        self.within().insert(key, within.clone());
         #[cfg(target_arch = "wasm32")]
-        self.within.borrow_mut().insert(key, within.clone());
+        self.within().borrow_mut().insert(key, within.clone());
         within
     }
 
