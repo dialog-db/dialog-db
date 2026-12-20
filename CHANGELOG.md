@@ -51,11 +51,10 @@ What this changes for you:
   before, and so is a write of it into the channel, `(:item/card!
   {…})` or `:in channel:…`: a page's host checks a handler's send again
   each time it fires, so refusing it would break a handler accepted
-  before the concept was defined. The concept's rule never reads its
-  own relation, so the send never feeds what it derives, but a read of
-  the relation in no layer sees the send for the round it holds (to
-  confirm: refusing the concept instead where a handler sends into its
-  claim).
+  before the concept was defined. A read of the relation in no layer
+  sees the send for the round it holds, a recursive concept's own
+  premise among them (to confirm: refusing the concept instead where a
+  handler sends into its claim).
 - A concept defined and its rule retracted in one document leaves the
   relation a plain claim's.
 - The check knows a concept from the documents the analyzer has
