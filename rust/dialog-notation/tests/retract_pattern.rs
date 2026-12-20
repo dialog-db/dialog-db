@@ -118,3 +118,97 @@ async fn it_still_refuses_a_variable_no_premise_binds() -> Result<()> {
     assert_eq!(rows.len(), 3, "nothing is retracted: {rows:?}");
     Ok(())
 }
+
+/// What submitting `document` to a notebook seeded as `seeded` refuses,
+/// with every tag and title it holds after.
+async fn refused(document: &str) -> Result<(Result<(), Error>, Vec<String>)> {
+    let mut notebook = seeded().await?;
+    notebook
+        .submit("(claim (:todo/pt {:x integer :y integer}) :app.todo/pt) (assert (todo:1 :todo/pt {:x 1 :y 2}))")
+        .await?;
+    let outcome = match notebook.submit(&format!("{CLAIMS} {document}")).await {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.downcast::<Error>()?),
+    };
+    let mut rows = notebook
+        .submit(&format!(
+            "{CLAIMS} (claim (:todo/pt {{:x integer :y integer}}) :app.todo/pt)
+             (select (?t :todo/tag* ?x)) (select (?t :todo/title ?x)) (select (?t :todo/pt ?p))"
+        ))
+        .await?
+        .0;
+    rows.sort();
+    Ok((outcome, rows))
+}
+
+/// Every tag, title and point `seeded` holds, with the point `refused`
+/// adds, sorted.
+const UNTOUCHED: [&str; 5] = [
+    r#"(todo:1 :todo/pt {:x 1 :y 2})"#,
+    r#"(todo:1 :todo/tag* "a")"#,
+    r#"(todo:1 :todo/tag* "b")"#,
+    r#"(todo:1 :todo/title "t")"#,
+    r#"(todo:2 :todo/tag* "a")"#,
+];
+
+/// Each form a retract by pattern does not take, refused where it is
+/// written, `Error::Refused`, the stored facts it would match left as
+/// they are:
+///
+/// - a `_` inside a value, which would be refused only when a fact it
+///   matches is stored;
+/// - a `_` entity with more than one field, which would read as every
+///   entity's every field;
+/// - a concept, which holds no stored fact to take;
+/// - a retract by pattern beside another write in one `induce`, which
+///   would read what that write stages.
+#[dialog_common::test]
+async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
+    for (document, said) in [
+        (
+            "(claim (:todo/pt {:x integer :y integer}) :app.todo/pt) (retract (_ :todo/pt {:x 1 :y _}))",
+            "inside the value",
+        ),
+        (
+            r#"(retract (_ :todo/tag* "a" :todo/title _))"#,
+            "names more than one field",
+        ),
+        (
+            "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
+            "is derived",
+        ),
+        (
+            r#"(induce {:retract #{(todo:1 :todo/tag* _)} :assert #{(todo:1 :todo/tag* "c")}})"#,
+            "retracts by pattern and writes more",
+        ),
+    ] {
+        // Refused at the check, where its author acts on it, not first
+        // when a matching fact is stored.
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &format!("{CLAIMS} {document}"),
+        );
+        assert!(
+            checked.refusals().any(|refusal| matches!(&refusal.refusal,
+                Some(Error::Refused(message)) if message.contains(said))),
+            "{document}: checked as {:?}",
+            checked.diagnostics()
+        );
+        let (outcome, rows) = refused(document).await?;
+        assert!(
+            matches!(&outcome, Err(Error::Refused(message)) if message.contains(said)),
+            "{document}: {outcome:?}"
+        );
+        assert_eq!(rows, UNTOUCHED, "{document}: nothing is retracted");
+    }
+    Ok(())
+}
+
+/// `_` as a layer is no pattern: a write names one layer, `Error::Unplaced`.
+#[dialog_common::test]
+async fn it_still_refuses_every_layer() -> Result<()> {
+    let (outcome, rows) = refused("(retract (todo:1 :todo/title _ :in _))").await?;
+    assert!(matches!(&outcome, Err(Error::Unplaced(_))), "{outcome:?}");
+    assert_eq!(rows, UNTOUCHED);
+    Ok(())
+}
