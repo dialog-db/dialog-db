@@ -4425,6 +4425,12 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(select (?t :c/v* (max ?v)))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
         ),
+        // A formula reading `?v` binds it not: the head elects what it
+        // reads, as before.
+        (
+            "(select (?t :c/v* (max ?v)) ({:of ?v :with 1} math/sum ?n))",
+            vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+        ),
         // A value read of `any` that the head's claim does not hold is
         // left out, as a rule writing it leaves it out: c:1's text.
         (
@@ -4462,7 +4468,8 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 /// - a premise a head fold does not take, `(option …)`, `unless`, a
 ///   supplied formula, or a tie of variables no other premise binds,
 ///   `Error::Unsupported`, naming the premise;
-/// - a head of a listing, `keyword` or `any`, `Error::Unsupported`;
+/// - a head of a listing, `keyword`, `any` or `boolean`, or a concept's
+///   relation, `Error::Unsupported`;
 /// - a variable tied to two values, `Error::Refused`, as a select's own
 ///   premises are;
 /// - a relation naming several claims, `Error::Several`, as before (it
@@ -4493,6 +4500,11 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:c/k natural) :xyz.c/k)
              (claim (:c/kw keyword) :xyz.c/kw)
              (claim (:out/level [:low :high]) :xyz.out/level)
+             (claim (:out/kw keyword) :xyz.out/kw)
+             (claim (:out/b boolean) :xyz.out/b)
+             (claim (:c/ok boolean) :xyz.c/ok)
+             (claim (:out/f float) :xyz.out/f)
+             (concept (?x :k/w ?v) (?x :c/k ?v))
              (assert (c:1 :c/v* 3))",
         )
         .await?;
@@ -4514,6 +4526,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("(?q < ?r)") && why.contains("no other premise binds"))
             },
         ),
+        // An equality may bind `?v`: tied to a variable nothing binds, it
+        // is refused, though the head alone read `:c/v*` before.
+        ("(select (?t :c/v* (max ?v)) (?v = ?w))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains("(?v = ?w)") && why.contains("no other premise binds"))
+        }),
         // A premise that is not plain is named, with the plain forms.
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
@@ -4572,6 +4590,28 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/level") && why.contains("a claim of [:low :high]"))
         }),
+        ("(select (?t :out/kw (max ?v)) (?t :c/kw ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains(":out/kw") && why.contains("a claim of keyword"))
+        }),
+        // A concept's relation is derived by the concept, never folded
+        // into.
+        ("(select (?t :k/w (max ?v)) (?t :c/v* ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains(":k/w") && why.contains("a concept's relation"))
+        }),
+        // `boolean` is a word whose values are not ordered.
+        ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains(":out/b") && why.contains("a claim of boolean")
+                    && why.contains("ordered"))
+        }),
+        // A misfit is said as the head's fold, not a rule's write.
+        ("(select (?t :out/f (max ?v)) (?t :c/v* ?v))", |error| {
+            matches!(error, Error::Mistyped(mistyped) if mistyped.folds
+                && error.to_string().contains("(?t :out/f (max ?v)) folds ?v")
+                && !error.to_string().contains("rule"))
+        }),
         ("(select (?t :out/any (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/any") && why.contains("a claim of any"))
@@ -4595,7 +4635,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         (
             "(select (?t :out/m (max ?n)) (?t :c/k ?x) ({:of ?x :with 1} math/sum ?n))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains(":out/m")),
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("(?t :out/m (max ?n)) folds ?n") && why.contains("arithmetic"))
+            },
         ),
         (
             "(select (?t :out/m (max ?v)) (?t = c:1) (?x :c/v* ?v))",
@@ -4622,7 +4665,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
             matches!(error, Error::Mistyped(mistyped)
-                if mistyped.write.contains(":out/m") && mistyped.declared == "integer")
+                if mistyped.write.contains(":out/m") && mistyped.declared == "integer"
+                    && mistyped.folds)
         }),
     ];
     for (select, matched) in cases {
@@ -4637,6 +4681,66 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         );
         assert_eq!(notebook.branch.revision(), before, "{select}");
     }
+    Ok(())
+}
+
+/// A select's head fold derives its rows into a relation of a family
+/// laid over its query alone (`dialog_query::notation::HEAD_FOLDED`): a
+/// fact a peer stored under that relation, which the select's text
+/// names, is no row of it. Written as a peer's data arrives, unchecked:
+/// the select answers the fold of its premises as before, and an
+/// unrelated read answers as before.
+#[dialog_common::test]
+async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:out/m integer) :xyz.out/m)
+             (claim (:c/name text) :xyz.c/name)
+             (assert (c:1 :c/v* 3))
+             (assert (c:2 :c/v* 7))
+             (assert (c:1 :c/name \"one\"))",
+        )
+        .await?;
+    let select = "(select (?t :out/m (max ?v)) (?t :c/v* ?v))";
+    let query = notebook.select(select)?;
+    let described = format!("{:?}", query.laid);
+    let attribute: String = described
+        .match_indices("dialog.n.")
+        .map(|(start, _)| {
+            described[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
+                .collect::<String>()
+        })
+        .find(|name| name.ends_with("/max"))
+        .ok_or_else(|| anyhow::anyhow!("no head fold laid: {described}"))?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            attribute.clone(),
+        )?),
+        of: "c:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::SignedInt(100),
+        cardinality: Some(dialog_query::Cardinality::Many),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+        "the peer's fact under {attribute} is no row of the fold"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :c/name ?n))").await?,
+        vec![r#"(c:1 :c/name "one")"#],
+        "an unrelated read answers as before"
+    );
     Ok(())
 }
 

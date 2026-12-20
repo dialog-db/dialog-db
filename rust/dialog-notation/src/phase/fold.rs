@@ -35,6 +35,11 @@ use super::{Refusal, applied_layer, fact_parts, wrapped};
 /// other family of the notation's names.
 pub const FOLDED: &str = dialog_query::notation::FOLDED;
 
+/// The prefix of the domain of a relation a select's head folds: a
+/// family laid over its query, so a fact stored under it, a peer's, is
+/// never one of its rows.
+const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
+
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
@@ -252,9 +257,15 @@ fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
 /// The domain of a fold's relation, named by a hash of `framed`, what
 /// the fold reads: `dialog.n.f.<hash>`.
 fn hashed(framed: &dialog_corpus::Value) -> String {
+    hashed_in(FOLDED, framed)
+}
+
+/// [`hashed`] under the family `family`: a select's head fold's is
+/// [`HEAD_FOLDED`], laid over its query alone.
+fn hashed_in(family: &str, framed: &dialog_corpus::Value) -> String {
     let reference = framed.reference();
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut domain = format!("{FOLDED}.");
+    let mut domain = format!("{family}.");
     let mut held: u32 = 0;
     let mut bits = 0;
     for byte in reference.as_bytes().iter().take(16) {
@@ -286,9 +297,9 @@ struct Read<'a> {
 /// The short name a fold's relation is read by: its domain's hash alone,
 /// `:fold-6ybk…/count`, the attribute it is kept under in full.
 fn short(folded: &str) -> String {
-    let hash = folded
-        .strip_prefix(FOLDED)
-        .and_then(|rest| rest.strip_prefix('.'))
+    let hash = [FOLDED, HEAD_FOLDED]
+        .iter()
+        .find_map(|family| folded.strip_prefix(family)?.strip_prefix('.'))
         .unwrap_or(folded);
     format!("fold-{hash}")
 }
@@ -370,20 +381,22 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
 }
 
 /// Whether a premise among `premises` names `variable` where it could
-/// bind it: anywhere but in a comparison, `(0 < ?v)`, which tests it, or
-/// under `unless`, which reads what holds no row.
+/// bind it: a read, either side of an equality, or a formula's output.
+/// Not a comparison, `(0 < ?v)`, which tests it, a formula's input,
+/// `({:of ?v :with 1} math/sum ?n)`, which reads it, or a premise under
+/// `unless`, which reads what holds no row.
 fn named_by_a_premise(variable: &str, premises: &[Syntax]) -> bool {
     let named = Syntax::Variable(variable.to_string());
     premises.iter().any(|premise| {
         if premise.applies() == Some("unless") {
             return false;
         }
-        if let Some((_, name, _)) = super::formula_parts(premise)
-            && comparison(name)
-        {
-            return false;
+        match super::formula_parts(premise) {
+            Some((_, name, _)) if comparison(name) => false,
+            Some((_, "=", _)) => mentions(premise, &named),
+            Some((_, _, output)) => mentions(output, &named),
+            None => mentions(premise, &named),
         }
-        mentions(premise, &named)
     })
 }
 
@@ -391,6 +404,14 @@ fn named_by_a_premise(variable: &str, premises: &[Syntax]) -> bool {
 /// its sides and binds neither, as `=` may.
 fn comparison(name: &str) -> bool {
     name != "=" && !name.chars().any(char::is_alphanumeric)
+}
+
+/// Whether `word`, a claim's type, is one whose values `max` and `min`
+/// rank, and which a head fold folds into: a number of any size, `text`
+/// or `entity`.
+fn ordered(word: &str) -> bool {
+    let (class, _) = crate::primitive::sized(word);
+    matches!(class, "integer" | "natural" | "float" | "text" | "entity")
 }
 
 /// The forms a head fold's premises may take, as a refusal names them.
@@ -600,16 +621,19 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     if claims.len() > 1 || matches!(subject, Syntax::Blank) {
         return Ok(None);
     }
-    // Only a head typed by a word, `integer`, `text`, `entity`, holds one
-    // value of a kind the rows' values are checked against here (to
-    // confirm: folding into a listing, `keyword`, `any`, a record or a
-    // keyed collection).
-    if !matches!(&claim.value, super::claim::Type::Word(word) if word != "any") {
+    // Only a head typed by a word whose values are ordered, `integer`,
+    // `natural`, `float`, `text` or `entity`, holds one value of a kind
+    // the rows' values are checked against here and `max` and `min` rank
+    // (to confirm: folding into the others).
+    if claim.concept || !matches!(&claim.value, super::claim::Type::Word(word) if ordered(word)) {
+        let kind = match claim.concept {
+            true => "a concept's relation".to_string(),
+            false => format!("a claim of {}", claim.value.form()),
+        };
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds the select's rows into {relation_name}, a claim of {}: a select's \
-             head folds into a claim of a word, `integer`, `natural`, `float`, `text`, \
-             `entity` or `boolean`",
-            claim.value.form()
+            "{head} folds the select's rows into {relation_name}, {kind}: a select's head \
+             folds into a claim of a word whose values are ordered, `integer`, `natural`, \
+             `float`, `text` or `entity`"
         ))));
     }
     if !matches!(
@@ -692,6 +716,7 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
             variable: format!("?{out}"),
             declared: claim.value.form().to_string(),
             bound: unfit,
+            folds: true,
         }))));
     }
     // Arithmetic making `out` of another kind than the head's claim is
@@ -706,9 +731,13 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
                 terms: operand.terms.clone(),
             },
         );
-        if let Some((_, error)) = super::view::arithmetic_mixed(rest, &[], &[write], &[], relations)
-        {
-            return Err(refuse(error));
+        if super::view::arithmetic_mixed(rest, &[], &[write], &[], relations).is_some() {
+            return Err(refuse(Error::Unsupported(format!(
+                "{head} folds ?{out}, which arithmetic makes of another kind than {}, the \
+                 claim of {relation_name}: make ?{out} of the arithmetic's kind, or declare \
+                 the claim's type",
+                claim.value.form()
+            ))));
         }
     }
     let framed = data::list([
@@ -718,7 +747,7 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         data::text(tree.to_string()),
     ])
     .map_err(refuse)?;
-    let attribute = format!("{}/{word}", hashed(&framed));
+    let attribute = format!("{}/{word}", hashed_in(HEAD_FOLDED, &framed));
     let folded = short(&attribute);
     let kind = claim.value.form();
     // The rows' values are derived into a starred relation of the

@@ -46,8 +46,12 @@ What this changes for you:
   whose greatest value is 3.
 - A head that elects what only it reads, `(select (?t :c/v* (max
   ?v)))`, answers as before, and so does one whose value only a
-  comparison names, `(0 < ?v)`, or only a premise under `unless`: a
-  comparison tests its sides and binds neither.
+  comparison names, `(0 < ?v)`, only a formula's input, `({:of ?v
+  :with 1} math/sum ?n)`, or only a premise under `unless`: these read
+  `?v` and bind it not. A read, either side of an equality, and a
+  formula's output may bind it: a head beside one folds or is refused.
+  So `(select (?t :c/v* (max ?v)) (?v = ?w))`, which elected `:c/v*`
+  before, is refused now, since `?w` is bound by nothing.
 - Otherwise a head that folds is never read as an election of its own
   relation instead: what the fold cannot answer is refused at the
   check, each where the old reading accepted it or refused it in other
@@ -66,17 +70,19 @@ What this changes for you:
     `Error::Unsupported`, naming the premise;
   - a value no premise binds by a read, a formula the engine computes
     or a tie to either, `Error::Unsupported`;
-  - a head typed by a listing, `keyword`, `any`, a record or a keyed
-    collection, `Error::Unsupported`: only a head typed by a word,
-    `integer`, `natural`, `float`, `text`, `entity` or `boolean`, folds
-    (to confirm: folding into the others);
+  - a head typed by a listing, `keyword`, `any`, `boolean`, a record,
+    a keyed collection or a concept's relation, `Error::Unsupported`:
+    only a head typed by a word whose values are ordered, `integer`,
+    `natural`, `float` (of any size), `text` or `entity`, folds (to
+    confirm: folding into the others);
   - a subject that is neither a variable nor an entity,
     `Error::Refused`; a subject no read binds, a variable (an equality
     or a formula does not bind it) or a constant, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
-    the head. A value read of `any` is not checked: a row whose value
+    the head and said as its fold. `Mistyped` has a new field, `folds`,
+    true for a head fold's misfit. A value read of `any` is not checked: a row whose value
     the head's claim does not hold is left out, as a rule writing it
     leaves it out;
   - a value arithmetic makes of a class the head's claim does not
@@ -89,6 +95,11 @@ What this changes for you:
 - The claim of a head fold's relation is declared for the document
   that asks the select alone, and forgotten when the next is read: a
   session running many distinct selects holds no more for them.
+- A head fold derives its rows into a relation of a family laid over
+  its query alone, `dialog.n.h.<hash>`
+  (`dialog_query::notation::HEAD_FOLDED`): a fact a peer stored under
+  it is no row of the fold. A commit already refused a fact under any
+  such name in `dialog.n`, so nothing a replica holds changes.
 - `sum`, `count` and the other folds in a select's head stay refused,
   as before.
 
