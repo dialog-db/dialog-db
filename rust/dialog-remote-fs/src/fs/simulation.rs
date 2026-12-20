@@ -34,6 +34,10 @@
 //!   paused clock that orders requests by round, not by the order a thread
 //!   pool hands file operations back in (see [`lockstep`]).
 //!
+//! - **Holds** (`hold_get`, a test facility): parks the next GET of one
+//!   digest after its read, so a test can catch a GET in flight without
+//!   racing it. Unarmed, the cost is one relaxed atomic load per GET.
+//!
 //! Shaping can be set programmatically ([`configure`]) or through the
 //! `DIALOG_FS_NETWORK` environment variable (read once, at first use), e.g.:
 //!
@@ -54,6 +58,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 
 use dialog_effects::blob::{BlobError, BlobReader, BlobSink, BlobSource, BlobWriter};
+
+mod hold;
+
+pub(crate) use hold::take as take_get_hold;
+#[doc(hidden)]
+pub use hold::{GetHold, hold_get};
 
 /// The kinds of remote effect the [`Fs`](crate::Fs) transport serves, as
 /// metering buckets. One bucket per provider impl, so a tally maps directly
