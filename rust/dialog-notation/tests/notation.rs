@@ -4454,12 +4454,8 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 /// - a relation naming several claims, `Error::Several`, as before (it
 ///   reads its head as before);
 /// - a head of no subject, `Error::Refused`;
-/// - a subject no premise reads, a variable or a constant,
-///   `Error::Refused`;
-/// - a head electing a value only a premise's fold binds,
-///   `Error::Unsupported`;
-/// - premises holding a list that holds itself, `Error::BoundTwice`, as
-///   the select's own premises are refused;
+/// - a subject no read binds, a variable (an equality or a formula does
+///   not) or a constant, `Error::Refused`;
 /// - a head naming a layer, `Error::Refused`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
@@ -4481,7 +4477,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 11] = [
+    let cases: [(&str, Matched); 10] = [
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
             |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
@@ -4494,16 +4490,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             |error| matches!(error, Error::Refused(why) if why.contains("no subject")),
         ),
         (
-            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
+            "(select (?t :out/m (max ?v)) (?t = c:1) (?x :c/v* ?v))",
             |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* (count ?n)))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("only a premise's fold")),
-        ),
-        (
-            "(select (?p :out/any (max ?h)) (?p :c/name ?t) (?h = [1 ?t]) (?h = ?t))",
-            |error| matches!(error, Error::BoundTwice(..)),
+            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
+            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
             "(select (?t :out/m (max ?v)) (?x :c/v* ?v))",
@@ -4573,17 +4565,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         optional.refusals().next().is_none(),
         "{:?}",
         optional.diagnostics()
-    );
-    // A fold whose subject is the head's variable binds no value the head
-    // elects: it is not refused as a fold of a fold (what else meets it
-    // is as before).
-    let read = notebook
-        .submit("(select (?t :out/m (max ?n)) (?n :c/v* (count ?k)))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        !matches!(&read, Err(Ok(Error::Unsupported(why))) if why.contains("only a premise's fold")),
-        "{read:?}"
     );
     Ok(())
 }

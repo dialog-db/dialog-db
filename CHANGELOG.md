@@ -56,18 +56,18 @@ What this changes for you:
   and a value written out in full: a fact of several relations, infix
   arithmetic, `:in`, `(option …)` and `unless` among them (to confirm:
   widening the fold to them). And so does one whose head relation names
-  several claims, or is typed by anything but a word other than `any`:
-  a listing, `any`, a record or a keyed collection.
+  several claims, or is typed by a listing, `keyword`, `any`, a record
+  or a keyed collection: only a head typed by a word, `integer`,
+  `natural`, `float`, `text`, `entity` or `boolean`, folds. So does one
+  whose value only a premise's own fold, `(count ?n)`, binds.
 - Refused at the check, where the fold applies (every premise plain,
   as below, and one binding `?v`), each where the old reading was
   accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
     across every row instead);
-  - a subject no premise reads, a variable or a constant,
-    `Error::Refused`;
-  - a head electing a value only a premise's fold binds,
-    `(?t :c/v* (count ?n))`, `Error::Unsupported`;
+  - a subject no read binds, a variable (an equality or a formula
+    does not bind it) or a constant, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming

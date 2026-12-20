@@ -404,6 +404,33 @@ fn plain(premise: &Syntax) -> bool {
 /// written out or to a variable such a read binds. An equality that only
 /// tests two variables nothing else binds binds neither.
 fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
+    let read = |variable: &str| read_binds(variable, premises);
+    if read(variable) {
+        return true;
+    }
+    let others: Vec<&Syntax> = premises.iter().collect();
+    if made_by_a_formula(variable, &others) {
+        return true;
+    }
+    premises.iter().any(|premise| {
+        let Some((left, "=", right)) = super::formula_parts(premise) else {
+            return false;
+        };
+        let tied = |this: &Syntax, other: &Syntax| {
+            matches!(this, Syntax::Variable(name) if name == variable)
+                && match other {
+                    Syntax::Variable(other) => read(other),
+                    value => ground(value),
+                }
+        };
+        tied(left, right) || tied(right, left)
+    })
+}
+
+/// Whether a read among `premises` that does not fold names `variable`
+/// as its subject or in its value, not under `option`: what binds a head
+/// fold's subject, and one way to bind its value.
+fn read_binds(variable: &str, premises: &[Syntax]) -> bool {
     let read = |variable: &str| {
         premises.iter().any(|premise| {
             if premise.applies() == Some("unless")
@@ -426,26 +453,7 @@ fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
             named.iter().any(|name| name == variable)
         })
     };
-    if read(variable) {
-        return true;
-    }
-    let others: Vec<&Syntax> = premises.iter().collect();
-    if made_by_a_formula(variable, &others) {
-        return true;
-    }
-    premises.iter().any(|premise| {
-        let Some((left, "=", right)) = super::formula_parts(premise) else {
-            return false;
-        };
-        let tied = |this: &Syntax, other: &Syntax| {
-            matches!(this, Syntax::Variable(name) if name == variable)
-                && match other {
-                    Syntax::Variable(other) => read(other),
-                    value => ground(value),
-                }
-        };
-        tied(left, right) || tied(right, left)
-    })
+    read(variable)
 }
 
 /// The variables `value`, a read's value, binds wherever it holds: each
@@ -488,53 +496,6 @@ fn mentions(tree: &Syntax, part: &Syntax) -> bool {
         Syntax::Tuple(items) => items.iter().any(|item| mentions(item, part)),
         _ => false,
     }
-}
-
-/// Of a select whose head elects, `(?t :out/m (max ?n))`, the refusal
-/// where only a premise's fold binds `?n`, `(?t :c/v* (count ?n))`: a fold
-/// of a fold is not folded, and reading the head as an election of its
-/// own relation would answer what its author did not ask.
-fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
-    if tree.applies() != Some("select") {
-        return None;
-    }
-    let operand = tree.operand()?;
-    let (head, rest) = operand.items.split_first()?;
-    let (Some(_), _, value) = fact_parts(head)? else {
-        return None;
-    };
-    let out = HEAD_FOLDS
-        .iter()
-        .find_map(|word| match wrapped(&value, word) {
-            Some(Syntax::Variable(out)) => Some(out.clone()),
-            _ => None,
-        })?;
-    let supplied = rest.iter().any(|premise| {
-        super::formula_parts(premise)
-            .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
-    });
-    if supplied || head_binds(&out, rest) {
-        return None;
-    }
-    let folding = rest.iter().any(|premise| {
-        folds(premise)
-            && fact_parts(premise).is_some_and(|(_, _, value)| {
-                let term = match &value {
-                    Syntax::Map(entries) if entries.len() == 1 => entries[0].1.clone(),
-                    other => other.clone(),
-                };
-                matches!(aggregator(&term), Some((_, Syntax::Variable(made))) if *made == out)
-            })
-    });
-    folding.then(|| {
-        (
-            vec![Segment::Item(0)],
-            Error::Unsupported(format!(
-                "{head} folds ?{out}, which only a premise's fold binds: fold the premise's \
-                 read in a concept, and select the fold over the concept"
-            )),
-        )
-    })
 }
 
 /// The constraints that test their sides and make nothing.
@@ -590,7 +551,7 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         ))));
     }
     let unbound = match subject {
-        Syntax::Variable(name) => !head_binds(name, rest),
+        Syntax::Variable(name) => !read_binds(name, rest),
         constant => !rest.iter().any(|premise| {
             premise.applies() != Some("unless")
                 && super::formula_parts(premise).is_none()
@@ -612,9 +573,9 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     // A name of several claims is told apart by the value it holds, which
     // a fold of the rows does not write; and only a head typed by a word,
     // `integer`, `text`, `entity`, holds one value of a kind the rows'
-    // values are checked against here. A listing, `any`, a record or a
-    // keyed collection reads its head as before.
-    let worded = matches!(&claim.value, super::claim::Type::Word(word) if word != "any");
+    // values are checked against here. A listing, `keyword`, `any`, a
+    // record or a keyed collection reads its head as before.
+    let worded = matches!(&claim.value, super::claim::Type::Word(_));
     if claims.len() > 1 || !worded {
         return Ok(None);
     }
@@ -710,9 +671,6 @@ pub(crate) fn lift(
     relations: &Relations,
     display: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Lifted>, Refusal> {
-    if let Some(refusal) = elects_a_fold(tree) {
-        return Err(refusal);
-    }
     if let Some(lifted) = lift_head(tree, relations)? {
         return Ok(Some(lifted));
     }
