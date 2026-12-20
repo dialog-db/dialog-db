@@ -1225,8 +1225,6 @@ impl Relations {
             .collect()
     }
 
-    /// Answer a select reporting the fold of Dialog-DB's domain `fold`
-    /// as the relation folded, `domain` and `name`.
     /// Keep that a concept or a view of `name` derives into `attribute`,
     /// reading `reads`; the reads of each definition are kept, each once.
     pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
@@ -1269,6 +1267,8 @@ impl Relations {
         })))
     }
 
+    /// Answer a select reporting the fold of Dialog-DB's domain `fold`
+    /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
         self.folded.insert(fold, (domain, name));
     }
@@ -1487,6 +1487,13 @@ impl Relations {
     /// premise binds its subject, as much as the value a group's fold
     /// gives, typed `any`.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
+        self.concept_claim(name, value).is_some()
+    }
+
+    /// The claim of `name` a concept whose record is `value` derives into,
+    /// as [`has_concept`](Self::has_concept) finds it: the first declared
+    /// claim whose value fits.
+    pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
@@ -1506,7 +1513,7 @@ impl Relations {
         }
         self.declared(name)
             .iter()
-            .any(|claim| fits(&claim.value, value))
+            .find(|claim| fits(&claim.value, value))
     }
 }
 

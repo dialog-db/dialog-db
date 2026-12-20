@@ -39,11 +39,16 @@ What this changes for you:
   - a concept or a `view/html` deriving into a claim the document
     declares;
   - a primitive fact asserting the attribute in full;
-  - a second claim declared over the attribute.
+  - a second claim declared over the attribute;
+  - a send of the relation into the channel, `(:item/card! {…})`.
   The check applies whether the write comes before or after the
   definition. Nothing of the document is kept. Write the relations the
   concept reads.
 - A `deduce` that concludes into a concept's relation is unchanged.
+- The check knows a concept from the documents the analyzer has
+  checked. An analyzer opened fresh over a branch holding only the
+  concept's stored rule, and a rule written through `dialog-query`'s
+  Rust API, do not meet it.
 
 Why: a concept is derived, like a relation a Datalog rule derives or a
 SQL view that is not updatable. A fact written under it answers beside
@@ -53,12 +58,14 @@ would break documents that rely on it.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten. A fact of a concept's relation that an
-  older release, or a peer running one, wrote is still read: the
-  replica opens, the concept answers what it derives, and unrelated
-  reads answer as before (pinned for a fact a peer wrote). The check
-  applies to documents as they are submitted; what is stored is not
-  re-checked.
+- Nothing stored is rewritten, and nothing new is written: an older
+  release reads what this one writes. A fact of a concept's relation an
+  older release, or a peer, wrote is still read, and is not re-checked.
+  The replica opens and unrelated reads answer as before. For the
+  subject it is of, such a fact can stand in place of the row the
+  concept derives until it is retracted: a value the record does not
+  hold hides the row (pinned as a finding,
+  `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`).
 - Such a fact can be taken away by a primitive retract naming the
   attribute in full, `(induce {:retract #{(:memory claim/one {:the
   :xyz.item/card :of i:2 :is …})}})`, which is let through; a retract

@@ -4321,7 +4321,12 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
 ///   declares, the usual way a view is written;
 /// - a primitive fact naming the attribute in full;
 /// - a second claim declared over the concept's attribute;
+/// - a send of the relation into the channel, `!`;
 /// - a write placed in the document before the concept's definition.
+///
+/// Of two claims of one name, only the one the concept derives into is
+/// refused. A deduction concluding into the relation is not refused as a
+/// write.
 ///
 /// Nothing of a refused document is kept. A primitive retract of the
 /// attribute is let through, to take away a fact an older release
@@ -4381,6 +4386,32 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             "{write}"
         );
     }
+    // A send of the concept's relation into the channel, `!`, is a
+    // write of its attribute too.
+    let refused = notebook.submit(r#"(:item/card! {:name "two"})"#).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
+        ),
+        "{refused:?}"
+    );
+    // A deduction concluding into the concept's relation is no write: it
+    // is not refused as one, whatever else it meets.
+    let deduced = notebook
+        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
+        .await;
+    assert!(
+        !matches!(
+            deduced
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(_)))
+        ),
+        "{deduced:?}"
+    );
     // A primitive retract naming the attribute in full is let through:
     // it is how a fact an older release stored there is taken away.
     notebook
@@ -4392,6 +4423,31 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
         report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
         card,
         "the derivation answers as before"
+    );
+    // Two claims of one name, the concept deriving into the second: the
+    // first stays a plain claim, written as before, and the second is
+    // refused.
+    let mut two = Notebook::open().await?;
+    two.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
+        .await?;
+    let refused = two
+        .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":pair/card"
+        ),
+        "{refused:?}"
     );
     // Written before the concept in one document: refused alike.
     let mut fresh = Notebook::open().await?;
@@ -4420,7 +4476,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
 /// it reads the branch again, the concept still answers the row it
 /// derives of another subject, and an unrelated read answers as before.
 /// The same fact of a subject the concept derives a row of hides that
-/// row: `it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`,
+/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
 /// a finding not fixed here.
 #[dialog_common::test]
 async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
@@ -4457,15 +4513,14 @@ async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result
     Ok(())
 }
 
-/// Finding, not fixed here (it was so before this check was added): a
-/// fact of a concept's relation a peer wrote for a subject the concept
-/// derives a row of, of a value its record does not hold, hides that
-/// row. Data never breaks a working system: the derived row should
-/// answer, and the peer's fact be set aside and reported. A read-side
-/// change, for the maintainer.
+/// Finding, not fixed here, pinned as it is (it was so before this check
+/// was added): a fact of a concept's relation a peer wrote for a subject
+/// the concept derives a row of, of a value its record does not hold,
+/// hides that row. Data never breaks a working system: the derived row
+/// should answer, and the peer's fact be set aside and reported. A
+/// read-side change, for the maintainer; a fix flips the assertion.
 #[dialog_common::test]
-#[ignore = "finding: a peer's mistyped fact of a concept's relation hides the row it derives of that subject"]
-async fn it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject() -> Result<()> {
+async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
@@ -4485,8 +4540,8 @@ async fn it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject() -> Resul
     notebook.branch.refresh(&notebook.operator).await?;
     let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
     assert!(
-        rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
-        "the concept answers what it derives: {rows:?}"
+        !rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
+        "the finding: the peer's fact hides the derived row: {rows:?}"
     );
     Ok(())
 }

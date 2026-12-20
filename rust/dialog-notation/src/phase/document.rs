@@ -517,15 +517,33 @@ fn infer(
 /// the order read: a write of the attribute is refused, naming them
 /// ([`Relations::derived_write`]).
 fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+    if core.kind != super::core::Kind::Deduce {
+        return;
+    }
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
         return;
     };
     let attribute = match found {
         Some(claim) => claim.the.clone(),
-        None => match relations.claims(name).first() {
-            Some(claim) => claim.the.clone(),
-            None => return,
-        },
+        // A claim the document declares: the one whose record the
+        // concept's fits, as `declare_concept` found it, of the claims of
+        // its name, which may be several.
+        None => {
+            let when: Vec<_> = core
+                .when
+                .iter()
+                .filter_map(|member| resolve::premise(member, relations).ok())
+                .map(|(premise, _)| premise)
+                .collect();
+            let Some(head) = core.assert.first() else {
+                return;
+            };
+            let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+            match relations.concept_claim(name, &Type::Record(members)) {
+                Some(claim) => claim.the.clone(),
+                None => return,
+            }
+        }
     };
     let mut reads: Vec<String> = Vec::new();
     for member in &core.when {
