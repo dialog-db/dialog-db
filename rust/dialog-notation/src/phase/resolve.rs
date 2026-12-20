@@ -2470,10 +2470,12 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
 /// The first positive `=` tying a variable, directly or through other
 /// variables it is tied to, to a number that a number type it is read as
 /// does not hold: `(?p :a/i ?x) (?x = 3.5)`, or a negative tied to a
-/// natural. A rule writes the number into the read, which the claim
-/// refuses, and a select refuses it as it compiles the equality; a
-/// deduce keeps the equality as written (`closed_deduce`), so it is
-/// refused here alike, never answered through the read's type (#1078).
+/// natural, or a number past a sized type's range. A rule writes the
+/// number into the read, which the claim refuses; a deduce keeps the
+/// equality as written (`closed_deduce`), so it is refused here alike,
+/// never answered through the read's type (#1078). A select refuses the
+/// fraction and the negative as it compiles the equality, but takes a
+/// number past a sized type's range and answers nothing.
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
