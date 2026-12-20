@@ -50,16 +50,18 @@ What this changes for you:
   through one tie to a read or to a value written out in full (no
   variable, no `_`). A select asking a supplied
   formula, `syntax/read`, reads its head as before too: it is answered
-  on a path of its own. So does one whose value a premise reads only
-  where it may be missing, `(option ?v)`, one whose head relation names
-  several claims, and one whose head holds a record or a keyed
-  collection.
+  on a path of its own. So does a select with a premise that is not a
+  read of one relation in no layer named and of no value it may miss, a
+  formula applied by name, or an equality of variables or of a variable
+  and a value written out in full: a fact of several relations, infix
+  arithmetic, `:in`, `(option …)` and `unless` among them (to confirm:
+  widening the fold to them). And so does one whose head relation names
+  several claims, or holds a record or a keyed collection.
 - Refused at the check, each where the old reading was accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
     across every row instead);
-  - a subject no premise reads, a variable or a constant (a constant
-    named only under `unless` or in a formula is not read),
+  - a subject no premise reads, a variable or a constant,
     `Error::Refused`;
   - a head electing a value only a premise's fold binds,
     `(?t :c/v* (count ?n))`, `Error::Unsupported`;

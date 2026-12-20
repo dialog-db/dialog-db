@@ -4330,7 +4330,8 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
              (assert (c:1 :c/v* 3))
              (assert (c:1 :c/v* -5))
              (assert (c:2 :c/v* 7))
-             (assert (c:1 :c/name \"one\"))",
+             (assert (c:1 :c/name \"one\"))
+             (assert (c:3 :c/name \"three\"))",
         )
         .await?;
     for (select, answers) in [
@@ -4369,7 +4370,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // named subject answers the value the equality ties, held or not.
         (
             "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3))",
-            vec!["(c:1 :c/v* 3)"],
+            vec!["(c:1 :c/v* 3)", "(c:3 :c/v* 3)"],
         ),
         // A value a formula makes is a value a premise binds.
         (
@@ -4411,7 +4412,6 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   premises are;
 /// - a relation naming several claims, `Error::Several`, as before (it
 ///   reads its head as before);
-/// - a subject read only where it may be missing, `Error::Refused`;
 /// - a head of no subject, `Error::Refused`;
 /// - a subject no premise reads, a variable or a constant,
 ///   `Error::Refused`;
@@ -4440,7 +4440,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 13] = [
+    let cases: [(&str, Matched); 11] = [
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
             |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
@@ -4449,16 +4449,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Several(..))
         }),
         (
-            "(select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
-        ),
-        (
             "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
             |error| matches!(error, Error::Refused(why) if why.contains("no subject")),
-        ),
-        (
-            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
             "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
@@ -4519,20 +4511,21 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         "{:?}",
         asked.diagnostics()
     );
-    // A value bound only where it may be missing, directly or through an
-    // equality, binds no value a row holds: the head reads its relation
-    // as before.
+    // A select with a premise that is not plain, read where it may be
+    // missing, `(option …)`, or under `unless`, reads its head as before.
     let optional = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?,
         "(claim (:c/v* integer) :xyz.c/v)
          (claim (:out/m integer) :xyz.out/m)
          (select (?t :out/m (max ?v)) (?t :c/v* (option ?x)) (?v = ?x))
-         (select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
+         (select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))
+         (claim (:c/ref entity) :xyz.c/ref)
+         (select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))
+         (claim (:c/name text) :xyz.c/name)
+         (select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))",
     );
     assert!(
-        !optional
-            .refusals()
-            .any(|refusal| refusal.message.contains("fold")),
+        optional.refusals().next().is_none(),
         "{:?}",
         optional.diagnostics()
     );

@@ -368,7 +368,32 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
         super::formula_parts(premise)
             .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
     });
-    (!supplied && head_binds(&out, rest)).then_some((head, word, out, rest))
+    (!supplied && rest.iter().all(plain) && head_binds(&out, rest))
+        .then_some((head, word, out, rest))
+}
+
+/// Whether `premise` is a form a head fold's laid rule takes as the
+/// select does: a read of one relation, in no layer it names and of no
+/// value it may miss, a formula applied by name, or an equality of two
+/// variables or of a variable and a value written out in full. A select
+/// with any other premise reads its head as before (to confirm: widening
+/// the fold to it).
+fn plain(premise: &Syntax) -> bool {
+    if let Some((input, name, output)) = super::formula_parts(premise) {
+        let term = |side: &Syntax| matches!(side, Syntax::Variable(_)) || ground(side);
+        return match name {
+            "=" => term(input) && term(output),
+            _ => !crate::supplied::NAMES.contains(&name),
+        };
+    }
+    let Some((Some(_), relation, value)) = fact_parts(premise) else {
+        return false;
+    };
+    let mut all = Vec::new();
+    value.variables(&mut all);
+    let mut bound = Vec::new();
+    required(&value, &mut bound);
+    relation.as_label().is_some() && applied_layer(premise).is_none() && all == bound
 }
 
 /// Whether a premise among `premises` binds `variable` for a head fold: a
