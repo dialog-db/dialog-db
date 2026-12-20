@@ -59,6 +59,7 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                 );
                 flight.complete(bytes).await;
                 // A test may hold this GET here, read but still in flight.
+                #[cfg(feature = "helpers")]
                 if let Some(park) = simulation::take_get_hold(&digest) {
                     park.park(
                         result

@@ -9,7 +9,8 @@
 //!
 //! Holds are keyed by digest, like the get ledger, so a test holding its own
 //! unique content cannot catch another test's GETs. Unarmed, a GET pays one
-//! relaxed atomic load for the check.
+//! relaxed atomic load for the check. Compiled only with the `helpers`
+//! feature, so a normal build's GET carries none of it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -58,7 +59,9 @@ pub(crate) fn take(digest: &Blake3Hash) -> Option<Park> {
     if ARMED.load(Ordering::Relaxed) == 0 {
         return None;
     }
-    let mut holds = HOLDS.lock().expect("get hold lock poisoned");
+    let mut holds = HOLDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let armed = holds.as_mut()?.remove(&digest.to_string())?;
     ARMED.fetch_sub(1, Ordering::Relaxed);
     Some(armed.park)
@@ -72,8 +75,12 @@ pub(crate) fn take(digest: &Blake3Hash) -> Option<Park> {
 /// released or dropped. Only the next GET is held: the ones after it run
 /// through. Arming a second hold on the same digest replaces the first.
 ///
+/// A hold that is armed and never released (forgotten in a `mem::forget`,
+/// or kept alive past the test) parks the GET that takes it forever, and
+/// with it every GET of the digest that joins that one while it is in
+/// flight on the same site. Release or drop every hold.
+///
 /// A test facility: it changes nothing for a GET of a digest no hold names.
-#[doc(hidden)]
 pub fn hold_get(digest: &Blake3Hash) -> GetHold {
     let (read_tx, read_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -86,7 +93,9 @@ pub fn hold_get(digest: &Blake3Hash) -> GetHold {
             release: release_rx,
         },
     };
-    let mut holds = HOLDS.lock().expect("get hold lock poisoned");
+    let mut holds = HOLDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if holds
         .get_or_insert_default()
         .insert(key.clone(), armed)
@@ -106,7 +115,6 @@ pub fn hold_get(digest: &Blake3Hash) -> GetHold {
 ///
 /// Dropping it disarms the hold if no GET has taken it yet, and releases the
 /// GET if one has.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct GetHold {
     id: u64,
@@ -122,7 +130,9 @@ impl GetHold {
     ///
     /// # Panics
     ///
-    /// If the held GET was dropped before its read finished.
+    /// If the held GET was dropped before its read finished, or if a second
+    /// [`hold_get`] on the same digest replaced this hold before a GET took
+    /// it: the replaced hold's GET never comes, so its `read` panics.
     pub async fn read(&mut self) -> Option<usize> {
         (&mut self.read)
             .await
