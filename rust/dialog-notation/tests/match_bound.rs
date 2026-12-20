@@ -39,7 +39,7 @@ fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/slow"] && endless.past.contains("the set patterns of a form may try")),
+            if endless.through == ["app/slow"] && endless.past.contains("trying a set's members")),
         "{refused:?}"
     );
     Ok(())
@@ -212,9 +212,8 @@ fn fanning(k: usize, uses: usize) -> String {
 /// A macro of many conclusions is never refused for the work bound,
 /// however often a document uses it: a macro of sixteen conclusions used
 /// a hundred times, and one of thirty-one used twenty-five times. The
-/// prelude's rules take a step on each conclusion, matching every rule
-/// at every one, and none of that is a set pattern's tries, which alone
-/// are counted.
+/// prelude's rules take steps on each conclusion, and their work is not
+/// counted: they are the expander's, not the document's.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
     for (k, uses) in [(16, 100), (31, 25)] {
@@ -286,6 +285,32 @@ fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
         refused.is_empty(),
         "{:?}",
         refused.iter().take(2).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// A part is paid for by its size, a long string by its bytes: sixteen
+/// strings of a hundred thousand bytes, which a set pattern of four
+/// variables copies at every try, are refused as `Endless` at once.
+/// Counted as one part each, they ran for half a minute and were taken.
+#[dialog_common::test]
+fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
+    let rule = r#"(deduce {:when   #{(expand (app/s #{?a ?b ?c ?d "zz-never"}))}
+         :assert #{(syntax (assert (app:x :app/s true)))}
+         :name   :app/s})"#;
+    let long = "a".repeat(100_000);
+    let members = (0..16)
+        .map(|at| format!("\"{long}{at}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!("{rule}\n(app/s #{{{members}}})"))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/s"]),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(160).collect::<String>())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }

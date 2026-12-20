@@ -146,14 +146,15 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// expansion does not end. A rule a peer wrote could otherwise keep a
 /// check running past any time it is given, its work growing with its
 /// set and with what its members hold. Only the work of a set pattern's
-/// match, and a map pattern's key comparisons, is counted. Measured
-/// 2026-12-19: the most one walk of a form spends in this crate's
-/// `phases`, `deep_chain` and `layered_todo` tests is 17,856; a set
-/// pattern of seven members against twelve spends the whole bound.
+/// match, and a map pattern's key comparisons, is counted, and none of
+/// the prelude's: measured 2026-12-19, no walk of a form in this crate's
+/// `phases`, `deep_chain` and `layered_todo` tests spends any, while a
+/// set pattern of seven members against twelve spends the whole bound.
 pub(crate) const WORK: usize = 1 << 22;
 
-/// How many walks of one form a check makes, at most: to declare, to
-/// define, to derive, to trace and to compile it. A document's base work
+/// How many times a check walks a form of a document, to declare, to
+/// define, to derive, to trace and to compile it, before the walks a
+/// growing document adds ([`WALK_GRANT`]). A document's base work
 /// is [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match spends
 /// its whole bound is refused in each walk; the refusal said is the
 /// last walk's, which may be past the document's bound when earlier
@@ -170,12 +171,12 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// tens of thousands of walks), so the document's bound grows with the
 /// walks it makes: a use of a costly rule repeated through a document
 /// spends a grant a walk past the base, where bounded form by form it
-/// would spend [`WORK`]. Measured 2026-12-19: a walk of the layered todo
-/// notebook spends at most 589, of a chain of 200 concepts 108. A use
-/// whose set pattern tries more than this a walk, such as one taking two
-/// members of any shape before one it names out of sixty, spends the
-/// document's base, and past some hundreds of such uses every one of
-/// them is refused: write the member the pattern names first.
+/// would spend [`WORK`]. A document whose rules about syntax have no set
+/// pattern spends nothing. A use whose set pattern tries more than this
+/// a walk, such as one taking two members of any shape before one it
+/// names out of sixty, spends the document's base, and past some
+/// hundreds of such uses every one of them is refused: write the members
+/// the pattern names first.
 pub(crate) const WALK_GRANT: usize = 1 << 13;
 
 /// How many steps one form may take to its core form. The prelude takes
@@ -276,6 +277,9 @@ pub struct Rule {
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
     answer: Answer,
+    /// Whether it is a rule of the prelude, whose matches are not
+    /// counted against the bound of a form's work ([`WORK`]).
+    prelude: bool,
 }
 
 impl Rule {
@@ -449,6 +453,7 @@ impl Rule {
             unless,
             formulas,
             answer,
+            prelude: false,
         }))
     }
 
@@ -459,6 +464,19 @@ impl Rule {
     /// names it. A formula that gives nothing leaves the rule unapplied;
     /// one that refuses refuses the form.
     fn applies(
+        &self,
+        form: &Syntax,
+        fresh: &str,
+        bound: &Bound,
+    ) -> Result<Option<Bindings>, Box<Refused>> {
+        if self.prelude {
+            return crate::pattern::unbounded(|| self.applying(form, fresh, bound));
+        }
+        self.applying(form, fresh, bound)
+    }
+
+    /// [`applies`](Self::applies), its work counted where it is bounded.
+    fn applying(
         &self,
         form: &Syntax,
         fresh: &str,
@@ -478,9 +496,15 @@ impl Rule {
                 // The document's bound ran out, not this form's: what was
                 // being matched when it did is not what spent it.
                 true => "the limit of the work the rules about syntax of a document of this \
-                         size may do, spent by its earlier forms"
+                         size may do, spent by its earlier forms (a set pattern that names the \
+                         members it wants before members of any shape tries far less)"
                     .to_string(),
-                false => format!("the limit of {WORK} parts the set patterns of a form may try"),
+                false => format!(
+                    "the limit of {WORK} units of work the rules about syntax of a form may \
+                     spend trying a set's members and comparing a map's keys (a set pattern \
+                     that names the members it wants before members of any shape tries far \
+                     less)"
+                ),
             };
             refused(Error::Endless(Box::new(crate::Endless {
                 form: form.to_string(),
@@ -575,7 +599,10 @@ static PRELUDE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let mut rules = Vec::new();
     for form in crate::parse(PRELUDE).expect("the prelude reads") {
         match Rule::read(&form) {
-            Ok(Some(rule)) => rules.push(rule),
+            Ok(Some(rule)) => rules.push(Rule {
+                prelude: true,
+                ..rule
+            }),
             Ok(None) => panic!("{form} is no rule about syntax"),
             Err((_, error)) => panic!("{error}"),
         }

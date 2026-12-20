@@ -26,22 +26,24 @@ set's `n`, and each try copies what is bound so far. A document's or a
 peer's rule about syntax could therefore keep a check running long past
 any time it is given. Now each expansion of a form, every rule and step
 of it, may spend at most 4,194,304 units of work in its set patterns'
-matches. Inside a set pattern's match, a match pays one unit for each
-part of the pattern it reaches, a try pays for the parts of the bindings
-it copies, a rest for the members left to it, and a copy or a comparison
-for the parts it walks; anywhere, a map pattern pays for each key it
-compares. A match outside a set walks its pattern and the form once and
-is not counted, so a rule costs nothing at a form it does not fit, past
-the head it compares, and the prelude's steps on each conclusion of a
-macro cost nothing. A form past the bound is refused as `Error::Endless`,
-naming the rules it went through. The forms of a document are bounded
-together too: a check may spend eight times that bound, and 8,192 units
-more for each walk of a form it makes. So a short use of a costly rule
-repeated through a document spends a little more per walk, not a whole
-bound per use, while a macro of 31 conclusions used a hundred times
-spends nothing (the most one walk spends in this crate's notebook tests
-is 589 units). A form refused because the document's work ran out, not
-its own, says so.
+matches. Inside a set pattern's match, a match pays for each part of the
+pattern it reaches, a variable for what it takes, a try for the bindings
+it copies, a rest for the members left to it, and any other copy or
+comparison for what it walks; anywhere, a map pattern pays for each key
+it compares. A part is paid for by its size, one unit and one more for
+each byte of a name or a constant at a leaf, so a long string costs what
+walking it does. A match outside a set walks its pattern and the form
+once and is not counted, so a rule costs nothing at a form it does not
+fit, past the head it compares, and the prelude's own rules are not
+counted at all. A form past the bound is refused as `Error::Endless`,
+naming the rules it went through, with the advice to name a set's wanted
+members first. The forms of a document are bounded together too: a
+check may spend eight times that bound, and 8,192 units more for each
+walk of a form it makes. So a short use of a costly rule repeated
+through a document spends a little more per walk, not a whole bound per
+use, while a document whose rules about syntax have no set pattern, a
+macro of 31 conclusions used a hundred times included, spends nothing.
+A form refused because the document's work ran out, not its own, says so.
 
 What this changes for you:
 
@@ -55,14 +57,16 @@ What this changes for you:
   that order. A pattern whose specific members come last against a large
   set may be refused where the same set, written in another order, is
   matched. Put a set pattern's specific members first:
-  `#{[:id ?i] [?k ?v] ... ?r}` against sixty members finds `[:id …]` at
-  its first try, a thousand uses in a document included, where
-  `#{[?k ?v] [:id ?i] ... ?r}` tries sixty times as much a use and is
-  refused past some hundreds of uses.
+  `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one members
+  finds `[:id …]` at its first try, and a document may use it a thousand
+  times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` tries about sixty
+  times as much a use and is refused past some hundreds of uses.
 - A match within the bound is unchanged.
 
 Why: what a check is given must end, whatever rule about syntax a
-document or a peer wrote.
+document or a peer wrote. This bounds the matching of rules' patterns;
+filling their templates is still quadratic in what a repeat binds, and
+unbounded ([#1123](https://github.com/dialog-db/dialog-db/issues/1123)).
 
 ### Breaking: a rule about syntax refuses with a code its author chooses
 

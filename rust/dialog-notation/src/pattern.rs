@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use dialog_corpus::Value;
+
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 
@@ -195,14 +197,14 @@ fn entries(
         }
     }
     // The keyed parts are copied into pairs, and the pattern's pair too.
-    if !charge_by(|| 1 + key.extent().1 + value.extent().1) {
+    if !charge_by(|| 1 + bulk(key) + bulk(value)) {
         return None;
     }
     let mut at = before.len();
     let mut pairs = Vec::new();
     while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
     {
-        if !charge_by(|| given[at].extent().1 + given[at + 1].extent().1) {
+        if !charge_by(|| bulk(&given[at]) + bulk(&given[at + 1])) {
             return None;
         }
         pairs.push(Syntax::Tuple(vec![
@@ -227,7 +229,7 @@ fn repeat(
 ) -> Option<Bindings> {
     // Its variables are read from the whole pattern, and what each item
     // binds is copied into their columns.
-    if !charge_by(|| 1 + repeated.extent().1) {
+    if !charge_by(|| 1 + bulk(repeated)) {
         return None;
     }
     let mut names = Vec::new();
@@ -399,6 +401,51 @@ fn charge_by(cost: impl FnOnce() -> usize) -> bool {
     charge_always(cost())
 }
 
+/// What copying or comparing `tree` walks: one for each of its parts and
+/// one for each byte of the names and constants at its leaves, so a long
+/// string or name costs what walking it does.
+pub(crate) fn bulk(tree: &Syntax) -> usize {
+    let mut size = 0;
+    let mut open = vec![tree];
+    while let Some(tree) = open.pop() {
+        size += 1 + leaf(tree);
+        match tree {
+            Syntax::Application(operator, operand) => {
+                open.push(operator);
+                open.extend(operand.items.iter());
+                for (label, term) in &operand.terms {
+                    size += label.len();
+                    open.push(term);
+                }
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    open.push(key);
+                    open.push(value);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items.iter()),
+            Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+        }
+    }
+    size
+}
+
+/// The bytes of `tree`'s own name or constant, where it is a leaf: what
+/// comparing or copying it walks past its one part.
+fn leaf(tree: &Syntax) -> usize {
+    match tree {
+        Syntax::Variable(name) | Syntax::Reference(name) => name.len(),
+        Syntax::Constant(value) => match value {
+            Value::String(text) => text.len(),
+            Value::Bytes(bytes) | Value::Record(bytes) => bytes.len(),
+            Value::Composite(composite) => composite.len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 /// The parts of what `bindings` hold: what a try copies of them.
 fn weight(bindings: &Bindings) -> usize {
     bindings.values().map(heft).sum()
@@ -407,9 +454,9 @@ fn weight(bindings: &Bindings) -> usize {
 /// The parts of what `binding` holds: what copying or comparing it walks.
 fn heft(binding: &Binding) -> usize {
     match binding {
-        Binding::One(tree) => tree.extent().1,
-        Binding::Many(trees) => trees.iter().map(|tree| tree.extent().1).sum(),
-        Binding::Row(row) => row.values().map(|tree| tree.extent().1).sum(),
+        Binding::One(tree) => bulk(tree),
+        Binding::Many(trees) => trees.iter().map(bulk).sum(),
+        Binding::Row(row) => row.values().map(bulk).sum(),
     }
 }
 
@@ -420,22 +467,40 @@ pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
+/// What `run` gives with none of its work counted: the prelude's own
+/// rules, whose patterns are fixed and whose work is the expander's,
+/// never a document's or a peer's.
+pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<usize>, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORK.with(|work| work.set(self.0));
+            SPENT.with(|spent| spent.set(self.1));
+        }
+    }
+    let _restore = Restore(WORK.with(|work| work.replace(None)), exhausted());
+    SPENT.with(|spent| spent.set(false));
+    run()
+}
+
 /// What `run` gives, with at most `limit` work spent by the patterns it
 /// matches, and whether it ran out. A set pattern of `k` members against
 /// a set of `n` may try every way to take `k` of them, `n!/(n-k)!`, a set
 /// within a member multiplies that, and each try walks a member pattern,
 /// copies what is bound so far and matches a member. So inside a set
-/// pattern's match, a match pays one for each part of the pattern it
-/// reaches ([`matches_in`]), a try the parts of the bindings it copies, a
-/// rest the parts of the members left to it, and a copy or a comparison
-/// the parts it walks; anywhere, a map pattern pays each key it compares:
-/// what the work is, not only how many tries. Outside a set, a match
-/// walks its pattern and the tree once and is not counted, so a rule's
-/// size costs nothing at a form it does not fit, past the head it
-/// compares, and a rule of many conclusions costs nothing for the steps
-/// the prelude takes on each. Out of work, a match gives up as one that
-/// does not apply, and [`exhausted`] says so, so the caller refuses the
-/// form rather than take it as unmatched.
+/// pattern's match, a match pays for each part of the pattern it reaches
+/// ([`matches_in`]), a variable for what it takes, a try for the
+/// bindings it copies, a rest for the members left to it, and any other
+/// copy or comparison for what it walks; anywhere, a map pattern pays
+/// for each key it compares. A part is paid for by its size, [`bulk`]:
+/// one, and one more for each byte of a name or constant at a leaf, so a
+/// long string costs what walking it does: what the work is, not only
+/// how many tries. Outside a set, a match walks its pattern and the
+/// tree once and is not counted, so a rule's size costs nothing at a
+/// form it does not fit, past the head it compares; the prelude's own
+/// rules are not counted at all ([`unbounded`]). Out of work, a match
+/// gives up as one that does not apply, and [`exhausted`] says so, so the
+/// caller refuses the form rather than take it as unmatched.
 ///
 /// Bounds nest: inside a bounded run, a bounded `run` first adds its
 /// `grant` to what the outer run has left, then may spend at most the
@@ -506,7 +571,7 @@ fn take(
         };
         // The members left are copied and each matched by the rest: what
         // they hold is paid for, as a try pays for its member.
-        if !charge_by(|| untaken().map(|member| 1 + member.extent().1).sum()) {
+        if !charge_by(|| untaken().map(|member| 1 + bulk(member)).sum()) {
             return None;
         }
         let left: Vec<Syntax> = untaken().cloned().collect();
@@ -537,7 +602,7 @@ fn take(
 /// as it would of the empty one. Anything else has to be there.
 fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings> {
     // The pattern is walked to see whether it says anything, and copied.
-    if !charge_by(|| 1 + pattern.extent().1) {
+    if !charge_by(|| 1 + bulk(pattern)) {
         return None;
     }
     if unsaid(pattern) {
@@ -701,7 +766,7 @@ pub fn matches_in(
     // at every place it is tried: what a set pattern's tries multiply is
     // the pattern as much as the members ([`bounded`]). A part it never
     // reaches, past a head that does not fit, costs nothing.
-    if !charge(1) {
+    if !charge_by(|| 1 + leaf(pattern)) {
         return None;
     }
     if let Some((wanted, fields)) = struct_call(pattern)
@@ -712,6 +777,10 @@ pub fn matches_in(
         // with no parameter name beside them is its `of:`, as the reader
         // reads `{:of e :is d}`.
         let bindings = matches_in(operator, wanted, bindings, order)?;
+        // The call's parts are copied into a map.
+        if !charge_by(|| bulk(tree)) {
+            return None;
+        }
         let entries = operand
             .items
             .first()
@@ -727,15 +796,22 @@ pub fn matches_in(
         return matches_in(&Syntax::Map(entries), fields, bindings, order);
     }
     match pattern {
-        Syntax::Variable(name) => bind(bindings, name, Binding::One(tree.clone())),
+        // What a variable takes is copied into the bindings.
+        Syntax::Variable(name) => {
+            if !charge_by(|| bulk(tree)) {
+                return None;
+            }
+            bind(bindings, name, Binding::One(tree.clone()))
+        }
         Syntax::Blank => Some(bindings),
         Syntax::Tuple(patterns) => match tree {
             Syntax::Tuple(items) => run(items, patterns, bindings, order),
             _ => None,
         },
         Syntax::Map(_) if crate::select::is_set(pattern) => {
-            // Both sets' members are copied out before any is tried.
-            if !charge_by(|| tree.extent().1 + pattern.extent().1) {
+            // Both sets' members are copied out before any is tried: paid
+            // for where this set is inside another's match.
+            if !charge_by(|| bulk(tree) + bulk(pattern)) {
                 return None;
             }
             in_set(|| among(&members(tree)?, &members(pattern)?, bindings, order))
@@ -770,8 +846,8 @@ pub fn matches_in(
             // at a fraction of their price.
             if WORK.with(|work| work.get().is_some())
                 && !charge_always({
-                    let keys: usize = named.iter().map(|(key, _)| key.extent().1).sum();
-                    let given: usize = entries.iter().map(|(key, _)| key.extent().1).sum();
+                    let keys: usize = named.iter().map(|(key, _)| bulk(key)).sum();
+                    let given: usize = entries.iter().map(|(key, _)| bulk(key)).sum();
                     named.len() * given + entries.len() * keys
                 })
             {
@@ -817,6 +893,17 @@ pub fn matches_in(
                     Some(item) => bindings = matches_in(item, pattern, bindings, order)?,
                     None => bindings = absent(pattern, bindings, order)?,
                 }
+            }
+            // The parts the pattern does not name are copied out.
+            if !charge_by(|| {
+                operand
+                    .terms
+                    .iter()
+                    .filter(|(label, _)| !named.terms.contains_key(*label))
+                    .map(|(label, item)| label.len() + bulk(item))
+                    .sum()
+            }) {
+                return None;
             }
             let extra: BTreeMap<String, Syntax> = operand
                 .terms
