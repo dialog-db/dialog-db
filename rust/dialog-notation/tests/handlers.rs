@@ -23,7 +23,7 @@ const CLAIMS: &str = r#"
 (claim (:item/done boolean) :app.item/done)
 (claim (:item/button any) :app.item/button)
 (claim (:item/widget {:html any}) :app.item/widget)
-(command (:item/check! {:item entity :done boolean}) :app.item/check)"#;
+(claim (:item/check {:item entity :done boolean}) :app.item/check)"#;
 
 /// A handler as each spelling writes it, `KEY` the key and `SEND` the
 /// send of `item:1` checked.

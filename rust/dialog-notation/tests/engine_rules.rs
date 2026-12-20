@@ -81,8 +81,8 @@ fn it_installs_one_engine_rule_a_definition_of_each_fixture() -> Result<()> {
 async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<()> {
     let claims = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
                   (claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
-                  (command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})";
-    let toggle = "(induce {:when    #{(_ :grocery/toggle {:item ?item})
+                  (claim (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})";
+    let toggle = "(induce {:when    #{(_ :grocery/toggle! {:item ?item})
                                      (?item :grocery/done* ?done)
                                      (?done boolean/not ?flipped)}
                            :retract #{(?item :grocery/done* ?done)}
@@ -101,12 +101,12 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
     notebook
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:1 :grocery/done* false))"#)
         .await?;
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
         ["(item:1 :grocery/done* true)"]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
         ["(item:1 :grocery/done* false)"]
@@ -292,8 +292,8 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
 async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     let text = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
                 (claim (:grocery/tag* text) {:the :demo.grocery/tag :cardinality :many})
-                (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
-                (induce {:when    #{(_ :grocery/clear {:item ?item})}
+                (claim (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
+                (induce {:when    #{(_ :grocery/clear! {:item ?item})}
                          :retract #{(:memory claim/many {:the :demo.grocery/tag :of ?item :is _})}})";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
@@ -306,8 +306,8 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
                (assert (item:2 :grocery/tag* "green")) (assert (item:3 :grocery/name "eggs"))"#,
         )
         .await?;
-    notebook.submit("(:grocery/clear {:item item:1})").await?;
-    notebook.submit("(:grocery/clear {:item item:3})").await?;
+    notebook.submit("(:grocery/clear! {:item item:1})").await?;
+    notebook.submit("(:grocery/clear! {:item item:3})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/tag* ?t))").await?,
         [r#"(item:2 :grocery/tag* "green")"#]

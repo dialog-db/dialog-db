@@ -127,24 +127,9 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     Ok(())
 }
 
-/// A claim declared under the `!` name itself, a `command`'s, is the
-/// one a `!` names: the shorthand reads only a name nothing declares.
 /// A concept's relation has no `!`: a deduced fact is in no layer.
 #[dialog_common::test]
-fn it_reads_bang_only_where_nothing_declares_it() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(
-        &mut analyzer,
-        "(command (:demo/go! {:n text}) :demo.go/go)
-         (claim (:demo/go {:n text}) :demo.go/plain)
-         (claim (:demo/seen* text) :demo.seen/seen)
-         (assert (?t :demo/seen* ?n) (?t :demo/go! {:n ?n} :in channel:outbox))",
-    );
-    let refused: Vec<String> = checked.refusals().map(|r| r.message.clone()).collect();
-    assert!(
-        refused.is_empty(),
-        "the command's own claim takes a named channel: {refused:?}"
-    );
+fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
         &mut Analyzer::new()?,
         "(claim (:demo/n text) :demo.n/n)

@@ -379,29 +379,23 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
 }
 
 /// `:in _` names every layer, so it is refused, by the layer's
-/// declaration, where one layer is all a form can name: a read of a
-/// command, which is in its channel alone, and a deduction's head, which
-/// is in no layer.
+/// declaration, where one layer is all a form can name: a deduction's
+/// head, which is in no layer. (A command's `!` fact naming a layer is
+/// `Error::Sent`, `channel_shorthand.rs`.)
 #[dialog_common::test]
 fn it_refuses_every_layer_where_one_layer_is_all_there_is() -> Result<()> {
-    for text in [
-        "(command (:mail/send {:to text}) :demo.mail/send)
-         (claim (:mail/to* text) :demo.mail/to)
-         (assert (?i :mail/to* ?t) (?i :mail/send {:to ?t} :in _))",
-        "(claim (:todo/title text) :app.todo/title)
+    let text = "(claim (:todo/title text) :app.todo/title)
          (claim (:todo/seen text) :app.todo/seen)
-         (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))",
-    ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
-        let errors: Vec<Error> = checked
-            .refusals()
-            .filter_map(|said| said.refusal.clone())
-            .collect();
-        assert!(
-            matches!(errors.as_slice(), [Error::Refused(why)]
-                if why.ends_with(":in _) needs a layer compatible with its declaration")),
-            "{text}: {errors:?}"
-        );
-    }
+         (deduce (?t :todo/seen ?x :in _) (?t :todo/title ?x))";
+    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+    let errors: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
+    assert!(
+        matches!(errors.as_slice(), [Error::Refused(why)]
+            if why.ends_with(":in _) needs a layer compatible with its declaration")),
+        "{text}: {errors:?}"
+    );
     Ok(())
 }

@@ -89,13 +89,13 @@
 ; `position`, as the todo list's create does.
 
 ; Creating a channel, with its name.
-(command (:chat/create {:channel entity      ; The channel.
+(claim (:chat/create {:channel entity      ; The channel.
                         :name text           ; Its name.
                         :position text})     ; The key of its first entry.
   {:the :xyz.chat/create})
 
 ; Posting a message to a channel, from a page.
-(command (:chat/post {:channel entity        ; The channel.
+(claim (:chat/post {:channel entity        ; The channel.
                       :text text             ; What it says.
                       :page entity           ; The page it was posted from.
                       :nonce text            ; Keeps two posts of one text apart.
@@ -105,11 +105,11 @@
   {:the :xyz.chat/post})
 
 ; Opening a channel on a page.
-(command (:chat/open {:page entity :channel entity})
+(claim (:chat/open {:page entity :channel entity})
   {:the :xyz.chat/open})
 
 ; Moving a page's window to new keys.
-(command (:chat/scroll {:page entity :from text :to text})
+(claim (:chat/scroll {:page entity :from text :to text})
   {:the :xyz.chat/scroll})
 
 
@@ -125,7 +125,7 @@
 (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)
   :name :chat/message
 
-  (_ :chat/post {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
+  (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))
 
 ; A post to a channel puts its message in the channel's log at the post's
@@ -135,7 +135,7 @@
           (?c :channel/head ?next)]
   :name :chat/entry
 
-  (_ :chat/post {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
+  (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
   (?c :channel/head ?head)
   ({:of ?head :with 1} math/sum ?next)
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))
@@ -152,7 +152,7 @@
               :message/text "created")]
   :name :chat/create
 
-  (_ :chat/create {:channel ?c :name ?name :position ?k})
+  (_ :chat/create! {:channel ?c :name ?name :position ?k})
   (unless (?c :channel/head _))
   ({:channel ?c :created ?name} entity/from ?m))
 
@@ -160,7 +160,7 @@
 (assert (?p :page/channel ?c)
   :name :chat/open
 
-  (_ :chat/open {:page ?p :channel ?c}))
+  (_ :chat/open! {:page ?p :channel ?c}))
 
 ; Paging, held as facts: the window is facts on the page, in `session:`,
 ; and a concept and a view read it. A scroll is a command that moves the window, so
@@ -170,7 +170,7 @@
 (assert (?p :window/from ?lo :window/to ?hi)
   :name :chat/scroll
 
-  (_ :chat/scroll {:page ?p :from ?lo :to ?hi}))
+  (_ :chat/scroll! {:page ?p :from ?lo :to ?hi}))
 
 
 ; ---- Views ----

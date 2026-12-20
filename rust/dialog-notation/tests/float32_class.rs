@@ -32,7 +32,7 @@ const CLAIMS: &str = r#"
 (claim (:hit/b natural) :xyz.hit/b)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/f! {:f float32}) :xyz.app/f)"#;
+(claim (:app/f {:f float32}) :xyz.app/f)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.

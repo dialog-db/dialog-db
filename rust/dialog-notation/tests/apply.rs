@@ -18,7 +18,7 @@ const CLAIMS: &str = r#"
     (claim (:k/lvl text) :xyz.k/lvl)
     (claim (:n/v integer) :xyz.n/v)
     (claim (:m/tag* text) {:the :xyz.m/tag :cardinality :many})
-    (command (:k/bump! {:subject entity}) :xyz.k/bump)
+    (claim (:k/bump {:subject entity}) :xyz.k/bump)
     (assert (?t :k/lvl "high") (_ :k/bump! {:subject ?t}))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who

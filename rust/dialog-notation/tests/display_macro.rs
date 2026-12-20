@@ -301,7 +301,7 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
 fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
     let checked = check(
         &mut analyzer()?,
-        r#"(command (:app/open! {:page entity}) :demo.app/open)
+        r#"(claim (:app/open {:page entity}) :demo.app/open)
            (claim (:app/title text) :demo.app/title)
            (claim (:app/page {:html any}) :demo.app/page)
            (concept (?p :app/page {:html [:h1 {:onclick (:app/open! {:page ?p})} ?t]})
@@ -363,7 +363,7 @@ const PAGES: &str = r#"
 (claim (:app/title text) :demo.app/title)
 (claim (:app/page {:html any}) :demo.app/page)
 (claim (:app/aside {:html any}) :demo.app/aside)
-(command (:app/open! {:page entity}) :demo.app/open)"#;
+(claim (:app/open {:page entity}) :demo.app/open)"#;
 
 /// A document's rule about syntax that writes a view of the markup it
 /// is given: `(page ?p ?t MARKUP)`.
@@ -527,7 +527,7 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
 }
 
 /// A rule about syntax that declares a command and writes a view whose
-/// handler posts it, `:assert #{(syntax (command …)) (syntax (view/html
+/// handler posts it, `:assert #{(syntax (claim …)) (syntax (view/html
 /// …))}`, is accepted: the
 /// command the expansion declares is declared before the macro checks
 /// the handler, and the page draws and fires it.
@@ -539,7 +539,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
             r#"(claim (:app/title text) :demo.app/title)
                (claim (:app/page {:html any}) :demo.app/page)
                (deduce {:when   #{(expand (go-page ?p ?t ?m))}
-                        :assert #{(syntax (command (:app/go! {:page entity}) :demo.app/go))
+                        :assert #{(syntax (claim (:app/go {:page entity}) :demo.app/go))
                                   (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
                         :name   :go-page})
                (assert (app:main :app/title "Home"))
@@ -745,14 +745,14 @@ fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> Result<
 }
 
 /// A document may name no rule about syntax by the name of a rule of the
-/// prelude, `:command` or `:concept`, nor `:all`: a step is said by the
+/// prelude, `:concept` or `:bound`, nor `:all`: a step is said by the
 /// name of the rule that took it, and the analyzer would read the rule's
 /// steps as the prelude's (a claim the rule wrote as a command's). It is
 /// refused at check, `Error::Builtin`, its word is then defined by
 /// nothing, so its use is `Error::Unknown`, and nothing is kept.
 #[dialog_common::test]
 fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
-    for name in ["command", "concept", "all", "bound"] {
+    for name in ["concept", "all", "bound"] {
         let refusals = refusals_of(&format!(
             r#"(deduce {{:when #{{(expand (frob ?r ?the))}}
                         :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
@@ -909,10 +909,10 @@ fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result<()> {
 const SENDS: &str = r#"
 (claim (:board/score* text) :demo.board/score)
 (claim (:board/num* natural) :demo.board/num)
-(command (:app/say! {:t text}) :demo.app/say)
-(command (:app/n! {:n natural}) :demo.app/n)
-(command (:app/i! {:n integer}) :demo.app/i)
-(command (:app/a! {:v any}) :demo.app/a)"#;
+(claim (:app/say {:t text}) :demo.app/say)
+(claim (:app/n {:n natural}) :demo.app/n)
+(claim (:app/i {:n integer}) :demo.app/i)
+(claim (:app/a {:v any}) :demo.app/a)"#;
 
 /// The view whose button sends `send`, its premises `binds` beside the
 /// title it draws.

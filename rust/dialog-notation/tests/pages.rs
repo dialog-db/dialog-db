@@ -74,14 +74,14 @@ async fn it_counts_the_todos_of_a_list_still_to_do() -> Result<()> {
         ["(list:home :list/remaining {:count 2})"]
     );
     notebook
-        .submit(&format!("(:todo/complete {{:todo {MILK}}})"))
+        .submit(&format!("(:todo/complete! {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
         ["(list:home :list/remaining {:count 1})"]
     );
     notebook
-        .submit(&format!("(:todo/complete {{:todo {PLUMBER}}})"))
+        .submit(&format!("(:todo/complete! {{:todo {PLUMBER}}})"))
         .await?;
     // A list with nothing left to do still has its count.
     assert_eq!(
@@ -218,10 +218,10 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
 
 /// The page of a todo as a view of it shows it, its status `status`:
 /// its title, its status and a button whose click sends
-/// `:todo/complete` for it.
+/// `:todo/complete!` for it.
 fn todo_page(relation: &str, todo: &str, title: &str, status: &str) -> String {
     format!(
-        r#"({todo} :todo/{relation} {{:html [:article [:h1 "{title}"] [:p :{status}] [:button {{:onclick (:todo/complete {{:todo {todo}}})}} "Done"]]}})"#
+        r#"({todo} :todo/{relation} {{:html [:article [:h1 "{title}"] [:p :{status}] [:button {{:onclick (:todo/complete! {{:todo {todo}}})}} "Done"]]}})"#
     )
 }
 
@@ -259,7 +259,7 @@ async fn click(notebook: &mut Notebook, select: &str) -> Result<()> {
 }
 
 /// A page a notebook adds: a view of a todo, its markup holding a
-/// handler, the send of `:todo/complete` for the todo shown. A select
+/// handler, the send of `:todo/complete!` for the todo shown. A select
 /// of it with the todo as its subject answers that todo's page alone,
 /// exact; the page drawn, its handler fired and sent completes that
 /// todo, and the page asked again shows it done.
@@ -274,7 +274,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
                  (?view = [:article
                             [:h1 ?title]
                             [:p ?status]
-                            [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))"#,
+                            [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]))"#,
         )
         .await?;
     let select = format!("(select ({MILK} :todo/sheet {{:html ?v}}))");
@@ -351,7 +351,7 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
         ["(list:home :list/remaining {:count 2})"]
     );
     notebook
-        .submit(r#"(:todo/create {:list list:home :title "Water the plants" :position "aa"})"#)
+        .submit(r#"(:todo/create! {:list list:home :title "Water the plants" :position "aa"})"#)
         .await?;
     let titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     let plants = titles
@@ -422,7 +422,7 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
 }
 
 /// The fixture's `:todo/page`, as written: it reads the todo's title and
-/// status. Its markup is exact, its handler the send of `:todo/complete`
+/// status. Its markup is exact, its handler the send of `:todo/complete!`
 /// for the todo shown; the page drawn, its handler fired and sent
 /// completes that todo, and the page asked again shows it done.
 #[dialog_common::test]
@@ -585,7 +585,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
 
 /// What a repeat of the retired query pages was not collected over, a
 /// handler in the repeated markup and a repeat inside a repeat, a view
-/// lays out: each row's button sends `:todo/complete` for its own todo,
+/// lays out: each row's button sends `:todo/complete!` for its own todo,
 /// and each todo's row repeats its tags, in their order, none for a
 /// todo with none.
 #[dialog_common::test]
@@ -599,7 +599,7 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
-                 (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete {{:todo ?todo}})}} ?title]]}}]))
+                 (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete! {{:todo ?todo}})}} ?title]]}}]))
                (claim (:list/nested {{:html any}}) {{:the :app.list/nested}})
                (view/html (?list :list/nested ?view)
                  (?list :list/name _)
@@ -612,7 +612,7 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/buttons {:html ?v}))").await?,
         [format!(
-            r#"(list:home :list/buttons {{:html [:ul [:li [:button {{:onclick (:todo/complete {{:todo {MILK}}})}} "Buy milk"]] [:li [:button {{:onclick (:todo/complete {{:todo {PLUMBER}}})}} "Call the plumber"]]]}})"#
+            r#"(list:home :list/buttons {{:html [:ul [:li [:button {{:onclick (:todo/complete! {{:todo {MILK}}})}} "Buy milk"]] [:li [:button {{:onclick (:todo/complete! {{:todo {PLUMBER}}})}} "Call the plumber"]]]}})"#
         )]
     );
     assert_eq!(
