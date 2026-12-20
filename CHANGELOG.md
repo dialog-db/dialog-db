@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a top-level `assert` or `retract` with premises is refused; write an `effect`
 
-This pull request (target notation C4, R58, OQ8; the port of the
+[#1154](https://github.com/dialog-db/dialog-db/pull/1154) (target notation C4, R58, OQ8; the port of the
 fixtures after [#1140](https://github.com/dialog-db/dialog-db/pull/1140)).
 
 A top-level `assert`, `retract`, `assert*` or `retract*` with premises
