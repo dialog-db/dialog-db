@@ -916,7 +916,13 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
     replica
         .write(r#"(assert (b:1 :board/tag* "y" :in memory:b))"#)
         .await?;
-    assert_eq!(replica.rows("(select (?b :board/tag* ?g :in _))").await?.len(), 2);
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/tag* ?g :in _))")
+            .await?
+            .len(),
+        2
+    );
     let mut watched = replica.watch("(select (b:1 :board/view ?v :in _))")?;
     assert_eq!(watched.identity(), ["g"]);
     watched.poll(&replica).await?;
@@ -1454,7 +1460,9 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 /// concept `:todo/placed*` fail whenever they run, with the engine's
 /// `EvaluationError::UnorderedLayers`: they read `:in ?l`, the layer
 /// free, a deduction each of whose premises names its own layer, the two
-/// unordered. (They read it `:in ?l` with `?l` bound before, which
+/// unordered (the concept read `:in ?layer`, the layer free, too: read in
+/// a named layer, it is evaluated within it, and its member reads the
+/// deduction within that layer). (They read it `:in ?l` with `?l` bound before, which
 /// answers within that layer since decision A' of 2026-12-20,
 /// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`.)
 /// Beside them, in one document, a view of other markup over the same
@@ -1504,7 +1512,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     );
     for tripwire in [
         "(select (?t :todo/page {:html ?h}))",
-        "(select (?t :todo/placed* {:title ?x}))",
+        "(select (?t :todo/placed* {:title ?x} :in ?layer))",
     ] {
         let selected = replica.rows(tripwire).await;
         assert!(

@@ -209,8 +209,12 @@ fn fact_concept(
                 continue;
             };
             let member = Member::at(part.clone(), Vec::new());
-            let fact =
-                phase::resolve::body(&member, analyzer.relations(), phase::resolve::Unmarked::Within).map_err(|(_, err)| err)?;
+            let fact = phase::resolve::body(
+                &member,
+                analyzer.relations(),
+                phase::resolve::Unmarked::Within,
+            )
+            .map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
             // A read of one relation is one field; one that is not is no
             // line of this concept's metadata, and refuses nothing the

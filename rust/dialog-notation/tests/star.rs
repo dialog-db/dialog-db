@@ -71,14 +71,26 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
     for (written, layer) in [
-        ("(claim (:todo/title text :in :memory) :app.todo/title)", ":memory"),
-        ("(claim (:todo/title text :in :memory) {:the :app.todo/title})", ":memory"),
-        ("(claim (:todo/title text) {:the :app.todo/title :in :memory})", ":memory"),
+        (
+            "(claim (:todo/title text :in :memory) :app.todo/title)",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text) {:the :app.todo/title :in :memory})",
+            ":memory",
+        ),
         (
             "(claim (:todo/title text :in :memory) {:the :app.todo/title :in :session})",
             ":memory",
         ),
-        ("(claim (:todo/title text) {:the :app.todo/title :in :session})", ":session"),
+        (
+            "(claim (:todo/title text) {:the :app.todo/title :in :session})",
+            ":session",
+        ),
     ] {
         let refused = refusals(written)?;
         assert!(
@@ -145,17 +157,11 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
 /// view derives into.
 #[dialog_common::test]
 fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
-    let tag = the_claim(
-        "(claim (:todo/tag* text) :app.todo/tag)",
-        "todo/tag*",
-    )?;
+    let tag = the_claim("(claim (:todo/tag* text) :app.todo/tag)", "todo/tag*")?;
     assert_eq!(tag.selector(), phase::Selector::Many);
     assert!(tag.starred());
     assert_eq!(tag.the, "app.todo/tag");
-    let title = the_claim(
-        "(claim (:todo/title text) :app.todo/title)",
-        "todo/title",
-    )?;
+    let title = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
     assert_eq!(title.selector(), phase::Selector::One);
     // Said, and agreeing.
     assert_eq!(

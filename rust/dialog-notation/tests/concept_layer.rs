@@ -359,7 +359,11 @@ async fn it_tests_a_negated_member_within_the_layer() -> Result<()> {
         [r#"(todo:1 :todo/unflagged* {:title "memory"})"#]
     );
     assert_eq!(
-        read(&mut notebook, "(select (?t :todo/unflagged* {:title ?x} :in _))").await?,
+        read(
+            &mut notebook,
+            "(select (?t :todo/unflagged* {:title ?x} :in _))"
+        )
+        .await?,
         Vec::<String>::new(),
         "`:in _` tests every layer"
     );
@@ -403,7 +407,10 @@ async fn it_reads_a_member_written_in_any_layer_in_the_outer_layer() -> Result<(
         ]
     );
     assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any* {{:title ?x}} :in _))")).await?,
+        answered(&format!(
+            "{any} (select (?t :todo/any* {{:title ?x}} :in _))"
+        ))
+        .await?,
         [r#"(todo:1 :todo/any* {:title "session"})"#]
     );
     assert_eq!(
@@ -500,7 +507,10 @@ async fn it_reads_a_recursive_member_across_layers() -> Result<()> {
             .to_vec()
     };
     let read = |layer: &str| format!("{GRAPH} (select (?x :g/named* {{:to ?y :name ?n}}{layer}))");
-    assert_eq!(answered_on(&mut notebook, &read(" :in _")).await?, rows("A2"));
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in _")).await?,
+        rows("A2")
+    );
     assert_eq!(answered_on(&mut notebook, &read("")).await?, rows("A"));
     assert_eq!(
         answered_on(&mut notebook, &read(" :in :memory")).await?,

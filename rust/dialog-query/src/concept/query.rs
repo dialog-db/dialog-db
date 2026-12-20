@@ -1794,9 +1794,9 @@ impl ConceptQuery {
     /// Whether this query reads its attribute in one layer a constant
     /// names.
     pub(crate) fn layer_constant(&self) -> bool {
-        self.predicate.attribute_field().is_some_and(|(_, field)| {
-            matches!(field.descriptor().layer(), Some(Term::Constant(_)))
-        })
+        self.predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| matches!(field.descriptor().layer(), Some(Term::Constant(_))))
     }
 
     /// Whether this query reads its attribute concept set-widened: the

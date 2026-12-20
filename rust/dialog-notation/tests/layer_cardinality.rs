@@ -119,11 +119,17 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
     );
     let any = "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
     assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any-title {{:title ?x}} :in _))")).await?,
+        answered(&format!(
+            "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
+        ))
+        .await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any-title {{:title ?x}}))")).await?,
+        answered(&format!(
+            "{any} (select (?t :todo/any-title {{:title ?x}}))"
+        ))
+        .await?,
         [r#"(todo:1 :todo/any-title {:title "memory"})"#]
     );
     Ok(())

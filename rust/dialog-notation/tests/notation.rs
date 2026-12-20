@@ -802,7 +802,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
             "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
             "?l",
         ),
-        ("(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))", ":session"),
+        (
+            "(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
+            ":session",
+        ),
         (
             "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
             "session:draft",

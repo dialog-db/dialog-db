@@ -695,7 +695,9 @@ impl<'a, E: Writer> Session<'a, E> {
 
     /// What `session:` holds: which layers are hidden, and where edits go.
     async fn session(&mut self) -> Result<Vec<String>> {
-        let mut held = self.rows("(select (?layer :layer/hidden ?hidden :in :session))").await?;
+        let mut held = self
+            .rows("(select (?layer :layer/hidden ?hidden :in :session))")
+            .await?;
         held.extend(
             self.rows("(select (cfg:sidebar :sidebar/destination ?layer :in :session))")
                 .await?,

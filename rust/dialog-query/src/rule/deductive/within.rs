@@ -478,6 +478,46 @@ mod tests {
         Ok(())
     }
 
+    /// A rule whose every member names its layer, read in one layer, is
+    /// evaluated within it all the same (decision A', taken by agents
+    /// 2026-12-20, to confirm): its members keep their layers, and
+    /// [`LAYER`] is bound to the layer read, which its deduction lies in.
+    /// A body reading a cycle of rules is left as it is.
+    #[dialog_common::test]
+    fn it_evaluates_a_rule_whose_members_name_their_layers_in_a_named_layer() -> anyhow::Result<()>
+    {
+        let memory: Entity = "memory:".parse()?;
+        let session: Entity = "session:".parse()?;
+        let rule = DeductiveRule::new(
+            concept("probe.within/shown"),
+            vec![
+                read(
+                    "probe.within/title",
+                    Term::var("shown"),
+                    Term::Constant(session.into()),
+                )
+                .into(),
+            ],
+        )?;
+        let within = rule
+            .within_layer(&Within::Layer(memory.clone()), &[], None)?
+            .ok_or_else(|| anyhow::anyhow!("a read in a named layer evaluates it within"))?;
+        let (asserted, _) = layers(&within);
+        assert!(
+            !asserted.contains(&Term::var(LAYER)),
+            "the member keeps the layer it names: {asserted:?}"
+        );
+        assert!(
+            within.analysis().premises.len() > rule.analysis().premises.len(),
+            "the layer read is bound before the members"
+        );
+        assert!(
+            rule.within_layer(&Within::Layer(memory), &[0], None)?
+                .is_none()
+        );
+        Ok(())
+    }
+
     /// A concept premise naming no layer reads each field in [`LAYER`],
     /// under a slot of its own, as a read written `:in` binds it.
     #[dialog_common::test]

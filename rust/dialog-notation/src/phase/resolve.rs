@@ -1107,8 +1107,9 @@ fn within(
                         // {…})`, the expansion made the fact of its
                         // invocation, so its parts are not where the
                         // fact has them.
-                        let (fact, mut used) = fact(&handler, relations, Role::Write, Unmarked::Within)
-                            .map_err(|(_, error)| (member.written(&path), error))?;
+                        let (fact, mut used) =
+                            fact(&handler, relations, Role::Write, Unmarked::Within)
+                                .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
                         sent.push(used);
                         return Ok((key.clone(), fact.form()));

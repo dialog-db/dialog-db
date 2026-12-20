@@ -295,7 +295,10 @@ async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()
         .await?
         .0;
     seen.sort();
-    assert_eq!(seen, ["(node:a :g/seen* node:b)", "(node:a :g/seen* node:c)"]);
+    assert_eq!(
+        seen,
+        ["(node:a :g/seen* node:b)", "(node:a :g/seen* node:c)"]
+    );
     Ok(())
 }
 
@@ -394,7 +397,11 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
     let unmarked = stored.replace(" :in _))", "))");
     let elected = rules(stored)?;
     assert_eq!(elected.len(), 1, "{elected:?}");
-    assert_ne!(elected, rules(&unmarked)?, "naming no layer is another rule now");
+    assert_ne!(
+        elected,
+        rules(&unmarked)?,
+        "naming no layer is another rule now"
+    );
     let mut notebook = titled().await?;
     notebook.submit(stored).await?;
     notebook
