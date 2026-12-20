@@ -332,6 +332,11 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
         names,
         [
             "send",
+            "effect",
+            "effect",
+            "effect",
+            "effect",
+            "effect",
             "assert",
             "retract",
             "assert*",
