@@ -56,8 +56,11 @@ What this changes for you:
   and a value written out in full: a fact of several relations, infix
   arithmetic, `:in`, `(option …)` and `unless` among them (to confirm:
   widening the fold to them). And so does one whose head relation names
-  several claims, or holds a record or a keyed collection.
-- Refused at the check, each where the old reading was accepted:
+  several claims, or is typed by anything but a word other than `any`:
+  a listing, `any`, a record or a keyed collection.
+- Refused at the check, where the fold applies (every premise plain,
+  as below, and one binding `?v`), each where the old reading was
+  accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
     across every row instead);

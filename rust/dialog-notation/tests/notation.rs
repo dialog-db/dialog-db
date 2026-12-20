@@ -4553,7 +4553,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         asked.diagnostics()
     );
     // A select with a premise that is not plain, read where it may be
-    // missing, `(option …)`, or under `unless`, reads its head as before.
+    // missing, `(option …)`, or under `unless`, reads its head as before,
+    // and so does one whose head is a listing.
     let optional = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?,
         "(claim (:c/v* integer) :xyz.c/v)
@@ -4563,7 +4564,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
          (claim (:c/ref entity) :xyz.c/ref)
          (select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))
          (claim (:c/name text) :xyz.c/name)
-         (select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))",
+         (select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))
+         (claim (:c/kw keyword) :xyz.c/kw)
+         (claim (:out/level [:low :high]) :xyz.out/level)
+         (select (?t :out/level (max ?v)) (?t :c/kw ?v))",
     );
     assert!(
         optional.refusals().next().is_none(),

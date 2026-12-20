@@ -377,7 +377,9 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
 /// value it may miss, a formula applied by name, or an equality of two
 /// variables or of a variable and a value written out in full. A select
 /// with any other premise reads its head as before (to confirm: widening
-/// the fold to it).
+/// the fold to it). A primitive resolver fact, `(_ claim/one {…})`, has a
+/// formula's shape and is plain too: both paths read it as a fact, and it
+/// binds nothing the fold counts ([`head_binds`]).
 fn plain(premise: &Syntax) -> bool {
     if let Some((input, name, output)) = super::formula_parts(premise) {
         let term = |side: &Syntax| matches!(side, Syntax::Variable(_)) || ground(side);
@@ -608,14 +610,12 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         return Err(refuse(relations.undeclared(named)));
     };
     // A name of several claims is told apart by the value it holds, which
-    // a fold of the rows does not write; a record or a keyed collection
-    // holds no one value a row's is. Either reads its head as before.
-    if claims.len() > 1
-        || matches!(
-            claim.value,
-            super::claim::Type::Record(_) | super::claim::Type::Keyed { .. }
-        )
-    {
+    // a fold of the rows does not write; and only a head typed by a word,
+    // `integer`, `text`, `entity`, holds one value of a kind the rows'
+    // values are checked against here. A listing, `any`, a record or a
+    // keyed collection reads its head as before.
+    let worded = matches!(&claim.value, super::claim::Type::Word(word) if word != "any");
+    if claims.len() > 1 || !worded {
         return Ok(None);
     }
     // What the premises bind `out` to is what the head's relation holds,
