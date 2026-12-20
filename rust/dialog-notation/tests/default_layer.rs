@@ -521,6 +521,50 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
     Ok(())
 }
 
+/// A fold in an `effect`'s premise folds as one in an `induce`'s does:
+/// it is lifted to the fold's relation, and naming no layer it folds what
+/// the primary holds. It was refused at the check as a fold standing
+/// where none may, though it is the term of a read in a premise.
+#[dialog_common::test]
+async fn it_folds_in_an_effects_premise_what_the_primary_holds() -> Result<()> {
+    let tags = r#"(claim (:todo/tag* text) :app.todo/tag)
+        (claim (:todo/poke {:item entity}) :app.todo/poke)
+        (claim (:todo/counted natural) :app.todo/counted)
+        (claim (:todo/tagged any) :app.todo/tagged)
+        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/count
+          (?t :todo/tag* (count ?n))
+          (assert (?t :todo/counted ?n)))
+        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/gather
+          (?t :todo/tag* (distinct ?s))
+          (assert (?t :todo/tagged ?s)))"#;
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{tags}
+               (assert (todo:1 :todo/tag* "mtag"))
+               (assert (todo:1 :todo/tag* "stag" :in :session))"#
+        ))
+        .await?;
+    notebook
+        .submit(&format!("{tags} (:todo/poke! {{:item todo:1}})"))
+        .await?;
+    let mut rows = notebook
+        .submit(&format!(
+            "{tags} (select (todo:1 :todo/counted ?n :in _)) (select (todo:1 :todo/tagged ?s :in _))"
+        ))
+        .await?
+        .0;
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            "(todo:1 :todo/counted 1)",
+            r#"(todo:1 :todo/tagged #{"mtag"})"#
+        ]
+    );
+    Ok(())
+}
+
 /// A view read in a layer a variable names, by a select or by a call
 /// from another view, is refused at the check,
 /// `ShapeError::LayerVariable`, naming the remedies, a constant layer or

@@ -63,7 +63,15 @@ What this changes for you:
   a rule's premise, naming no layer folds what the primary holds, as the
   read does; the fold's relation, named by a hash of what it reads,
   includes the layer, so its name changes. A fold in a definition's body
-  folds where the definition is read, as before.
+  folds where the definition is read, as before. A fold in an `effect`'s
+  premise is lifted as one in an `induce`'s is; it was refused at the
+  check as a fold standing where none may.
+- A select's report relation, a relation of the notation's own that is
+  never stored or synced, is named by a one-pass hash of its rule's tree
+  in place of the tree's content reference, which re-encoded each node
+  under its parent and cost more the deeper the tree (every read naming
+  a layer deepens it): an unmarked concept or view select costs about
+  half the instructions it did.
 - A concept, view or `deduce` whose every member names its own layer,
   `(concept (?t :todo/pinned {:title ?x}) (?t :todo/title ?x :in
   :session))`, read in a named layer (`:in :memory`, the default of an

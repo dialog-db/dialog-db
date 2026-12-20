@@ -1156,17 +1156,29 @@ impl Shaped {
     /// its parts, levels and chains stand as they are.
     pub(crate) fn within(&self, layer: &Syntax) -> Self {
         let mut shaped = self.clone();
+        // Each premise is read within the layer once: a part's premises
+        // and a level's conditions are premises of the rule's, held again.
+        let read: Vec<(Syntax, Syntax)> = self
+            .premises
+            .iter()
+            .map(|premise| (premise.clone(), within(premise, layer)))
+            .collect();
+        let placed = |premise: &Syntax| -> Syntax {
+            read.iter()
+                .find(|(held, _)| held == premise)
+                .map_or_else(|| within(premise, layer), |(_, placed)| placed.clone())
+        };
         for premise in &mut shaped.premises {
-            *premise = within(premise, layer);
+            *premise = placed(premise);
         }
         for part in &mut shaped.parts {
             for premise in &mut part.premises {
-                *premise = within(premise, layer);
+                *premise = placed(premise);
             }
         }
         for level in &mut shaped.layers {
             for condition in &mut level.conditions {
-                condition.premise = within(&condition.premise, layer);
+                condition.premise = placed(&condition.premise);
             }
         }
         shaped
@@ -1455,11 +1467,10 @@ pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
         return premise.clone();
     };
     // A formula is written as a read is, `(<= ?lo "": ?k)`: only a read
-    // names a layer.
-    if !matches!(
-        crate::primitive::premise(premise),
-        Ok(crate::primitive::Premise::Read(_))
-    ) {
+    // names a layer. A read's operator is a domain, which holds a `.` and
+    // no `/` (`phase::claim::attribute_shape`); a formula's is a name,
+    // `math/sum`, or a sign, `<=`.
+    if !word.contains('.') || word.contains('/') {
         return premise.clone();
     }
     let mut operand = operand.clone();
