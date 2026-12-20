@@ -40,7 +40,7 @@ use crate::query::about_head;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
-use crate::rule::canonical::Identity;
+use crate::rule::canonical::{Identity, Label};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ};
@@ -287,6 +287,38 @@ impl AnalyzedRule {
         let mut analysis = self.clone();
         analysis.canonical = Some(Arc::new(Identity {
             needs,
+            ..(**identity).clone()
+        }));
+        Ok(Some(analysis))
+    }
+
+    /// This analysis with its rule called and triggered as `label` says;
+    /// `None` when it is so already. Each is a relation's name, and only
+    /// a rule its writer compiles, whose head is a set of writes, has
+    /// one.
+    pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
+        for name in label.name.iter().chain(label.trigger.iter()) {
+            name.parse::<Relation>()
+                .map_err(|_| TypeError::InvalidAttributeSyntax {
+                    actual: name.clone(),
+                })?;
+        }
+        let Some(identity) = self
+            .canonical
+            .as_ref()
+            .filter(|identity| identity.writes.is_some())
+        else {
+            return Err(TypeError::TypeInference {
+                reason: "only a rule whose head is a set of writes is named as an effect"
+                    .to_string(),
+            });
+        };
+        if identity.label == label {
+            return Ok(None);
+        }
+        let mut analysis = self.clone();
+        analysis.canonical = Some(Arc::new(Identity {
+            label,
             ..(**identity).clone()
         }));
         Ok(Some(analysis))

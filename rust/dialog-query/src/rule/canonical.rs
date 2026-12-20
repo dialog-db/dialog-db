@@ -119,6 +119,29 @@ pub struct Identity {
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
     /// for nearly every rule.
     pub needs: Vec<String>,
+    /// What an inductive rule is called and the attribute that triggers
+    /// it, where its writer says ([`Label`]): part of what it is, so two
+    /// effects of one body under two names are two rules.
+    pub label: Label,
+}
+
+/// What an inductive rule written as an effect is called, `name`, and
+/// the attribute it fires on, `trigger`: what a writer finds it by to
+/// revoke it. Each is a relation's name, `domain/name`; neither is set
+/// for a rule written without them, whose identity is what it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Label {
+    /// The rule's name.
+    pub name: Option<String>,
+    /// The attribute the rule fires on, by its identifier.
+    pub trigger: Option<String>,
+}
+
+impl Label {
+    /// Whether the rule is written with neither.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.trigger.is_none()
+    }
 }
 
 /// One place a variable may occur: a premise, a reduce entry or a
@@ -819,6 +842,7 @@ fn spell_writes(
             premises,
             reduce: Vec::new(),
             needs: Vec::new(),
+            label: Label::default(),
         },
     ))
 }
@@ -1645,6 +1669,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce,
             needs: Vec::new(),
+            label: Label::default(),
         },
     ))
 }
