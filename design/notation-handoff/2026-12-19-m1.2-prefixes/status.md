@@ -166,3 +166,24 @@ moved to the M1.1 session; C4 to the macros session; C5 to the M3 session.
 
 #1109: independent re-review READY at 12f3ee5; head 2b3af2c (a doc link
 fix since). Lint Rust, Lints, Perf gate green; native debug running.
+
+## 2026-12-20: state and decisions (taken by agents, to confirm)
+
+- #1109 (R45) and #1117 (`!` shorthand) merged. #1128 (drop `command`)
+  review READY, fixes pushed, waiting on CI to merge.
+- #1138: a deduced relation read `:in` a layer is evaluated within it
+  (engine-wide, SPARQL GRAPH ?g; `unless` within the layer; bare and
+  `:in _` unchanged). Review NOT READY (a recursive concept in a body
+  failed at select; an optional member gave wrong answers); being fixed.
+  A recursive concept is evaluated within the layer if it fits, else
+  keeps its pre-#1138 behaviour with an issue. #1139 filed: a body member
+  `:in _` is stored as unmarked (kept for v0.6).
+- C1 part 4, decision (A'): a definition's body (concept, view, deduce)
+  is layer-polymorphic: an unmarked member means the layer it is read
+  in. A read evaluated directly (select, an induce/assert/effect premise,
+  a page's top-level read) defaults to `:in :memory`, deduced relations
+  included (evaluated within memory). A placed-shape call applies the
+  call's layer to the callee's layerless members. Pin: nested definition
+  inherits the outer read's layer; a member naming a layer keeps it at
+  every depth. Sequenced after #1138. Measured before (A'): unmarked
+  claim read = :memory failed 136 tests in 41 files.
