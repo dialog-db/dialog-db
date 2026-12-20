@@ -1055,12 +1055,39 @@ impl Query {
             // never a field of a name alike. A fact of one relation is
             // reported by its own read, whose one field is the relation.
             let label = crate::phase::ask::row_field(index);
-            let field = self.fields.iter().find(|(held, _, _)| *held == label).or(
-                match self.fields.as_slice() {
+            // A select whose other premises read more of the subject, one
+            // that may be missing among them, merges them into one read of
+            // the domain, whose fields are named by the claims' attributes,
+            // not by position: the relation's is the one bound to the
+            // variable it was written with, which is its value whatever the
+            // field is called.
+            let bound = match written {
+                Syntax::Variable(name) => Some(
+                    self.variables
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("?{name}")),
+                ),
+                _ => None,
+            };
+            let field = self
+                .fields
+                .iter()
+                .find(|(held, _, _)| *held == label)
+                .or(match self.fields.as_slice() {
                     [field] if self.said.len() == 1 => Some(field),
                     _ => None,
-                },
-            );
+                })
+                .or_else(|| {
+                    let bound = bound.as_deref()?;
+                    // Read straight from the match, or through the
+                    // record of the row a filter or `unless` reads it by.
+                    self.fields.iter().find(|(_, _, slot)| match slot {
+                        Slot::Bound(name) => name == bound,
+                        Slot::Field(_, key) => key == bound,
+                        _ => false,
+                    })
+                });
             let value = match (field, written) {
                 (Some((_, key, slot)), _) => match (key, fill(slot)?) {
                     // An optional relation the match finds absent is
@@ -3255,18 +3282,7 @@ impl Scope {
             terms.insert("key".into(), self.term(key, None)?);
         }
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => {
-                let mut term = self.term(&field.term, Some(kind))?;
-                let corpus: dialog_query::types::Type =
-                    serde_json::from_value(json!(type_uri(kind)))
-                        .map_err(|error| refused("the type", error))?;
-                let kind = serde_json::to_value(dialog_query::type_system::Type::from(corpus))
-                    .map_err(|error| refused("the type", error))?;
-                if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
-                    variable.insert("type".into(), kind);
-                }
-                term
-            }
+            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
             // A number read where a sized float stands is the stored
             // numbers that read as it: the engine's pin of the value under
             // the type, which scans the interval of them and keeps those.
@@ -3326,6 +3342,21 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// `term`, a variable or a blank, as the engine's term of the claim
+    /// type `kind`: what a read of a fact's value binds, read through
+    /// the claim's type.
+    fn typed(&mut self, term: &Term, kind: &str) -> Result<Json, Error> {
+        let mut term = self.term(term, Some(kind))?;
+        let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(kind)))
+            .map_err(|error| refused("the type", error))?;
+        let kind = serde_json::to_value(dialog_query::type_system::Type::from(corpus))
+            .map_err(|error| refused("the type", error))?;
+        if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
+            variable.insert("type".into(), kind);
+        }
+        Ok(term)
+    }
+
     /// A read of one field that may be missing, `(option ?due)`, on its
     /// own: Dialog-DB's optional attribute read, a left join of the
     /// entity with the field's claims, which binds the value absent where
@@ -3362,7 +3393,15 @@ impl Scope {
         head.insert("optional".into(), json!(true));
         let mut terms = Map::new();
         terms.insert("of".into(), self.term(&read.entity, None)?);
-        terms.insert("is".into(), self.term(&field.term, field.kind.as_deref())?);
+        // Its value is typed as the claim reads it, so the check and the
+        // engine compare it with the value's other reads (#1077); the
+        // engine reads it as that type or missing. The head takes no `as`:
+        // an older build's rule decoding refuses a field it does not know.
+        let is = match (&field.term, field.kind.as_deref()) {
+            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
+            (term, kind) => self.term(term, kind)?,
+        };
+        terms.insert("is".into(), is);
         match &field.layer {
             None => {}
             Some(Term::Entity(layer)) if !field.on_channel() => {

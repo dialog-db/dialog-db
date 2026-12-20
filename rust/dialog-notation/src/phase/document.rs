@@ -1016,7 +1016,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && tree.applies() == Some("concept") {
+        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1044,6 +1044,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 refused.push((at, (path, error)));
                 continue;
             }
+            // A read of no declared type whose variable a number is tied
+            // to is read through the type the other reads give it, before
+            // the closure makes the number its value (#1071).
+            let lensed = super::resolve::hole_lenses(&body, known);
+            if lensed != body
+                && let Syntax::Application(_, operand) = tree
+            {
+                operand.items.truncate(1);
+                operand.items.extend(lensed);
+            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {
@@ -1053,7 +1063,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            match super::closure::closed_definition(tree) {
+            let closing = match tree.applies() {
+                Some("deduce") => super::closure::closed_deduce,
+                _ => super::closure::closed_definition,
+            };
+            match closing(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),

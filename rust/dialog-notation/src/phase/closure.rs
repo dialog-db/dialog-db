@@ -79,6 +79,20 @@ pub(crate) fn closed(
     body: &[Syntax],
     optional: &BTreeSet<String>,
 ) -> Result<(Syntax, Vec<Syntax>), Error> {
+    closed_keeping(head, body, optional, false)
+}
+
+/// [`closed`], where `keep_numbers` keeps a class tied to a number one
+/// variable and the equalities tying it to the number, so each read of it
+/// reads the variable and the `=` compares the number by its value
+/// (#1078), where a number written into a read would match through its
+/// own type's lens (#1145).
+fn closed_keeping(
+    head: &Syntax,
+    body: &[Syntax],
+    optional: &BTreeSet<String>,
+    keep_numbers: bool,
+) -> Result<(Syntax, Vec<Syntax>), Error> {
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
@@ -113,7 +127,26 @@ pub(crate) fn closed(
             .iter()
             .filter(|name| in_head.contains(*name))
             .collect();
-        let into = match classes.constant(&root) {
+        let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
+        let constant = classes
+            .constant(&root)
+            .filter(|constant| !(keep_numbers && number(constant)));
+        if keep_numbers && constant.is_none() && classes.constant(&root).is_some() {
+            // The equalities tying the class to its number are kept.
+            for (at, premise) in body.iter().enumerate() {
+                if consumed[at]
+                    && equated(premise).is_some_and(|(this, is)| {
+                        [this, is].iter().any(|side| matches!(side, Syntax::Constant(_)))
+                            && [this, is].iter().any(|side| {
+                                matches!(side, Syntax::Variable(name) if members.contains(name))
+                            })
+                    })
+                {
+                    consumed[at] = false;
+                }
+            }
+        }
+        let into = match constant {
             Some(constant) => constant.clone(),
             // Two head parameters tied are left as written: one head
             // parameter for the two changes the head.
@@ -663,6 +696,19 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, false)
+}
+
+/// A `(deduce head …)` closed over its body's equalities as a rule is,
+/// except that a variable tied to a number is kept and compared with it
+/// by `=` ([`closed_keeping`]): a deduce compared it so before it was
+/// closed, and a number written into a read of a claim of another number
+/// type would match through its own lens (#1145).
+pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, true)
+}
+
+fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<Syntax, Error> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
@@ -674,7 +720,7 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
-    let (head, body) = closed(head, body, &optional)?;
+    let (head, body) = closed_keeping(head, body, &optional, keep_numbers)?;
     let mut items = vec![head];
     items.extend(body);
     Ok(Syntax::Application(

@@ -184,6 +184,10 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .unwrap_or_default();
         return Err((at, error));
     }
+    // A read of no declared type whose variable a number is tied to is
+    // read through the type the other reads give it, as in a rule (#1071).
+    operand.items = super::resolve::hole_lenses(&operand.items, relations);
+    let checked = &operand.items[check_from..];
     // One value read as two types no value is of, as in a rule.
     if let Some((read, error)) = super::resolve::read_as_disjoint_types(checked, relations) {
         let at = checked

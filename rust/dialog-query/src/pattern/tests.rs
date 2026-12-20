@@ -2528,3 +2528,60 @@ fn it_builds_two_records_of_two_rows_apart_only_in_an_absent_member() {
         Some(&text("x"))
     );
 }
+
+/// A read whose whole value may be missing, of a float, beside a record's
+/// member read as a natural (#1078): inference refuses the pair in either
+/// premise order, as it did before number types met, so a peer's stored
+/// rule of the shape is set aside. Dialog-DB reads the float through the
+/// natural's type, so the two would match through its lens, not by value.
+/// Two reads that must hold meet at the natural.
+#[dialog_common::test]
+fn it_refuses_a_read_that_may_be_missing_beside_a_member_of_another_number_type() {
+    use crate::attribute::query::AttributeQuery;
+    use crate::corpus::Type as ValueType;
+    use crate::error::InferenceError;
+    use crate::optional::OptionalAttributeQuery;
+    use crate::rule::types::TypeEnv;
+    let natural = Kind::from(ValueType::UnsignedInt);
+    let float = Kind::from(ValueType::Float);
+    let member = || {
+        read(
+            "rec/m",
+            "composite:map",
+            shape(&[(
+                "n",
+                Pattern::Term(Term::<Any>::var("y").with_kind(natural.clone())),
+            )]),
+        )
+    };
+    let optional: Premise = OptionalAttributeQuery::new(
+        Term::from(the!("num/f")),
+        Term::<Entity>::var("q"),
+        Term::<Any>::var("y").with_kind(float.clone()),
+        Term::blank(),
+        Some(crate::Cardinality::One),
+    )
+    .into();
+    for premises in [
+        vec![optional.clone(), member()],
+        vec![member(), optional.clone()],
+    ] {
+        assert!(
+            matches!(
+                TypeEnv::infer(&premises),
+                Err(InferenceError::Conflict { variable, .. }) if variable == "y"
+            ),
+            "{premises:?} is refused"
+        );
+    }
+    let required: Premise = AttributeQuery::new(
+        Term::from(the!("num/f")),
+        Term::<Entity>::var("q"),
+        Term::<Any>::var("y").with_kind(float),
+        Term::blank(),
+        Some(crate::Cardinality::One),
+    )
+    .into();
+    let env = TypeEnv::infer(&[required, member()]).expect("two reads that must hold meet");
+    assert_eq!(env.get("y"), Some(&natural));
+}

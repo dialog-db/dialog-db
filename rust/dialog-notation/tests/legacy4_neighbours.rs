@@ -498,9 +498,10 @@ async fn it_refuses_arithmetic_of_what_holds_no_number() -> Result<()> {
         ] {
             let document = format!("(deduce (?p :dst/any ?r) (?p :src/n _) {binding} {formula})");
             let refused = refusals(&document);
+            // A deduce is closed over its `=` as a rule is (#1078), so the
+            // refusal names what `?o` is tied to, not `?o` (#1147).
             if !matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
-                if mistyped.variable == "?o"
-                    && mistyped.declared == declared
+                if mistyped.declared == declared
                     && mistyped.bound == bound)
             {
                 wrong.push(format!("{document}: {refused:?}"));
