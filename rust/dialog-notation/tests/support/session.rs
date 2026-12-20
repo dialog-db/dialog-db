@@ -94,6 +94,21 @@ pub fn leaks(message: &str) -> Vec<String> {
     found
 }
 
+/// `diagnostics` but the warnings on a rule written with `:name` and no
+/// `:on`, which no revoke takes (`dialog_notation::UNREVOCABLE`): the
+/// fixtures name their premised `assert`s as they were written before an
+/// effect could be, and a test of something else asks for no other.
+#[allow(dead_code)]
+pub fn unwarned(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.refusal.is_some()
+                || !diagnostic.message.contains(dialog_notation::UNREVOCABLE)
+        })
+        .collect()
+}
+
 /// A branch and the syntax submitted to it so far.
 pub struct Notebook<E = Peer<VolatileSpace, Session>> {
     pub operator: E,

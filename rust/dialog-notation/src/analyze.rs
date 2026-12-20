@@ -338,6 +338,10 @@ pub struct Analyzer {
     /// relation it concludes: a clause every rule of which is retracted
     /// is forgotten.
     clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
+    /// The attributes a rule the document being applied retracted derived
+    /// into, settled once its rules are all kept
+    /// ([`settle_derived`](Self::settle_derived)).
+    unrooted: Vec<String>,
     /// The commands the host serves, by attribute: a send of one is read,
     /// by the host, though no rule reads it ([`serving`](Self::serving)).
     served: std::collections::BTreeSet<String>,
@@ -371,6 +375,7 @@ impl Analyzer {
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
             clauses: Vec::new(),
+            unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
         })
     }
@@ -477,12 +482,58 @@ impl Analyzer {
         self.stored.push((rules, tree.clone()));
     }
 
+    /// The rules kept on a branch through this analyzer that `step`
+    /// retracts: the one a rule's retraction names, and the effects a
+    /// revoke takes, each an `induce` kept firing on its trigger under
+    /// its name, or under any name for `:name _`. A revoke of a rule this
+    /// analyzer never saw finds it where the document is applied
+    /// (`crate::apply`). Any other step retracts none.
+    pub(crate) fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
+        use crate::phase::Kind;
+        use crate::phase::primitive::Definition;
+        match step {
+            crate::Step::Unrule(rule) => vec![rule.clone()],
+            crate::Step::Revoke { trigger, name } => self
+                .stored
+                .iter()
+                .filter(|(_, tree)| {
+                    Definition::read(tree).is_ok_and(|definition| {
+                        let key = |key: &str| {
+                            definition
+                                .key(key)
+                                .and_then(crate::syntax::Syntax::as_label)
+                        };
+                        definition.kind == Kind::Induce
+                            && key("on") == Some(trigger.as_str())
+                            && name.as_deref().is_none_or(|name| key("name") == Some(name))
+                    })
+                })
+                .flat_map(|(rules, _)| rules.iter().cloned())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more, and a clause of a
+    /// retracted: it reads nothing stored any more, a clause of a
     /// concept no rule kept installs any more no longer refuses a read
-    /// of the concept.
+    /// of the concept, and an attribute no kept deduction derives into,
+    /// once the document is settled ([`settle_derived`](Self::settle_derived)),
+    /// is written as a plain claim's again. Any kept deduction into it
+    /// keeps it refused, a plain `deduce` as much as a concept's.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
-        self.stored.retain(|(rules, _)| !rules.contains(rule));
+        let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
+            .into_iter()
+            .partition(|(rules, _)| rules.contains(rule));
+        self.stored = stored;
+        // An attribute it derived into is settled once the document's
+        // rules are all kept ([`settle_derived`](Self::settle_derived)):
+        // a later form may define the concept again.
+        for attribute in gone.iter().flat_map(|(_, tree)| deduced(tree)) {
+            if !self.unrooted.contains(&attribute) {
+                self.unrooted.push(attribute);
+            }
+        }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
             .into_iter()
             .partition(|(rules, _, _)| rules.contains(rule));
@@ -494,6 +545,22 @@ impl Analyzer {
                 .any(|(_, other, kept)| *other == relation && *kept == clause);
             if !still {
                 self.state.relations.forget_bindings(&relation, &clause);
+            }
+        }
+    }
+
+    /// Once a document's rules are all kept and retracted, in its order:
+    /// an attribute a retracted rule derived into, and no rule kept
+    /// derives into now, is no concept's any more, and a write of it is
+    /// a plain claim's again.
+    pub(crate) fn settle_derived(&mut self) {
+        for attribute in std::mem::take(&mut self.unrooted) {
+            if !self
+                .stored
+                .iter()
+                .any(|(_, tree)| deduced(tree).contains(&attribute))
+            {
+                self.state.relations.underive(&attribute);
             }
         }
     }
@@ -627,6 +694,27 @@ impl Analyzer {
             self.state.skipping = skipping.clone();
         }
     }
+}
+
+/// The attributes `tree`, a rule kept on a branch, derives into where it
+/// is a deduction: what a concept's rule derives.
+fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
+    use crate::phase::core::Kind;
+    use crate::phase::primitive::{Definition, The};
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    if definition.kind != Kind::Deduce {
+        return Vec::new();
+    }
+    definition
+        .assert
+        .iter()
+        .filter_map(|fact| match &fact.the {
+            The::Attribute(attribute) => Some(attribute.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

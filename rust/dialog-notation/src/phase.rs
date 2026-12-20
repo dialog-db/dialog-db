@@ -248,6 +248,17 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     }
 }
 
+/// The variable a read's value elects by, `?n` of `(max ?n)` or `(min
+/// ?n)`: what a read elects by, one value a subject. Any other value,
+/// `(last ?n)` and an elector of anything but a variable among them,
+/// elects nothing.
+pub(crate) fn elected_variable(value: &Syntax) -> Option<&Syntax> {
+    ["max", "min"]
+        .into_iter()
+        .find_map(|word| wrapped(value, word))
+        .filter(|inner| matches!(inner, Syntax::Variable(_)))
+}
+
 /// What `(word x)` holds.
 pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax> {
     match written {
