@@ -132,7 +132,14 @@ R48 agreed claims lose `:in`).
   stored `:in :memory` where it was stored with a blank layer, so such a
   rule has a new identity. Concepts, views and `deduce` rules compile as
   before (their unmarked members stay blank) and keep their identities.
-  `rule_identities.rs` records the fixtures' new identities.
+  `rule_identities.rs` records the fixtures' new identities: twelve
+  inductive rules move, among them the grocery flip written as an effect
+  (#1154), `rule:F5kHQWoA4PJr3Ti21ssBDodNDK6g1s7fjoUuhsf4kBWd` to
+  `rule:GYU7kfYDjSiB642kT2t4vYWDjypVyGbpDZh3KhGeQh6f`, as its premise
+  reading `:grocery/item` names no layer. An effect whose only premise
+  is its command keeps its identity. A peer's rule in the retired
+  premised-`assert` form, its premise blank, is written `:in _` to
+  compile to the identity it is stored under.
 - A rule stored by an earlier release, its premise blank, is not
   rewritten: it loads and answers under its identity as stored, electing
   across every layer (pinned by `default_layer.rs`
