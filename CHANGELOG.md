@@ -18,7 +18,8 @@ says how to cut a release.
 
 Milestone 1.2. This decision was taken by agents on 2026-12-19, to
 confirm with the maintainer: SPARQL's `GRAPH ?g { … }` semantics, made
-in the engine for every deduced relation, a concept or a `deduce`.
+in the engine for every deduced relation, a concept or a `deduce`, that
+is not derived on a cycle of rules.
 
 A rule is stored with no layer, so its body read each relation across
 every layer and elected one value before any reader asked: a read of a
@@ -28,11 +29,14 @@ in the topmost layer its body cited, and failed with
 order. Now a read naming a layer, by a constant or a variable, evaluates
 the rule's body within that layer: each member of the body that names no
 layer is read in it, a deduced relation or concept read in the body is
-evaluated within it too, to any depth, and a member negated with
-`unless` is tested within it, as `FILTER NOT EXISTS` inside a `GRAPH`. A
+evaluated within it too, to any depth, a member negated with `unless` is
+tested within it, as `FILTER NOT EXISTS` inside a `GRAPH`, and an
+optional member is read within it, as an `OPTIONAL` inside a `GRAPH`. A
 member naming its own layer keeps it, as SPARQL's inner `GRAPH` wins
 over an outer one. A bare read and `:in _` elect across every layer as
-before, and place a deduction in the topmost layer it cites.
+before, and place a deduction in the topmost layer it cites. A relation
+derived on a cycle of rules is not evaluated within a layer: it keeps
+the behaviour it had before (see below).
 
 What this changes for you:
 
@@ -67,9 +71,30 @@ What this changes for you:
   deduction lay in the session.
 - A rule that folds is not evaluated within the layer: what a fold takes
   of the outer layer is not decided yet.
-- An optional read in a layer an earlier premise bound no longer fails
-  with "Cannot assign variable" where the entity holds nothing in that
-  layer: it answers the row with the value absent.
+- A recursive relation or concept, derived on a cycle of rules, keeps
+  the behaviour it had before: its fixpoint keeps no layer, so read `:in`
+  a layer it answers what a bare read answers, every row across every
+  layer. A member of a body reading one, `(?x :g/reach* {:to ?y})` in a
+  concept read `:in :memory`, is left reading every layer, while the
+  body's other members read in the layer. Evaluating a cycle within a
+  layer is open.
+- An optional member read within a named layer, or binding each layer,
+  runs once the layer is bound: `:in :memory` answers the primary's
+  title with no flag where only the session holds a flag. Read `:in` a
+  named layer, the layer is bound before any member runs, so a body
+  whose one positive member names its own layer reads its optional and
+  negated members in the layer named; read `:in ?layer`, the layer free,
+  such a body binds no layer and is not evaluated within one, so its
+  negated and optional members test every layer, as before (open).
+- A rule that cannot be evaluated within the layer read fails the read
+  with `EvaluationError::UnlayeredRule`, a new variant (a match over
+  `EvaluationError` needs an arm for it), rather than answer it with the
+  rule elected across every layer.
+- An optional read `:in ?l`, with `?l` bound by an earlier premise, no
+  longer fails with `EvaluationError::Assignment` ("Cannot assign
+  variable") where the entity holds nothing in that layer: it answers
+  the row with the value absent and `?l` still the layer it was bound to
+  (`OptionalAttributeQuery`, pinned by `it_keeps_a_bound_layer_on_a_miss`).
 
 Why: the notation's check already counts a deduced relation read `:in
 ?layer` as many values a subject (R45, R11), and a relation read `:in` a
@@ -83,7 +108,8 @@ in").
 
 - Nothing stored is rewritten, and no rule's identity changes: the rule
   evaluated within a layer is made from the stored rule as it is read,
-  never stored, and cached beside the branch's plans. A peer's rule
+  never stored, and cached beside the branch's plans, with its plans
+  cached under the stored rule's identity and the layer read. A peer's rule
   stored before this change answers per layer under its identity
   (pinned by `concept_layer_tests` in `dialog-repository`). No
   `Branch::upgrade_rules` is needed.

@@ -690,6 +690,17 @@ impl DeductiveRule {
         Some(self.identity())
     }
 
+    /// What this rule's plans are cached by: its identity and spelling,
+    /// or, for a rule rewritten within a layer, its source's and the
+    /// layer it reads in ([`within_layer`](Self::within_layer)). `None`
+    /// for any other rule with no identity, which is planned each time.
+    pub(crate) fn plan_key(&self) -> Option<(Entity, Vec<u8>)> {
+        match self.compiled_identity() {
+            Some(identity) => Some((identity, self.spelling())),
+            None => self.analysis.plan_key.as_deref().cloned(),
+        }
+    }
+
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.

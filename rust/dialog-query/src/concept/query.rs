@@ -28,7 +28,7 @@ use crate::planner::{Disjunction, Plan};
 use crate::recall::evaluations;
 use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::deductive::within::LAYER;
+use crate::rule::deductive::within::{LAYER, Within};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -1373,7 +1373,10 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
-            let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &first), narrowing.as_deref());
+            // The plan of the rules as they are, made when an input first
+            // reads them so: a read whose every input names a layer reads
+            // only the rules rewritten within it.
+            let mut stored: Option<Arc<Disjunction>> = None;
             // The layer the field reads, and whether a read asks if a fact
             // was deduced or its cause: a deduced candidate knows its
             // layer, and is narrowed or bound by it as a stored one is by
@@ -1382,11 +1385,9 @@ impl ConceptQuery {
             let reads = Reads::of(&app);
             let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
             // A read naming a layer evaluates the rules within it, by a
-            // plan made when an input first asks for one layer or each
-            // ([`ConceptRules::within_layer`]); the narrowing is kept for
-            // it, and a read naming none keeps nothing more.
-            let narrowing = narrowing.filter(|_| asks_layer);
-            let mut within: Option<Box<(ConceptRules, Arc<Disjunction>)>> = None;
+            // plan made when an input first asks for that layer, or for
+            // each ([`ConceptRules::within_layer`]).
+            let mut within: Vec<(Within, ConceptRules, Arc<Disjunction>)> = Vec::new();
             let widen = app.widens();
             let lens = lens(&app.terms);
             let declared = declared(&app.predicate);
@@ -1459,21 +1460,34 @@ impl ConceptQuery {
                 // asking for one layer, or binding each, evaluates the
                 // rules within that layer.
                 let asked = reads.as_deref().map(|reads| reads.asked(&input));
-                let in_layer = asked
-                    .as_ref()
-                    .is_some_and(|asked| asked.layer.is_some() || asked.by_layer);
-                let conjunctions = if in_layer {
-                    let (_, layered) = &**within.get_or_insert_with(|| {
-                        let layered = rules.within_layer();
-                        let plan = narrow_arc_disjunction(
-                            layered.plan(&app.seeds(true), &input),
-                            narrowing.as_deref(),
-                        );
-                        Box::new((layered, plan))
-                    });
-                    layered.conjunctions()
-                } else {
-                    plan.conjunctions()
+                let reading = asked.as_ref().and_then(|asked| match &asked.named {
+                    Some(layer) => Some(Within::Layer(layer.clone())),
+                    None => asked.by_layer.then_some(Within::Each),
+                });
+                let in_layer = reading.is_some();
+                let (planned, conjunctions) = match reading {
+                    Some(reading) => {
+                        let at = match within.iter().position(|(read, _, _)| *read == reading) {
+                            Some(at) => at,
+                            None => {
+                                let layered = rules.within_layer(&reading)?;
+                                let plan = narrow_arc_disjunction(
+                                    layered.plan(&app.seeds(true), &input),
+                                    narrowing.as_deref(),
+                                );
+                                within.push((reading, layered, plan));
+                                within.len() - 1
+                            }
+                        };
+                        let (_, layered, plan) = &within[at];
+                        (layered, plan.conjunctions())
+                    }
+                    None => {
+                        let plan = stored.get_or_insert_with(|| {
+                            narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref())
+                        });
+                        (&rules, plan.conjunctions())
+                    }
                 };
                 let mut candidates: Vec<Candidate> = Vec::new();
                 for (index, conjunction) in conjunctions.into_iter().enumerate() {
@@ -1526,7 +1540,10 @@ impl ConceptQuery {
                                     .and_then(|name| row.standing_of(name))
                                     .or_else(|| row.standing());
                                 let spelled = spelled_layer(recall.layer.as_deref(), row);
-                                let layer = candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?;
+                                let layer = match within_layer(in_layer, &spelled, row) {
+                                    Some(layer) => primary_as_none(Some(layer)),
+                                    None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
+                                };
                                 lie_in(&mut standing, layer);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
@@ -1555,7 +1572,7 @@ impl ConceptQuery {
                             // The layer an installed head's write spells,
                             // looked up once for all its rows.
                             let write_layer = head
-                                .and_then(|at| rules.planned().nth(at))
+                                .and_then(|at| planned.planned().nth(at))
                                 .and_then(DeductiveRule::write_layer);
                             for row in results {
                                 let Some(this) = row.value_of("this").cloned() else { continue };
@@ -1578,18 +1595,7 @@ impl ConceptQuery {
                                     }
                                     Some(_) => {
                                         let spelled = spelled_layer(write_layer, &row);
-                                        // Evaluated within a layer, the row
-                                        // lies in the layer its members
-                                        // were read in, whatever layer a
-                                        // member naming its own cites.
-                                        let within = match &spelled {
-                                            None if in_layer => match row.value_of(LAYER) {
-                                                Some(Value::Entity(layer)) => Some(LayerId::of(layer)),
-                                                _ => None,
-                                            },
-                                            _ => None,
-                                        };
-                                        let layer = match within {
+                                        let layer = match within_layer(in_layer, &spelled, &row) {
                                             Some(layer) => primary_as_none(Some(layer)),
                                             None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
                                         };
@@ -2573,14 +2579,15 @@ impl Reads {
             }
         };
         let free = |term: &Term<Any>| matches!(term, Term::Variable { name: Some(name), .. } if input.value_of(name).is_none());
-        let (layer, by_layer) = match (&self.layer, &self.slot_term) {
-            (Some(Term::Constant(Value::Entity(layer))), _) => (Some(LayerId::of(layer)), false),
+        let (named, by_layer) = match (&self.layer, &self.slot_term) {
+            (Some(Term::Constant(Value::Entity(layer))), _) => (Some(layer.clone()), false),
             (Some(Term::Variable { .. }), Some(term)) => match bound(term) {
-                Some(Value::Entity(layer)) => (Some(LayerId::of(&layer)), false),
+                Some(Value::Entity(layer)) => (Some(layer), false),
                 _ => (None, free(term)),
             },
             _ => (None, false),
         };
+        let layer = named.as_ref().map(LayerId::of);
         let (deduced, by_deduced) = match &self.deduced {
             Some(term) => match bound(term) {
                 Some(Value::Boolean(deduced)) => (Some(deduced), false),
@@ -2590,6 +2597,7 @@ impl Reads {
         };
         Asked {
             layer,
+            named,
             by_layer,
             deduced,
             by_deduced,
@@ -2597,10 +2605,26 @@ impl Reads {
     }
 }
 
+/// The layer a head's row evaluated within a layer lies in: the layer its
+/// members were read in ([`LAYER`]), whatever layer a member naming its
+/// own cites. `None` for a row of a rule not so evaluated, or one whose
+/// write spells its layer, which [`candidate_layer`] places.
+fn within_layer(in_layer: bool, spelled: &Option<Entity>, row: &Match) -> Option<LayerId> {
+    match (in_layer, spelled) {
+        (true, None) => match row.value_of(LAYER) {
+            Some(Value::Entity(layer)) => Some(LayerId::of(layer)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// What a read asks of the candidates for one input row.
 struct Asked {
     /// The one layer the read reads.
     layer: Option<LayerId>,
+    /// That layer's entity, which a rule evaluated within it reads it by.
+    named: Option<Entity>,
     /// Whether the read binds each candidate's layer, and elects within
     /// each layer.
     by_layer: bool,
@@ -2616,6 +2640,7 @@ impl Asked {
     /// candidate, elected by its cell alone.
     const NOTHING: Asked = Asked {
         layer: None,
+        named: None,
         by_layer: false,
         deduced: None,
         by_deduced: false,
@@ -4486,6 +4511,76 @@ mod tests {
         };
         assert_eq!(read(Cardinality::One).await?, vec![200]);
         assert_eq!(read(Cardinality::Many).await?, vec![200, 300]);
+        Ok(())
+    }
+
+    /// A rule that cannot be evaluated within the layer a read names fails
+    /// the read with [`EvaluationError::UnlayeredRule`], rather than answer
+    /// it with the rule evaluated across every layer. Read with the rule
+    /// rewritten, the read answers what the primary derives.
+    #[dialog_common::test]
+    async fn it_fails_a_read_in_a_layer_a_rule_cannot_be_evaluated_within() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let a: Entity = "id:a".parse()?;
+        branch
+            .transaction()
+            .assert(the!("graph/node").of(a.clone()).is("a".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let field = || {
+            AttributeDescriptor::new(
+                "graph/odd".parse().expect("a selector"),
+                "",
+                Cardinality::One,
+                Some(Type::String),
+            )
+        };
+        let rule = DeductiveRule::new(
+            ConceptDescriptor::try_from(vec![("name", field())])?,
+            vec![reading(
+                the!("graph/node"),
+                Term::<Entity>::var("this"),
+                Term::var("name"),
+                Some(Cardinality::One),
+            )],
+        )?;
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let memory: Entity = "memory:".parse()?;
+        let read = || {
+            let predicate = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
+                field().in_layer(Term::from(memory.clone())),
+            ));
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("who"));
+            terms.insert(ConceptDescriptor::VALUE.into(), Term::var("what"));
+            ConceptQuery { terms, predicate }
+        };
+        let failed = crate::rule::deductive::within::with_failing_rewrite(async || {
+            read()
+                .evaluate(Match::new().seed(), &source)
+                .try_vec()
+                .await
+        })
+        .await;
+        assert!(
+            matches!(failed, Err(EvaluationError::UnlayeredRule { .. })),
+            "{failed:?}"
+        );
+        let rows = read()
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let read: Vec<Binding> = rows
+            .iter()
+            .map(|row| row.lookup(&Term::var("what")))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(read, vec![Binding::Present(Value::String("a".into()))]);
         Ok(())
     }
 

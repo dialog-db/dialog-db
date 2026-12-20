@@ -1365,7 +1365,8 @@ fn unordered(error: &anyhow::Error) -> bool {
 /// §5, "A deduction citing two unordered layers, read `:in ?l`"): the
 /// same deduction with each premise naming its own layer, the two
 /// unordered, is not evaluated within the read's layer, and the select of
-/// it `:in ?l` is accepted at the check and fails when it runs, with the
+/// it `:in ?l` and a view's subscription over it are accepted at the
+/// check and fail when they run, with the
 /// engine's `EvaluationError::UnorderedLayers`, which names the relation
 /// by Dialog-DB's name and no remedy. What the check accepts must run:
 /// this flips when the maintainer decides whether such a row is set aside
@@ -1380,12 +1381,16 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
 (claim (:todo/placed-card {:title text :rank integer}) :app.todo/placed-card)
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
+(claim (:todo/placed-page {:html any}) :app.todo/placed-page)
 (deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
 (deduce (?t :todo/placed-card {:title ?title :rank ?r})
   (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
 (view/html (?t :todo/page [:p ?title])
   (cfg:main :app/layer ?l)
-  (?t :todo/card {:title ?title} :in ?l))"#,
+  (?t :todo/card {:title ?title} :in ?l))
+(view/html (?t :todo/placed-page [:p ?title])
+  (cfg:main :app/layer ?l)
+  (?t :todo/placed-card {:title ?title} :in ?l))"#,
     )
     .await?;
     replica
@@ -1431,6 +1436,12 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
     assert!(
         selected.as_ref().is_err_and(unordered),
         "accepted at check, fails when asked: {selected:?}"
+    );
+    let mut placed = replica.watch("(select (?t :todo/placed-page {:html ?h}))")?;
+    let polled = placed.poll(&replica).await;
+    assert!(
+        polled.as_ref().is_err_and(unordered),
+        "accepted at check, the subscription fails at its poll: {polled:?}"
     );
     Ok(())
 }

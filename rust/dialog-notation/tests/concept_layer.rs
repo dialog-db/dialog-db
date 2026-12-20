@@ -6,7 +6,9 @@
 //! body naming its own layer keeps it, a concept read in the body is read
 //! in the layer too, and a member under `unless` is tested within it. A
 //! member written `:in _` is filled by the outer layer, as one naming none
-//! is. A bare read and `:in _` elect across every layer as before.
+//! is. A bare read and `:in _` elect across every layer as before. A
+//! member reading a concept derived on a cycle of rules reads every layer,
+//! as a recursive concept read `:in` a layer does, as before.
 
 #![allow(deprecated)]
 
@@ -186,8 +188,13 @@ async fn it_keeps_the_layer_a_member_names() -> Result<()> {
 
 /// An optional member read in the layer the outer `:in` fills: where the
 /// entity holds nothing of it in that layer, the read answers as the
-/// concept does there, and does not fail. `:in ?layer` answers what the
-/// two layers answer read each by name.
+/// concept does there, the member absent, and does not fail. With the
+/// title `"memory"` in the primary and the title `"session"` and the flag
+/// in the session, `:in :memory` answers the primary's title with no flag,
+/// `:in :session` the session's title with its flag, and `:in ?layer`
+/// both, what the two layers answer read each by name. The flag is
+/// selected `(option ?f)`, as a select asking for a flag the entity may
+/// not hold is written: `:flag ?f` asks for one, read bare too.
 #[dialog_common::test]
 async fn it_reads_an_optional_member_in_the_layer() -> Result<()> {
     let mut notebook = titled().await?;
@@ -198,35 +205,106 @@ async fn it_reads_an_optional_member_in_the_layer() -> Result<()> {
         .await?;
     let optional = "(concept (?t :todo/maybe-flagged* {:title ?x :flag ?f})
                       (?t :todo/title ?x) (?t :todo/flag (option ?f)))";
-    let mut each = Vec::new();
-    for layer in [":memory", ":session"] {
-        each.extend(
-            answered_on(
-                &mut notebook,
-                &format!(
-                    "{optional} (select (?t :todo/maybe-flagged* {{:title ?x :flag ?f}} :in {layer}))"
-                ),
-            )
-            .await?,
-        );
-    }
-    each.sort();
-    assert!(
-        each.contains(
-            &r#"(todo:1 :todo/maybe-flagged* {:flag "on" :title "session"})"#.to_string()
-        ),
-        "{each:?}"
+    let primary = r#"(todo:1 :todo/maybe-flagged* {:title "memory"})"#;
+    let session = r#"(todo:1 :todo/maybe-flagged* {:flag "on" :title "session"})"#;
+    let read = |layer: &str| {
+        format!(
+            "{optional} (select (?t :todo/maybe-flagged* {{:title ?x :flag (option ?f)}} :in {layer}))"
+        )
+    };
+    assert_eq!(
+        answered_on(&mut notebook, &read(":memory")).await?,
+        [primary]
     );
     assert_eq!(
-        answered_on(
-            &mut notebook,
-            &format!(
-                "{optional} (select (?t :todo/maybe-flagged* {{:title ?x :flag ?f}} :in ?layer))"
-            )
-        )
-        .await?,
-        each
+        answered_on(&mut notebook, &read(":session")).await?,
+        [session]
     );
+    assert_eq!(
+        answered_on(&mut notebook, &read("?layer")).await?,
+        [session, primary]
+    );
+    Ok(())
+}
+
+/// An optional member is read in the layer the read names whatever the
+/// order of the body and whatever the read binds: written before the
+/// member that binds the layer, and with the entity bound by the read, it
+/// answers as [`it_reads_an_optional_member_in_the_layer`] does, as it
+/// runs once the layer is bound.
+#[dialog_common::test]
+async fn it_reads_an_optional_member_written_first_in_the_layer() -> Result<()> {
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/flag "on" :in :session))"#
+        ))
+        .await?;
+    let optional = "(concept (?t :todo/mf* {:title ?x :flag ?f})
+                      (?t :todo/flag (option ?f)) (?t :todo/title ?x))";
+    // The entity bound by the read, the optional member could run first,
+    // before the title binds the layer: it runs after.
+    for entity in ["?t", "todo:1"] {
+        let read = |layer: &str| {
+            format!(
+                "{optional} (select ({entity} :todo/mf* {{:title ?x :flag (option ?f)}} :in {layer}))"
+            )
+        };
+        assert_eq!(
+            answered_on(&mut notebook, &read(":memory")).await?,
+            [r#"(todo:1 :todo/mf* {:title "memory"})"#],
+            "{entity}"
+        );
+        assert_eq!(
+            answered_on(&mut notebook, &read("?layer")).await?,
+            [
+                r#"(todo:1 :todo/mf* {:flag "on" :title "session"})"#,
+                r#"(todo:1 :todo/mf* {:title "memory"})"#
+            ],
+            "{entity}"
+        );
+    }
+    Ok(())
+}
+
+/// A body whose one positive member names its layer, beside an optional
+/// member and a member negated naming none, the flag in the session alone.
+/// Read `:in` a named layer, the layer is bound before any member runs,
+/// and the optional and the negated members are read in it: `:in :memory`
+/// answers the primary's title, as the primary holds no flag, and `:in
+/// :session` nothing, as the session's flag hides it. A bare read tests
+/// every layer, and the session's flag hides the title.
+///
+/// Read `:in ?layer`, the layer free, no positive member binds it, so
+/// the rule is not evaluated within a layer and answers as it did before
+/// reads `:in` a layer were: its negated member tests every layer, and
+/// nothing answers. That a free layer does not range over every layer
+/// here, as SPARQL's `GRAPH ?g` would, is open.
+#[dialog_common::test]
+async fn it_reads_an_optional_member_beside_a_named_one_in_the_layer_named() -> Result<()> {
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} (assert (todo:1 :todo/flag "on" :in :session))"#
+        ))
+        .await?;
+    let named = "(concept (?t :todo/mn* {:title ?x :flag ?f})
+                   (?t :todo/title ?x :in :memory) (?t :todo/flag (option ?f))
+                   (unless (?t :todo/flag _)))";
+    let read = |layer: &str| {
+        format!("{named} (select (?t :todo/mn* {{:title ?x :flag (option ?f)}}{layer}))")
+    };
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in :memory")).await?,
+        [r#"(todo:1 :todo/mn* {:title "memory"})"#]
+    );
+    for layer in [" :in :session", "", " :in ?layer"] {
+        assert_eq!(
+            answered_on(&mut notebook, &read(layer)).await?,
+            Vec::<String>::new(),
+            "{layer}"
+        );
+    }
     Ok(())
 }
 
@@ -353,6 +431,96 @@ async fn it_reads_a_nested_concept_in_the_outer_layer() -> Result<()> {
         assert_eq!(
             answered(&format!("{nested} (select (?t {concept} {{:title ?x}}))")).await?,
             [format!(r#"(todo:1 {concept} {{:title "session"}})"#)]
+        );
+    }
+    Ok(())
+}
+
+/// The graph [`it_reads_a_recursive_member_across_layers`] reads: edges
+/// from `node:a` to `node:b` and `node:c` in the primary and on to
+/// `node:d` in the session, a recursive concept of what a node reaches,
+/// and a concept of what it reaches beside its name, `"A"` in the primary
+/// and `"A2"` in the session.
+const GRAPH: &str = r#"(claim (:g/edge* entity) :xyz.g/edge)
+(claim (:g/name text) :xyz.g/name)
+(concept (?x :g/reach* {:to ?y}) (?x :g/edge* ?y))
+(concept (?x :g/reach* {:to ?z}) (?x :g/reach* {:to ?y}) (?y :g/edge* ?z))
+(concept (?x :g/named* {:to ?y :name ?n}) (?x :g/reach* {:to ?y}) (?x :g/name ?n))"#;
+
+/// A notebook holding [`GRAPH`]'s facts.
+async fn graphed() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"{DECLARED} {GRAPH}
+               (assert (node:a :g/edge* node:b))
+               (assert (node:b :g/edge* node:c))
+               (assert (node:c :g/edge* node:d :in :session))
+               (assert (node:a :g/name "A"))
+               (assert (node:a :g/name "A2" :in :session))"#
+        ))
+        .await?;
+    Ok(notebook)
+}
+
+/// What a node reaches is derived on a cycle of rules, whose evaluation
+/// keeps no layer: a member of a body reading it is not read in the
+/// layer the outer read names, and reads every layer, as it did before
+/// reads `:in` a layer evaluated the body within it. The body's other
+/// members are read in the layer. So `:g/named*` read `:in :memory`
+/// answers every node `node:a` reaches through either layer beside the
+/// primary's name, `:in :session` beside the session's, and `:in ?layer`
+/// both; nothing the check accepts fails when it runs.
+#[dialog_common::test]
+async fn it_reads_a_recursive_member_across_layers() -> Result<()> {
+    let mut notebook = graphed().await?;
+    let rows = |name: &str| {
+        ["node:b", "node:c", "node:d"]
+            .map(|to| format!(r#"(node:a :g/named* {{:name "{name}" :to {to}}})"#))
+            .to_vec()
+    };
+    let read = |layer: &str| format!("{GRAPH} (select (?x :g/named* {{:to ?y :name ?n}}{layer}))");
+    assert_eq!(answered_on(&mut notebook, &read("")).await?, rows("A2"));
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in :memory")).await?,
+        rows("A")
+    );
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in :session")).await?,
+        rows("A2")
+    );
+    let mut both = rows("A");
+    both.extend(rows("A2"));
+    both.sort();
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in ?layer")).await?,
+        both
+    );
+    Ok(())
+}
+
+/// A recursive concept read `:in` a layer directly keeps the behaviour
+/// it had before reads `:in` a layer evaluated a body within the layer:
+/// its rows keep no layer, so the layer is not read, and every read of
+/// it answers what a bare read does, every node `node:a` reaches through
+/// either layer. That a recursive concept is not evaluated within a
+/// layer is open.
+#[dialog_common::test]
+async fn it_reads_a_recursive_concept_in_a_layer_as_before() -> Result<()> {
+    let mut notebook = graphed().await?;
+    for layer in ["", " :in :memory", " :in :session", " :in ?layer"] {
+        assert_eq!(
+            answered_on(
+                &mut notebook,
+                &format!("{GRAPH} (select (node:a :g/reach* {{:to ?y}}{layer}))"),
+            )
+            .await?,
+            [
+                "(node:a :g/reach* {:to node:b})",
+                "(node:a :g/reach* {:to node:c})",
+                "(node:a :g/reach* {:to node:d})"
+            ],
+            "{layer}"
         );
     }
     Ok(())

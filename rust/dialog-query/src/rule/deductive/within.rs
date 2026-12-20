@@ -14,30 +14,45 @@
 //! The rule rewritten is never stored and has an identity of its own: the
 //! stored rule, and so what an older release reads, does not change.
 //!
-//! A negated member (`unless`) naming no layer is tested within the layer
-//! too, as SPARQL's `FILTER NOT EXISTS` inside a `GRAPH`: the deduction
-//! holds in a layer where the layer holds no match of it. A member
-//! written `:in _` cannot be told from one naming no layer, as both are
-//! stored as a blank, and so is read in the layer the outer read fills.
+//! A negated member (`unless`) and an optional member naming no layer are
+//! read within the layer too: a negated one as SPARQL's `FILTER NOT
+//! EXISTS` inside a `GRAPH`, the deduction holding in a layer where the
+//! layer holds no match of it, and an optional one as an `OPTIONAL`
+//! inside it. A member written `:in _` cannot be told from one naming no
+//! layer, as both are stored as a blank, and so is read in the layer the
+//! outer read fills.
 //!
-//! A negated member is rewritten only where a positive member reads in
-//! [`LAYER`] and so binds it: in a body whose every positive member names
-//! its own layer, nothing binds the layer, and a negated member keeps
-//! testing every layer. What a fold takes of the outer layer is not
-//! decided: a rule that folds is not rewritten.
+//! Which layer [`LAYER`] holds is [`Within`]: for a read naming one layer,
+//! that layer, bound before any member runs; for a read binding each
+//! layer, each layer a positive member of the body binds it to. An
+//! optional or a negated member binds no layer, and runs once a positive
+//! member has bound it; in a body whose every positive member names its
+//! own layer, nothing binds a layer for a read binding each, and the rule
+//! is not rewritten for it.
+//!
+//! A member reading a relation or a concept derived on a cycle of rules
+//! is not rewritten: a cycle is evaluated by its fixpoint, whose rows keep
+//! no layer, so such a member reads every layer, as it did before reads
+//! `:in` a layer evaluated a body within the layer. Which members read
+//! one is the program's to say, and the caller's to give
+//! ([`DeductiveRule::within_layer`]). What a fold takes of the outer
+//! layer is not decided: a rule that folds is not rewritten.
 
 use super::DeductiveRule;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
-use crate::corpus::Entity;
+use crate::constraint::Constraint;
+use crate::constraint::equality::Equality;
+use crate::corpus::{Entity, Value};
 use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
-use crate::rule::compile_concept;
+use crate::rule::compile_within;
 use crate::term::Term;
 use crate::types::Any;
+use std::sync::Arc;
 
 /// The variable the members of a rule rewritten [within a
 /// layer](DeductiveRule::within_layer) read their layer by. No author can
@@ -45,44 +60,134 @@ use crate::types::Any;
 /// canonical names a rule's locals are given are `~` and a number.
 pub(crate) const LAYER: &str = "~within";
 
+/// Which layer the members of a rule rewritten within a layer read in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Within {
+    /// Each layer a positive member binds [`LAYER`] to: a read binding
+    /// the layer.
+    Each,
+    /// The one layer a read names, by a constant or a variable bound
+    /// before it: [`LAYER`] is bound to it before any member runs.
+    Layer(Entity),
+}
+
+impl Within {
+    /// The bytes telling this layer apart in a plan's key.
+    pub(crate) fn key(&self) -> Vec<u8> {
+        match self {
+            Within::Each => b"each".to_vec(),
+            Within::Layer(layer) => [b"layer ".as_slice(), layer.to_string().as_bytes()].concat(),
+        }
+    }
+}
+
 impl DeductiveRule {
-    /// This rule with every positive member of its body that names no
-    /// layer read in the layer [`LAYER`] binds, and every negated one
-    /// tested in it; `None` when no positive member changes, or the rule
-    /// folds (see the module).
-    pub(crate) fn within_layer(&self) -> Result<Option<Self>, TypeError> {
+    /// This rule with every member of its body that names no layer read
+    /// in the layer `within` says, but the premises at the indices in
+    /// `cyclic`, which read what a cycle of rules derives and are kept as
+    /// they are (see the module). `None` where nothing changes, where
+    /// nothing would bind the layer, or where the rule folds.
+    ///
+    /// The rule rewritten is planned under `plan_key` where one is given:
+    /// it has no identity of its own to be planned under.
+    pub(crate) fn within_layer(
+        &self,
+        within: &Within,
+        cyclic: &[usize],
+        plan_key: Option<(Entity, Vec<u8>)>,
+    ) -> Result<Option<Self>, TypeError> {
         if !self.reduce().is_empty() {
             return Ok(None);
         }
-        let mut bound = false;
-        let mut premises: Vec<Premise> = self
-            .analysis
-            .premises
-            .iter()
-            .map(|premise| match within(premise) {
-                Some(layered) => {
-                    bound = true;
-                    layered
-                }
-                None => premise.clone(),
-            })
-            .collect();
-        if !bound {
-            return Ok(None);
+        #[cfg(test)]
+        if FAIL_WITHIN.with(std::cell::Cell::get) {
+            return Err(TypeError::TypeInference {
+                reason: "a rewriting within a layer made to fail".to_string(),
+            });
         }
-        // A negated member is tested within the layer the positive ones
-        // bind: rewritten once they bind it.
-        for premise in &mut premises {
-            if let Premise::Unless(Negation(proposition)) = premise
-                && let Some(layered) = layered(proposition)
-            {
-                *proposition = layered;
-            }
+        let mut binds = false;
+        let mut changed = false;
+        let mut premises = Vec::with_capacity(self.analysis.premises.len() + 1);
+        for (index, premise) in self.analysis.premises.iter().enumerate() {
+            let rewritten = if cyclic.contains(&index) {
+                None
+            } else {
+                match premise {
+                    Premise::Assert(proposition) => layered(proposition)?.map(|layered| {
+                        binds |= binds_layer(proposition);
+                        Premise::Assert(layered)
+                    }),
+                    Premise::Unless(Negation(proposition)) => {
+                        layered(proposition)?.map(|layered| Premise::Unless(Negation(layered)))
+                    }
+                }
+            };
+            changed |= rewritten.is_some();
+            premises.push(rewritten.unwrap_or_else(|| premise.clone()));
+        }
+        match within {
+            _ if !changed => return Ok(None),
+            Within::Each if !binds => return Ok(None),
+            Within::Each => {}
+            // The layer named is bound before any member runs, so every
+            // member reads it, an optional or a negated one too.
+            Within::Layer(layer) => premises.insert(
+                0,
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(
+                    Equality::new(
+                        Term::<Any>::var(LAYER),
+                        Term::<Any>::Constant(Value::Entity(layer.clone())),
+                    ),
+                ))),
+            ),
         }
         // Compiled to run as it is written, so the body reads its layer by
         // [`LAYER`] and a reader finds it there; a canonical spelling,
-        // taken on first ask, would rename it.
-        compile_concept::<Self>(self.conclusion().clone(), premises, Vec::new()).map(Some)
+        // taken on first ask, would rename it. The head is kept as it is,
+        // its writes among it, so a head split from this rule takes its
+        // layer from the write it concludes.
+        let head = self
+            .analysis
+            .writes
+            .as_deref()
+            .map(|writes| (writes.clone(), self.analysis.shaped));
+        let mut rule: Self = compile_within(self.conclusion().clone(), premises, head)?;
+        if let Some(key) = plan_key
+            && let Some(analysis) = Arc::get_mut(&mut rule.analysis)
+        {
+            analysis.plan_key = Some(Arc::new(key));
+        }
+        Ok(Some(rule))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread's rewritings within a layer fail, so a test
+    /// can reach the error a reader is given for one.
+    static FAIL_WITHIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `read` with every rewriting within a layer this thread makes
+/// failing (see [`DeductiveRule::within_layer`]).
+#[cfg(test)]
+pub(crate) async fn with_failing_rewrite<R>(read: impl AsyncFnOnce() -> R) -> R {
+    FAIL_WITHIN.with(|flag| flag.set(true));
+    let result = read().await;
+    FAIL_WITHIN.with(|flag| flag.set(false));
+    result
+}
+
+/// Whether a positive member reading `proposition` binds the layer it
+/// reads in: an optional read binds none where the entity holds nothing.
+fn binds_layer(proposition: &Proposition) -> bool {
+    match proposition {
+        Proposition::OptionalAttribute(_) => false,
+        Proposition::Shaped(shaped) => match &**shaped {
+            Shaped::Read(read) => !read.optional,
+            _ => false,
+        },
+        _ => true,
     }
 }
 
@@ -97,18 +202,9 @@ fn layer() -> Term<Entity> {
     Term::var(LAYER)
 }
 
-/// `premise` read in [`LAYER`], or `None` where it names its own layer,
-/// reads none, or is negated.
-fn within(premise: &Premise) -> Option<Premise> {
-    let Premise::Assert(proposition) = premise else {
-        return None;
-    };
-    layered(proposition).map(Premise::Assert)
-}
-
 /// `proposition` read in [`LAYER`], or `None` where it names its own
 /// layer or reads none.
-fn layered(proposition: &Proposition) -> Option<Proposition> {
+fn layered(proposition: &Proposition) -> Result<Option<Proposition>, TypeError> {
     let layered = match proposition {
         Proposition::Attribute(query) if unnamed(query.layer()) => {
             Proposition::Attribute(Box::new((**query).clone().with_layer(layer())))
@@ -122,18 +218,21 @@ fn layered(proposition: &Proposition) -> Option<Proposition> {
                 read.layer = layer();
                 Proposition::Shaped(Box::new(Shaped::Read(read)))
             }
-            _ => return None,
+            _ => return Ok(None),
         },
-        Proposition::Concept(query) => Proposition::Concept(concept_within(query)?),
-        _ => return None,
+        Proposition::Concept(query) => match concept_within(query)? {
+            Some(query) => Proposition::Concept(query),
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
     };
-    Some(layered)
+    Ok(Some(layered))
 }
 
 /// `query` with each field that names no layer read in [`LAYER`], under a
 /// slot of its own, `title/in`, as a read written `:in` binds it; `None`
 /// when every field names its own.
-fn concept_within(query: &ConceptQuery) -> Option<ConceptQuery> {
+fn concept_within(query: &ConceptQuery) -> Result<Option<ConceptQuery>, TypeError> {
     let mut terms = query.terms.clone();
     let mut changed = false;
     let mut fields = Vec::new();
@@ -151,12 +250,12 @@ fn concept_within(query: &ConceptQuery) -> Option<ConceptQuery> {
         changed = true;
     }
     if !changed {
-        return None;
+        return Ok(None);
     }
-    Some(ConceptQuery {
-        predicate: ConceptDescriptor::try_from(fields).ok()?,
+    Ok(Some(ConceptQuery {
+        predicate: ConceptDescriptor::try_from(fields)?,
         terms,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -217,6 +316,17 @@ mod tests {
         (asserted, negated)
     }
 
+    /// `premise` read in [`LAYER`], or `None` where it names its own
+    /// layer, reads none, or is negated.
+    fn within(premise: &Premise) -> Option<Premise> {
+        let Premise::Assert(proposition) = premise else {
+            return None;
+        };
+        layered(proposition)
+            .expect("the premise rewrites")
+            .map(Premise::Assert)
+    }
+
     /// A rule of a read naming no layer, one naming the session, and a
     /// negated read naming none.
     fn mixed() -> DeductiveRule {
@@ -250,7 +360,7 @@ mod tests {
         let rule = mixed();
         let identity = rule.this();
         let within = rule
-            .within_layer()?
+            .within_layer(&Within::Each, &[], None)?
             .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
         let (asserted, negated) = layers(&within);
         assert_eq!(asserted.len(), 2, "{asserted:?}");
@@ -292,7 +402,7 @@ mod tests {
             ],
         )?;
         let within = rule
-            .within_layer()?
+            .within_layer(&Within::Each, &[], None)?
             .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
         let (_, mut negated) = layers(&within);
         negated.sort_by_key(|layer| layer.is_variable());
@@ -325,7 +435,7 @@ mod tests {
                 ))))),
             ],
         )?;
-        assert!(rule.within_layer()?.is_none());
+        assert!(rule.within_layer(&Within::Each, &[], None)?.is_none());
         Ok(())
     }
 
@@ -345,7 +455,7 @@ mod tests {
                 .into(),
             ],
         )?;
-        assert!(rule.within_layer()?.is_none());
+        assert!(rule.within_layer(&Within::Each, &[], None)?.is_none());
         Ok(())
     }
 
@@ -401,7 +511,7 @@ mod tests {
         )?;
         rules.install(mixed());
         rules.install(named.clone());
-        let within = rules.within_layer();
+        let within = rules.within_layer(&Within::Each)?;
         let installed = within.installed();
         assert_eq!(installed.len(), 2);
         assert!(layers(&installed[0]).0.contains(&Term::var(LAYER)));
@@ -409,13 +519,226 @@ mod tests {
             installed[1].same(&named),
             "a rule naming its layers is kept"
         );
-        let again = rules.within_layer();
+        let again = rules.within_layer(&Within::Each)?;
         assert_eq!(
             again.installed()[0].memo_key(),
             installed[0].memo_key(),
             "the rewritten rule is the cached one"
         );
-        assert!(cache.within_layer(&mixed()).is_some());
+        assert!(cache.within_layer(&mixed(), &Within::Each, &[])?.is_some());
+        Ok(())
+    }
+
+    /// Read in one named layer, the layer is bound before any member runs,
+    /// so a body whose one positive member names its layer reads its
+    /// optional and negated members in the layer named; read binding each
+    /// layer, nothing binds it, an optional member binding none where the
+    /// entity holds nothing, and the rule is not rewritten.
+    #[dialog_common::test]
+    fn it_binds_a_named_layer_before_any_member() -> anyhow::Result<()> {
+        let memory: Entity = "memory:".parse()?;
+        let flag = || {
+            crate::optional::OptionalAttributeQuery::new(
+                Term::from("probe.within/flag".parse::<Relation>().expect("a relation")),
+                Term::<Entity>::var("this"),
+                Term::var("flag"),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let rule = DeductiveRule::new(
+            concept("probe.within/shown"),
+            vec![
+                read(
+                    "probe.within/title",
+                    Term::var("shown"),
+                    Term::Constant(memory.clone().into()),
+                )
+                .into(),
+                Premise::Assert(Proposition::OptionalAttribute(Box::new(flag()))),
+                Premise::Unless(Negation(Proposition::Attribute(Box::new(read(
+                    "probe.within/done",
+                    Term::blank(),
+                    Term::blank(),
+                ))))),
+            ],
+        )?;
+        assert!(rule.within_layer(&Within::Each, &[], None)?.is_none());
+        let within = rule
+            .within_layer(&Within::Layer(memory.clone()), &[], None)?
+            .ok_or_else(|| anyhow::anyhow!("the optional and negated members name no layer"))?;
+        let premises = &within.analysis().premises;
+        assert!(
+            premises.iter().any(|premise| matches!(
+                premise,
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(equality)))
+                    if *equality == Equality::new(
+                        Term::<Any>::var(LAYER),
+                        Term::<Any>::Constant(Value::Entity(memory.clone())),
+                    )
+            )),
+            "{premises:?}"
+        );
+        assert!(
+            premises.iter().any(|premise| matches!(
+                premise,
+                Premise::Assert(Proposition::OptionalAttribute(optional))
+                    if *optional.query().layer() == Term::var(LAYER)
+            )),
+            "{premises:?}"
+        );
+        assert_eq!(layers(&within).1, vec![Term::var(LAYER)]);
+        Ok(())
+    }
+
+    /// A premise reading what a cycle of rules derives is kept as it is,
+    /// reading every layer; where it is the one positive member naming
+    /// no layer, nothing binds the layer for a read binding each, and the
+    /// rule is not rewritten for it.
+    #[dialog_common::test]
+    fn it_keeps_a_premise_reading_a_cycle() -> anyhow::Result<()> {
+        let rule = mixed();
+        let title = rule
+            .analysis()
+            .premises
+            .iter()
+            .position(|premise| {
+                matches!(
+                    premise,
+                    Premise::Assert(Proposition::Attribute(query))
+                        if query.the().to_string().contains("title")
+                )
+            })
+            .ok_or_else(|| anyhow::anyhow!("the rule reads a title"))?;
+        assert!(rule.within_layer(&Within::Each, &[title], None)?.is_none());
+        let memory: Entity = "memory:".parse()?;
+        let within = rule
+            .within_layer(&Within::Layer(memory), &[title], None)?
+            .ok_or_else(|| anyhow::anyhow!("the negated member names no layer"))?;
+        let (asserted, negated) = layers(&within);
+        assert!(
+            asserted
+                .iter()
+                .any(|layer| matches!(layer, Term::Variable { name: None, .. })),
+            "the premise reading a cycle reads every layer: {asserted:?}"
+        );
+        assert_eq!(negated, vec![Term::var(LAYER)]);
+        Ok(())
+    }
+
+    /// A rule rewritten through the cache is planned under the key it is
+    /// cached by: a second plan of it, as a second read `:in` the layer
+    /// makes, is the cached one. Each layer read is a rewriting of its own.
+    #[dialog_common::test]
+    fn it_plans_a_rewritten_rule_once() -> anyhow::Result<()> {
+        let cache = PlanCache::default();
+        let memory: Entity = "memory:".parse()?;
+        let named = Within::Layer(memory);
+        let within = cache
+            .within_layer(&mixed(), &named, &[])?
+            .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
+        assert!(within.compiled_identity().is_none());
+        let key = within
+            .plan_key()
+            .ok_or_else(|| anyhow::anyhow!("the rewritten rule has a plan key"))?;
+        let each = cache
+            .within_layer(&mixed(), &Within::Each, &[])?
+            .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
+        assert_ne!(
+            each.plan_key(),
+            Some(key.clone()),
+            "each layer read is its own"
+        );
+        let operands = within.conclusion().sorted_operands();
+        let scope = crate::environment::Environment::new();
+        let adornment = crate::concept::query::adornment::Adornment::binding(&operands, &scope);
+        let mut planned = 0;
+        for _ in 0..2 {
+            let again = cache
+                .within_layer(&mixed(), &named, &[])?
+                .ok_or_else(|| anyhow::anyhow!("a member names no layer"))?;
+            assert_eq!(again.plan_key(), Some(key.clone()));
+            cache.get_or_plan(&again, adornment.clone(), || {
+                planned += 1;
+                again.plan(&scope)
+            });
+        }
+        assert_eq!(planned, 1, "the second plan is the cached one");
+        Ok(())
+    }
+
+    /// A head split from a rule of several writes keeps its origin
+    /// rewritten within the layer: every head of it still shares one
+    /// evaluation of its body, now read in the layer, and takes the layer
+    /// its write spells from the write it concludes.
+    #[dialog_common::test]
+    fn it_keeps_the_origin_of_a_head_rewritten() -> anyhow::Result<()> {
+        let session: Entity = "session:".parse()?;
+        let attribute = |the: &str| {
+            AttributeDescriptor::new(
+                the.parse().expect("a relation"),
+                "",
+                Cardinality::One,
+                Some(Type::String),
+            )
+        };
+        let source = DeductiveRule::deduce(
+            vec![
+                crate::Write::new(
+                    attribute("probe.within/shown"),
+                    Term::<Any>::var("this"),
+                    Term::<Any>::var("shown"),
+                ),
+                crate::Write::new(
+                    attribute("probe.within/echo").in_layer(Term::Constant(session.clone().into())),
+                    Term::<Any>::var("this"),
+                    Term::<Any>::var("shown"),
+                ),
+            ],
+            vec![read("probe.within/title", Term::var("shown"), Term::blank()).into()],
+        )?;
+        let heads = source.heads()?;
+        assert_eq!(heads.len(), 2);
+        let echo = heads
+            .iter()
+            .find(|head| head.field.the().to_string() == "probe.within/echo")
+            .ok_or_else(|| anyhow::anyhow!("a head of the echo"))?;
+        let mut rules = ConceptRules::with_plan_cache(echo.rule.conclusion(), PlanCache::default());
+        rules.install(echo.rule.clone());
+        let memory: Entity = "memory:".parse()?;
+        let within = rules.within_layer(&Within::Layer(memory))?;
+        let head = &within.installed()[0];
+        let origin = head
+            .origin()
+            .ok_or_else(|| anyhow::anyhow!("the head keeps its origin"))?;
+        assert!(
+            layers(&origin.rule).0.contains(&Term::var(LAYER)),
+            "the source is rewritten"
+        );
+        assert_eq!(origin.rule.writes(), source.writes(), "its writes are kept");
+        assert_eq!(head.write_layer(), echo.rule.write_layer());
+        assert_eq!(
+            head.write_layer(),
+            Some(&Term::Constant(session.into())),
+            "the echo's write spells the session"
+        );
+        Ok(())
+    }
+
+    /// A rule that cannot be rewritten fails the bundle's rewriting with
+    /// [`EvaluationError::UnlayeredRule`](crate::EvaluationError::UnlayeredRule):
+    /// the read is never answered with the rule as it is.
+    #[dialog_common::test]
+    async fn it_fails_a_rewriting_that_fails() -> anyhow::Result<()> {
+        let descriptor = concept("probe.within/shown");
+        let mut rules = ConceptRules::with_plan_cache(&descriptor, PlanCache::default());
+        rules.install(mixed());
+        let failed = with_failing_rewrite(async || rules.within_layer(&Within::Each)).await;
+        assert!(
+            matches!(failed, Err(crate::EvaluationError::UnlayeredRule { .. })),
+            "{failed:?}"
+        );
+        assert!(rules.within_layer(&Within::Each).is_ok());
         Ok(())
     }
 }

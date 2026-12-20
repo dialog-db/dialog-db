@@ -64,7 +64,7 @@
 
 use crate::Cardinality;
 use crate::Entity;
-use crate::attribute::The;
+use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
@@ -72,6 +72,7 @@ use crate::error::EvaluationError;
 use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped::{Selected, Shaped};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
@@ -1691,6 +1692,28 @@ impl ProgramAnalysis {
         self.recursive.contains(self.key(concept))
     }
 
+    /// Whether `proposition` reads a concept or a relation derived on a
+    /// cycle of rules: a concept read of a recursive concept, or an
+    /// attribute read of a relation whose attribute concept is one. Such
+    /// a read is evaluated by its cycle's fixpoint, whose rows keep no
+    /// layer.
+    pub(crate) fn reads_cycle(&self, proposition: &Proposition) -> bool {
+        let node = match proposition {
+            Proposition::Concept(query) => Some(Self::node(&query.predicate)),
+            Proposition::Attribute(read) => relation_node(read.the()),
+            Proposition::OptionalAttribute(read) => relation_node(read.query().the()),
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => match &read.the {
+                    Selected::Relation(the) => relation_node(the),
+                    Selected::Collection(the) => Reach::of(the).on_entity(),
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        node.is_some_and(|node| self.is_recursive(&node))
+    }
+
     /// Whether the two concepts sit on the *same* dependency cycle:
     /// both recursive and in the same strongly connected component.
     /// This is the membership test the fixpoint evaluator uses to
@@ -1831,6 +1854,15 @@ fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
     }
 
     component
+}
+
+/// The node an attribute read of `the` meets the rules deriving it at:
+/// its relation's attribute concept, for a relation named by a constant.
+fn relation_node(the: &Term<Relation>) -> Option<Entity> {
+    match the {
+        Term::Constant(crate::Value::Symbol(name)) => on_entity(name),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
