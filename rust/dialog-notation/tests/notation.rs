@@ -4734,6 +4734,43 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         );
         assert_eq!(notebook.branch.revision(), before, "{select}");
     }
+    // A concept the same document defines has no claim yet when the fold
+    // is lifted: a value its read binds, or a head of its relation, is
+    // refused as one an earlier document defined is, in the head's words.
+    for (document, says) in [
+        (
+            "(concept (?x :k/z ?v) (?x :c/k ?v))
+             (select (?t :out/m (max ?v)) (?t :k/z ?v))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(concept (?x :k/z ?v) (?x :c/k ?v))
+             (select (?t :out/m (max ?v)) (?t :k/z ?w) (?v = ?w))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(concept (?x :k/z ?v) (?x :c/k ?v))
+             (select (?t :k/z (max ?v)) (?t :c/v* ?v))",
+            "a concept's relation",
+        ),
+    ] {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!(
+                "(claim (:c/v* integer) :xyz.c/v)
+                 (claim (:c/k natural) :xyz.c/k)
+                 (claim (:out/m integer) :xyz.out/m)
+                 {document}"
+            ),
+        );
+        let refusals: Vec<_> = checked.refusals().map(|found| &found.refusal).collect();
+        assert!(
+            matches!(refusals.as_slice(),
+                [Some(Error::Unsupported(why))] if why.contains(says) && !why.contains("fold-")),
+            "{document}: {:?}",
+            checked.diagnostics()
+        );
+    }
     Ok(())
 }
 

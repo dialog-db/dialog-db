@@ -140,7 +140,7 @@ impl State {
                 // so a repeat of that form keeps its own; a select's head
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
-                let stored_fold = own_fold && !Self::concludes_laid(&rule);
+                let stored_fold = own_fold && !phased.laid.contains(&at);
                 match primitives.iter().position(|kept| *kept == rule) {
                     Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
@@ -162,27 +162,6 @@ impl State {
         self.record_sends(&primitives);
         let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
         (primitives, diagnostics)
-    }
-
-    /// Whether `rule`, a primitive `deduce`, `(deduce {:when … :assert
-    /// #{(_ claim/many {:the :dialog.n.h.…/max …})}})`, concludes a
-    /// relation only a rule laid over one query concludes
-    /// ([`dialog_query::notation::is_laid_only`]): a select's head fold.
-    fn concludes_laid(rule: &Syntax) -> bool {
-        if rule.applies() != Some("deduce") {
-            return false;
-        }
-        let written = rule.to_string();
-        let Some((_, asserted)) = written.split_once(":assert ") else {
-            return false;
-        };
-        asserted.split(":the :").skip(1).any(|rest| {
-            let name: String = rest
-                .chars()
-                .take_while(|c| !c.is_whitespace() && !matches!(c, '}' | ')'))
-                .collect();
-            dialog_query::notation::is_laid_only(&name)
-        })
     }
 
     /// Record the sends this document makes, each by the tree that makes it

@@ -35,6 +35,10 @@ pub(crate) struct Phased {
     /// by ([`super::fold`]): compiled before the tree's own, and laid
     /// over a select's read alone.
     pub folds: BTreeMap<usize, Vec<Syntax>>,
+    /// The trees whose [`folds`](Self::folds) are a select's head fold's,
+    /// laid over that select alone and never stored: a repeat of the
+    /// select is a repeat of them.
+    pub laid: BTreeSet<usize>,
 }
 
 impl Phased {
@@ -890,11 +894,25 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
     }
+    // The relations the concepts this document defines conclude: a head
+    // fold over one is refused before the concept's claim is declared.
+    let concepts_defined: BTreeSet<String> = match folding {
+        true => trees
+            .iter()
+            .filter(|tree| tree.applies() == Some("concept"))
+            .filter_map(|tree| {
+                let head = tree.operand()?.items.first()?;
+                let (_, relation, _) = super::fact_parts(head)?;
+                relation.as_label().map(str::to_string)
+            })
+            .collect(),
+        false => BTreeSet::new(),
+    };
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        match super::fold::lift(tree, &declared, &display) {
+        match super::fold::lift(tree, &declared, &display, &concepts_defined) {
             Ok(Some(lifted)) => {
                 let fold = lifted.answers.first().map(|(fold, _, _)| fold.clone());
                 for (fold, domain, name) in lifted.answers {
@@ -910,6 +928,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                     }
                 }
                 *tree = lifted.tree;
+                if lifted.transient {
+                    phased.laid.insert(at);
+                }
                 folds.insert(at, lifted.rules);
             }
             Ok(None) => {}

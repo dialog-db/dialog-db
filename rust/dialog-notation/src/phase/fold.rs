@@ -23,6 +23,8 @@
 //! identity, `0` for `count` and `#{}` for `distinct`. A select lays the
 //! rule over its read alone; a definition stores it beside its own.
 
+use std::collections::BTreeSet;
+
 use crate::Error;
 use crate::data;
 use crate::syntax::Syntax;
@@ -625,7 +627,11 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// relation is not read: it names what the select answers, and its claim
 /// gives the fold its type. The relation is named by a hash of the whole
 /// select, so two selects fold two rules. `None` for any other form.
-fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Refusal> {
+fn lift_head(
+    tree: &Syntax,
+    relations: &Relations,
+    defined: &BTreeSet<String>,
+) -> Result<Option<Lifted>, Refusal> {
     if let Some((head, out)) = fold_beside(tree) {
         return Err((
             vec![Segment::Item(0)],
@@ -654,6 +660,15 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              written out: name the relation the head folds into"
         ))));
     };
+    // A concept the document defines has no claim yet: its relation is
+    // derived by the concept, never folded into.
+    if defined.contains(named) {
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds the select's rows into {relation_name}, a concept's relation: a \
+             select's head folds into a claim of a word whose values are ordered, \
+             `integer`, `natural`, `float`, `text` or `entity`"
+        ))));
+    }
     let claims = relations.claims(named);
     let Some(claim) = claims.first() else {
         return Ok(None);
@@ -755,10 +770,10 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     let by_a_concept = |variable: &str| {
         rest.iter().any(|premise| {
             fact_parts(premise).is_some_and(|(_, relation, value)| {
-                relation
-                    .as_label()
-                    .is_some_and(|name| relations.claims(name).iter().any(|claim| claim.concept))
-                    && mentions(&value, &Syntax::Variable(variable.to_string()))
+                relation.as_label().is_some_and(|name| {
+                    defined.contains(name)
+                        || relations.claims(name).iter().any(|claim| claim.concept)
+                }) && mentions(&value, &Syntax::Variable(variable.to_string()))
             })
         })
     };
@@ -880,8 +895,9 @@ pub(crate) fn lift(
     tree: &Syntax,
     relations: &Relations,
     display: &dyn Fn(&str) -> bool,
+    defined: &BTreeSet<String>,
 ) -> Result<Option<Lifted>, Refusal> {
-    if let Some(lifted) = lift_head(tree, relations)? {
+    if let Some(lifted) = lift_head(tree, relations, defined)? {
         return Ok(Some(lifted));
     }
     let Some((at, written)) = written_premises(tree, display) else {
