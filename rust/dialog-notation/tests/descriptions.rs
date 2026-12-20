@@ -185,7 +185,7 @@ fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
     let forms = [
         "(deduce {:when #{(expand (declare-text ?r ?a))} :assert #{(syntax (claim (?r text) ?a))} :name :declare-text})",
         "(deduce {:when #{(expand (declare-pair ?r ?s))} :assert #{(syntax (claim (?r entity) :app.test/id)) (syntax (claim (?s text) :app.test/title))} :name :declare-pair})",
-        "(command (:test/send {:text text}) :app.test/send)",
+        "(claim (:test/send {:text text}) :app.test/send)",
         "(declare-text  :test/text :app.test/text)",
         "(declare-pair :test/id\n              :test/title)",
         "(claim (:test/count natural) :app.test/count)",

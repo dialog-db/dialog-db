@@ -27,8 +27,8 @@ const CLAIMS: &str = r#"
 (claim (:dst/t text) :xyz.dst/t)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/n! {:n natural}) :xyz.app/n)
-(command (:app/t! {:t text}) :xyz.app/t)"#;
+(claim (:app/n {:n natural}) :xyz.app/n)
+(claim (:app/t {:t text}) :xyz.app/t)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new()
@@ -236,9 +236,9 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 /// declaration").
 #[dialog_common::test]
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
-    let document = "(command (:mail/send {:to text}) :xyz.mail/send)
-(command (:mail/relay {:to text}) :xyz.mail/relay)
-(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send {:to ?t}))";
+    let document = "(claim (:mail/send {:to text}) :xyz.mail/send)
+(claim (:mail/relay {:to text}) :xyz.mail/relay)
+(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send! {:to ?t}))";
     let refused = refusals(document);
     assert!(refused.is_empty(), "{refused:?}");
 }

@@ -118,42 +118,42 @@
 
 ; Create a sheet in workbook `table`, named `name`, at tab-strip order
 ; `order` (computed by the element).
-(command (:table/create-sheet! {:table entity :name text :order text :time natural})
+(claim (:table/create-sheet {:table entity :name text :order text :time natural})
   :xyz.tonk.table/create-sheet)
 
 ; Rename `sheet` to `name`.
-(command (:table/rename-sheet! {:sheet entity :name text})
+(claim (:table/rename-sheet {:sheet entity :name text})
   :xyz.tonk.table/rename-sheet)
 
 ; Set a previously-empty cell (mints its claim): its sheet, its A1-style
 ; address and its raw input.
-(command (:table/create-cell! {:sheet entity :at text :content text :time natural})
+(claim (:table/create-cell {:sheet entity :at text :content text :time natural})
   :xyz.tonk.table/create-cell)
 
 ; Replace `cell`'s raw input.
-(command (:table/edit-cell! {:cell entity :content text})
+(claim (:table/edit-cell {:cell entity :content text})
   :xyz.tonk.table/edit-cell)
 
 ; Empty `cell` (retracts it from the sheet).
-(command (:table/clear-cell! {:cell entity})
+(claim (:table/clear-cell {:cell entity})
   :xyz.tonk.table/clear-cell)
 
 ; Size a previously-default column (mints its claim): its sheet, its
 ; letters and its width in px, as decimal text.
-(command (:table/create-column! {:sheet entity :at text :width text :time natural})
+(claim (:table/create-column {:sheet entity :at text :width text :time natural})
   :xyz.tonk.table/create-column)
 
 ; Change `column`'s width.
-(command (:table/resize-column! {:column entity :width text})
+(claim (:table/resize-column {:column entity :width text})
   :xyz.tonk.table/resize-column)
 
 ; Size a previously-default row (mints its claim): its sheet, its number
 ; and its height in px, as decimal text.
-(command (:table/create-row! {:sheet entity :at text :height text :time natural})
+(claim (:table/create-row {:sheet entity :at text :height text :time natural})
   :xyz.tonk.table/create-row)
 
 ; Change `row`'s height.
-(command (:table/resize-row! {:row entity :height text})
+(claim (:table/resize-row {:row entity :height text})
   :xyz.tonk.table/resize-row)
 
 ; Rules.
