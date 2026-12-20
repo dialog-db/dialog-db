@@ -1780,6 +1780,7 @@ pub(crate) fn variable_types(
 /// read of it ([`crate::expand::closure`]), which a read of `any` would
 /// compare exactly. Every other premise is as it is.
 pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
+    let premises: &[Syntax] = &premises.iter().map(infix_tie).collect::<Vec<_>>();
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -1998,6 +1999,7 @@ pub(crate) fn tied_across_number_types(
     premises: &[Syntax],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
+    let premises: &[Syntax] = &premises.iter().map(infix_tie).collect::<Vec<_>>();
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -2404,6 +2406,28 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
 /// or `(== ?x is: ?y)`; none for any other premise.
+/// `premise` with an equality written by keyword, `(== ?v is: 1)`, as the
+/// same equality written infix, `(?v = 1)`, the one spelling the checks of
+/// a tie to a number read ([`hole_lenses`], [`tied_across_number_types`]).
+/// Every other premise as it is.
+fn infix_tie(premise: &Syntax) -> Syntax {
+    match premise {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == "==") => {
+            match (operand.items.as_slice(), operand.terms.get("is")) {
+                ([this], Some(is)) if operand.terms.len() == 1 => Syntax::Application(
+                    Box::new(this.clone()),
+                    crate::syntax::Parameters {
+                        items: vec![Syntax::Reference("=".into()), is.clone()],
+                        terms: Default::default(),
+                    },
+                ),
+                _ => premise.clone(),
+            }
+        }
+        _ => premise.clone(),
+    }
+}
+
 fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     match formula_parts(premise) {
         Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),

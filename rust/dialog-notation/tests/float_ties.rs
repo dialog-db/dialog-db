@@ -104,7 +104,12 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
     let mut at = 0;
     for (bodies, expected) in [
         (
-            vec!["(?p :a/f ?v) (?v = 1)", "(?p :a/f ?v) (1 = ?v)"],
+            vec![
+                "(?p :a/f ?v) (?v = 1)",
+                "(?p :a/f ?v) (1 = ?v)",
+                "(?p :a/f ?v) (== ?v is: 1)",
+                "(?p :a/f ?v) (== 1 is: ?v)",
+            ],
             set(&["x:1", "x:2", "x:5"]),
         ),
         (vec!["(?p :a/f ?v) (?v = -1)"], set(&["x:4"])),
@@ -114,6 +119,7 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
                 "(?p :a/any ?v) (?p :a/f ?v) (?v = 1)",
                 "(?p :a/f ?v) (?p :a/any ?v) (?v = 1)",
                 "(?p :a/any ?v) (?p :a/f ?w) (?v = ?w) (?w = 1)",
+                "(?p :a/any ?v) (?p :a/f ?v) (== ?v is: 1)",
             ],
             set(&["x:1", "x:2"]),
         ),
@@ -145,6 +151,10 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
                     format!("(select (?p :c{at}/k {{:v ?q}}))"),
                 ),
             ] {
+                // A `deduce` refuses an equality by keyword (#1115).
+                if install.contains("deduce") && body.contains("(==") {
+                    continue;
+                }
                 let (_, said) = notebook.submit(&install).await?;
                 let refused = said.iter().any(|said| said.refusal.is_some());
                 let (rows, _) = notebook.submit(&read).await?;
