@@ -139,45 +139,67 @@ use super::read::{facts, origin, written_path};
 /// about syntax.
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
-/// How much work the patterns of the rules about syntax may do on one
-/// expansion of a form, every rule and step of it, counted in the parts
-/// of the patterns they walk and of the members they try and copy
-/// ([`crate::pattern::bounded`]), before the form is refused as one whose
-/// expansion does not end. A rule a peer wrote could otherwise keep a
-/// check running past any time it is given, its work growing with its
-/// set and with what its members hold. Only the work of a set pattern's
-/// match, and a map pattern's key comparisons, is counted, and none of
-/// the prelude's: measured 2026-12-19, no walk of a form in this crate's
-/// `phases`, `deep_chain` and `layered_todo` tests spends any, while a
-/// set pattern of seven members against twelve spends the whole bound.
+/// How much fuel the rules about syntax may burn on one walk of a form,
+/// every rule and step of it, before the form is refused as one whose
+/// expansion does not end ([`crate::pattern::bounded`]). Fuel is one
+/// count of the steps a match and a fill take: each part of a pattern or
+/// a template reached, each turn of a loop, and each tree copied or
+/// compared, by its size. A rule a peer wrote could otherwise keep a
+/// check running past any time it is given. The prelude's rules burn
+/// none. Measured 2026-12-20 in the dev profile: a walk of a form in this
+/// crate's `phases` tests burns at most 49,384, and in its `deep_chain`
+/// and `layered_todo` tests none, since their documents write no rule
+/// about syntax; a set pattern of seven members against twelve burns the
+/// whole bound.
 pub(crate) const WORK: usize = 1 << 22;
 
 /// How many times a check walks a form of a document, to declare, to
 /// define, to derive, to trace and to compile it, before the walks a
-/// growing document adds ([`WALK_GRANT`]). A document's base work
-/// is [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match spends
-/// its whole bound is refused in each walk; the refusal said is the
-/// last walk's, which may be past the document's bound when earlier
-/// walks spent it.
+/// growing document adds ([`WALK_GRANT`]). A document's base fuel is
+/// [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match burns its
+/// whole bound is refused in each walk; the refusal said is the last
+/// walk's, which may be past the document's bound when earlier walks
+/// burnt it.
 pub(crate) const WALKS: usize = 8;
 
-/// The work a check of a document may spend on the patterns of its rules
-/// about syntax before any walk's grant ([`WALK_GRANT`]).
+/// The fuel a check of a document may burn on its rules about syntax
+/// before any walk's grant ([`grant`]).
 pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 
-/// How much work each walk of a form grants the document, beyond
-/// [`DOCUMENT_WORK`]. The checker walks a document's forms more than once
-/// each, and more as the document grows (a chain of 200 concepts takes
-/// tens of thousands of walks), so the document's bound grows with the
-/// walks it makes: a use of a costly rule repeated through a document
-/// spends a grant a walk past the base, where bounded form by form it
-/// would spend [`WORK`]. A document whose rules about syntax have no set
-/// pattern spends nothing. A use whose set pattern tries more than this
-/// a walk, such as one taking two members of any shape before one it
-/// names out of sixty, spends the document's base, and past some
-/// hundreds of such uses every one of them is refused: write the members
-/// the pattern names first.
+/// How much fuel each walk of a form grants the document, beyond
+/// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
+/// checker walks a document's forms more than once each, and more as the
+/// document grows, so the document's bound grows with the walks it
+/// makes: a use of a rule repeated through a document burns a grant a
+/// walk past the base, where bounded form by form it would burn
+/// [`WORK`]. It is sized to the walks of ordinary documents, measured
+/// 2026-12-20: a macro of thirty-one conclusions used a hundred times
+/// burns at most 7,162 a walk, and `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ...
+/// ?r}` against sixty-one members, used a thousand times, at most 7,071,
+/// each within its walk's grant. A use that burns more than its grant a
+/// walk burns the document's base, and once that is spent every such use
+/// is refused: the same pattern written with `[:id ?i]` last burns
+/// 366,209 a walk, and of a document that uses it twenty times five uses
+/// are refused, and of one that uses it thirty times every use. Two
+/// thousand uses of a rule that burns more than its grant, each walked
+/// five times, are refused in 0.7 to 0.8 seconds more than the document
+/// takes to check without them, in the dev profile.
 pub(crate) const WALK_GRANT: usize = 1 << 13;
+
+/// How much fuel each walk of a form grants the document for each part of
+/// the form ([`crate::pattern::bulk_upto`]), past [`WALK_GRANT`]: a rule
+/// whose match and fill burn no more than that for each part of the form
+/// they walk is not refused for how often a document uses it. Measured 2026-12-20: `{:a ?x :b ?y
+/// :c ?z ... ?r}` against maps of a thousand entries burns 38,879 a walk,
+/// 44 percent of its grant, and a document that uses it eight hundred
+/// times is taken.
+pub(crate) const PART_GRANT: usize = 16;
+
+/// The fuel a walk of `form` grants the document: [`WALK_GRANT`], and
+/// [`PART_GRANT`] for each of its parts.
+pub(crate) fn grant(form: &Syntax) -> usize {
+    WALK_GRANT.saturating_add(PART_GRANT.saturating_mul(crate::pattern::bulk_upto(form, WORK)))
+}
 
 /// How many steps one form may take to its core form. The prelude takes
 /// a step for a fact on its own, one for its written form, one for each
@@ -469,13 +491,49 @@ impl Rule {
         fresh: &str,
         bound: &Bound,
     ) -> Result<Option<Bindings>, Box<Refused>> {
-        if self.prelude {
-            return crate::pattern::unbounded(|| self.applying(form, fresh, bound));
-        }
-        self.applying(form, fresh, bound)
+        self.metered(|| self.applying(form, fresh, bound))
     }
 
-    /// [`applies`](Self::applies), its work counted where it is bounded.
+    /// What `run` gives, burning fuel for this rule's work where it is
+    /// bounded ([`crate::pattern::bounded`]): none for a rule of the
+    /// prelude, whose work is the expander's ([`crate::pattern::unbounded`]).
+    fn metered<T>(&self, run: impl FnOnce() -> T) -> T {
+        match self.prelude {
+            true => crate::pattern::unbounded(run),
+            false => run(),
+        }
+    }
+
+    /// The refusal of `form` when this rule's match or fill ran out of
+    /// fuel ([`crate::pattern::exhausted`]): never taken as a rule that
+    /// does not apply, or the form would go on to the next rule.
+    fn spent(&self, form: &Syntax) -> Box<Refused> {
+        let past = match crate::pattern::cut() {
+            // The document's fuel ran out, not this walk's: what was
+            // being matched when it did is not what burnt it.
+            true => "the fuel the rules about syntax of a document of this size may burn, \
+                     burnt by its earlier forms (a set pattern that names the members it \
+                     wants before members of any shape tries far less)"
+                .to_string(),
+            false => format!(
+                "the {WORK} units of fuel the rules about syntax may burn on one walk of a \
+                 form, trying a set's members, comparing a map's keys and filling templates \
+                 (a set pattern that names the members it wants before members of any shape tries far less)"
+            ),
+        };
+        Box::new(Refused {
+            part: form.clone(),
+            error: Error::Endless(Box::new(crate::Endless {
+                form: form.to_string(),
+                past,
+                through: vec![self.name.clone()],
+            })),
+            builtin: false,
+        })
+    }
+
+    /// [`applies`](Self::applies), its work burning fuel where it is
+    /// bounded.
     fn applying(
         &self,
         form: &Syntax,
@@ -489,56 +547,57 @@ impl Rule {
                 builtin: false,
             })
         };
-        // A match that runs out of tries is refused, never taken as one
-        // that does not apply: the form would go on to the next rule.
-        let spent = || {
-            let past = match crate::pattern::cut() {
-                // The document's bound ran out, not this form's: what was
-                // being matched when it did is not what spent it.
-                true => "the limit of the work the rules about syntax of a document of this \
-                         size may do, spent by its earlier forms (a set pattern that names the \
-                         members it wants before members of any shape tries far less)"
-                    .to_string(),
-                false => format!(
-                    "the limit of {WORK} units of work the rules about syntax of a form may \
-                     spend trying a set's members and comparing a map's keys (a set pattern \
-                     that names the members it wants before members of any shape tries far \
-                     less)"
-                ),
-            };
-            refused(Error::Endless(Box::new(crate::Endless {
-                form: form.to_string(),
-                past,
-                through: vec![self.name.clone()],
-            })))
-        };
         let matched = matches_in(form, &self.pattern, Bindings::new(), Order::Written);
         if crate::pattern::exhausted() {
-            return Err(spent());
+            return Err(self.spent(form));
         }
         let Some(mut bindings) = matched else {
             return Ok(None);
         };
-        let holds = |(kind, part): &(String, Syntax)| match part {
-            Syntax::Variable(name) => match bindings.get(name) {
-                Some(Binding::One(part)) => crate::expand::is_shaped(kind, part),
-                _ => false,
-            },
-            part => crate::expand::is_shaped(kind, part),
+        // Each test looks at the part it names, a set's or a map's keys
+        // among it.
+        let holds = |(kind, part): &(String, Syntax)| {
+            let part = match part {
+                Syntax::Variable(name) => match bindings.get(name) {
+                    Some(Binding::One(part)) => part,
+                    _ => return Some(false),
+                },
+                part => part,
+            };
+            crate::pattern::burn_bulk(part).then(|| crate::expand::is_shaped(kind, part))
         };
-        if !self.when.iter().all(holds) || self.unless.iter().any(holds) {
-            return Ok(None);
+        for test in &self.when {
+            match holds(test) {
+                Some(true) => {}
+                Some(false) => return Ok(None),
+                None => return Err(self.spent(form)),
+            }
+        }
+        for test in &self.unless {
+            match holds(test) {
+                Some(false) => {}
+                Some(true) => return Ok(None),
+                None => return Err(self.spent(form)),
+            }
         }
         for (input, name, output) in &self.formulas {
-            let given = fill_in(input, &bindings, fresh, Order::Written).map_err(refused)?;
+            let given = match fill_in(input, &bindings, fresh, Order::Written) {
+                Err(_) if crate::pattern::exhausted() => return Err(self.spent(form)),
+                given => given.map_err(refused)?,
+            };
             let given = bound.hold(given, form, &self.name)?;
+            // A formula walks what it is given, and `syntax/bound` walks
+            // the body once more for each field it puts a list in.
+            if !crate::pattern::burn_with(|left| formula::cost(name, &given, left)) {
+                return Err(self.spent(form));
+            }
             let Some(made) = formula::evaluate(name, &given).map_err(refused)? else {
                 return Ok(None);
             };
             let made = bound.hold(made, form, &self.name)?;
             let matched = matches_in(&made, output, bindings, Order::Written);
             if crate::pattern::exhausted() {
-                return Err(spent());
+                return Err(self.spent(form));
             }
             match matched {
                 Some(bound) => bindings = bound,
@@ -760,6 +819,71 @@ fn fresh(form: &Syntax) -> String {
     next.to_string()
 }
 
+/// The children of `node`, each with the step to it, in the order
+/// [`parts_of`] takes them.
+fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
+    let mut next = Vec::new();
+    match node {
+        Syntax::Application(operator, operand) => {
+            next.push((Segment::Operator, &**operator));
+            for (index, item) in operand.items.iter().enumerate() {
+                next.push((Segment::Item(index), item));
+            }
+            for (label, term) in &operand.terms {
+                next.push((Segment::Term(label.clone()), term));
+            }
+        }
+        Syntax::Tuple(items) => {
+            for (index, item) in items.iter().enumerate() {
+                next.push((Segment::Item(index), item));
+            }
+        }
+        Syntax::Map(entries) => {
+            for (index, (key, value)) in entries.iter().enumerate() {
+                next.push((Segment::Key(index), key));
+                next.push((Segment::Value(index), value));
+            }
+        }
+        _ => {}
+    }
+    next
+}
+
+/// Every part of `tree`, the tree first, in the order of [`parts_of`],
+/// without the way to each.
+fn nodes_of(tree: &Syntax) -> Vec<&Syntax> {
+    let mut found = Vec::new();
+    let mut open = vec![tree];
+    while let Some(node) = open.pop() {
+        found.push(node);
+        open.extend(children(node).into_iter().rev().map(|(_, child)| child));
+    }
+    found
+}
+
+/// The way to the part of `tree` at `index` in the order of
+/// [`parts_of`].
+fn path_of(tree: &Syntax, index: usize) -> Path {
+    let mut path = Path::new();
+    let mut open: Vec<(usize, Option<Segment>, &Syntax)> = vec![(0, None, tree)];
+    let mut at = 0;
+    while let Some((depth, segment, node)) = open.pop() {
+        path.truncate(depth.saturating_sub(1));
+        path.extend(segment);
+        if at == index {
+            return path;
+        }
+        at += 1;
+        open.extend(
+            children(node)
+                .into_iter()
+                .rev()
+                .map(|(segment, child)| (depth + 1, Some(segment), child)),
+        );
+    }
+    path
+}
+
 /// Every part of `tree` with the way to it, the tree first.
 fn parts_of(tree: &Syntax) -> Vec<(Path, &Syntax)> {
     let mut found = Vec::new();
@@ -833,18 +957,21 @@ fn alike(one: &Syntax, other: &Syntax) -> bool {
 /// Each written part is taken by one member where it can be, in the
 /// order of the heads and then the premises.
 fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
-    let found = parts_of(read);
+    // The parts are listed without their ways, and the way to a part is
+    // made only for the one a member takes: a large form is not copied
+    // into a way for each of its parts at every step.
+    let found = nodes_of(read);
     let mut taken = vec![false; found.len()];
     let mut place = |form: &Syntax| -> Option<Path> {
         let mut pick = |same: &dyn Fn(&Syntax) -> bool| {
             let free = found
                 .iter()
                 .enumerate()
-                .find(|(at, (_, node))| !taken[*at] && same(node))
-                .or_else(|| found.iter().enumerate().find(|(_, (_, node))| same(node)));
-            free.map(|(at, (path, _))| {
+                .find(|(at, node)| !taken[*at] && same(node))
+                .or_else(|| found.iter().enumerate().find(|(_, node)| same(node)));
+            free.map(|(at, _)| {
                 taken[at] = true;
-                path.clone()
+                path_of(read, at)
             })
         };
         pick(&|node| node == form).or_else(|| pick(&|node| alike(node, form)))
@@ -1211,6 +1338,10 @@ impl Rules {
             }
             let mut applied = None;
             for rule in &self.rules {
+                // Each rule a document wrote burns one for being tried.
+                if !rule.metered(|| crate::pattern::burn(1)) {
+                    return Err(rule.spent(site));
+                }
                 if let Some(bindings) = rule.applies(site, &tag, bound)? {
                     applied = Some((rule, bindings));
                     break;
@@ -1219,15 +1350,19 @@ impl Rules {
             let Some((rule, bindings)) = applied else {
                 continue;
             };
+            // A template is filled burning fuel as the match did, and
+            // refused where it ran out.
+            let fill = |template: &Syntax| {
+                rule.metered(
+                    || match fill_in(template, &bindings, &tag, Order::Written) {
+                        Err(_) if crate::pattern::exhausted() => Err(rule.spent(site)),
+                        filled => filled.map_err(|error| refused(site, error)),
+                    },
+                )
+            };
             let made = match &rule.answer {
                 Answer::Syntax(templates) => {
-                    let mut made = templates
-                        .iter()
-                        .map(|template| {
-                            fill_in(template, &bindings, &tag, Order::Written)
-                                .map_err(|error| refused(site, error))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut made = templates.iter().map(fill).collect::<Result<Vec<_>, _>>()?;
                     let made = match made.len() {
                         1 => made.remove(0),
                         _ => super::apply(SEVERAL, made),
@@ -1235,12 +1370,7 @@ impl Rules {
                     bound.hold(made, site, &rule.name)?
                 }
                 Answer::Refusal(part, why, code) => {
-                    let part = bound.hold(
-                        fill_in(part, &bindings, &tag, Order::Written)
-                            .map_err(|error| refused(site, error))?,
-                        site,
-                        &rule.name,
-                    )?;
+                    let part = bound.hold(fill(part)?, site, &rule.name)?;
                     // A part that took several parts is said at the first.
                     let part = match part {
                         Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
@@ -1287,9 +1417,11 @@ impl Rules {
     /// A step that makes a form past what `form` may grow to is refused
     /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        crate::pattern::bounded(WORK, WALK_GRANT, || self.once(form, form, &Bound::of(form)))
-            .0
-            .map_err(|refused| refused.0)
+        crate::pattern::bounded(WORK, grant(form), || {
+            self.once(form, form, &Bound::of(form))
+        })
+        .0
+        .map_err(|refused| refused.0)
     }
 
     /// One step at `form`, a step on the way from `written`: what is
@@ -1367,7 +1499,7 @@ impl Rules {
     /// the form, wherever on the way it reached the macro.
     pub(crate) fn walked(&self, form: &Syntax) -> Walk {
         // One form's expansion is bounded as a whole, every rule and step.
-        crate::pattern::bounded(WORK, WALK_GRANT, || self.walked_within(form)).0
+        crate::pattern::bounded(WORK, grant(form), || self.walked_within(form)).0
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

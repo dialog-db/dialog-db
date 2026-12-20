@@ -58,6 +58,24 @@ pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Err
     }
 }
 
+/// What working the formula `name` out over `input` walks, for the fuel
+/// it burns ([`crate::pattern::burn`]): `input` once, and for
+/// `syntax/bound` once more for each field of the head's record it may
+/// put a list in, each field compared with the others. Counted no
+/// further than past `most`.
+pub(crate) fn cost(name: &str, input: &Syntax, most: usize) -> usize {
+    let size = crate::pattern::bulk_upto(input, most);
+    let fields = match (name, part(input, "head")) {
+        (BOUND, Some(Syntax::Application(_, parts))) => match parts.items.get(1) {
+            Some(Syntax::Map(entries)) => entries.len(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    size.saturating_mul(1 + fields)
+        .saturating_add(fields.saturating_mul(fields))
+}
+
 /// Whether `name` is a formula over syntax.
 pub(crate) fn is_formula(name: &str) -> bool {
     FORMULAS.contains(&name)

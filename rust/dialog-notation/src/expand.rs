@@ -86,6 +86,10 @@ struct Definition {
     /// The command whose entity this definition reads, where it is the
     /// one a command's declaration adds for `of:` in a premise.
     entity_of: Option<String>,
+    /// Whether it is a rule of the prelude, whose matches and fills burn
+    /// no fuel ([`crate::pattern::unbounded`]): their work is the
+    /// expander's, never a document's.
+    prelude: bool,
 }
 
 /// One form that several definitions take, and which of them stands
@@ -1713,20 +1717,53 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
     }
 }
 
+/// What `run` gives, burning fuel for `rule`'s work where it is bounded
+/// ([`crate::pattern::bounded`]): none for a rule of the prelude, whose
+/// work is the expander's ([`crate::pattern::unbounded`]).
+fn metered<T>(rule: &Definition, run: impl FnOnce() -> T) -> T {
+    match rule.prelude {
+        true => crate::pattern::unbounded(run),
+        false => run(),
+    }
+}
+
+/// The refusal of `tree` when `rule`'s match or fill ran out of fuel
+/// ([`crate::pattern::exhausted`]), naming the rule by its pattern.
+fn spent(tree: &Syntax, rule: &Definition) -> Error {
+    let past = match crate::pattern::cut() {
+        // The document's fuel ran out, not this form's.
+        true => "the fuel the rules about syntax of a document of this size may burn, burnt \
+                 by its earlier forms (a set pattern that names the members it wants before \
+                 members of any shape tries far less)"
+            .to_string(),
+        false => format!(
+            "the {} units of fuel the rules about syntax may burn on one form, trying a set's \
+             members, comparing a map's keys and filling templates (a set pattern that names \
+             the members it wants before members of any shape tries far less)",
+            crate::phase::expand::WORK
+        ),
+    };
+    Error::Endless(Box::new(crate::Endless {
+        form: tree.to_string(),
+        past,
+        through: vec![rule.pattern.to_string()],
+    }))
+}
+
+/// Burn what copying `bindings` walks ([`crate::pattern::burn`]).
+fn burn_bindings(bindings: &Bindings) -> bool {
+    crate::pattern::burn_bindings(bindings)
+}
+
 /// `tree` with the variables an expansion at `site` named for itself
 /// renamed by where each first occurs, so two answers that differ only
 /// in what a definition called its own variables are equal.
 fn unnamed(tree: &Syntax, site: &str) -> Syntax {
-    fn walk(tree: &Syntax, suffix: &str, seen: &mut Vec<String>) -> Syntax {
+    fn walk(tree: &Syntax, suffix: &str, seen: &mut BTreeMap<String, usize>) -> Syntax {
         match tree {
             Syntax::Variable(name) if name.ends_with(suffix) => {
-                let at = seen
-                    .iter()
-                    .position(|other| other == name)
-                    .unwrap_or_else(|| {
-                        seen.push(name.clone());
-                        seen.len() - 1
-                    });
+                let next = seen.len();
+                let at = *seen.entry(name.clone()).or_insert(next);
                 Syntax::Variable(format!("{at}{suffix}"))
             }
             Syntax::Tuple(items) => {
@@ -1755,7 +1792,7 @@ fn unnamed(tree: &Syntax, site: &str) -> Syntax {
             other => other.clone(),
         }
     }
-    walk(tree, &format!("[{site}]"), &mut Vec::new())
+    walk(tree, &format!("[{site}]"), &mut BTreeMap::new())
 }
 
 /// Several reads of one entity as one read, so that their absence is
@@ -3024,6 +3061,7 @@ impl Expander {
                             unless: clauses.unless.clone(),
                             signature: None,
                             entity_of: Some(declared.name.clone()),
+                            prelude: !self.prelude_read,
                         })
                     }
                     _ => None,
@@ -3039,6 +3077,7 @@ impl Expander {
             unless: clauses.unless,
             signature,
             entity_of: None,
+            prelude: !self.prelude_read,
         });
         self.syntax.extend(read);
         Ok(None)
@@ -3187,7 +3226,25 @@ impl Expander {
     }
 
     /// The bindings under which a rule about syntax applies to `tree`.
-    fn applies(&self, rule: &Definition, tree: &Syntax, position: Position) -> Option<Bindings> {
+    /// Its match and its premises burn fuel where they are bounded, a
+    /// rule of the prelude's none ([`metered`]); one that runs out is
+    /// refused as an expansion that does not end ([`spent`]), never
+    /// taken as a rule that does not apply.
+    fn applies(
+        &self,
+        rule: &Definition,
+        tree: &Syntax,
+        position: Position,
+    ) -> Result<Option<Bindings>, Error> {
+        let applied = metered(rule, || self.applying(rule, tree, position));
+        match crate::pattern::exhausted() {
+            true => Err(spent(tree, rule)),
+            false => Ok(applied),
+        }
+    }
+
+    /// [`applies`](Self::applies), burning fuel where it is bounded.
+    fn applying(&self, rule: &Definition, tree: &Syntax, position: Position) -> Option<Bindings> {
         if rule.position.is_some_and(|wanted| wanted != position) {
             return None;
         }
@@ -3195,12 +3252,17 @@ impl Expander {
         for premise in &rule.when {
             bindings = self.holds(premise, bindings)?;
         }
-        if rule
-            .unless
-            .iter()
-            .any(|premise| self.holds(premise, bindings.clone()).is_some())
-        {
-            return None;
+        for premise in &rule.unless {
+            // An `unless` is tried on a copy of what is bound.
+            if !burn_bindings(&bindings) {
+                return None;
+            }
+            if self.holds(premise, bindings.clone()).is_some() {
+                return None;
+            }
+            if crate::pattern::exhausted() {
+                return None;
+            }
         }
         Some(bindings)
     }
@@ -3217,9 +3279,14 @@ impl Expander {
     /// `(:set ?s)`, `#{…}`; `(:map ?m)`, `{…}` that is no set; and
     /// `(:variable ?x)`, a variable the form being expanded writes.
     fn holds(&self, premise: &Syntax, bindings: Bindings) -> Option<Bindings> {
+        // A premise is read, and what it binds copied, with the bindings
+        // it gives back; a command's is looked for among every command.
+        if !(crate::pattern::burn_bulk(premise) && burn_bindings(&bindings)) {
+            return None;
+        }
         let value = |term: &Syntax| match term {
             Syntax::Variable(name) => match bindings.get(name) {
-                Some(Binding::One(tree)) => Some(tree.clone()),
+                Some(Binding::One(tree)) => crate::pattern::burn_copy(tree).then(|| tree.clone()),
                 _ => None,
             },
             other => Some(other.clone()),
@@ -3254,6 +3321,9 @@ impl Expander {
             // one name in two domains say no one domain, and are no
             // command here.
             (Some("command"), _) => {
+                if !crate::pattern::burn(self.commands.len()) {
+                    return None;
+                }
                 let name = name(subject?)?;
                 let domains: BTreeSet<&String> = self
                     .commands
@@ -3374,27 +3444,57 @@ impl Expander {
         let mut found: Vec<(Syntax, Option<Signature>)> = Vec::new();
         let mut patterns: Vec<String> = Vec::new();
         let mut least = usize::MAX;
-        for rule in &self.syntax {
-            if let (Answer::Syntax(template), Some(bindings)) =
-                (&rule.answer, self.applies(rule, &said, position))
-            {
-                let left = left(&rule.pattern, &said, &bindings);
-                if left > least {
-                    continue;
+        // The rules are tried within a bound of fuel of their own, as a
+        // walk of a form of the agreed spelling is
+        // (`crate::phase::expand::WORK`).
+        let tried = crate::pattern::bounded(
+            crate::phase::expand::WORK,
+            crate::phase::expand::grant(&said),
+            || -> Result<(), Error> {
+                for rule in &self.syntax {
+                    // Each rule a document wrote burns one for being tried.
+                    if !metered(rule, || crate::pattern::burn(1)) {
+                        return Err(spent(&said, rule));
+                    }
+                    let applied = self.applies(rule, &said, position)?;
+                    let (Answer::Syntax(template), Some(bindings)) = (&rule.answer, applied) else {
+                        continue;
+                    };
+                    let left = left(&rule.pattern, &said, &bindings);
+                    if left > least {
+                        continue;
+                    }
+                    if left < least {
+                        least = left;
+                        found.clear();
+                        patterns.clear();
+                    }
+                    // The answer is filled, and named apart to be compared
+                    // with each found before it.
+                    let answer = metered(rule, || {
+                        let answer = fill(template, &bindings, &site);
+                        let compared = crate::pattern::burn_with(|most| {
+                            answer.as_ref().map_or(0, |answer| {
+                                crate::pattern::bulk_upto(answer, most)
+                                    .saturating_mul(2 + found.len())
+                            })
+                        });
+                        match crate::pattern::exhausted() || !compared {
+                            true => Err(spent(&said, rule)),
+                            false => answer,
+                        }
+                    })?;
+                    let same = unnamed(&answer, &site);
+                    if !found.iter().any(|(other, _)| unnamed(other, &site) == same) {
+                        found.push((answer, rule.signature.clone()));
+                        patterns.push(rule.pattern.to_string());
+                    }
                 }
-                if left < least {
-                    least = left;
-                    found.clear();
-                    patterns.clear();
-                }
-                let answer = fill(template, &bindings, &site)?;
-                let same = unnamed(&answer, &site);
-                if !found.iter().any(|(other, _)| unnamed(other, &site) == same) {
-                    found.push((answer, rule.signature.clone()));
-                    patterns.push(rule.pattern.to_string());
-                }
-            }
-        }
+                Ok(())
+            },
+        )
+        .0;
+        tried?;
         self.asked.push((tree.clone(), position, self.tree));
         // A read of a concept says every field, or ends with `...`: one
         // without it fits only a concept whose fields are those it says,
@@ -3591,9 +3691,38 @@ impl Expander {
     fn diagnose(&mut self) -> Vec<Diagnostic> {
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         for (form, position, tree) in std::mem::take(&mut self.asked) {
-            for rule in &self.syntax {
-                if let (Answer::Warning(message), Some(_)) =
-                    (&rule.answer, self.applies(rule, &form, position))
+            // Each form's warnings are matched within a bound of fuel of
+            // their own, as it was when it was asked about
+            // ([`ask`](Self::ask)).
+            let warned = crate::pattern::bounded(
+                crate::phase::expand::WORK,
+                crate::phase::expand::grant(&form),
+                || -> Result<Vec<&String>, Error> {
+                    let mut warned = Vec::new();
+                    for rule in &self.syntax {
+                        let Answer::Warning(message) = &rule.answer else {
+                            continue;
+                        };
+                        if !metered(rule, || crate::pattern::burn(1)) {
+                            return Err(spent(&form, rule));
+                        }
+                        if self.applies(rule, &form, position)?.is_some() {
+                            warned.push(message);
+                        }
+                    }
+                    Ok(warned)
+                },
+            )
+            .0;
+            let (warned, refusal) = match warned {
+                Ok(warned) => (warned, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            let said = warned
+                .into_iter()
+                .map(|message| (message.clone(), None))
+                .chain(refusal.map(|error| (error.to_string(), Some(error))));
+            for (message, refusal) in said {
                 {
                     let mut path = vec![Segment::Item(tree)];
                     path.extend(
@@ -3604,10 +3733,10 @@ impl Expander {
                     );
                     let diagnostic = Diagnostic {
                         form: Some(form.clone()),
-                        message: message.clone(),
+                        message,
                         path,
                         span: None,
-                        refusal: None,
+                        refusal,
                         left_out: None,
                         unread: None,
                     };
@@ -6151,9 +6280,10 @@ mod tests {
         ];
         for text in &older[..2] {
             assert!(
-                concepts
-                    .iter()
-                    .any(|rule| expander.applies(rule, &one(text), Position::Head).is_some()),
+                concepts.iter().any(|rule| matches!(
+                    expander.applies(rule, &one(text), Position::Head),
+                    Ok(Some(_))
+                )),
                 "{text}"
             );
         }
@@ -6164,9 +6294,10 @@ mod tests {
         ];
         for text in agreed {
             assert!(
-                concepts
-                    .iter()
-                    .all(|rule| expander.applies(rule, &one(text), Position::Head).is_none()),
+                concepts.iter().all(|rule| matches!(
+                    expander.applies(rule, &one(text), Position::Head),
+                    Ok(None)
+                )),
                 "{text}"
             );
             // A step, or a refusal of the head: one of its rules took it.

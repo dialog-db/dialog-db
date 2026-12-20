@@ -209,14 +209,15 @@ fn fanning(k: usize, uses: usize) -> String {
     format!("{claims}\n{rule}\n{uses}")
 }
 
-/// A macro of many conclusions is never refused for the work bound,
-/// however often a document uses it: a macro of sixteen conclusions used
-/// a hundred times, and one of thirty-one used twenty-five times. The
-/// prelude's rules take steps on each conclusion, and their work is not
-/// counted: they are the expander's, not the document's.
+/// A macro of many conclusions is never refused for its fuel, however
+/// often a document uses it: a macro of sixteen conclusions and one of
+/// thirty-one, each used a hundred times. Filling the conclusions burns
+/// less than a walk grants the document; the prelude's rules take steps
+/// on each conclusion, and burn none: they are the expander's, not the
+/// document's.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
-    for (k, uses) in [(16, 100), (31, 25)] {
+    for (k, uses) in [(16, 100), (31, 100)] {
         let refused = refusals(&fanning(k, uses))?;
         assert!(
             !refused
@@ -312,5 +313,171 @@ fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
             .map(|error| error.to_string().chars().take(160).collect::<String>())
             .collect::<Vec<_>>()
     );
+    Ok(())
+}
+
+/// A rule about syntax whose pattern is `#{…}` with the members it takes
+/// written in `pattern`, under the word `word`.
+fn set_rule(word: &str, pattern: &str) -> String {
+    format!(
+        "(deduce {{:when #{{(expand ({word} #{{{pattern}}}))}} \
+         :assert #{{(syntax (assert (app:x :{word} true)))}} :name :{word}}})"
+    )
+}
+
+/// Every step of a match burns fuel, the turns of a loop over a member
+/// pattern's parts among them: a member pattern of twenty thousand
+/// blanks, which a set pattern tries against each member left, is
+/// refused as `Endless` against twelve members. Charged only for each
+/// part of the pattern it reached and each try, the match looked over
+/// the twenty thousand parts for `...` at every try, uncounted, and the
+/// form was taken as one no rule expands.
+#[dialog_common::test]
+fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_fuel() -> Result<()> {
+    let blanks = vec!["_"; 20_000].join(" ");
+    let members = (0..12)
+        .map(|at| format!("[{at}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!(
+        "{}\n(app/t #{{{members}}})",
+        set_rule("app/t", &format!("?a ?b [{blanks}]"))
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.through == ["app/t"] && endless.past.contains("fuel")),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(200).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// Looking at whether a member is a set looks at each of its keys, and
+/// burns fuel for each: a map pattern, `{:k ?v}`, tried against a member
+/// that is a set of a hundred thousand members at every try, is refused
+/// as `Endless`. Uncounted, every try looked over the hundred thousand
+/// keys and the form was taken as one no rule expands.
+#[dialog_common::test]
+fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_fuel() -> Result<()> {
+    let members = (0..12)
+        .map(|at| format!("[{at}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let large = (0..100_000)
+        .map(|at| at.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let refused = refusals(&format!(
+        "{}\n(app/b #{{{members} #{{{large}}}}})",
+        set_rule("app/b", "[?a] [?b] {:k ?v}")
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.through == ["app/b"] && endless.past.contains("fuel")),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error.to_string().chars().take(200).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// The older spelling's rules about syntax burn fuel too, and one that
+/// runs out is refused as `Endless`, naming its pattern, never taken as
+/// a rule that does not apply: a warning whose set pattern takes six
+/// members of any kind before one no member is, asked about a set of
+/// thirteen. Matched with no bound, it tried every way to take six of
+/// the thirteen, and the form was refused only as one nothing defines.
+#[dialog_common::test]
+fn it_refuses_an_older_rules_match_past_its_fuel() -> Result<()> {
+    let refused = refusals(
+        "(rule (warning \"hi\") (expand (old/slow #{?a ?b ?c ?d ?e ?f (:never ?g)})))\n\
+         (select (old/slow #{1 2 3 4 5 6 7 8 9 10 11 12 13}))",
+    )?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.through.len() == 1
+                && endless.through[0].contains("old/slow")
+                && endless.past.contains("fuel")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A template's rule, `(app/q ?big ... ?x)` to `template`, used once on
+/// a list of `big` numbers and `n` numbers after it.
+fn templated(template: &str, big: usize, n: usize) -> String {
+    let numbers = |count: usize| {
+        (0..count)
+            .map(|at| at.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "(deduce {{:when #{{(expand (app/q ?big ... ?x))}} \
+         :assert #{{(syntax {template})}} :name :app/q}})\n(app/q [{}] {})",
+        numbers(big),
+        numbers(n)
+    )
+}
+
+/// Filling a template burns fuel as matching does, each part it makes
+/// and each tree it copies in: a template that writes a binding of two
+/// thousand parts once for each of two thousand items is refused as
+/// `Endless` for its fuel, before it is made. Unbounded, the fill made
+/// its four million parts, and only then was the form refused for its
+/// size.
+#[dialog_common::test]
+fn it_refuses_a_template_whose_fill_burns_past_its_fuel() -> Result<()> {
+    let refused = refusals(&templated("(app/r ... [?big ?x])", 2_000, 2_000))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)]
+            if endless.through == ["app/q"] && endless.past.contains("fuel")),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error
+                .to_string()
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// Filling a repeat and a set as written is linear in what it makes
+/// (#1123): `(app/r ... ?x)` and `#{... ?x}`, filled from twenty
+/// thousand items beside a binding of twenty thousand parts, burn far
+/// less than a walk's fuel, and the form goes on to be refused only as
+/// one no rule expands. Each turn of the repeat used to copy every
+/// binding, and each member of the set to be compared with every one
+/// before it: 54 and 27 seconds.
+#[dialog_common::test]
+fn it_fills_a_repeat_and_a_written_set_in_linear_work() -> Result<()> {
+    for template in ["(app/r ... ?x)", "(app/r #{... ?x})"] {
+        let refused = refusals(&templated(template, 20_000, 20_000))?;
+        assert!(
+            !refused.is_empty()
+                && !refused
+                    .iter()
+                    .any(|error| matches!(error, Error::Endless(_))),
+            "{template}: {:?}",
+            refused
+                .iter()
+                .map(|error| error
+                    .to_string()
+                    .chars()
+                    .rev()
+                    .take(300)
+                    .collect::<String>())
+                .collect::<Vec<_>>()
+        );
+    }
     Ok(())
 }

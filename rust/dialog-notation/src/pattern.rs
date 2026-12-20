@@ -46,12 +46,21 @@ struct Run<'a> {
     after: &'a [Syntax],
 }
 
-fn split(parts: &[Syntax]) -> Run<'_> {
+/// `parts` as a run, burning one for each part it looks at for `...`
+/// ([`burn`]): `None` where the fuel ran out.
+fn split(parts: &[Syntax]) -> Option<Run<'_>> {
     const BLANK: &Syntax = &Syntax::Blank;
-    match parts
-        .iter()
-        .position(|part| matches!(part, Syntax::Reference(name) if name == REST))
-    {
+    let mut at = None;
+    for (index, part) in parts.iter().enumerate() {
+        if !burn(1) {
+            return None;
+        }
+        if dots(part) {
+            at = Some(index);
+            break;
+        }
+    }
+    Some(match at {
         None => Run {
             before: parts,
             rest: None,
@@ -62,7 +71,7 @@ fn split(parts: &[Syntax]) -> Run<'_> {
             rest: Some(parts.get(at + 1).unwrap_or(BLANK)),
             after: parts.get(at + 2..).unwrap_or_default(),
         },
-    }
+    })
 }
 
 /// What each variable of a pattern took.
@@ -89,12 +98,14 @@ pub enum Order {
 }
 
 fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings> {
+    // The name is looked up among those bound, and copied in where it is
+    // new.
+    if !burn(COPY + name.len()) {
+        return None;
+    }
     match bindings.get(name) {
-        // A variable bound again is compared with what it holds, part by
-        // part.
-        Some(_) if !charge_by(|| heft(&binding)) => None,
-        Some(bound) if *bound != binding => None,
-        Some(_) => Some(bindings),
+        // A variable bound again is compared with what it holds.
+        Some(bound) => same_binding(bound, &binding)?.then_some(bindings),
         None => {
             bindings.insert(name.to_string(), binding);
             Some(bindings)
@@ -115,7 +126,7 @@ fn run(
         before,
         rest,
         after,
-    } = split(wanted);
+    } = split(wanted)?;
     let Some(repeated) = rest else {
         if given.len() != wanted.len() {
             return None;
@@ -127,7 +138,7 @@ fn run(
                 matches_in(item, pattern, bindings, order)
             });
     };
-    if let Some(entry) = entry(repeated) {
+    if let Some(entry) = entry(repeated)? {
         return entries(given, before, entry, after, bindings, order);
     }
     if given.len() < before.len() + after.len() {
@@ -146,15 +157,15 @@ fn run(
 
 /// The key and the value of `repeated` where it is an entry, a map of
 /// one key and its value, `{?key ?value}`: what `... {?key ?value}` in a
-/// run repeats.
-fn entry(repeated: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    match repeated {
-        Syntax::Map(entries) if !crate::select::is_set(repeated) => match entries.as_slice() {
+/// run repeats. `None` where the fuel ran out looking ([`burn`]).
+fn entry(repeated: &Syntax) -> Option<Option<(&Syntax, &Syntax)>> {
+    Some(match repeated {
+        Syntax::Map(entries) if !is_set(repeated)? => match entries.as_slice() {
             [(key, value)] if !dots(key) => Some((key, value)),
             _ => None,
         },
         _ => None,
-    }
+    })
 }
 
 /// What a run binds whose first rest is a run of entries, `... {?key
@@ -188,6 +199,9 @@ fn entries(
     let mut needed = 0;
     let mut at = 0;
     while at < after.len() {
+        if !burn(1) {
+            return None;
+        }
         match dots(&after[at]) {
             true => at += 2,
             false => {
@@ -197,14 +211,14 @@ fn entries(
         }
     }
     // The keyed parts are copied into pairs, and the pattern's pair too.
-    if !charge_by(|| 1 + bulk(key) + bulk(value)) {
+    if !(burn_copy(key) && burn_copy(value)) {
         return None;
     }
     let mut at = before.len();
     let mut pairs = Vec::new();
     while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
     {
-        if !charge_by(|| bulk(&given[at]) + bulk(&given[at + 1])) {
+        if !(burn_copy(&given[at]) && burn_copy(&given[at + 1])) {
             return None;
         }
         pairs.push(Syntax::Tuple(vec![
@@ -227,9 +241,8 @@ fn repeat(
     mut bindings: Bindings,
     order: Order,
 ) -> Option<Bindings> {
-    // Its variables are read from the whole pattern, and what each item
-    // binds is copied into their columns.
-    if !charge_by(|| 1 + bulk(repeated)) {
+    // Its variables are read from the whole pattern.
+    if !burn_bulk(repeated) {
         return None;
     }
     let mut names = Vec::new();
@@ -240,13 +253,17 @@ fn repeat(
         .collect();
     for item in items {
         let one = matches_in(item, repeated, Bindings::new(), order)?;
-        if !charge_by(|| weight(&one)) {
-            return None;
-        }
+        // What each item bound is copied into the columns.
         for name in &names {
+            if !burn(1 + name.len()) {
+                return None;
+            }
             let Some(Binding::One(taken)) = one.get(name) else {
                 return None;
             };
+            if !burn_copy(taken) {
+                return None;
+            }
             columns.get_mut(name.as_str())?.push(taken.clone());
         }
     }
@@ -259,13 +276,21 @@ fn repeat(
 /// The members of `tree`, where it is a set, `#{…}`: none for the empty
 /// set, `#{}`. A set is read as a map whose every key is the empty name
 /// ([`is_set`](crate::select::is_set)), and that is how it is kept.
+/// Looking and copying burn fuel ([`burn`]): `None` where it ran out.
 pub(crate) fn members(tree: &Syntax) -> Option<Vec<Syntax>> {
     if crate::select::is_empty_set(tree) {
         return Some(Vec::new());
     }
     match tree {
-        Syntax::Map(entries) if crate::select::is_set(tree) => {
-            Some(entries.iter().map(|(_, member)| member.clone()).collect())
+        Syntax::Map(entries) if is_set(tree)? => {
+            let mut members = Vec::with_capacity(entries.len());
+            for (_, member) in entries {
+                if !burn_copy(member) {
+                    return None;
+                }
+                members.push(member.clone());
+            }
+            Some(members)
         }
         _ => None,
     }
@@ -282,25 +307,48 @@ fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
     }
 }
 
+/// Burn what ranking `trees` and sorting them by their ranks walks: each
+/// tree twice, to rank it and to compare it, once for each halving of
+/// how many there are. `false` where the fuel ran out ([`burn`]).
+fn burn_ranking<'a>(trees: impl Iterator<Item = &'a Syntax> + Clone) -> bool {
+    let halvings = (usize::BITS - trees.clone().count().leading_zeros()) as usize;
+    trees
+        .into_iter()
+        .all(|tree| burn_with(|left| bulk_upto(tree, left).saturating_mul(2 + halvings)))
+}
+
 /// The set of `members`, each once, in their order ([`rank`]): a set
 /// says the same in any order, so two sets of one membership are one
-/// tree. With no member it is the empty set, `#{}`.
-pub(crate) fn set(members: Vec<Syntax>) -> Syntax {
+/// tree. With no member it is the empty set, `#{}`. `None` where the
+/// fuel ran out ([`burn`]).
+pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
+    if !burn_ranking(members.iter()) {
+        return None;
+    }
     let mut ranked: Vec<((bool, Vec<u8>), Syntax)> = members
         .into_iter()
         .map(|member| (rank(&member), member))
         .collect();
     ranked.sort_by(|a, b| a.0.cmp(&b.0));
-    ranked.dedup_by(|a, b| a.1 == b.1);
-    if ranked.is_empty() {
-        return crate::select::empty_set();
+    // Neighbours of one rank are compared, each pair once.
+    let mut kept: Vec<((bool, Vec<u8>), Syntax)> = Vec::with_capacity(ranked.len());
+    for member in ranked {
+        if let Some(last) = kept.last()
+            && last.0 == member.0
+            && same(&last.1, &member.1)?
+        {
+            continue;
+        }
+        kept.push(member);
     }
-    Syntax::Map(
-        ranked
-            .into_iter()
+    if kept.is_empty() {
+        return Some(crate::select::empty_set());
+    }
+    Some(Syntax::Map(
+        kept.into_iter()
             .map(|(_, member)| (Syntax::Reference(String::new()), member))
             .collect(),
-    )
+    ))
 }
 
 /// What a set of patterns binds against a set of trees. Each pattern
@@ -319,10 +367,18 @@ fn among(
         before,
         rest,
         after,
-    } = split(wanted);
+    } = split(wanted)?;
+    // The patterns and the members are gathered, and ranked where the
+    // order is theirs.
+    if !burn(wanted.len() + given.len()) {
+        return None;
+    }
     let own: Vec<&Syntax> = before.iter().chain(after).collect();
     let mut given: Vec<&Syntax> = given.iter().collect();
     if order == Order::Ranked {
+        if !burn_ranking(given.iter().copied()) {
+            return None;
+        }
         given.sort_by_cached_key(|member| rank(member));
     }
     let mut taken = vec![false; given.len()];
@@ -330,85 +386,117 @@ fn among(
 }
 
 thread_local! {
-    /// How much more work the bounded match under way may do, where it is
-    /// bounded ([`bounded`]); `None` where it is not.
-    static WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Whether the bounded match under way ran out of work.
+    /// The fuel the bounded run under way has left ([`bounded`]); `None`
+    /// where no run is bounded.
+    static FUEL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded run under way ran out of fuel.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the bounded match under way was given less than its own
+    /// Whether the bounded run under way was given less than its own
     /// limit, what an outer bound had left: running out is then the outer
-    /// bound's, not the match's.
+    /// bound's, not the run's.
     static CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many set patterns the match under way is inside of.
-    static SETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// What `run` gives, its work counted as inside a set pattern's match.
-fn in_set<T>(run: impl FnOnce() -> T) -> T {
-    struct Leave;
-    impl Drop for Leave {
-        fn drop(&mut self) {
-            SETS.with(|sets| sets.set(sets.get() - 1));
-        }
-    }
-    SETS.with(|sets| sets.set(sets.get() + 1));
-    let _leave = Leave;
-    run()
-}
-
-/// Whether the bound of the match under way was cut short by an outer
+/// Whether the bound of the run under way was cut short by an outer
 /// one ([`bounded`]): where it ran out, it is the outer bound, the
 /// document's, that it went past.
 pub(crate) fn cut() -> bool {
     CUT.with(std::cell::Cell::get)
 }
 
-/// Charge `cost` to the bounded match under way: `false` where it is past
-/// what is left, and the match is then given up, `None` all the way out.
-fn charge(cost: usize) -> bool {
-    // Outside a set pattern a match walks its pattern and the tree once,
-    // part by part, with no try to repeat: only what a set's tries do,
-    // and a map's key comparisons ([`charge_always`]), is counted.
-    if SETS.with(std::cell::Cell::get) == 0 {
-        return true;
-    }
-    charge_always(cost)
-}
-
-/// [`charge`], wherever the match is.
-fn charge_always(cost: usize) -> bool {
-    WORK.with(|work| match work.get() {
+/// Burn `cost` fuel, at least one, from the bounded run under way:
+/// `false` where it has less left. The run has then run out
+/// ([`exhausted`]), and every burn after fails, so every loop and every
+/// recursion that burns gives up at once, `None` all the way out. Outside
+/// a bounded run it burns nothing and holds.
+pub(crate) fn burn(cost: usize) -> bool {
+    FUEL.with(|fuel| match fuel.get() {
         None => true,
-        Some(left) if left >= cost => {
-            work.set(Some(left - cost));
+        Some(left) if left >= cost.max(1) => {
+            fuel.set(Some(left - cost.max(1)));
             true
         }
         Some(_) => {
-            work.set(Some(0));
+            fuel.set(Some(0));
             SPENT.with(|spent| spent.set(true));
             false
         }
     })
 }
 
-/// Charge what `cost` gives to the bounded match under way, computing it
-/// only where a match is bounded: an unbounded match pays nothing for
-/// the count. `false` where it is past what is left, as [`charge`].
-fn charge_by(cost: impl FnOnce() -> usize) -> bool {
-    if WORK.with(|work| work.get().is_none()) || SETS.with(std::cell::Cell::get) == 0 {
-        return true;
+/// Burn what `cost` says, given the fuel left: it may stop counting
+/// past that, since more than is left fails all the same. Outside a
+/// bounded run it is not asked, and the burn holds.
+pub(crate) fn burn_with(cost: impl FnOnce(usize) -> usize) -> bool {
+    match FUEL.with(std::cell::Cell::get) {
+        None => true,
+        Some(left) => burn(cost(left)),
     }
-    charge_always(cost())
 }
 
-/// What copying or comparing `tree` walks: one for each of its parts and
-/// one for each byte of the names and constants at its leaves, so a long
-/// string or name costs what walking it does.
-pub(crate) fn bulk(tree: &Syntax) -> usize {
+/// How much more copying a part burns than walking it: a copy allocates
+/// what a walk only reads.
+const COPY: usize = 8;
+
+/// Burn what walking `tree` takes, its bulk ([`bulk_upto`]).
+pub(crate) fn burn_bulk(tree: &Syntax) -> bool {
+    burn_with(|left| bulk_upto(tree, left))
+}
+
+/// Burn what copying `tree` takes: [`COPY`] for each of its parts, each
+/// one allocated, and one for each byte of its leaves ([`weigh`]).
+pub(crate) fn burn_copy(tree: &Syntax) -> bool {
+    burn_with(|left| weigh(tree, COPY, left))
+}
+
+/// Burn what copying `bindings` takes: each name and what it holds,
+/// copied ([`burn_copy`]).
+pub(crate) fn burn_bindings(bindings: &Bindings) -> bool {
+    burn_with(|most| {
+        let mut size = 0;
+        for (name, binding) in bindings {
+            size += COPY + name.len();
+            size += match binding {
+                Binding::One(tree) => weigh(tree, COPY, most),
+                Binding::Many(trees) => {
+                    COPY + trees
+                        .iter()
+                        .map(|tree| weigh(tree, COPY, most))
+                        .sum::<usize>()
+                }
+                Binding::Row(row) => row
+                    .iter()
+                    .map(|(label, tree)| COPY + label.len() + weigh(tree, COPY, most))
+                    .sum(),
+            };
+            if size > most {
+                break;
+            }
+        }
+        size
+    })
+}
+
+/// What copying or comparing `tree` walks, its bulk: one for each of its
+/// parts and one for each byte of the names and constants at its leaves,
+/// so a long string or name costs what walking it does. Counted no
+/// further than past `most`: a tree larger than that is walked only as
+/// far as it takes to know.
+pub(crate) fn bulk_upto(tree: &Syntax, most: usize) -> usize {
+    weigh(tree, 1, most)
+}
+
+/// What walking `tree` takes, `part` for each of its parts and one for
+/// each byte of the names and constants at its leaves, counted no
+/// further than past `most`.
+fn weigh(tree: &Syntax, part: usize, most: usize) -> usize {
     let mut size = 0;
     let mut open = vec![tree];
     while let Some(tree) = open.pop() {
-        size += 1 + leaf(tree);
+        size += part + leaf(tree);
+        if size > most {
+            return size;
+        }
         match tree {
             Syntax::Application(operator, operand) => {
                 open.push(operator);
@@ -446,70 +534,176 @@ fn leaf(tree: &Syntax) -> usize {
     }
 }
 
-/// The parts of what `bindings` hold: what a try copies of them.
-fn weight(bindings: &Bindings) -> usize {
-    bindings.values().map(heft).sum()
+/// Whether `a` and `b` are one tree, as `==` says, burning one for each
+/// pair of parts compared and one for each byte of the lesser leaf of
+/// each pair: `None` where the fuel ran out ([`burn`]).
+pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
+    if FUEL.with(std::cell::Cell::get).is_none() {
+        return Some(a == b);
+    }
+    let mut open = vec![(a, b)];
+    while let Some((a, b)) = open.pop() {
+        if !burn(1 + leaf(a).min(leaf(b))) {
+            return None;
+        }
+        let alike = match (a, b) {
+            (Syntax::Application(f, x), Syntax::Application(g, y)) => {
+                if x.items.len() != y.items.len() || x.terms.len() != y.terms.len() {
+                    return Some(false);
+                }
+                open.push((f, g));
+                open.extend(x.items.iter().zip(&y.items));
+                for ((l, s), (m, t)) in x.terms.iter().zip(&y.terms) {
+                    if !burn(1 + l.len().min(m.len())) {
+                        return None;
+                    }
+                    if l != m {
+                        return Some(false);
+                    }
+                    open.push((s, t));
+                }
+                true
+            }
+            (Syntax::Map(x), Syntax::Map(y)) => {
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                for ((k, v), (l, w)) in x.iter().zip(y) {
+                    open.push((k, l));
+                    open.push((v, w));
+                }
+                true
+            }
+            (Syntax::Tuple(x), Syntax::Tuple(y)) => {
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                open.extend(x.iter().zip(y));
+                true
+            }
+            (Syntax::Variable(x), Syntax::Variable(y))
+            | (Syntax::Reference(x), Syntax::Reference(y)) => x == y,
+            (Syntax::Blank, Syntax::Blank) => true,
+            (Syntax::Constant(x), Syntax::Constant(y)) => x == y,
+            _ => false,
+        };
+        if !alike {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
-/// The parts of what `binding` holds: what copying or comparing it walks.
-fn heft(binding: &Binding) -> usize {
-    match binding {
-        Binding::One(tree) => bulk(tree),
-        Binding::Many(trees) => trees.iter().map(bulk).sum(),
-        Binding::Row(row) => row.values().map(bulk).sum(),
+/// Whether two bindings are one, as [`same`] compares trees.
+fn same_binding(a: &Binding, b: &Binding) -> Option<bool> {
+    match (a, b) {
+        (Binding::One(a), Binding::One(b)) => same(a, b),
+        (Binding::Many(a), Binding::Many(b)) => {
+            if a.len() != b.len() {
+                return Some(false);
+            }
+            for (a, b) in a.iter().zip(b) {
+                if !same(a, b)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        (Binding::Row(a), Binding::Row(b)) => {
+            if a.len() != b.len() {
+                return Some(false);
+            }
+            for ((l, s), (m, t)) in a.iter().zip(b) {
+                if !burn(1 + l.len().min(m.len())) {
+                    return None;
+                }
+                if l != m || !same(s, t)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        _ => Some(false),
     }
 }
 
-/// Whether the bounded match under way ran out of work: the match that
-/// just gave `None` gave up, and did not find that its pattern does not
-/// apply.
+/// Whether `tree` is a set ([`crate::select::is_set`]), burning one for
+/// each key it looks at: `None` where the fuel ran out ([`burn`]).
+fn is_set(tree: &Syntax) -> Option<bool> {
+    let Syntax::Map(entries) = tree else {
+        return Some(false);
+    };
+    if entries.is_empty() {
+        return Some(false);
+    }
+    for (key, _) in entries {
+        if !burn(1) {
+            return None;
+        }
+        if !matches!(key, Syntax::Reference(name) if name.is_empty()) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// Whether the bounded run under way ran out of fuel: the match or the
+/// fill that just gave `None` or an error gave up, and did not find that
+/// its pattern does not apply.
 pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives with none of its work counted: the prelude's own
-/// rules, whose patterns are fixed and whose work is the expander's,
+/// What `run` gives with no fuel burnt: the prelude's own rules, whose
+/// patterns and templates are fixed and whose work is the expander's,
 /// never a document's or a peer's.
 pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
     struct Restore(Option<usize>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            WORK.with(|work| work.set(self.0));
+            FUEL.with(|fuel| fuel.set(self.0));
             SPENT.with(|spent| spent.set(self.1));
         }
     }
-    let _restore = Restore(WORK.with(|work| work.replace(None)), exhausted());
+    let _restore = Restore(FUEL.with(|fuel| fuel.replace(None)), exhausted());
     SPENT.with(|spent| spent.set(false));
     run()
 }
 
-/// What `run` gives, with at most `limit` work spent by the patterns it
-/// matches, and whether it ran out. A set pattern of `k` members against
-/// a set of `n` may try every way to take `k` of them, `n!/(n-k)!`, a set
-/// within a member multiplies that, and each try walks a member pattern,
-/// copies what is bound so far and matches a member. So inside a set
-/// pattern's match, a match pays for each part of the pattern it reaches
-/// ([`matches_in`]), a variable for what it takes, a try for the
-/// bindings it copies, a rest for the members left to it, and any other
-/// copy or comparison for what it walks; anywhere, a map pattern pays
-/// for each key it compares. A part is paid for by its size, [`bulk`]:
-/// one, and one more for each byte of a name or constant at a leaf, so a
-/// long string costs what walking it does: what the work is, not only
-/// how many tries. Outside a set, a match walks its pattern and the
-/// tree once and is not counted, so a rule's size costs nothing at a
-/// form it does not fit, past the head it compares; the prelude's own
-/// rules are not counted at all ([`unbounded`]). Out of work, a match
-/// gives up as one that does not apply, and [`exhausted`] says so, so the
-/// caller refuses the form rather than take it as unmatched.
+/// What `run` gives, with at most `limit` fuel burnt by the patterns it
+/// matches and the templates it fills, and whether it ran out.
+///
+/// Fuel is one count of the steps the matcher and the filler take, as
+/// a virtual machine meters the instructions it runs. Every step burns
+/// it: each call of a match or a fill on a part of a pattern or a
+/// template, each turn of every loop over parts, members, entries,
+/// names or rules, and each copy or comparison of a tree. A comparison
+/// burns one for each pair of parts it compares and one for each byte of
+/// the lesser leaf of a pair ([`same`]); a copy burns [`COPY`] for each
+/// part, each of which it allocates, and one for each byte of a name or
+/// a constant at a leaf ([`burn_copy`]), so a long string costs what
+/// copying it does. A set pattern of `k` members against a set of `n`
+/// may try every way to take `k` of them, `n!/(n-k)!`, and each try burns
+/// what it walks and copies; a map pattern burns each key it compares; a
+/// part a match never reaches, past a head that does not fit, burns
+/// nothing. So the time a run takes is its fuel times a small constant,
+/// whatever the rule and the form: measured 2026-12-20 in the dev
+/// profile, each attack the reviews of #1108 found that is refused is
+/// refused within a second more than its document takes to check without
+/// the rule (`phase::expand::WALK_GRANT`). Out of fuel, every burn
+/// fails ([`burn`]), the run gives up as a match that does not apply or
+/// a fill that fails, and [`exhausted`] says so, so the caller refuses
+/// the form rather than take it as unmatched. The prelude's own rules
+/// burn none ([`unbounded`]).
 ///
 /// Bounds nest: inside a bounded run, a bounded `run` first adds its
-/// `grant` to what the outer run has left, then may spend at most the
-/// lesser of its `limit` and that, and what it spends is taken from the
-/// outer run too. A check bounds the whole document, and each expansion
-/// of a form within it, so no form may spend more than its own limit,
-/// and the forms together no more than the document's base and a grant
-/// for each expansion the check makes. Matching is synchronous, so the work is counted per
-/// thread, and the outer bound is put back when `run` ends, a panic
+/// `grant` to what the outer run has left, then may burn at most the
+/// lesser of its `limit` and that, and what it burns is taken from the
+/// outer run too. A check bounds the whole document, and each walk of a
+/// form within it, so no walk may burn more than its own limit, and the
+/// walks together no more than the document's base and a grant for each
+/// walk the check makes. Matching is synchronous, so the fuel is kept
+/// per thread, and the outer bound is put back when `run` ends, a panic
 /// included.
 pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
     struct Restore {
@@ -520,18 +714,18 @@ pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) ->
     }
     impl Drop for Restore {
         fn drop(&mut self) {
-            let left = WORK.with(|work| work.get()).unwrap_or(0);
+            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
             let used = self.start.saturating_sub(left);
-            WORK.with(|work| work.set(self.outer.map(|outer| outer.saturating_sub(used))));
+            FUEL.with(|fuel| fuel.set(self.outer.map(|outer| outer.saturating_sub(used))));
             SPENT.with(|spent| spent.set(self.outer_spent));
             CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    // An inner run brings its grant to the outer run's work first: each
-    // walk of a form grants the document a little more, so the work the
-    // document may do grows with the work the check itself does.
-    let outer = WORK
-        .with(|work| work.get())
+    // An inner run brings its grant to the outer run's fuel first: each
+    // walk of a form grants the document a little more, so the fuel the
+    // document may burn grows with the walks the check itself makes.
+    let outer = FUEL
+        .with(|fuel| fuel.get())
         .map(|left| left.saturating_add(grant));
     let start = outer.map_or(limit, |left| limit.min(left));
     let _restore = Restore {
@@ -540,7 +734,7 @@ pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) ->
         outer_cut: cut(),
         start,
     };
-    WORK.with(|work| work.set(Some(start)));
+    FUEL.with(|fuel| fuel.set(Some(start)));
     SPENT.with(|spent| spent.set(false));
     CUT.with(|cut| cut.set(start < limit));
     let made = run();
@@ -557,31 +751,36 @@ fn take(
     order: Order,
 ) -> Option<Bindings> {
     let Some((pattern, others)) = own.split_first() else {
-        let untaken = || {
-            given
-                .iter()
-                .zip(taken.iter())
-                .filter(|(_, taken)| !**taken)
-                .map(|(member, _)| *member)
-        };
-        let Some(repeated) = rest else {
-            // No rest: every member is taken, or the match fails, and
-            // nothing is copied to say which.
-            return untaken().next().is_none().then_some(bindings);
-        };
-        // The members left are copied and each matched by the rest: what
-        // they hold is paid for, as a try pays for its member.
-        if !charge_by(|| untaken().map(|member| 1 + bulk(member)).sum()) {
+        // The members are looked over for those left.
+        if !burn(given.len()) {
             return None;
         }
-        let left: Vec<Syntax> = untaken().cloned().collect();
+        let Some(repeated) = rest else {
+            // No rest: every member is taken, or the match fails.
+            return taken.iter().all(|taken| *taken).then_some(bindings);
+        };
+        // The members left are copied and each matched by the rest.
+        let mut left = Vec::new();
+        for (member, taken) in given.iter().zip(taken.iter()) {
+            if *taken {
+                continue;
+            }
+            if !burn_copy(member) {
+                return None;
+            }
+            left.push((*member).clone());
+        }
         return repeat(&left, repeated, bindings, order);
     };
     for at in 0..given.len() {
+        if !burn(1) {
+            return None;
+        }
         if taken[at] {
             continue;
         }
-        if !charge(1 + weight(&bindings)) {
+        // A try copies what is bound so far.
+        if !burn_bindings(&bindings) {
             return None;
         }
         let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
@@ -601,18 +800,22 @@ fn take(
 /// rest and nothing else, `#{... ?w}` or `[... ?w]`, takes no member,
 /// as it would of the empty one. Anything else has to be there.
 fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings> {
-    // The pattern is walked to see whether it says anything, and copied.
-    if !charge_by(|| 1 + bulk(pattern)) {
+    // The pattern is walked to see whether it says anything.
+    if !burn_bulk(pattern) {
         return None;
     }
     if unsaid(pattern) {
         return Some(bindings);
     }
+    let set;
     let parts = match pattern {
-        Syntax::Tuple(items) => items.clone(),
-        _ => members(pattern)?,
+        Syntax::Tuple(items) => items.as_slice(),
+        _ => {
+            set = members(pattern)?;
+            set.as_slice()
+        }
     };
-    match split(&parts) {
+    match split(parts)? {
         Run {
             before: [],
             rest: Some(repeated),
@@ -669,6 +872,12 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
     else {
         return None;
     };
+    // Each key is looked at, and its name among the type words, to say
+    // whether it is a struct of field names; out of fuel it is none, and
+    // the match gives up at its next burn.
+    if !burn(COPY.saturating_mul(entries.len())) {
+        return None;
+    }
     (!crate::select::is_set(fields)
         && entries
             .iter()
@@ -678,33 +887,42 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
 
 /// `tree` as a call, where it is the application of one struct of field
 /// names, `(do {:effect e :when w})`: the call `(do effect: e when: w)`,
-/// as the reader makes of it. `None` where it is not such an
-/// application, or the struct says `...`.
-fn called(tree: &Syntax) -> Option<Syntax> {
-    let Syntax::Application(operator, operand) = tree else {
-        return None;
+/// as the reader makes of it. `tree` as it is where it is not such an
+/// application, or the struct says `...`. Its entries are moved, not
+/// copied, and looked over once, burning one each ([`burn`]).
+fn called(tree: Syntax) -> Syntax {
+    let Syntax::Application(_, operand) = &tree else {
+        return tree;
     };
     let ([Syntax::Map(entries)], true) = (operand.items.as_slice(), operand.terms.is_empty())
     else {
-        return None;
+        return tree;
     };
-    if entries.is_empty() || crate::select::is_set(&operand.items[0]) {
-        return None;
+    if entries.is_empty()
+        || !burn(COPY.saturating_mul(entries.len()))
+        || crate::select::is_set(&operand.items[0])
+    {
+        return tree;
     }
-    let mut parameters = Parameters::default();
-    for (key, value) in entries {
-        let label = field_name(key)?.to_string();
-        if label.is_empty()
-            || dots(key)
-            || parameters
-                .terms
-                .insert(label.clone(), value.clone())
-                .is_some()
-        {
-            return None;
+    let mut labels = std::collections::BTreeSet::new();
+    for (key, _) in entries {
+        match field_name(key) {
+            Some(label) if !label.is_empty() && !dots(key) && labels.insert(label) => {}
+            _ => return tree,
         }
     }
-    Some(Syntax::Application(operator.clone(), primary(parameters)))
+    let Syntax::Application(operator, mut operand) = tree else {
+        return tree;
+    };
+    let Some(Syntax::Map(entries)) = operand.items.pop() else {
+        return Syntax::Application(operator, operand);
+    };
+    let mut parameters = Parameters::default();
+    for (key, value) in entries {
+        let label = field_name(&key).unwrap_or_default().to_string();
+        parameters.terms.insert(label, value);
+    }
+    Syntax::Application(operator, primary(parameters))
 }
 
 /// `parameters` as the reader makes them: a part named `of:`, where no
@@ -762,43 +980,53 @@ pub fn matches_in(
     bindings: Bindings,
     order: Order,
 ) -> Option<Bindings> {
-    // A bounded match pays one for each part of the pattern it reaches,
-    // at every place it is tried: what a set pattern's tries multiply is
-    // the pattern as much as the members ([`bounded`]). A part it never
-    // reaches, past a head that does not fit, costs nothing.
-    if !charge_by(|| 1 + leaf(pattern)) {
+    // Each part of the pattern a match reaches burns one, and its name or
+    // constant what comparing it walks ([`bounded`]). A part it never
+    // reaches, past a head that does not fit, burns nothing.
+    if !burn(1 + leaf(pattern)) {
         return None;
     }
-    if let Some((wanted, fields)) = struct_call(pattern)
-        && let Syntax::Application(operator, operand) = tree
+    if let Syntax::Application(operator, operand) = tree
         && (operand.items.is_empty() || (operand.items.len() == 1 && !operand.terms.is_empty()))
+        && let Some((wanted, fields)) = struct_call(pattern)
     {
         // The call's named parts are the struct's entries, and the part
         // with no parameter name beside them is its `of:`, as the reader
         // reads `{:of e :is d}`.
         let bindings = matches_in(operator, wanted, bindings, order)?;
-        // The call's parts are copied into a map.
-        if !charge_by(|| bulk(tree)) {
-            return None;
+        // The call's parts are its entries, each under the key its
+        // parameter name is written as; only the keys are made.
+        let mut keys = Vec::with_capacity(1 + operand.terms.len());
+        if !operand.items.is_empty() {
+            if !burn(COPY + 2) {
+                return None;
+            }
+            keys.push(Syntax::Reference("of".to_string()));
         }
-        let entries = operand
+        for label in operand.terms.keys() {
+            if !burn(COPY + label.len()) {
+                return None;
+            }
+            keys.push(crate::phase::member_key(label));
+        }
+        let values = operand
             .items
             .first()
-            .map(|of| (Syntax::Reference("of".to_string()), of.clone()))
             .into_iter()
-            .chain(
-                operand
-                    .terms
-                    .iter()
-                    .map(|(label, term)| (crate::phase::member_key(label), term.clone())),
-            )
-            .collect();
-        return matches_in(&Syntax::Map(entries), fields, bindings, order);
+            .chain(operand.terms.values());
+        let entries: Vec<(&Syntax, &Syntax)> = keys.iter().zip(values).collect();
+        let Syntax::Map(patterns) = fields else {
+            return None;
+        };
+        if !burn(1) {
+            return None;
+        }
+        return keyed(&entries, patterns, bindings, order);
     }
     match pattern {
         // What a variable takes is copied into the bindings.
         Syntax::Variable(name) => {
-            if !charge_by(|| bulk(tree)) {
+            if !burn_copy(tree) {
                 return None;
             }
             bind(bindings, name, Binding::One(tree.clone()))
@@ -808,13 +1036,8 @@ pub fn matches_in(
             Syntax::Tuple(items) => run(items, patterns, bindings, order),
             _ => None,
         },
-        Syntax::Map(_) if crate::select::is_set(pattern) => {
-            // Both sets' members are copied out before any is tried: paid
-            // for where this set is inside another's match.
-            if !charge_by(|| bulk(tree) + bulk(pattern)) {
-                return None;
-            }
-            in_set(|| among(&members(tree)?, &members(pattern)?, bindings, order))
+        Syntax::Map(_) if is_set(pattern)? => {
+            among(&members(tree)?, &members(pattern)?, bindings, order)
         }
         // A map is taken apart by key: the pattern's keys are what they
         // are, and each has to be a key of the tree, or match its
@@ -823,7 +1046,7 @@ pub fn matches_in(
             let Syntax::Map(entries) = tree else {
                 return None;
             };
-            if crate::select::is_set(tree) {
+            if is_set(tree)? {
                 return None;
             }
             // An entry, `{?k ?b}`, is the one place a key is a variable:
@@ -834,49 +1057,12 @@ pub fn matches_in(
                 let bindings = matches_in(given, key, bindings, order)?;
                 return matches_in(value, wanted, bindings, order);
             }
-            let rest = patterns
-                .iter()
-                .find(|(key, _)| dots(key))
-                .map(|(_, rest)| rest);
-            let named: Vec<&(Syntax, Syntax)> =
-                patterns.iter().filter(|(key, _)| !dots(key)).collect();
-            // Each named key is looked for among the entries, and each
-            // entry among the named keys: a bounded match pays for both
-            // scans, which a set pattern's tries would otherwise repeat
-            // at a fraction of their price.
-            if WORK.with(|work| work.get().is_some())
-                && !charge_always({
-                    let keys: usize = named.iter().map(|(key, _)| bulk(key)).sum();
-                    let given: usize = entries.iter().map(|(key, _)| bulk(key)).sum();
-                    named.len() * given + entries.len() * keys
-                })
-            {
+            if !burn(entries.len()) {
                 return None;
             }
-            let mut bindings = named
-                .iter()
-                .try_fold(bindings, |bindings, (key, pattern)| {
-                    match entries.iter().find(|(given, _)| given == key) {
-                        Some((_, value)) => matches_in(value, pattern, bindings, order),
-                        None => absent(pattern, bindings, order),
-                    }
-                })?;
-            let extra: Vec<&(Syntax, Syntax)> = entries
-                .iter()
-                .filter(|(given, _)| !named.iter().any(|(key, _)| key == given))
-                .collect();
-            match rest {
-                Some(Syntax::Variable(name)) => {
-                    let mut taken = BTreeMap::new();
-                    for (key, value) in extra {
-                        taken.insert(key_label(key)?, value.clone());
-                    }
-                    bindings = bind(bindings, &row_key(name), Binding::Row(taken))?;
-                    Some(bindings)
-                }
-                Some(_) => Some(bindings),
-                None => extra.is_empty().then_some(bindings),
-            }
+            let entries: Vec<(&Syntax, &Syntax)> =
+                entries.iter().map(|(key, value)| (key, value)).collect();
+            keyed(&entries, patterns, bindings, order)
         }
         Syntax::Application(wanted, named) => {
             let Syntax::Application(operator, operand) = tree else {
@@ -889,46 +1075,129 @@ pub fn matches_in(
             // which takes nothing; a part that says a literal is what
             // has to be there.
             for (label, pattern) in &named.terms {
+                if !burn(1 + label.len()) {
+                    return None;
+                }
                 match operand.terms.get(label) {
                     Some(item) => bindings = matches_in(item, pattern, bindings, order)?,
                     None => bindings = absent(pattern, bindings, order)?,
                 }
             }
-            // The parts the pattern does not name are copied out.
-            if !charge_by(|| {
-                operand
-                    .terms
-                    .iter()
-                    .filter(|(label, _)| !named.terms.contains_key(*label))
-                    .map(|(label, item)| label.len() + bulk(item))
-                    .sum()
-            }) {
-                return None;
-            }
-            let extra: BTreeMap<String, Syntax> = operand
-                .terms
-                .iter()
-                .filter(|(label, _)| !named.terms.contains_key(*label))
-                .map(|(label, item)| (label.clone(), item.clone()))
-                .collect();
             // The first rest that is a variable or `_` takes the named
             // parts: a run of entries, `... {?key ?value}`, takes none.
-            match rests(&named.items)
-                .find(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank))
-                .or_else(|| {
-                    // `...` with nothing after it is `... _`.
-                    named
-                        .items
-                        .last()
-                        .filter(|last| dots(last))
-                        .map(|_| &Syntax::Blank)
-                }) {
+            // `...` with nothing after it is `... _`.
+            let mut taker = None;
+            for (at, part) in named.items.iter().enumerate() {
+                if !burn(1) {
+                    return None;
+                }
+                if dots(part) {
+                    let rest = named.items.get(at + 1).unwrap_or(&Syntax::Blank);
+                    if matches!(rest, Syntax::Variable(_) | Syntax::Blank) {
+                        taker = Some(rest);
+                        break;
+                    }
+                }
+            }
+            // The parts the pattern does not name are looked for, and
+            // copied out where a rest takes them.
+            let mut extra: BTreeMap<String, Syntax> = BTreeMap::new();
+            for (label, item) in &operand.terms {
+                if !burn(1 + label.len()) {
+                    return None;
+                }
+                if named.terms.contains_key(label) {
+                    continue;
+                }
+                match taker {
+                    Some(Syntax::Variable(_)) => {
+                        if !burn_copy(item) {
+                            return None;
+                        }
+                        extra.insert(label.clone(), item.clone());
+                    }
+                    Some(_) => {}
+                    None => return None,
+                }
+            }
+            match taker {
                 Some(Syntax::Variable(name)) => bind(bindings, &row_key(name), Binding::Row(extra)),
-                Some(Syntax::Blank) => Some(bindings),
-                _ => extra.is_empty().then_some(bindings),
+                _ => Some(bindings),
             }
         }
-        literal => (tree == literal).then_some(bindings),
+        literal => same(tree, literal)?.then_some(bindings),
+    }
+}
+
+/// What a map pattern's entries, `patterns`, bind against a map's,
+/// `entries`: each key the pattern names is looked for among them, and
+/// `... ?rest` takes the entries it does not name ([`matches_in`]).
+fn keyed(
+    entries: &[(&Syntax, &Syntax)],
+    patterns: &[(Syntax, Syntax)],
+    bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
+    let mut rest = None;
+    let mut named: Vec<&(Syntax, Syntax)> = Vec::new();
+    for pair in patterns {
+        if !burn(1) {
+            return None;
+        }
+        match dots(&pair.0) {
+            true => rest = rest.or(Some(&pair.1)),
+            false => named.push(pair),
+        }
+    }
+    // Each named key is looked for among the entries, and each
+    // entry among the named keys, every comparison burnt.
+    let mut bindings = bindings;
+    for (key, pattern) in &named {
+        let mut found = None;
+        for (given, value) in entries.iter().copied() {
+            if same(given, key)? {
+                found = Some(value);
+                break;
+            }
+        }
+        bindings = match found {
+            Some(value) => matches_in(value, pattern, bindings, order)?,
+            None => absent(pattern, bindings, order)?,
+        };
+    }
+    // `... _` lets the entries not named be.
+    if rest.is_some_and(|rest| !matches!(rest, Syntax::Variable(_))) {
+        return Some(bindings);
+    }
+    let mut extra: Vec<(&Syntax, &Syntax)> = Vec::new();
+    for entry in entries.iter().copied() {
+        if !burn(1) {
+            return None;
+        }
+        let mut said = false;
+        for (key, _) in &named {
+            if same(key, entry.0)? {
+                said = true;
+                break;
+            }
+        }
+        if !said {
+            extra.push(entry);
+        }
+    }
+    match rest {
+        Some(Syntax::Variable(name)) => {
+            let mut taken = BTreeMap::new();
+            for (key, value) in extra {
+                if !(burn_copy(key) && burn_copy(value)) {
+                    return None;
+                }
+                taken.insert(key_label(key)?, value.clone());
+            }
+            bindings = bind(bindings, &row_key(name), Binding::Row(taken))?;
+            Some(bindings)
+        }
+        _ => extra.is_empty().then_some(bindings),
     }
 }
 
@@ -945,6 +1214,56 @@ fn unsaid(pattern: &Syntax) -> bool {
     }
 }
 
+/// What a template's variables are filled with: the bindings, and what
+/// each variable of the repeats being filled takes in the turn being
+/// filled. A repeat's turn names its variables here, so no turn copies
+/// the bindings.
+struct Scope<'a> {
+    bindings: &'a Bindings,
+    each: BTreeMap<&'a str, &'a Syntax>,
+}
+
+/// What a variable of a template is filled with ([`Scope`]).
+enum Took<'a> {
+    One(&'a Syntax),
+    Many(&'a [Syntax]),
+    Row,
+}
+
+impl<'a> Scope<'a> {
+    fn of(bindings: &'a Bindings) -> Self {
+        Scope {
+            bindings,
+            each: BTreeMap::new(),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<Took<'a>> {
+        if let Some(tree) = self.each.get(name) {
+            return Some(Took::One(tree));
+        }
+        Some(match self.bindings.get(name)? {
+            Binding::One(tree) => Took::One(tree),
+            Binding::Many(trees) => Took::Many(trees),
+            Binding::Row(_) => Took::Row,
+        })
+    }
+}
+
+/// What a fill gives up with when the fuel runs out ([`burn`]): its
+/// caller, seeing [`exhausted`], says what ran out and where.
+fn spent() -> Error {
+    Error::Refused("the fuel of the rules about syntax ran out".to_string())
+}
+
+/// Burn `cost` within a fill: [`spent`] where the fuel ran out.
+fn burn_or_spent(burnt: bool) -> Result<(), Error> {
+    match burnt {
+        true => Ok(()),
+        false => Err(spent()),
+    }
+}
+
 /// A run of templates, filled. `... p` is `p` filled once for each of
 /// what its variables took, and a run may say it more than once:
 /// `(all ... (assert ?a) ... (retract ?r))`. `...` with nothing after
@@ -955,7 +1274,7 @@ fn unsaid(pattern: &Syntax) -> bool {
 /// took.
 fn fill_run(
     templates: &[Syntax],
-    bindings: &Bindings,
+    scope: &Scope,
     fresh: &str,
     order: Order,
 ) -> Result<Vec<Syntax>, Error> {
@@ -963,20 +1282,21 @@ fn fill_run(
     let mut filled = Vec::new();
     let mut at = 0;
     while let Some(template) = templates.get(at) {
+        burn_or_spent(burn(1))?;
         if dots(template) {
             let repeated = templates.get(at + 1).unwrap_or(BLANK);
-            match entry(repeated) {
+            match entry(repeated).ok_or_else(spent)? {
                 Some(entry) => {
-                    for (key, value) in fill_entries(entry, bindings, fresh, order)? {
+                    for (key, value) in fill_entries(entry, scope, fresh, order)? {
                         filled.push(key);
                         filled.push(value);
                     }
                 }
-                None => fill_repeat(repeated, bindings, fresh, &mut filled, order)?,
+                None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
             }
             at += 2;
         } else {
-            filled.push(fill_in(template, bindings, fresh, order)?);
+            filled.push(fill_scoped(template, scope, fresh, order)?);
             at += 1;
         }
     }
@@ -987,13 +1307,14 @@ fn fill_run(
 /// value, in the order a pattern's run of entries took them.
 fn fill_entries(
     (key, value): (&Syntax, &Syntax),
-    bindings: &Bindings,
+    scope: &Scope,
     fresh: &str,
     order: Order,
 ) -> Result<Vec<(Syntax, Syntax)>, Error> {
+    burn_or_spent(burn_copy(key) && burn_copy(value))?;
     let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
     let mut pairs = Vec::new();
-    fill_repeat(&pair, bindings, fresh, &mut pairs, order)?;
+    fill_repeat(&pair, scope, fresh, &mut pairs, order)?;
     Ok(pairs
         .into_iter()
         .filter_map(|pair| match pair {
@@ -1007,49 +1328,56 @@ fn fill_entries(
 }
 
 /// `repeated` filled once for each of what its repeating variables
-/// took, onto `filled`.
+/// took, onto `filled`. Each turn names what each variable takes in it
+/// ([`Scope`]), so the fill is linear in what it makes.
 fn fill_repeat(
     repeated: &Syntax,
-    bindings: &Bindings,
+    scope: &Scope,
     fresh: &str,
     filled: &mut Vec<Syntax>,
     order: Order,
 ) -> Result<(), Error> {
-    {
-        let mut names = Vec::new();
-        repeated.variables(&mut names);
-        let many: Vec<(&String, &Vec<Syntax>)> = names
-            .iter()
-            .filter_map(|name| match bindings.get(name) {
-                Some(Binding::Many(trees)) => Some((name, trees)),
-                _ => None,
-            })
-            .collect();
-        // Each repeating variable took as many as the others: the repeat
-        // is filled once for each.
-        let Some((_, first)) = many.first() else {
-            return Err(Error::Refused(format!(
-                "... {repeated} repeats nothing: no variable in it took several"
-            )));
-        };
-        let count = first.len();
-        if let Some((name, trees)) = many.iter().find(|(_, trees)| trees.len() != count) {
-            return Err(Error::Refused(format!(
-                "... {repeated}: ?{name} took {} and ?{} took {count}, and a repeat takes as many \
-                 of each",
-                trees.len(),
-                many[0].0
-            )));
+    // Its variables are read from the whole template.
+    burn_or_spent(burn_bulk(repeated))?;
+    let mut names = Vec::new();
+    repeated.variables(&mut names);
+    let mut many: Vec<(&str, &[Syntax])> = Vec::new();
+    for name in &names {
+        burn_or_spent(burn(1 + name.len()))?;
+        if scope.each.contains_key(name.as_str()) {
+            continue;
         }
-        for index in 0..count {
-            let mut each = bindings.clone();
-            for (name, trees) in &many {
-                if let Some(tree) = trees.get(index) {
-                    each.insert((*name).clone(), Binding::One(tree.clone()));
-                }
-            }
-            filled.push(fill_in(repeated, &each, fresh, order)?);
+        if let Some((name, Binding::Many(trees))) = scope.bindings.get_key_value(name) {
+            many.push((name.as_str(), trees.as_slice()));
         }
+    }
+    // Each repeating variable took as many as the others: the repeat
+    // is filled once for each.
+    let Some((_, first)) = many.first() else {
+        return Err(Error::Refused(format!(
+            "... {repeated} repeats nothing: no variable in it took several"
+        )));
+    };
+    let count = first.len();
+    if let Some((name, trees)) = many.iter().find(|(_, trees)| trees.len() != count) {
+        return Err(Error::Refused(format!(
+            "... {repeated}: ?{name} took {} and ?{} took {count}, and a repeat takes as many \
+             of each",
+            trees.len(),
+            many[0].0
+        )));
+    }
+    burn_or_spent(burn(scope.each.len()))?;
+    let mut each = Scope {
+        bindings: scope.bindings,
+        each: scope.each.clone(),
+    };
+    for index in 0..count {
+        for (name, trees) in &many {
+            burn_or_spent(burn(1 + name.len()))?;
+            each.each.insert(name, &trees[index]);
+        }
+        filled.push(fill_scoped(repeated, &each, fresh, order)?);
     }
     Ok(())
 }
@@ -1065,15 +1393,6 @@ fn taken_row<'a>(rest: &Syntax, bindings: &'a Bindings) -> Option<&'a BTreeMap<S
         },
         _ => None,
     }
-}
-
-/// Every `... p` of a run: each `p`.
-fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
-    parts
-        .iter()
-        .enumerate()
-        .filter(|(_, part)| dots(part))
-        .filter_map(|(at, _)| parts.get(at + 1))
 }
 
 /// `template` with every variable the bindings hold replaced by what it
@@ -1096,61 +1415,126 @@ pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Synta
     fill_in(template, bindings, fresh, Order::Ranked)
 }
 
+/// Trees seen, by their text, so that whether one was seen is found by
+/// comparing it with the few of its text, not with every one: what
+/// dedups a written set's members and a map's keys in time linear in
+/// what they hold. Two trees that are one have one text; two of one
+/// text are told apart by [`same`].
+#[derive(Default)]
+struct Seen {
+    by_text: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl Seen {
+    /// Whether `tree` is among the trees seen, each the tree `kept` gives
+    /// for the index it was noted at, noting it at `at` where it is not:
+    /// `None` where the fuel ran out ([`burn`]).
+    fn note<'k>(
+        &mut self,
+        tree: &Syntax,
+        at: usize,
+        kept: impl Fn(usize) -> &'k Syntax,
+    ) -> Option<bool> {
+        // Its text is written out, and hashed.
+        if !burn_with(|left| bulk_upto(tree, left / 2).saturating_mul(2)) {
+            return None;
+        }
+        let alike = self.by_text.entry(tree.to_string()).or_default();
+        for other in alike.iter() {
+            if same(kept(*other), tree)? {
+                return Some(true);
+            }
+        }
+        alike.push(at);
+        Some(false)
+    }
+}
+
 /// The set of `members` as written, each once where it is first filled:
-/// [`Order::Written`]'s counterpart of [`set`].
-fn written_set(members: Vec<Syntax>) -> Syntax {
+/// [`Order::Written`]'s counterpart of [`set`]. `None` where the fuel
+/// ran out ([`burn`]).
+fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
     let mut kept: Vec<Syntax> = Vec::new();
+    let mut seen = Seen::default();
     for member in members {
-        if !kept.contains(&member) {
+        if !seen.note(&member, kept.len(), |at| &kept[at])? {
             kept.push(member);
         }
     }
     if kept.is_empty() {
-        return crate::select::empty_set();
+        return Some(crate::select::empty_set());
     }
-    Syntax::Map(
+    Some(Syntax::Map(
         kept.into_iter()
             .map(|member| (Syntax::Reference(String::new()), member))
             .collect(),
-    )
+    ))
 }
 
 /// `template` filled, as [`fill`] says, a set built in `order`. A map's
 /// run of entries, `... {?key ?value}` as one of its entries, is filled
 /// with each key and its value: what a pattern's run of entries took.
+///
+/// Filling burns fuel as matching does ([`bounded`]): each part of the
+/// template it fills, each turn of a repeat, and what each tree it
+/// copies in holds. Out of fuel it gives up with an error, and
+/// [`exhausted`] says so.
 pub fn fill_in(
     template: &Syntax,
     bindings: &Bindings,
     fresh: &str,
     order: Order,
 ) -> Result<Syntax, Error> {
+    fill_scoped(template, &Scope::of(bindings), fresh, order)
+}
+
+/// [`fill_in`] within `scope`: the bindings, and what each repeat being
+/// filled takes in its turn.
+fn fill_scoped(
+    template: &Syntax,
+    scope: &Scope,
+    fresh: &str,
+    order: Order,
+) -> Result<Syntax, Error> {
+    burn_or_spent(burn(1 + leaf(template)))?;
+    let set = is_set(template).ok_or_else(spent)?;
     Ok(match template {
-        Syntax::Variable(name) => match bindings.get(name) {
-            Some(Binding::One(tree)) => tree.clone(),
-            Some(Binding::Many(trees)) => Syntax::Tuple(trees.clone()),
-            Some(Binding::Row(_)) | None => Syntax::Variable(crate::syntax::tagged(name, fresh)),
+        Syntax::Variable(name) => match scope.get(name) {
+            Some(Took::One(tree)) => {
+                burn_or_spent(burn_copy(tree))?;
+                tree.clone()
+            }
+            Some(Took::Many(trees)) => {
+                burn_or_spent(trees.iter().all(burn_copy))?;
+                Syntax::Tuple(trees.to_vec())
+            }
+            Some(Took::Row) | None => {
+                burn_or_spent(burn(fresh.len()))?;
+                Syntax::Variable(crate::syntax::tagged(name, fresh))
+            }
         },
-        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, bindings, fresh, order)?),
-        Syntax::Map(_) if crate::select::is_set(template) => {
-            let filled = fill_run(
-                &members(template).unwrap_or_default(),
-                bindings,
-                fresh,
-                order,
-            )?;
+        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, scope, fresh, order)?),
+        Syntax::Map(_) if set => {
+            let members = members(template).ok_or_else(spent)?;
+            let filled = fill_run(&members, scope, fresh, order)?;
             match order {
-                Order::Ranked => set(filled),
-                Order::Written => written_set(filled),
+                Order::Ranked => set_of(filled)?,
+                Order::Written => written_set(filled).ok_or_else(spent)?,
             }
         }
         Syntax::Map(entries) => {
             let mut filled: Vec<(Syntax, Syntax)> = Vec::new();
+            let mut seen = Seen::default();
             let mut put = |key: Syntax, value: Syntax| {
                 let key = match key.as_label() {
                     Some(label) => crate::phase::member_key(label),
                     None => key,
                 };
-                if !dots(&key) && filled.iter().any(|(said, _)| *said == key) {
+                if !dots(&key)
+                    && seen
+                        .note(&key, filled.len(), |at| &filled[at].0)
+                        .ok_or_else(spent)?
+                {
                     return Err(Error::Refused(format!(
                         "{template} says the key {key} twice, with what it is given"
                     )));
@@ -1159,20 +1543,26 @@ pub fn fill_in(
                 Ok(())
             };
             for (key, value) in entries {
-                match (dots(key), taken_row(value, bindings), entry(value)) {
+                burn_or_spent(burn(1))?;
+                match (
+                    dots(key),
+                    taken_row(value, scope.bindings),
+                    entry(value).ok_or_else(spent)?,
+                ) {
                     (true, Some(taken), _) => {
                         for (label, item) in taken {
+                            burn_or_spent(burn(label.len()) && burn_copy(item))?;
                             put(crate::phase::member_key(label), item.clone())?;
                         }
                     }
                     (true, None, Some(entry)) => {
-                        for (key, value) in fill_entries(entry, bindings, fresh, order)? {
+                        for (key, value) in fill_entries(entry, scope, fresh, order)? {
                             put(key, value)?;
                         }
                     }
                     _ => put(
-                        fill_in(key, bindings, fresh, order)?,
-                        fill_in(value, bindings, fresh, order)?,
+                        fill_scoped(key, scope, fresh, order)?,
+                        fill_scoped(value, scope, fresh, order)?,
                     )?,
                 }
             }
@@ -1180,16 +1570,26 @@ pub fn fill_in(
         }
         Syntax::Application(operator, operand) => {
             let mut filled = Parameters {
-                items: fill_run(&operand.items, bindings, fresh, order)?,
+                items: fill_run(&operand.items, scope, fresh, order)?,
                 ..Parameters::default()
             };
             for (label, item) in &operand.terms {
+                burn_or_spent(burn(1 + label.len()))?;
                 filled
                     .terms
-                    .insert(label.clone(), fill_in(item, bindings, fresh, order)?);
+                    .insert(label.clone(), fill_scoped(item, scope, fresh, order)?);
             }
-            for taken in rests(&operand.items).filter_map(|rest| taken_row(rest, bindings)) {
-                for (label, item) in taken {
+            for (at, part) in operand.items.iter().enumerate() {
+                burn_or_spent(burn(1))?;
+                let taken = match dots(part) {
+                    true => operand
+                        .items
+                        .get(at + 1)
+                        .and_then(|rest| taken_row(rest, scope.bindings)),
+                    false => None,
+                };
+                for (label, item) in taken.into_iter().flatten() {
+                    burn_or_spent(burn(1 + label.len()) && burn_copy(item))?;
                     if filled.terms.insert(label.clone(), item.clone()).is_some() {
                         return Err(Error::Refused(format!(
                             "{template} says `{label}:`, and so does what it is given"
@@ -1198,13 +1598,21 @@ pub fn fill_in(
                 }
             }
             let made = Syntax::Application(
-                Box::new(fill_in(operator, bindings, fresh, order)?),
+                Box::new(fill_scoped(operator, scope, fresh, order)?),
                 primary(filled),
             );
-            called(&made).unwrap_or(made)
+            called(made)
         }
-        literal => literal.clone(),
+        literal => {
+            burn_or_spent(burn_copy(literal))?;
+            literal.clone()
+        }
     })
+}
+
+/// [`set`], failing as a fill does where the fuel ran out.
+fn set_of(members: Vec<Syntax>) -> Result<Syntax, Error> {
+    set(members).ok_or_else(spent)
 }
 
 /// `tree` with each variable `given` names put in by what it names.
