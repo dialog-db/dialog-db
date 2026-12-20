@@ -98,9 +98,11 @@ What this changes for you:
   uses it twenty times three uses are refused. Checked form by form,
   each use is walked once a check and fits its base, so all twenty are
   taken, and five such uses beside twenty forms refused for their fuel
-  are taken too, where checked whole all twenty-five are refused: checked
-  form by form, a document of many costly forms may be taken where
-  checked whole it is refused, never the other way. Two hundred such
+  are taken too, where checked whole all twenty-five are refused. A walk
+  draws on its grant first, then on its form's base, then on the pool,
+  and leaves what it does not burn of its grant to the pool, as checked
+  whole it leaves it to the document, so a check form by form refuses for
+  fuel only forms the check whole refuses; it may take more. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
   against 8.0 for the same document whose rule names `[:id ?i]` first;
@@ -108,11 +110,12 @@ What this changes for you:
   ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). The
   older spelling's rules are kept the same way: two hundred selects
   asked about by a warning whose set pattern burns much, beside such a
-  chain, are checked form by form in 12.9 seconds against 19.6 without
-  the warning; eighty-two of them, which need the shared pool, are
-  refused once the others have drained it. A `select` of two thousand
+  chain, are checked form by form in 18.9 seconds against 20.7 without
+  the warning; twenty-seven of them, which need the shared pool, are
+  refused once the others have drained it, where checked whole all two
+  hundred are refused. A `select` of two thousand
   premises beside a string of a million bytes is checked form by form
-  in 13.4 seconds, as checked whole.
+  in 14.2 seconds, against 16.0 checked whole.
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a

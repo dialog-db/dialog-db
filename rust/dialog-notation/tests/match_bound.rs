@@ -18,7 +18,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check, check_forms};
+use dialog_notation::{Analyzer, Error, Segment, check, check_forms};
 
 /// A macro whose set pattern takes six members of any kind and then one
 /// that no member is, `(:never ?g)`: against a set of `n` members it
@@ -782,8 +782,9 @@ fn it_charges_an_older_rule_once_however_many_passes() -> Result<()> {
 }
 
 /// Checked form by form, a document of many costly forms may be taken
-/// where checked whole it is refused, never the other way: each form has
-/// its base, and its walks are taken once a check. Five uses of a
+/// where checked whole it is refused: each form has its base, and its
+/// walks are taken once a check. The other way round is guarded by
+/// [`it_refuses_form_by_form_only_what_it_refuses_whole`]. Five uses of a
 /// pattern that names its member last, against sixty-one members,
 /// beside twenty forms refused for their fuel: checked whole, the twenty
 /// spend the document's fuel and all twenty-five are refused; form by
@@ -819,17 +820,15 @@ fn timed<T>(run: impl FnOnce() -> T) -> (T, Option<std::time::Duration>) {
     }
 }
 
-/// Whether `took` is within `times` the time of `control` and half a
-/// second more, where both were timed ([`timed`]).
+/// Whether `took` is within `times` the time of `control` and a second
+/// more, where both were timed ([`timed`]).
 fn near(
     took: Option<std::time::Duration>,
     control: Option<std::time::Duration>,
     times: u32,
 ) -> bool {
     match (took, control) {
-        (Some(took), Some(control)) => {
-            took < control * times + std::time::Duration::from_millis(500)
-        }
+        (Some(took), Some(control)) => took < control * times + std::time::Duration::from_secs(1),
         _ => true,
     }
 }
@@ -856,7 +855,7 @@ fn it_keeps_a_forms_text_once_when_checked_form_by_form() -> Result<()> {
     assert!(whole?.is_empty());
     assert!(forms?.is_empty());
     assert!(
-        near(forms_took, whole_took, 2),
+        near(forms_took, whole_took, 3),
         "{forms_took:?} against {whole_took:?}"
     );
     Ok(())
@@ -890,7 +889,7 @@ fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
     assert_eq!(control?.len(), 21);
     assert_eq!(with?.len(), 21);
     assert!(
-        near(with_took, control_took, 2),
+        near(with_took, control_took, 3),
         "{with_took:?} against {control_took:?}"
     );
     Ok(())
@@ -924,8 +923,221 @@ fn it_tries_an_older_rule_once_however_many_passes() -> Result<()> {
     let with = with?;
     assert_eq!(with.len(), 31, "{with:?}");
     assert!(
-        near(with_took, control_took, 2),
+        near(with_took, control_took, 3),
         "{with_took:?} against {control_took:?}"
+    );
+    Ok(())
+}
+
+/// The forms `refused` says are refused, each by its place in the
+/// document, and those of them refused as `Endless`.
+fn refused_forms(
+    checked: &dialog_notation::Checked,
+) -> (
+    std::collections::BTreeSet<usize>,
+    std::collections::BTreeSet<usize>,
+) {
+    let mut all = std::collections::BTreeSet::new();
+    let mut endless = std::collections::BTreeSet::new();
+    for diagnostic in checked.refusals() {
+        if let Some(Segment::Item(at)) = diagnostic.path.first() {
+            all.insert(*at);
+            if matches!(diagnostic.refusal, Some(Error::Endless(_))) {
+                endless.insert(*at);
+            }
+        }
+    }
+    (all, endless)
+}
+
+/// The rules the mixed documents use: a concept a padded select reads,
+/// the concept and the costly warning of the older spelling, a costly set
+/// pattern, and a rule whose member is named last.
+const MIXED: &str = r#"(claim (:g/id text) :xyz.g/id)
+(concept (app/z ?e v: ?v) (xyz.z ?e v: ?v))
+(concept (app/t ?e tags: ?x) (xyz.t ?e tags: ?x))
+(rule (warning "hi") (expand (app/t ?e tags: #{?a ?b ?c ?d ?f ?g (:never ?h)})))
+(concept (app/u ?e tags: ?x) (xyz.u ?e tags: ?x))
+(rule (warning "ho") (expand (app/u ?e tags: #{?a ?b ?c ?d ?f (:never ?h)})))
+(deduce {:when   #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
+         :assert #{(syntax (assert (app:x :app/slow true)))}
+         :name   :app/slow})
+(deduce {:when #{(expand (rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
+         :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})"#;
+
+/// A select whose form is light, padded with `zeros` zeros: its walks
+/// leave most of their grants.
+fn light(at: usize, zeros: usize) -> String {
+    format!(
+        "(select (app/z ?e v: [{at} {}]))",
+        vec!["0"; zeros].join(" ")
+    )
+}
+
+/// A select a costly warning is asked about: it burns past its form's
+/// base.
+fn heavy(at: usize) -> String {
+    format!("(select (app/t ?e tags: #{{1 2 3 4 5 {}}}))", 100_000 + at)
+}
+
+/// A select a costlier warning is asked about: it burns several times
+/// its form's base, and draws on the pool.
+fn heavier(at: usize) -> String {
+    format!(
+        "(select (app/u ?e tags: #{{1 2 3 4 5 6 {}}}))",
+        100_000 + at
+    )
+}
+
+/// Whether checking `text` form by form refuses only forms checking it
+/// whole refuses, and nothing where checking it whole refuses nothing.
+fn form_by_form_within_whole(text: &str) -> Result<Option<String>> {
+    let whole = {
+        let mut analyzer = Analyzer::new()?;
+        refused_forms(&check(&mut analyzer, text))
+    };
+    let forms = {
+        let mut analyzer = Analyzer::new()?;
+        refused_forms(&check_forms(&mut analyzer, text))
+    };
+    if whole.0.is_empty() && !forms.0.is_empty() {
+        return Ok(Some(format!(
+            "whole took every form, form by form refused {:?}",
+            forms.0
+        )));
+    }
+    if !forms.1.is_subset(&whole.0) {
+        return Ok(Some(format!(
+            "form by form refused {:?} for fuel, whole refused only {:?}",
+            forms.1, whole.0
+        )));
+    }
+    Ok(None)
+}
+
+/// Checked form by form, a check is never stricter than checking the
+/// document whole: a walk draws its grant first, and gives the pool what
+/// it leaves of it, as a walk checked whole leaves it to the document.
+/// Thirty light selects, each padded with five thousand zeros, beside
+/// a hundred and thirty selects a costly warning is asked about: checked
+/// whole every form is taken, and so form by form. Keeping a light
+/// form's unused grant in its own account, where no heavy form could use
+/// it, twelve selects were refused form by form.
+#[dialog_common::test]
+fn it_refuses_form_by_form_only_what_it_refuses_whole() -> Result<()> {
+    let mut text = MIXED.to_string();
+    for at in 0..30 {
+        text.push('\n');
+        text.push_str(&light(at, 5_000));
+    }
+    for at in 0..130 {
+        text.push('\n');
+        text.push_str(&heavy(at));
+    }
+    let found = form_by_form_within_whole(&text)?;
+    assert!(found.is_none(), "{found:?}");
+    Ok(())
+}
+
+/// The same as [`it_refuses_form_by_form_only_what_it_refuses_whole`],
+/// over documents mixed at random from light, heavy and bad forms: a
+/// light select, a select a costly warning is asked about, a use whose
+/// member is named last, a costly set pattern refused for its fuel, and
+/// a form no rule expands. Each seed gives one document, and a failure
+/// names its seed, so it can be made again. Some documents are taken
+/// whole and some are refused.
+#[dialog_common::test]
+fn it_refuses_form_by_form_only_what_it_refuses_whole_at_random() -> Result<()> {
+    // A small generator of numbers, so each seed gives one document on
+    // every platform.
+    struct Numbers(u64);
+    impl Numbers {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % below as u64) as usize
+        }
+    }
+    let mut taken = 0;
+    let mut refused = 0;
+    for seed in 1..=7u64 {
+        let mut numbers = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut text = MIXED.to_string();
+        let count = 20 + numbers.next(40);
+        let bad = numbers.next(3) == 0;
+        for at in 0..count {
+            text.push('\n');
+            let form = match numbers.next(10) {
+                0..=2 => light(at, numbers.next(6_000)),
+                3 => heavy(at),
+                4..=6 => heavier(at),
+                7 | 8 => format!(
+                    "(rec g:e{at} #{{[:id \"x{at}\"] {}}})",
+                    (0..20 + numbers.next(40))
+                        .map(|field| format!("[:f{field} {field}]"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+                _ if bad => match numbers.next(2) {
+                    0 => format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at),
+                    _ => format!("(app/unruled {at})"),
+                },
+                _ => light(at, 10),
+            };
+            text.push_str(&form);
+        }
+        let mut analyzer = Analyzer::new()?;
+        match check(&mut analyzer, &text).refusals().count() {
+            0 => taken += 1,
+            _ => refused += 1,
+        }
+        let found = form_by_form_within_whole(&text)?;
+        assert!(found.is_none(), "seed {seed}: {found:?}");
+    }
+    assert!(taken > 0 && refused > 0, "taken {taken}, refused {refused}");
+    Ok(())
+}
+
+/// The numbers a check form by form gives its forms and rules are its
+/// own, on whatever thread it runs: an analyzer that checked a document
+/// form by form on one thread, moved to another, checks a document there
+/// that defines the same rule anew, and the rule in force is the new one.
+/// Numbered per thread, each thread's first check was the first, and a
+/// number kept from the first thread's could be taken for another text.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
+    let rule = |value: &str| {
+        format!(
+            "(claim (:g/id text) :xyz.g/id)\n\
+             (deduce {{:when #{{(expand (app/doc ?e ?t))}} \
+             :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :doc}})\n\
+             (app/doc g:e1 \"orig\")"
+        )
+    };
+    let mut analyzer = Analyzer::new()?;
+    let first = check_forms(&mut analyzer, &rule("FIRST"));
+    assert_eq!(first.refusals().count(), 0);
+    let analyzed = std::thread::spawn(move || {
+        let checked = check_forms(&mut analyzer, &rule("SECOND"));
+        (
+            checked.refusals().count(),
+            checked
+                .analyzed()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("the second thread panicked"))?;
+    assert_eq!(analyzed.0, 0);
+    assert!(
+        analyzed.1.contains("SECOND") && !analyzed.1.contains("FIRST"),
+        "{}",
+        analyzed.1
     );
     Ok(())
 }

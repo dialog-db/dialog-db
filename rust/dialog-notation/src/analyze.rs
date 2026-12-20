@@ -366,6 +366,7 @@ impl Analyzer {
             _ => None,
         };
         loop {
+            crate::pattern::next_pass();
             let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {

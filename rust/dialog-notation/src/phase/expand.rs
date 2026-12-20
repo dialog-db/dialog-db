@@ -189,10 +189,17 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// its base and the whole pool, at least what a document of it alone is
 /// given, and gets one verdict checked whole or form by form; and a
 /// heavy form that needs the pool can be starved by forms that drain it,
-/// as it would be in the same document checked whole. Checked form by
-/// form, a document of many costly forms may be taken where checked
-/// whole it is refused, never the other way: each form has its base, and
-/// its walks are taken once a check.
+/// as it would be in the same document checked whole. A walk draws first
+/// on its grant, then on the form's base, then on the pool, and what it
+/// leaves of its grant goes to the pool, as a walk checked whole leaves
+/// it to the document; a walk given again gives the pool its surplus
+/// again ([`crate::pattern::Kept`]). So the pool a heavy form draws on is
+/// never less than what the document checked whole would give it, and a
+/// check form by form refuses for its fuel only forms the check whole
+/// refuses: tested over documents mixed at random from light, heavy and
+/// refused forms. It may take more: a document of many costly forms can
+/// be taken form by form, each with its base, where checked whole it is
+/// refused.
 pub(crate) const FORM_WORK: usize = WORK / 8;
 
 /// How much fuel each walk of a form grants the document, beyond
@@ -263,7 +270,9 @@ thread_local! {
     /// The walks taken where the forms of a document are judged apart
     /// ([`Rules::walked`]), by the form's text and the rules it was
     /// walked by ([`forget_walks`]).
-    static WALKED: std::cell::RefCell<std::collections::HashMap<(u32, u32), Walk>> =
+    static WALKED: std::cell::RefCell<
+        std::collections::HashMap<(u32, u32), crate::pattern::Kept<Walk>>,
+    > =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -1619,11 +1628,21 @@ impl Rules {
             return crate::pattern::walk(|| 0, WORK, grant(form), || self.walked_within(form));
         }
         let key = (crate::pattern::account(form), self.id());
-        if let Some(walk) = WALKED.with(|walked| walked.borrow().get(&key).cloned()) {
+        if let Some(walk) = WALKED.with(|walked| {
+            walked
+                .borrow_mut()
+                .get_mut(&key)
+                .map(|kept| kept.hit().clone())
+        }) {
             return walk;
         }
-        let walk = crate::pattern::walk(|| key.0, WORK, grant(form), || self.walked_within(form));
-        WALKED.with(|walked| walked.borrow_mut().insert(key, walk.clone()));
+        let (walk, surplus) =
+            crate::pattern::walk_kept(|| key.0, WORK, grant(form), || self.walked_within(form));
+        WALKED.with(|walked| {
+            walked
+                .borrow_mut()
+                .insert(key, crate::pattern::Kept::new(walk.clone(), surplus))
+        });
         walk
     }
 

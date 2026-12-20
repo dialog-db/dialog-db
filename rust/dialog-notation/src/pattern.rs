@@ -723,23 +723,29 @@ struct Accounts {
     pool: usize,
     texts: std::collections::HashMap<std::sync::Arc<str>, u32>,
     /// Which check form by form these are: what an id an earlier one
-    /// gave is told apart by ([`Interned`]).
+    /// gave is told apart by ([`Interned`]), unique in the process.
     check: u64,
+    /// Which pass of the check is under way ([`next_pass`]).
+    pass: u64,
 }
+
+/// How many checks form by form the process has begun: each is numbered
+/// apart, on whatever thread it runs, so a number a value kept from one
+/// check is never taken for another's ([`Interned`]).
+static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 thread_local! {
     /// The fuel of the forms judged apart ([`apart`]); `None` where the
     /// forms of a document share the document's.
     static ACCOUNTS: std::cell::RefCell<Option<Accounts>> =
         const { std::cell::RefCell::new(None) };
-    /// How many checks form by form this thread has begun.
-    static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What `run` gives with the forms of a document judged apart. Each walk
-/// of a form ([`walk`]) burns first a guaranteed base of the form's own,
-/// `base` and the walk's grant, and only once that is spent a burst pool
-/// of `pool` every form shares; with both spent, the form is refused. So
+/// of a form ([`walk`]) burns first its grant, then a guaranteed base of
+/// the form's own, `base`, and only once that is spent a burst pool of
+/// `pool` every form shares, which what walks leave of their grants goes
+/// to; with all spent, the form is refused. So
 /// a form within its base is never starved by the others, wherever it
 /// stands, a lone form has its base and the whole pool, and forms
 /// refused for their fuel cost their bases and the pool once. Each
@@ -756,10 +762,7 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
             ACCOUNTS.with(|accounts| *accounts.borrow_mut() = self.0.take());
         }
     }
-    let check = CHECKS.with(|checks| {
-        checks.set(checks.get() + 1);
-        checks.get()
-    });
+    let check = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let _restore = Restore(ACCOUNTS.with(|accounts| {
         accounts.borrow_mut().replace(Accounts {
             base,
@@ -767,6 +770,7 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
             pool,
             texts: std::collections::HashMap::new(),
             check,
+            pass: 0,
         })
     }));
     run()
@@ -811,39 +815,46 @@ pub(crate) fn account(key: &impl std::fmt::Display) -> u32 {
 ///
 /// [`reset`]: Interned::reset
 #[derive(Default)]
-pub(crate) struct Interned(std::sync::atomic::AtomicU64);
+pub(crate) struct Interned(std::sync::Mutex<Option<(u64, u32)>>);
 
 impl Interned {
     /// The number `text` gives in the check under way, worked out the
     /// first time it is asked in it; `0` where no forms are judged apart.
     pub(crate) fn get(&self, text: impl FnOnce() -> String) -> u32 {
-        use std::sync::atomic::Ordering;
         let check = ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map(|a| a.check));
         let Some(check) = check else {
             return 0;
         };
-        let stamp = (check & 0xffff_ffff) << 32;
-        let kept = self.0.load(Ordering::Relaxed);
-        if kept != 0 && kept & !0xffff_ffff == stamp {
-            return (kept & 0xffff_ffff) as u32;
+        let mut kept = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((stamp, id)) = *kept
+            && stamp == check
+        {
+            return id;
         }
         let id = intern(&text());
-        self.0.store(stamp | u64::from(id), Ordering::Relaxed);
+        *kept = Some((check, id));
         id
     }
 
     /// Forget the number, for a value that has changed.
     pub(crate) fn reset(&mut self) {
-        *self.0.get_mut() = 0;
+        *self
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
 impl Clone for Interned {
     fn clone(&self) -> Self {
-        use std::sync::atomic::Ordering;
-        Interned(std::sync::atomic::AtomicU64::new(
-            self.0.load(Ordering::Relaxed),
-        ))
+        let kept = *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Interned(std::sync::Mutex::new(kept))
     }
 }
 
@@ -853,20 +864,98 @@ impl std::fmt::Debug for Interned {
     }
 }
 
+/// Begin another pass of the check form by form under way ([`apart`]):
+/// what a walk kept from an earlier pass gives the pool again
+/// ([`Kept::hit`]).
+pub(crate) fn next_pass() {
+    ACCOUNTS.with(|accounts| {
+        if let Some(accounts) = accounts.borrow_mut().as_mut() {
+            accounts.pass += 1;
+        }
+    });
+}
+
+/// The pass of the check form by form under way, `0` where none is.
+fn pass() -> u64 {
+    ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map_or(0, |a| a.pass))
+}
+
+/// Give the shared pool of the forms judged apart `fuel` more.
+fn credit(fuel: usize) {
+    ACCOUNTS.with(|accounts| {
+        if let Some(accounts) = accounts.borrow_mut().as_mut() {
+            accounts.pool = accounts.pool.saturating_add(fuel);
+        }
+    });
+}
+
+/// What a walk gave, kept to be given again in a check form by form, with
+/// what it left of its grant ([`walk_kept`]). A walk checked whole is
+/// granted fuel each time it is taken, and leaves what it does not burn
+/// to the document; one given again here does no work, and leaves its
+/// surplus to the shared pool as that walk would have: each time it is
+/// given again in the pass it was taken in, and once in each pass after.
+/// So the pool a check form by form has is never less than the fuel a
+/// check of the document whole would have.
+#[derive(Clone)]
+pub(crate) struct Kept<T> {
+    value: T,
+    surplus: usize,
+    made: u64,
+    credited: u64,
+}
+
+impl<T> Kept<T> {
+    /// `value`, which left `surplus` of its walk's grant, kept in the
+    /// pass under way.
+    pub(crate) fn new(value: T, surplus: usize) -> Self {
+        let pass = pass();
+        Kept {
+            value,
+            surplus,
+            made: pass,
+            credited: pass,
+        }
+    }
+
+    /// The value, given again: its surplus goes to the pool, each time in
+    /// the pass it was kept in, and once in each pass after.
+    pub(crate) fn hit(&mut self) -> &T {
+        let pass = pass();
+        if self.made == pass || self.credited < pass {
+            credit(self.surplus);
+            self.credited = pass;
+        }
+        &self.value
+    }
+}
+
 /// What `run` gives as one walk of the form known by `key` ([`account`]),
 /// bounded by `limit` with its grant and its own allowance
 /// ([`bounded_with`]). Where the forms are judged apart ([`apart`]), the
-/// walk burns the form's base and grant, then the shared pool, and
-/// leaves the document's fuel as it was; elsewhere it burns the
-/// document's.
+/// walk burns its grant, then the form's base, then the shared pool,
+/// gives the pool what it leaves of its grant, and leaves the document's
+/// fuel as it was; elsewhere it burns the document's.
 pub(crate) fn walk<T>(
     key: impl FnOnce() -> u32,
     limit: usize,
     grants: (usize, usize),
     run: impl FnOnce() -> T,
 ) -> T {
+    walk_kept(key, limit, grants, run).0
+}
+
+/// [`walk`], and what the walk left of its grant where the forms are
+/// judged apart: what it gives the pool each time it is given again
+/// ([`Kept`]).
+pub(crate) fn walk_kept<T>(
+    key: impl FnOnce() -> u32,
+    limit: usize,
+    grants: (usize, usize),
+    run: impl FnOnce() -> T,
+) -> (T, usize) {
     if !judged_apart() {
-        return bounded_with(limit, grants.0, grants.1, run).0;
+        return (bounded_with(limit, grants.0, grants.1, run).0, 0);
     }
     walk_apart(key(), limit, grants, run)
 }
@@ -877,7 +966,7 @@ fn walk_apart<T>(
     limit: usize,
     (grant, local): (usize, usize),
     run: impl FnOnce() -> T,
-) -> T {
+) -> (T, usize) {
     let (own, pool) = ACCOUNTS
         .with(|accounts| {
             accounts.borrow().as_ref().map(|accounts| {
@@ -888,29 +977,36 @@ fn walk_apart<T>(
             })
         })
         .unwrap_or((0, 0));
-    struct Restore {
+    struct Restore<'a> {
         key: u32,
         own: usize,
         pool: usize,
         grant: usize,
+        surplus: &'a mut usize,
         fuel: Option<usize>,
         spent: bool,
         cut: bool,
     }
-    impl Drop for Restore {
+    impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            // What the walk burnt comes out of the form's base and grant
-            // first, and only past them out of the pool.
+            // What the walk burnt comes out of its grant first, then the
+            // form's base, and only past them out of the pool; what it
+            // leaves of its grant goes to the pool, as a walk checked
+            // whole leaves it to the document.
             let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
             let given = self
                 .own
                 .saturating_add(self.pool)
                 .saturating_add(self.grant);
             let used = given.saturating_sub(left);
-            let own = self.own.saturating_add(self.grant);
-            let (own, pool) = match used <= own {
-                true => (own - used, self.pool),
-                false => (0, self.pool.saturating_sub(used - own)),
+            *self.surplus = self.grant.saturating_sub(used);
+            let (own, pool) = if used <= self.grant {
+                (self.own, self.pool.saturating_add(self.grant - used))
+            } else if used - self.grant <= self.own {
+                (self.own - (used - self.grant), self.pool)
+            } else {
+                let past = used - self.grant - self.own;
+                (0, self.pool.saturating_sub(past))
             };
             ACCOUNTS.with(|accounts| {
                 if let Some(accounts) = accounts.borrow_mut().as_mut() {
@@ -923,16 +1019,21 @@ fn walk_apart<T>(
             CUT.with(|cut| cut.set(self.cut));
         }
     }
-    let _restore = Restore {
-        key,
-        own,
-        pool,
-        grant,
-        fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
-        spent: SPENT.with(|spent| spent.replace(false)),
-        cut: cut(),
+    let mut surplus = 0;
+    let made = {
+        let _restore = Restore {
+            key,
+            own,
+            pool,
+            grant,
+            surplus: &mut surplus,
+            fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
+            spent: SPENT.with(|spent| spent.replace(false)),
+            cut: cut(),
+        };
+        bounded_with(limit, grant, local, run).0
     };
-    bounded_with(limit, grant, local, run).0
+    (made, surplus)
 }
 
 /// What `run` gives, with at most `limit` fuel burnt by the patterns it

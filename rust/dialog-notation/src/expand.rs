@@ -1746,11 +1746,11 @@ struct Asking {
 thread_local! {
     /// What each try of the rules about syntax gave in the check form by
     /// form under way ([`Expander::ask`]), given again in a later pass.
-    static TRIED: std::cell::RefCell<std::collections::HashMap<Asking, Tried>> =
+    static TRIED: std::cell::RefCell<std::collections::HashMap<Asking, crate::pattern::Kept<Tried>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// The warnings each form was found to have in the check form by form
     /// under way ([`Expander::diagnose`]), given again in a later pass.
-    static WARNED: std::cell::RefCell<std::collections::HashMap<Asking, Warned>> =
+    static WARNED: std::cell::RefCell<std::collections::HashMap<Asking, crate::pattern::Kept<Warned>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -3525,15 +3525,23 @@ impl Expander {
             form: self.form_account(&said),
             rules: self.rules_in_force(),
         });
-        let cached = kept
-            .as_ref()
-            .and_then(|key| TRIED.with(|tried| tried.borrow().get(key).cloned()));
+        let cached = kept.as_ref().and_then(|key| {
+            TRIED.with(|tried| {
+                tried
+                    .borrow_mut()
+                    .get_mut(key)
+                    .map(|kept| kept.hit().clone())
+            })
+        });
         let tried = match cached {
             Some(tried) => tried,
             None => {
-                let tried = self.try_rules(&said, position, &site);
+                let (tried, surplus) = self.try_rules(&said, position, &site);
                 if let Some(key) = kept {
-                    TRIED.with(|kept| kept.borrow_mut().insert(key, tried.clone()));
+                    TRIED.with(|kept| {
+                        kept.borrow_mut()
+                            .insert(key, crate::pattern::Kept::new(tried.clone(), surplus))
+                    });
                 }
                 tried
             }
@@ -3681,13 +3689,13 @@ impl Expander {
     /// the answers of the rules that name the most, the patterns that gave
     /// them, and how much they left to a rest; within a walk's bound of
     /// fuel, where a check is bounded.
-    fn try_rules(&self, said: &Syntax, position: Position, site: &str) -> Tried {
+    fn try_rules(&self, said: &Syntax, position: Position, site: &str) -> (Tried, usize) {
         let mut found: Vec<(Syntax, Option<Signature>)> = Vec::new();
         let mut patterns: Vec<String> = Vec::new();
         let mut least = usize::MAX;
         let said = said.clone();
         let site = site.to_string();
-        crate::pattern::walk(
+        let (tried, surplus) = crate::pattern::walk_kept(
             || self.form_account(&said),
             crate::phase::expand::WORK,
             crate::phase::expand::grant(&said),
@@ -3733,8 +3741,8 @@ impl Expander {
                 }
                 Ok(())
             },
-        )?;
-        Ok((found, patterns, least))
+        );
+        (tried.map(|()| (found, patterns, least)), surplus)
     }
 
     /// What the tree being expanded is known by among the accounts of
@@ -3843,14 +3851,19 @@ impl Expander {
                     .unwrap_or_else(|| crate::pattern::account(&form)),
                 rules: self.rules_in_force(),
             });
-            let cached = kept
-                .as_ref()
-                .and_then(|key| WARNED.with(|warned| warned.borrow().get(key).cloned()));
+            let cached = kept.as_ref().and_then(|key| {
+                WARNED.with(|warned| {
+                    warned
+                        .borrow_mut()
+                        .get_mut(key)
+                        .map(|kept| kept.hit().clone())
+                })
+            });
             let warned = match cached {
                 Some(warned) => warned,
                 None => {
                     let account = kept.as_ref().map_or(0, |key| key.form);
-                    let warned = crate::pattern::walk(
+                    let (warned, surplus) = crate::pattern::walk_kept(
                         || account,
                         crate::phase::expand::WORK,
                         crate::phase::expand::grant(&form),
@@ -3871,7 +3884,10 @@ impl Expander {
                         },
                     );
                     if let Some(key) = kept {
-                        WARNED.with(|kept| kept.borrow_mut().insert(key, warned.clone()));
+                        WARNED.with(|kept| {
+                            kept.borrow_mut()
+                                .insert(key, crate::pattern::Kept::new(warned.clone(), surplus))
+                        });
                     }
                     warned
                 }
