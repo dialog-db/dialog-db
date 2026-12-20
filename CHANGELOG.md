@@ -41,15 +41,15 @@ leaves, of its own: burnt first, and never given back to the document, so
 a macro can copy the long strings its form carries while a long string
 funds no other form. The allowance funds any work of its own walk, so a
 form holding 512 KiB of string may burn a whole walk's bound; that is
-linear in the bytes written, about 0.02 seconds more a MiB. Checked form by form, each form instead has a
-guaranteed base of 524,288 of its own and the same grants for each of its
-walks, and once that is spent draws on a shared burst pool of
-33,554,432. Base and pool last every pass of the check: a walk of the
-agreed spelling taken again by the same rules, every definition of them,
-is given again, and one of the older spelling may burn again what it
-burnt the first time, charged to no one. A form is known by its full
-text. A built-in macro may now be asked fewer times, since walks are
-given again. A form within
+linear in the bytes written, about 0.02 seconds more a MiB. Checked form
+by form, each form instead has a guaranteed base of 524,288 of its own
+and the same grants for each of its walks, and once that is spent draws on a shared burst pool of
+33,554,432. Base and pool last every pass of the check: a walk of
+either spelling taken again of the same form by the same rules in force,
+every definition of them, is given again, burning and doing nothing; one
+whose rules differ is taken again and charged. Forms, parts and rules
+are known by their full text, each kept once a check. A built-in macro
+may now be asked fewer times, since walks are given again. A form within
 its base is never starved by the others; a lone form has its base and
 the whole pool, so it gets one verdict checked whole or form by form;
 and a heavy form that needs the pool can be starved by forms that drain
@@ -105,7 +105,14 @@ What this changes for you:
   refused in a pass of its own, are checked form by form in 8.0 seconds,
   against 8.0 for the same document whose rule names `[:id ?i]` first;
   the pass loop itself is quadratic in such a chain
-  ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
+  ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). The
+  older spelling's rules are kept the same way: two hundred selects
+  asked about by a warning whose set pattern burns much, beside such a
+  chain, are checked form by form in 12.9 seconds against 19.6 without
+  the warning; eighty-two of them, which need the shared pool, are
+  refused once the others have drained it. A `select` of two thousand
+  premises beside a string of a million bytes is checked form by form
+  in 13.4 seconds, as checked whole.
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a

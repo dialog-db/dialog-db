@@ -733,10 +733,13 @@ fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
+    let refused: Vec<Error> = checked
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
     assert!(
-        checked.refusals().count() == 1,
-        "{:?}",
-        checked.diagnostics()
+        matches!(refused.as_slice(), [Error::Unbuilt(part, _)] if part == "([1] 2)"),
+        "{refused:?}"
     );
     assert!(
         analyzed.contains("orig") && !analyzed.contains("FROM-Y"),
@@ -798,5 +801,131 @@ fn it_may_take_form_by_form_what_it_refuses_whole() -> Result<()> {
     let forms = form_refusals(&text)?;
     assert!(!refuses_a_use(&forms), "{forms:?}");
     assert_eq!(forms.len(), 20, "{forms:?}");
+    Ok(())
+}
+
+/// How long `run` takes, natively; nothing in a browser, where a test has
+/// no clock here.
+fn timed<T>(run: impl FnOnce() -> T) -> (T, Option<std::time::Duration>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let start = std::time::Instant::now();
+        let made = run();
+        (made, Some(start.elapsed()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (run(), None)
+    }
+}
+
+/// Whether `took` is within `times` the time of `control` and half a
+/// second more, where both were timed ([`timed`]).
+fn near(
+    took: Option<std::time::Duration>,
+    control: Option<std::time::Duration>,
+    times: u32,
+) -> bool {
+    match (took, control) {
+        (Some(took), Some(control)) => {
+            took < control * times + std::time::Duration::from_millis(500)
+        }
+        _ => true,
+    }
+}
+
+/// Checked form by form, each form's text and each part's is kept once a
+/// check and known by a small number, so a form of many parts beside a
+/// long string costs what checking it whole does: a `select` of five
+/// hundred premises beside a string of a million bytes. Keyed by the
+/// form's whole text at each part asked, it copied and hashed the
+/// million bytes once a part. The time is checked natively, as peak
+/// memory cannot be read here, and the verdict everywhere.
+#[dialog_common::test]
+fn it_keeps_a_forms_text_once_when_checked_form_by_form() -> Result<()> {
+    let premises = (0..500)
+        .map(|at| format!("(app/t ?e v: ?v{at})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = format!(
+        "(concept (app/t ?e v: ?v) (xyz.t ?e v: ?v))\n(select (app/t ?e v: \"{}\") {premises})",
+        "a".repeat(1_000_000)
+    );
+    let (whole, whole_took) = timed(|| refusals(&text));
+    let (forms, forms_took) = timed(|| form_refusals(&text));
+    assert!(whole?.is_empty());
+    assert!(forms?.is_empty());
+    assert!(
+        near(forms_took, whole_took, 2),
+        "{forms_took:?} against {whole_took:?}"
+    );
+    Ok(())
+}
+
+/// The rules in force are known by a number worked out once for each
+/// state of them, never by their whole text at each walk: a rule about
+/// syntax holding a string of a million bytes, used nowhere, beside a
+/// chain of twenty refused concepts and fifty uses of another rule, adds
+/// little to the check form by form. Its text was hashed at every walk.
+#[dialog_common::test]
+fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
+    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    for at in 1..=20 {
+        chain.push_str(&format!(
+            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            at - 1
+        ));
+    }
+    let cheap = format!("{chain}{}", named_last(50, 30)).replace(
+        "#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}",
+        "#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}",
+    );
+    let unused = format!(
+        "(deduce {{:when #{{(expand (app/unused ?x \"{}\"))}} \
+         :assert #{{(syntax (assert (app:x :app/unused true)))}} :name :app/unused}})\n",
+        "b".repeat(1_000_000)
+    );
+    let (control, control_took) = timed(|| form_refusals(&cheap));
+    let (with, with_took) = timed(|| form_refusals(&format!("{unused}{cheap}")));
+    assert_eq!(control?.len(), 21);
+    assert_eq!(with?.len(), 21);
+    assert!(
+        near(with_took, control_took, 2),
+        "{with_took:?} against {control_took:?}"
+    );
+    Ok(())
+}
+
+/// What the older spelling's rules gave is kept, by the rules in force,
+/// and given again in a later pass of a check form by form, burning and
+/// costing nothing: a warning whose set pattern burns much, asked about
+/// by sixty selects beside a chain of thirty refused concepts, adds little
+/// to the check without the warning. Tried again in every pass, it cost
+/// passes times forms.
+#[dialog_common::test]
+fn it_tries_an_older_rule_once_however_many_passes() -> Result<()> {
+    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    for at in 1..=30 {
+        chain.push_str(&format!(
+            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            at - 1
+        ));
+    }
+    let selects = (0..60)
+        .map(|at| format!("(select (app/t ?e tags: #{{1 2 3 4 5 {}}}))", 100_000 + at))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let concept = "(concept (app/t ?e tags: ?x) (xyz.t ?e tags: ?x))\n";
+    let warning = "(rule (warning \"hi\") \
+                   (expand (app/t ?e tags: #{?a ?b ?c ?d ?f ?g (:never ?h)})))\n";
+    let (control, control_took) = timed(|| form_refusals(&format!("{chain}{concept}{selects}")));
+    let (with, with_took) = timed(|| form_refusals(&format!("{chain}{concept}{warning}{selects}")));
+    assert_eq!(control?.len(), 31);
+    let with = with?;
+    assert_eq!(with.len(), 31, "{with:?}");
+    assert!(
+        near(with_took, control_took, 2),
+        "{with_took:?} against {control_took:?}"
+    );
     Ok(())
 }

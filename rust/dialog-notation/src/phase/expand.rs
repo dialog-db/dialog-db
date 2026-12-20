@@ -171,17 +171,20 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// (`Analyzer::analyze_forms`). Each form burns its base and grants
 /// first, and only then a burst pool of [`DOCUMENT_WORK`] that the forms
 /// share; with both spent, it is refused ([`crate::pattern::apart`]).
-/// Base and pool last every pass of the check. A walk of the agreed
-/// spelling taken in one pass by the same rules, every definition of
-/// them, is given again in the next, burning nothing ([`Rules::walked`]);
-/// a walk of the older spelling taken again may burn what it burnt the
-/// first time, charged to no one ([`crate::pattern::rewalk`]). So what
-/// the passes burn together is bounded by the forms' bases, their walks'
-/// grants and the pool, however many passes there are, though the pass
-/// loop's own work is quadratic in a chain of refusals
-/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). A form
-/// is known by its full text, in the walks of both spellings
-/// ([`crate::pattern::account`]). So a form within its
+/// Base and pool last every pass of the check. A walk taken in one pass
+/// is given again in a later one, burning nothing and doing no work,
+/// where it is of the same form by the same rules in force, every
+/// definition of them: the agreed spelling's walks ([`Rules::walked`]),
+/// and what the older spelling's tries of its rules gave, with what
+/// their premises read (`Expander::ask`, `Expander::diagnose`). A walk
+/// whose rules in force differ in a later pass is taken again and
+/// charged as any walk is. So every walk is charged, and what the
+/// passes burn together is bounded by the forms' bases, their walks'
+/// grants and the pool, though the pass loop's own work is quadratic in
+/// a chain of refusals
+/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). Forms,
+/// parts and rules are known by a number the check gives their full
+/// text, kept once ([`crate::pattern::intern`]). So a form within its
 /// base is never starved by others, wherever it stands; a lone form has
 /// its base and the whole pool, at least what a document of it alone is
 /// given, and gets one verdict checked whole or form by form; and a
@@ -260,11 +263,12 @@ thread_local! {
     /// The walks taken where the forms of a document are judged apart
     /// ([`Rules::walked`]), by the form's text and the rules it was
     /// walked by ([`forget_walks`]).
-    static WALKED: std::cell::RefCell<std::collections::HashMap<(String, Arc<str>), Walk>> =
+    static WALKED: std::cell::RefCell<std::collections::HashMap<(u32, u32), Walk>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Forget the walks taken ([`Rules::walked`]), and again when the guard
+/// Forget the walks taken ([`Rules::walked`]) and what the older
+/// spelling's tries gave (`crate::expand::forget_tries`), and again when the guard
 /// this gives is dropped, a panic included: what a check form by form
 /// does around its passes, so no other check is given them.
 pub(crate) fn forget_walks() -> impl Drop {
@@ -272,9 +276,11 @@ pub(crate) fn forget_walks() -> impl Drop {
     impl Drop for Forget {
         fn drop(&mut self) {
             WALKED.with(|walked| walked.borrow_mut().clear());
+            crate::expand::forget_tries();
         }
     }
     WALKED.with(|walked| walked.borrow_mut().clear());
+    crate::expand::forget_tries();
     Forget
 }
 
@@ -741,9 +747,10 @@ pub struct Rules {
     prelude: usize,
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
-    /// What tells these rules from any others ([`Rules::key`]), worked
-    /// out once, and again after the rules change.
-    key: std::sync::OnceLock<Arc<str>>,
+    /// The number these rules are known by in a check form by form
+    /// ([`Rules::id`]), worked out once a check, and again after the
+    /// rules change.
+    id: crate::pattern::Interned,
 }
 
 /// The prelude's rules, read once.
@@ -1129,7 +1136,7 @@ impl Rules {
             rules,
             prelude,
             macros: Vec::new(),
-            key: std::sync::OnceLock::new(),
+            id: crate::pattern::Interned::default(),
         }
         .with_macro(super::view::Html)
         .expect("the prelude has no rule for `view/html`")
@@ -1144,7 +1151,7 @@ impl Rules {
             rules,
             prelude,
             macros: Vec::new(),
-            key: std::sync::OnceLock::new(),
+            id: crate::pattern::Interned::default(),
         }
     }
 
@@ -1195,7 +1202,7 @@ impl Rules {
             ));
         }
         self.macros.push(Arc::new(expander));
-        self.key = std::sync::OnceLock::new();
+        self.id.reset();
         Ok(self)
     }
 
@@ -1224,7 +1231,7 @@ impl Rules {
         let rule = self.read(form)?;
         self.forget(&rule.name);
         self.rules.push(rule);
-        self.key = std::sync::OnceLock::new();
+        self.id.reset();
         Ok(())
     }
 
@@ -1251,7 +1258,7 @@ impl Rules {
                 Err(refusal) => refused.push((at, refusal)),
             }
         }
-        self.key = std::sync::OnceLock::new();
+        self.id.reset();
         refused
     }
 
@@ -1263,7 +1270,7 @@ impl Rules {
             at += 1;
             at <= prelude || kept.name != name
         });
-        self.key = std::sync::OnceLock::new();
+        self.id.reset();
     }
 
     /// The rule about syntax `form` is, as a document may define one.
@@ -1609,42 +1616,36 @@ impl Rules {
         // (`crate::pattern::apart`). A built-in macro is then asked once
         // for what it was asked before.
         if !crate::pattern::judged_apart() {
-            return crate::pattern::walk(String::new, WORK, grant(form), || {
-                self.walked_within(form)
-            });
+            return crate::pattern::walk(|| 0, WORK, grant(form), || self.walked_within(form));
         }
-        let key = (crate::pattern::account(form), self.key());
+        let key = (crate::pattern::account(form), self.id());
         if let Some(walk) = WALKED.with(|walked| walked.borrow().get(&key).cloned()) {
             return walk;
         }
-        let walk = crate::pattern::walk(
-            || key.0.clone(),
-            WORK,
-            grant(form),
-            || self.walked_within(form),
-        );
+        let walk = crate::pattern::walk(|| key.0, WORK, grant(form), || self.walked_within(form));
         WALKED.with(|walked| walked.borrow_mut().insert(key, walk.clone()));
         walk
     }
 
-    /// What tells these rules from any others a document's forms may be
-    /// walked by: every rule a document defined, as it is defined, and
-    /// the words of the built-in macros. Two sets of rules of one key
-    /// expand every form alike.
-    fn key(&self) -> Arc<str> {
-        self.key
-            .get_or_init(|| {
-                let mut key = String::new();
-                for rule in &self.rules[self.prelude..] {
-                    key.push_str(&format!("{rule:?}\u{0}"));
-                }
-                for expander in &self.macros {
-                    key.push_str(expander.word());
-                    key.push('\u{0}');
-                }
-                Arc::from(key)
-            })
-            .clone()
+    /// The number these rules are known by in a check form by form
+    /// ([`crate::pattern::intern`]): the text of every rule a document
+    /// defined, as it is defined, and the words of the built-in macros,
+    /// worked out once a check for each state of the rules. Two states of
+    /// one text expand every form alike; two that differ only in an order
+    /// their text does not fix, or in a float that is not a number, are
+    /// two numbers, which only walks them again.
+    fn id(&self) -> u32 {
+        self.id.get(|| {
+            let mut key = String::new();
+            for rule in &self.rules[self.prelude..] {
+                key.push_str(&format!("{rule:?}\u{0}"));
+            }
+            for expander in &self.macros {
+                key.push_str(expander.word());
+                key.push('\u{0}');
+            }
+            key
+        })
     }
 
     /// [`walked`](Self::walked), within the work it bounds.

@@ -90,6 +90,9 @@ struct Definition {
     /// no fuel ([`crate::pattern::unbounded`]): their work is the
     /// expander's, never a document's.
     prelude: bool,
+    /// The number it is known by in a check form by form, worked out once
+    /// a check from its text ([`crate::pattern::Interned`]).
+    id: crate::pattern::Interned,
 }
 
 /// One form that several definitions take, and which of them stands
@@ -1717,6 +1720,47 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
     }
 }
 
+/// What trying the rules about syntax on a part gave ([`Expander::ask`]):
+/// the answers found and the patterns that gave them, and how much they
+/// left to a rest; or the refusal.
+type Tried = Result<(Vec<(Syntax, Option<Signature>)>, Vec<String>, usize), Error>;
+
+/// The warnings the rules about syntax found of a form, or the refusal
+/// ([`Expander::diagnose`]).
+type Warned = Result<Vec<String>, Error>;
+
+/// What a try of the rules about syntax is kept by in a check form by
+/// form: what tried them, the part tried, where and at which site, the
+/// form it is in, and the rules in force with what their premises read,
+/// each by its number in the check ([`crate::pattern::intern`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Asking {
+    what: &'static str,
+    position: Position,
+    said: u32,
+    site: String,
+    form: u32,
+    rules: Vec<u32>,
+}
+
+thread_local! {
+    /// What each try of the rules about syntax gave in the check form by
+    /// form under way ([`Expander::ask`]), given again in a later pass.
+    static TRIED: std::cell::RefCell<std::collections::HashMap<Asking, Tried>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The warnings each form was found to have in the check form by form
+    /// under way ([`Expander::diagnose`]), given again in a later pass.
+    static WARNED: std::cell::RefCell<std::collections::HashMap<Asking, Warned>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Forget what tries of the older spelling's rules gave ([`TRIED`],
+/// [`WARNED`]): no check form by form is given another's.
+pub(crate) fn forget_tries() {
+    TRIED.with(|tried| tried.borrow_mut().clear());
+    WARNED.with(|warned| warned.borrow_mut().clear());
+}
+
 /// What `run` gives, burning fuel for `rule`'s work where it is bounded
 /// ([`crate::pattern::bounded`]): none for a rule of the prelude, whose
 /// work is the expander's ([`crate::pattern::unbounded`]).
@@ -1948,7 +1992,11 @@ pub struct Expander {
     /// forms judged apart ([`crate::pattern::account`]), by its index:
     /// its text, as the agreed spelling's walks know it. Kept only where
     /// the forms are judged apart.
-    accounts: BTreeMap<usize, String>,
+    accounts: BTreeMap<usize, u32>,
+    /// The number of what the premises of rules about syntax read in a
+    /// check form by form ([`Expander::rules_in_force`]): forgotten when
+    /// a command, a name or a read domain is kept.
+    read_state: crate::pattern::Interned,
     /// For each primitive rule of the last document, which tree it came of.
     origin: Vec<usize>,
     /// Each tree of the last document a primitive rule of which is the same
@@ -2875,6 +2923,7 @@ impl Expander {
             for premise in &clauses.when {
                 if let (true, Some(domain)) = (premise.is_read(), premise.applies()) {
                     self.reads.insert(domain.to_string());
+                    self.read_state.reset();
                 }
             }
             return Ok(Some(rule));
@@ -2908,6 +2957,7 @@ impl Expander {
         }
         if let Some(name) = pattern.applies() {
             self.names.insert(name.to_string());
+            self.read_state.reset();
         }
         // A definition under a signature replaces the one before it
         // under the same: the last write wins. Under another signature
@@ -3043,12 +3093,14 @@ impl Expander {
             self.concepts.insert(declared.name.clone());
             match &answer {
                 Answer::Syntax(template) if items(&pattern).is_empty() && on_channel(template) => {
+                    self.read_state.reset();
                     self.commands.insert(
                         declared.clone(),
                         template.applies().unwrap_or_default().to_string(),
                     );
                 }
                 _ => {
+                    self.read_state.reset();
                     self.commands.remove(declared);
                 }
             }
@@ -3078,6 +3130,7 @@ impl Expander {
                             signature: None,
                             entity_of: Some(declared.name.clone()),
                             prelude: !self.prelude_read,
+                            id: crate::pattern::Interned::default(),
                         })
                     }
                     _ => None,
@@ -3094,6 +3147,7 @@ impl Expander {
             signature,
             entity_of: None,
             prelude: !self.prelude_read,
+            id: crate::pattern::Interned::default(),
         });
         self.syntax.extend(read);
         Ok(None)
@@ -3457,71 +3511,34 @@ impl Expander {
         // `...` adds nothing to one and is taken off.
         let (said, dotted) = open(tree);
         self.keyed(tree, &said, position)?;
-        let mut found: Vec<(Syntax, Option<Signature>)> = Vec::new();
-        let mut patterns: Vec<String> = Vec::new();
-        let mut least = usize::MAX;
         // The rules are tried within a bound of fuel of their own, as a
         // walk of a form of the agreed spelling is
-        // (`crate::phase::expand::WORK`).
-        // Where the forms are judged apart, the rules are tried again in
-        // a later pass for no more than they were the first time, charged
-        // to no one (`crate::pattern::rewalk`).
-        let tried = crate::pattern::rewalk(
-            || {
-                let account = self
-                    .accounts
-                    .get(&self.tree)
-                    .cloned()
-                    .unwrap_or_else(|| crate::pattern::account(&said));
-                let again = format!("ask {position:?} {said}\u{0}{account}");
-                (account, again)
-            },
-            crate::phase::expand::WORK,
-            crate::phase::expand::grant(&said),
-            || -> Result<(), Error> {
-                for rule in &self.syntax {
-                    // Each rule a document wrote burns one for being tried.
-                    if !metered(rule, || crate::pattern::burn(1)) {
-                        return Err(spent(&said, rule));
-                    }
-                    let applied = self.applies(rule, &said, position)?;
-                    let (Answer::Syntax(template), Some(bindings)) = (&rule.answer, applied) else {
-                        continue;
-                    };
-                    let left = left(&rule.pattern, &said, &bindings);
-                    if left > least {
-                        continue;
-                    }
-                    if left < least {
-                        least = left;
-                        found.clear();
-                        patterns.clear();
-                    }
-                    // The answer is filled, and named apart to be compared
-                    // with each found before it.
-                    let answer = metered(rule, || {
-                        let answer = fill(template, &bindings, &site);
-                        let compared = crate::pattern::burn_with(|most| {
-                            answer.as_ref().map_or(0, |answer| {
-                                crate::pattern::bulk_upto(answer, most)
-                                    .saturating_mul(2 + found.len())
-                            })
-                        });
-                        match crate::pattern::exhausted() || !compared {
-                            true => Err(spent(&said, rule)),
-                            false => answer,
-                        }
-                    })?;
-                    let same = unnamed(&answer, &site);
-                    if !found.iter().any(|(other, _)| unnamed(other, &site) == same) {
-                        found.push((answer, rule.signature.clone()));
-                        patterns.push(rule.pattern.to_string());
-                    }
+        // (`crate::phase::expand::WORK`). Where the forms are judged
+        // apart, what trying them gave is kept, by what was tried, where,
+        // in which form and by which rules in force, and given again in a
+        // later pass, burning nothing.
+        let kept = crate::pattern::judged_apart().then(|| Asking {
+            what: "ask",
+            position,
+            said: crate::pattern::intern(&said.to_string()),
+            site: site.clone(),
+            form: self.form_account(&said),
+            rules: self.rules_in_force(),
+        });
+        let cached = kept
+            .as_ref()
+            .and_then(|key| TRIED.with(|tried| tried.borrow().get(key).cloned()));
+        let tried = match cached {
+            Some(tried) => tried,
+            None => {
+                let tried = self.try_rules(&said, position, &site);
+                if let Some(key) = kept {
+                    TRIED.with(|kept| kept.borrow_mut().insert(key, tried.clone()));
                 }
-                Ok(())
-            },
-        );
-        tried?;
+                tried
+            }
+        };
+        let (mut found, mut patterns, _) = tried?;
         self.asked.push((tree.clone(), position, self.tree));
         // A read of a concept says every field, or ends with `...`: one
         // without it fits only a concept whose fields are those it says,
@@ -3659,6 +3676,96 @@ impl Expander {
         Ok(found.swap_remove(chosen).0)
     }
 
+    /// What trying every rule about syntax on `said` in `position` gives,
+    /// a site's own variables named apart by `site` ([`ask`](Self::ask)):
+    /// the answers of the rules that name the most, the patterns that gave
+    /// them, and how much they left to a rest; within a walk's bound of
+    /// fuel, where a check is bounded.
+    fn try_rules(&self, said: &Syntax, position: Position, site: &str) -> Tried {
+        let mut found: Vec<(Syntax, Option<Signature>)> = Vec::new();
+        let mut patterns: Vec<String> = Vec::new();
+        let mut least = usize::MAX;
+        let said = said.clone();
+        let site = site.to_string();
+        crate::pattern::walk(
+            || self.form_account(&said),
+            crate::phase::expand::WORK,
+            crate::phase::expand::grant(&said),
+            || -> Result<(), Error> {
+                for rule in &self.syntax {
+                    // Each rule a document wrote burns one for being tried.
+                    if !metered(rule, || crate::pattern::burn(1)) {
+                        return Err(spent(&said, rule));
+                    }
+                    let applied = self.applies(rule, &said, position)?;
+                    let (Answer::Syntax(template), Some(bindings)) = (&rule.answer, applied) else {
+                        continue;
+                    };
+                    let left = left(&rule.pattern, &said, &bindings);
+                    if left > least {
+                        continue;
+                    }
+                    if left < least {
+                        least = left;
+                        found.clear();
+                        patterns.clear();
+                    }
+                    // The answer is filled, and named apart to be compared
+                    // with each found before it.
+                    let answer = metered(rule, || {
+                        let answer = fill(template, &bindings, &site);
+                        let compared = crate::pattern::burn_with(|most| {
+                            answer.as_ref().map_or(0, |answer| {
+                                crate::pattern::bulk_upto(answer, most)
+                                    .saturating_mul(2 + found.len())
+                            })
+                        });
+                        match crate::pattern::exhausted() || !compared {
+                            true => Err(spent(&said, rule)),
+                            false => answer,
+                        }
+                    })?;
+                    let same = unnamed(&answer, &site);
+                    if !found.iter().any(|(other, _)| unnamed(other, &site) == same) {
+                        found.push((answer, rule.signature.clone()));
+                        patterns.push(rule.pattern.to_string());
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok((found, patterns, least))
+    }
+
+    /// What the tree being expanded is known by among the accounts of
+    /// forms judged apart ([`crate::pattern::account`]), or `part` where
+    /// no tree is.
+    fn form_account(&self, part: &Syntax) -> u32 {
+        self.accounts
+            .get(&self.tree)
+            .copied()
+            .unwrap_or_else(|| crate::pattern::account(part))
+    }
+
+    /// The numbers of the rules about syntax in force, each worked out
+    /// once a check ([`crate::pattern::Interned`]), and of what their
+    /// premises read: the commands declared, the names syntax is defined
+    /// for and the domains installed rules read.
+    fn rules_in_force(&self) -> Vec<u32> {
+        let mut rules: Vec<u32> = self
+            .syntax
+            .iter()
+            .map(|rule| rule.id.get(|| format!("{rule:?}")))
+            .collect();
+        rules.push(self.read_state.get(|| {
+            format!(
+                "{:?}\u{0}{:?}\u{0}{:?}",
+                self.commands, self.names, self.reads
+            )
+        }));
+        rules
+    }
+
     /// `asked` rewritten once, as [`ask`](Self::ask) does, on the path
     /// of the forms rewritten before it. A form met again on the path is
     /// a cycle, and a path longer than [`STEPS`], or an answer deeper
@@ -3721,41 +3828,61 @@ impl Expander {
             // Each form's warnings are matched within a bound of fuel of
             // their own, as it was when it was asked about
             // ([`ask`](Self::ask)).
-            let warned = crate::pattern::rewalk(
-                || {
-                    let account = self
-                        .accounts
-                        .get(&tree)
-                        .cloned()
-                        .unwrap_or_else(|| crate::pattern::account(&form));
-                    let again = format!("warn {position:?} {form}\u{0}{account}");
-                    (account, again)
-                },
-                crate::phase::expand::WORK,
-                crate::phase::expand::grant(&form),
-                || -> Result<Vec<&String>, Error> {
-                    let mut warned = Vec::new();
-                    for rule in &self.syntax {
-                        let Answer::Warning(message) = &rule.answer else {
-                            continue;
-                        };
-                        if !metered(rule, || crate::pattern::burn(1)) {
-                            return Err(spent(&form, rule));
-                        }
-                        if self.applies(rule, &form, position)?.is_some() {
-                            warned.push(message);
-                        }
+            // Where the forms are judged apart, the warnings found are
+            // kept and given again in a later pass, as `ask` keeps what it
+            // tried.
+            let kept = crate::pattern::judged_apart().then(|| Asking {
+                what: "warn",
+                position,
+                said: crate::pattern::intern(&form.to_string()),
+                site: String::new(),
+                form: self
+                    .accounts
+                    .get(&tree)
+                    .copied()
+                    .unwrap_or_else(|| crate::pattern::account(&form)),
+                rules: self.rules_in_force(),
+            });
+            let cached = kept
+                .as_ref()
+                .and_then(|key| WARNED.with(|warned| warned.borrow().get(key).cloned()));
+            let warned = match cached {
+                Some(warned) => warned,
+                None => {
+                    let account = kept.as_ref().map_or(0, |key| key.form);
+                    let warned = crate::pattern::walk(
+                        || account,
+                        crate::phase::expand::WORK,
+                        crate::phase::expand::grant(&form),
+                        || -> Result<Vec<String>, Error> {
+                            let mut warned = Vec::new();
+                            for rule in &self.syntax {
+                                let Answer::Warning(message) = &rule.answer else {
+                                    continue;
+                                };
+                                if !metered(rule, || crate::pattern::burn(1)) {
+                                    return Err(spent(&form, rule));
+                                }
+                                if self.applies(rule, &form, position)?.is_some() {
+                                    warned.push(message.clone());
+                                }
+                            }
+                            Ok(warned)
+                        },
+                    );
+                    if let Some(key) = kept {
+                        WARNED.with(|kept| kept.borrow_mut().insert(key, warned.clone()));
                     }
-                    Ok(warned)
-                },
-            );
+                    warned
+                }
+            };
             let (warned, refusal) = match warned {
                 Ok(warned) => (warned, None),
                 Err(error) => (Vec::new(), Some(error)),
             };
             let said = warned
                 .into_iter()
-                .map(|message| (message.clone(), None))
+                .map(|message| (message, None))
                 .chain(refusal.map(|error| (error.to_string(), Some(error))));
             for (message, refusal) in said {
                 {
