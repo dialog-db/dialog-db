@@ -58,6 +58,21 @@ pub fn on_attr() -> CorpusRelation {
     the!("dialog.rule/on").into()
 }
 
+/// The `dialog.rule/name` attribute: what an inductive rule written as
+/// an effect is called, a symbol, beside its body, which holds it too
+/// (see [`InductiveRule::labeled`]).
+pub fn name_attr() -> CorpusRelation {
+    the!("dialog.rule/name").into()
+}
+
+/// The `dialog.rule/trigger` attribute: the attribute an inductive rule
+/// written as an effect fires on, by its identifier, a symbol, beside its
+/// body, which holds it too. A writer finds an effect to revoke by it
+/// and its name.
+pub fn trigger_attr() -> CorpusRelation {
+    the!("dialog.rule/trigger").into()
+}
+
 /// The `dialog.rule/reads` reverse index for *deductive* rules: one claim
 /// per attribute the rule's body names, valued `on:<domain>/<name>`.
 /// Commit-time dispatch composes these at probe time to close the
@@ -278,6 +293,12 @@ pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
 }
 
+/// The trigger-index entities of the premises an inductive rule reads
+/// where they must hold, `when`: what an effect's trigger is one of.
+pub fn when_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
+    premise_trigger_entities(rule.descriptor().induce.when.iter())
+}
+
 /// The head-index entities for an inductive rule: one per relation any
 /// of its writes asserts or retracts, the reach entity a relation's
 /// `on` key is. Stored as `dialog.rule/induces`.
@@ -316,6 +337,33 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .with()
         .iter()
         .filter_map(|(_, field)| Reach::of(field.the()).on_entity())
+        .collect()
+}
+
+/// The facts of what an inductive rule is called and fires on, where it
+/// is written with them: its `dialog.rule/name` and `dialog.rule/trigger`,
+/// each a symbol.
+fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
+    let label = rule.label();
+    // Each was checked as a relation's name when the rule was labeled or
+    // its body decoded (`InductiveRule::labeled`), by a parse stricter
+    // than this one.
+    let symbol = |name: &String| {
+        Value::Symbol(
+            name.parse::<CorpusRelation>()
+                .expect("a label is a relation's name, checked when it is set"),
+        )
+    };
+    label
+        .name
+        .iter()
+        .map(|name| (name_attr(), symbol(name)))
+        .chain(
+            label
+                .trigger
+                .iter()
+                .map(|trigger| (trigger_attr(), symbol(trigger))),
+        )
         .collect()
 }
 
@@ -467,6 +515,14 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
+        for (the, is) in labels(self) {
+            update.record(
+                the,
+                rule_entity.clone(),
+                is,
+                dialog_corpus::Cardinality::Many,
+            );
+        }
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -481,6 +537,9 @@ impl Statement for &InductiveRule {
         }
         for on in on_entities(self) {
             update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
+        }
+        for (the, is) in labels(self) {
+            update.unrecord(the, rule_entity.clone(), is);
         }
     }
 }

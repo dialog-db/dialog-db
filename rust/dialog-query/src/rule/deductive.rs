@@ -745,9 +745,13 @@ impl DeductiveRule {
                 .or(deferred.as_ref())
                 .expect(DEFERRED);
             let reference = match &spelling.writes {
-                Some(writes) => {
-                    reference::writes_rule("deduce", writes, &spelling.premises, &spelling.needs)
-                }
+                Some(writes) => reference::writes_rule(
+                    "deduce",
+                    writes,
+                    &spelling.premises,
+                    &spelling.needs,
+                    &spelling.label,
+                ),
                 None => reference::rule(
                     "deduce",
                     spelling.conclusion.as_ref().expect(FOLDING),
@@ -847,6 +851,7 @@ impl DeductiveRule {
                 writes,
                 &spelling.premises,
                 &spelling.needs,
+                &spelling.label,
             );
             return body::encode_writes(&body).expect(SPELLED);
         }
