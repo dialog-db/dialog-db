@@ -1538,8 +1538,9 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 /// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
 /// over a listing waits for A2 and is pinned by the head's test; this
 /// one holds whichever they choose. A rule writing the elected value
-/// where text stands is still refused, `Error::Mistyped`, and leaves the
-/// concepts answering as before.
+/// where text stands is still refused, `Error::Mistyped` (a guard: that
+/// write check typed the elected read before this fix too), and leaves
+/// the concepts answering as before.
 #[dialog_common::test]
 async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4283,6 +4284,44 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
     assert_eq!(
         report(&mut notebook, "(select (?t :out/m ?m))").await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// A read that elects, `(?p :a/any* (max ?x))`, reads `?x` as its claim's
+/// type as a bare read does, so a number written out tied to `?x`, which
+/// another fact reads as another number type, is refused as the bare
+/// read's tie is, `Error::Unsupported`, and nothing of the document is
+/// kept. Before, the elected read was not counted and the rule was
+/// accepted, while the same rule over a bare read was refused.
+#[dialog_common::test]
+async fn it_refuses_a_number_tied_across_number_types_through_an_elected_read() -> Result<()> {
+    const CLAIMS: &str = "(claim (:a/any* any) :app.a/any)
+         (claim (:a/n integer) :app.a/n)
+         (claim (:out/x integer) :app.out/x)";
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (p:1 :a/any* 7)) (assert (p:1 :a/n 7))")
+        .await?;
+    for read in ["?x", "(max ?x)", "(min ?x)"] {
+        let rule = format!("(deduce (?p :out/x ?x) (?p :a/any* {read}) (?p :a/n ?x) (?x = 7))");
+        let refused = notebook.submit(&rule).await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Unsupported(why))) if why.contains("ties a number written out to ?x")
+            ),
+            "{rule}: {refused:?}"
+        );
+    }
+    assert!(
+        report(&mut notebook, "(select (?p :out/x ?x))")
+            .await?
+            .is_empty(),
+        "no rule installed"
     );
     Ok(())
 }

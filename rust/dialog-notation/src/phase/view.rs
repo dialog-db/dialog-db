@@ -1852,10 +1852,8 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 /// any other premise as it is.
 fn unelected(premise: &Syntax) -> Syntax {
     fn bare(value: &Syntax) -> Syntax {
-        for word in ["max", "min"] {
-            if let Some(inner @ Syntax::Variable(_)) = super::wrapped(value, word) {
-                return inner.clone();
-            }
+        if let Some(inner) = super::elected_variable(value) {
+            return inner.clone();
         }
         match value {
             Syntax::Map(entries) => Syntax::Map(
