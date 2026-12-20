@@ -372,12 +372,18 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
 fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
     let read = |variable: &str| {
         premises.iter().any(|premise| {
-            if premise.applies() == Some("unless") || folds(premise) {
+            if premise.applies() == Some("unless")
+                || folds(premise)
+                || super::formula_parts(premise).is_some()
+            {
                 return false;
             }
-            let Some((subject, _, value)) = fact_parts(premise) else {
+            let Some((subject, relation, value)) = fact_parts(premise) else {
                 return false;
             };
+            if relation.as_label().is_none() {
+                return false;
+            }
             let mut named = Vec::new();
             value.variables(&mut named);
             if let Some(subject) = subject {
@@ -450,11 +456,14 @@ fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
         return None;
     }
     let folding = rest.iter().any(|premise| {
-        folds(premise) && {
-            let mut named = Vec::new();
-            premise.variables(&mut named);
-            named.contains(&out)
-        }
+        folds(premise)
+            && fact_parts(premise).is_some_and(|(_, _, value)| {
+                let term = match &value {
+                    Syntax::Map(entries) if entries.len() == 1 => entries[0].1.clone(),
+                    other => other.clone(),
+                };
+                matches!(aggregator(&term), Some((_, Syntax::Variable(made))) if *made == out)
+            })
     });
     folding.then(|| {
         (
@@ -467,12 +476,18 @@ fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
     })
 }
 
+/// The constraints that test their sides and make nothing.
+const COMPARISONS: [&str; 5] = ["<", "<=", ">", ">=", "starts-with"];
+
 /// Whether `variable` is the output of a formula among `others`, `(?x
-/// math/floor ?n)`, which binds it.
+/// math/floor ?n)`, which binds it. A comparison, `(?w > ?v)`, tests its
+/// sides and makes nothing.
 fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
     others.iter().any(|premise| {
         super::formula_parts(premise).is_some_and(|(_, name, output)| {
-            name != "=" && matches!(output, Syntax::Variable(found) if found == variable)
+            name != "="
+                && !COMPARISONS.contains(&name)
+                && matches!(output, Syntax::Variable(found) if found == variable)
         })
     })
 }
@@ -513,8 +528,8 @@ fn collect_options(value: &Syntax, into: &mut Vec<String>) {
 /// (deduce (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
 /// ```
 ///
-/// and reads `(?t :fold-<hash>/max* (max ?v))`, an election over the
-/// rows' values, reported as `:out/m`. The head's
+/// and reads `(?t :fold-<hash>/max* (max ?m))`, an election over the
+/// rows' values, beside the premises as written, reported as `:out/m`. The head's
 /// relation is not read: it names what the select answers, and its claim
 /// gives the fold its type. The relation is named by a hash of the whole
 /// select, so two selects fold two rules. `None` for any other form.
@@ -556,9 +571,16 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         ))));
     }
     let named = relation_name.as_label().unwrap_or_default();
-    let Some(claim) = relations.claims(named).first() else {
+    let claims = relations.claims(named);
+    let Some(claim) = claims.first() else {
         return Err(refuse(relations.undeclared(named)));
     };
+    if claims.len() > 1 {
+        return Err(refuse(Error::Refused(format!(
+            "{head} folds into `:{named}`, which names several claims: what the fold answers \
+             is typed by one, so name the relation in full"
+        ))));
+    }
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
     let types = super::view::bound_types(rest, relations);
@@ -611,7 +633,19 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     if let Syntax::Application(_, operand) = &mut rule {
         operand.items.extend(rest.iter().cloned());
     }
-    let read = author(parsed(&format!("(?s :{folded}* ({word} ?o))")).map_err(refuse)?);
+    // The select reads the fold into a variable of its own, beside the
+    // premises as its author wrote them, so every check a select's
+    // premises meet they meet as before, and a refusal names them as
+    // written; each row of a subject reports the one fold.
+    let read = {
+        let tree = renamed(
+            parsed(&format!("(?s :{folded}* ({word} ?m))")).map_err(refuse)?,
+            "m",
+            "m[head]",
+        );
+        let tree = renamed(tree, "s", "s[head]");
+        placed(tree, "s[head]", subject)
+    };
     let mut answers = Vec::new();
     if let (Some((domain, name)), Some((fold_domain, _))) =
         (claim.the.split_once('/'), attribute.split_once('/'))
@@ -622,7 +656,7 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
         return Ok(None);
     };
     let mut operand = operand.clone();
-    operand.items = vec![read];
+    operand.items = std::iter::once(read).chain(rest.iter().cloned()).collect();
     Ok(Some(Lifted {
         tree: Syntax::Application(operator.clone(), operand),
         claims: vec![fold_claim],

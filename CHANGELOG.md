@@ -32,13 +32,21 @@ greatest `?v` the premises bind for `c:1`.
 What this changes for you:
 
 - `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
-  binds `?v` (a read, an equality, or a formula's output), answer the
+  binds `?v` (a read, an equality, or a formula's output, not a
+  comparison), answer the
   greatest or least `?v` of each `S`, reported as `:rel`. The head's relation is not read; its claim gives the
   answer's type and must be declared, or the select is refused,
   `Error::Undeclared`. Through a select asked once and a select kept
   standing alike.
-- A head that elects what it reads itself, `(select (?t :c/v* (max
-  ?v)))`, answers as before.
+- The head's relation is not read once a premise binds `?v`: where it
+  held values, their election is no longer joined in, and a head
+  naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
+  (?t :c/name _) (?v = 3))`, answers the fold of the rows, not the
+  subjects whose greatest value is 3.
+- A head that elects what only it reads, `(select (?t :c/v* (max
+  ?v)))`, answers as before, and so does one whose value a comparison
+  only tests, `(0 < ?v)`. A comparison binds nothing; an equality binds
+  through one tie to a value or to a read.
 - Refused at the check, each where the old reading was accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
@@ -47,8 +55,7 @@ What this changes for you:
     `Error::Refused`;
   - a head electing a value only a premise's fold binds,
     `(?t :c/v* (count ?n))`, `Error::Unsupported`;
-  - premises holding a list that holds itself, `Error::BoundTwice`, as
-    a select's own premises already were;
+  - a head relation naming several claims, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;
   - a value a premise reads optionally, `(?t :c/v* (option ?v))`,
     `Error::Unsupported`;

@@ -951,24 +951,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             refused.push((at, (Vec::new(), error)));
         }
     }
-    // A select whose head folds its rows lays a rule holding the premises
-    // its author wrote ([`super::fold`]): they are refused as the select's
-    // own would be, in its place.
-    for (at, laid) in &folds {
-        if refused.iter().any(|(held, _)| held == at) {
-            continue;
-        }
-        for rule in laid {
-            let premises = rule
-                .operand()
-                .map(|operand| operand.items.get(1..).unwrap_or_default().to_vec())
-                .unwrap_or_default();
-            if let Some(error) = self_holding(&premises, &concepts) {
-                refused.push((*at, (Vec::new(), error)));
-                break;
-            }
-        }
-    }
     // What the concepts it defines bind is kept for the documents after
     // it, where a read of them is checked through it.
     for (relation, clauses) in
@@ -986,7 +968,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             *tree = equated_right(tree);
         }
     }
-    // And so is one among the premises a select's head fold laid.
+    // And so is one among the premises a select's head fold laid, which
+    // holds them as the select's author wrote them.
     for laid in folds.values_mut() {
         for rule in laid.iter_mut() {
             if equates_left(rule) {
