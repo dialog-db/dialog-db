@@ -354,7 +354,8 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
     let ping = r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
         (claim (:todo/poked* entity) :app.todo/poked)
-        (assert (cfg:main :todo/poked* ?t) (_ :todo/poke! {:item ?t}))"#;
+        (effect (_ :todo/poke! {:item ?t}) :name :app.todo/poked
+          (assert (cfg:main :todo/poked* ?t)))"#;
     let mut notebook = titled().await?;
     notebook.submit(ping).await?;
     notebook

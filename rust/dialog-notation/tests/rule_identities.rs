@@ -60,9 +60,12 @@
 //! 2026-12-20, to confirm): an inductive rule's premise naming no layer
 //! reads `:in :memory`, and the layer a premise names is part of its
 //! identity, so the twelve inductive rules whose premises read a
-//! relation naming no layer move; deductions, whose members still name
-//! no layer, keep theirs. The fixtures ported their session facts to
-//! `:in :session` at the same time.
+//! relation naming no layer move (the grocery flip, the hand-written
+//! haiku list's remove, two of the todo list's, seven of the notebook's
+//! and one of the table's); deductions, whose members still name no
+//! layer, keep theirs, and so do effects whose only premise is their
+//! command. The fixtures ported their session facts to `:in :session` at
+//! the same time.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -166,7 +169,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:F5kHQWoA4PJr3Ti21ssBDodNDK6g1s7fjoUuhsf4kBWd",
+            "induce rule:GYU7kfYDjSiB642kT2t4vYWDjypVyGbpDZh3KhGeQh6f",
         ],
     ),
     (
@@ -289,11 +292,15 @@ fn it_keeps_the_identities_of_the_rules_of_forms_that_do_not_repeat() -> Result<
 /// the grocery list's flip, `:grocery/flip`, and the haiku todo list's
 /// add, mark-done and retitle, `:todo/add`, `:todo/mark-done` and
 /// `:todo/retitle`, each written as a named top-level `assert` or
-/// `assert*` with premises, whose name was stored nowhere.
+/// `assert*` with premises, whose name was stored nowhere. The grocery
+/// flip's was `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL` until
+/// its premise reading `:grocery/item`, naming no layer, came to read
+/// `:in :memory` (decision A', 2026-12-20); the haiku todo list's read
+/// only their command, in the channel, and keep theirs.
 const UNLABELED: &[(&str, &[&str])] = &[
     (
         "grocery",
-        &["induce rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL"],
+        &["induce rule:66odBM27BfJFSXffWmLA4Y4Urf4qW9Q1zAkTaWQefjyj"],
     ),
     (
         "haiku-todo",
