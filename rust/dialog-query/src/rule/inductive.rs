@@ -25,9 +25,10 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::Identity;
+use crate::rule::canonical::{Identity, Label};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
+use crate::rule::statement;
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
 use crate::{Environment, Parameters, Proposition};
@@ -151,6 +152,39 @@ impl InductiveRule {
         self.analysis.needs()
     }
 
+    /// This rule called `label.name` and firing on `label.trigger`, as an
+    /// effect is written: both are part of what it is, so the same body
+    /// under another name is another rule. Each is a relation's name,
+    /// `domain/name`, and the trigger is an attribute the rule reads
+    /// where it must hold, `when`.
+    pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
+        if let Some(trigger) = &label.trigger {
+            let read = trigger
+                .parse::<dialog_corpus::Relation>()
+                .ok()
+                .and_then(|relation| statement::on_entity(&relation));
+            let when = statement::when_entities(&self);
+            if !read.is_some_and(|read| when.contains(&read)) {
+                return Err(TypeError::TypeInference {
+                    reason: format!(
+                        "an effect fires on `{trigger}`, which no premise of it reads where \
+                         it must hold"
+                    ),
+                });
+            }
+        }
+        match self.analysis.labeled(label)? {
+            None => Ok(self),
+            Some(analysis) => Ok(InductiveRule { analysis }),
+        }
+    }
+
+    /// What this rule is called and the attribute it fires on, where it
+    /// is written with them.
+    pub fn label(&self) -> &Label {
+        &self.spelling().label
+    }
+
     /// The rule's canonical spelling, taken as it compiled: an inductive
     /// rule is always one its writer compiles.
     fn spelling(&self) -> &Arc<Identity> {
@@ -176,6 +210,7 @@ impl InductiveRule {
             self.canonical_writes(),
             &identity.premises,
             &identity.needs,
+            &identity.label,
         )
         .expect(SPELLED);
         identity::entity("rule:", reference)
@@ -200,6 +235,7 @@ impl InductiveRule {
             self.canonical_writes(),
             &spelling.premises,
             &spelling.needs,
+            &spelling.label,
         );
         body::encode_writes(&body).expect(SPELLED)
     }
@@ -253,13 +289,15 @@ impl InductiveRule {
 
     /// This rule as its author spelled it: the body and the writes.
     pub fn descriptor(&self) -> InduceDescriptor {
-        match &self.analysis.authored {
+        let mut descriptor = match &self.analysis.authored {
             Some(authored) => InduceDescriptor::new(
                 authored.writes.as_deref().unwrap_or(self.writes()).clone(),
                 &authored.premises,
             ),
             None => InduceDescriptor::new(self.writes().clone(), &self.analysis.premises),
-        }
+        };
+        descriptor.induce.label = self.label().clone();
+        descriptor
     }
 
     /// This rule as a release before writes spelled it, as the author
@@ -292,7 +330,10 @@ impl InductiveRule {
     /// This rule in its canonical spelling, whose encoding its identity
     /// hashes and its body stores.
     pub fn canonical_descriptor(&self) -> InduceDescriptor {
-        InduceDescriptor::new(self.canonical_writes().clone(), &self.spelling().premises)
+        let mut descriptor =
+            InduceDescriptor::new(self.canonical_writes().clone(), &self.spelling().premises);
+        descriptor.induce.label = self.label().clone();
+        descriptor
     }
 }
 

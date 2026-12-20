@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### An inductive rule may be called by a name and fire on a trigger, both part of what it is
+
+[the pull request of C4's engine side] (target notation C4, OQ7; the
+`effect` form that writes it follows).
+
+An inductive rule written as an effect is found again, to revoke it, by
+the attribute it fires on and the name it was given. `InductiveRule::labeled`
+takes both, a `Label` of a `name` and a `trigger`, each a relation's
+name, `domain/name`. They are part of the rule's body and so of its
+identity: the same body under another name is another rule. The rule is
+stored with them beside its body, as `dialog.rule/name` and
+`dialog.rule/trigger`, each a symbol, which a branch derives from the body
+as it does `dialog.rule/on`: an application cannot write them, and one a
+peer wrote that the body does not hold is withdrawn by the next commit
+touching the rule. A rule written without them is encoded, and so
+identified, as before.
+
+What this changes for you:
+
+- `InductiveRule::labeled(Label)` and `InductiveRule::label()` are new,
+  and `Induce` has a `label` field.
+- `InductiveRule::labeled` refuses a trigger no premise of the rule reads
+  where it must hold, and a name or trigger that is no relation's name,
+  as `TypeError::TypeInference` and `TypeError::InvalidAttributeSyntax`.
+- `dialog_corpus::tree::RULE_STORAGE` holds `dialog.rule/name` and
+  `dialog.rule/trigger`; a commit writing either as an application's
+  fact is refused, `DialogCorpusError::ReservedRelation`.
+
+Why: revoking an effect by its trigger and name (`(retract (effect
+:app.todo/toggle :name :app/flip))`, decided 2026-12-16, OQ7) needs both
+stored where a writer can find them, and stored so that a peer cannot
+name a rule what it is not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: every rule a replica holds is written
+  without a name or a trigger and keeps its body, bytes and identity.
+- A release before this one cannot read the body of a rule written with
+  a name or a trigger (its body has keys that release does not know): it
+  sets the rule aside as `dialog.rule/invalid`, and every other rule and
+  fact answers as before. Nothing need be run.
+
 ### Breaking: the older notation is gone, and a formula has one spelling
 
 [#1097](https://github.com/dialog-db/dialog-db/pull/1097) (milestone 1.2,
