@@ -895,8 +895,10 @@ fn credit(fuel: usize) {
 /// to the document; one given again here does no work, and leaves its
 /// surplus to the shared pool as that walk would have: each time it is
 /// given again in the pass it was taken in, and once in each pass after.
-/// So the pool a check form by form has is never less than the fuel a
-/// check of the document whole would have.
+/// So at every point the pool a check form by form has drawn on is no
+/// more than the fuel a check of the document whole has burnt, and each
+/// form's base only adds to it: where the check whole never runs out,
+/// the check form by form never does.
 #[derive(Clone)]
 pub(crate) struct Kept<T> {
     value: T,

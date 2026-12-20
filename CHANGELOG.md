@@ -101,8 +101,12 @@ What this changes for you:
   are taken too, where checked whole all twenty-five are refused. A walk
   draws on its grant first, then on its form's base, then on the pool,
   and leaves what it does not burn of its grant to the pool, as checked
-  whole it leaves it to the document, so a check form by form refuses for
-  fuel only forms the check whole refuses; it may take more. Two hundred such
+  whole it leaves it to the document: a check form by form has at least
+  the fuel of the check whole, and its bases besides. So a document taken
+  whole has every form taken form by form, and no form refused whole for
+  a reason other than its fuel is taken form by form. In a document
+  refused whole, which forms run out follows the order of the walks, and
+  form by form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
   against 8.0 for the same document whose rule names `[:id ?i]` first;
