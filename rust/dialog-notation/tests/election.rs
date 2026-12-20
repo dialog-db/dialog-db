@@ -1451,11 +1451,11 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
-/// concept `:todo/placed` fail whenever they are read `:in _`, with the
-/// engine's `EvaluationError::UnorderedLayers`: read so, they read across
-/// every layer a deduction each of whose premises names its own layer,
-/// the two unordered. (They read it `:in ?l`, `?l` bound, which answers
-/// within that layer since decision A' of 2026-12-20,
+/// concept `:todo/placed*` fail whenever they run, with the engine's
+/// `EvaluationError::UnorderedLayers`: they read `:in ?l`, the layer
+/// free, a deduction each of whose premises names its own layer, the two
+/// unordered. (They read it `:in ?l` with `?l` bound before, which
+/// answers within that layer since decision A' of 2026-12-20,
 /// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`.)
 /// Beside them, in one document, a view of other markup over the same
 /// facts, `:todo/plain`, is subscribed alone. Commits that would make
@@ -1471,13 +1471,14 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
-(claim (:todo/placed {:title text}) :app.todo/placed)
+(claim (:todo/placed* {:title text}) :app.todo/placed)
 (deduce (?t :todo/card {:title ?title :rank ?r})
   (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
-(view/html (?t :todo/page [:p ?title])
-  (?t :todo/card {:title ?title}))
-(concept (?t :todo/placed {:title ?title})
-  (?t :todo/card {:title ?title}))
+(view/html (?t :todo/page [:ul ... #{[:li ?title]}])
+  (?t :todo/title _ :in memory:a)
+  (?t :todo/card {:title ?title} :in ?l))
+(concept (?t :todo/placed* {:title ?title})
+  (?t :todo/card {:title ?title} :in ?l))
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
@@ -1502,8 +1503,8 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
         [format!("(t:1 :todo/plain {})", plain.value())]
     );
     for tripwire in [
-        "(select (?t :todo/page {:html ?h} :in _))",
-        "(select (?t :todo/placed {:title ?x} :in _))",
+        "(select (?t :todo/page {:html ?h}))",
+        "(select (?t :todo/placed* {:title ?x}))",
     ] {
         let selected = replica.rows(tripwire).await;
         assert!(

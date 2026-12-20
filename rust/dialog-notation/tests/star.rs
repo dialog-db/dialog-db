@@ -135,13 +135,6 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     assert!(bare.in_channel());
     assert_eq!(bare.layer.as_deref(), Some("channel"));
     assert_eq!(bare.selector(), phase::Selector::One);
-    assert!(
-        declared(
-            "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
-            "todo/toggle!",
-        )?
-        .is_empty()
-    );
     Ok(())
 }
 

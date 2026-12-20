@@ -46,6 +46,14 @@
 //! for the rules over the commands, two `concept`s for a block and a
 //! route read whole, and the routes written once as `assert` with a
 //! premise.
+//! Every fixture's were recorded again when a read naming no layer came
+//! to read where it is evaluated (decision A', taken by agents
+//! 2026-12-20, to confirm): an inductive rule's premise naming no layer
+//! reads `:in :memory`, and the layer a premise names is part of its
+//! identity, so the twelve inductive rules whose premises read a
+//! relation naming no layer move; deductions, whose members still name
+//! no layer, keep theirs. The fixtures ported their session facts to
+//! `:in :session` at the same time.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -149,7 +157,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL",
+            "induce rule:66odBM27BfJFSXffWmLA4Y4Urf4qW9Q1zAkTaWQefjyj",
         ],
     ),
     (
@@ -171,15 +179,15 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
             "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
-            "induce rule:8SAqhZjt9JQXSxmuorxcpi4Eh1ta5BFmHUNdkC5zhij1",
+            "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
         ],
     ),
     (
         "todo",
         &[
             "induce rule:3Vjv4ss4577nsYxko8wL5zok7jqR7HS5CUpH2u1PKUQj",
-            "induce rule:Eb2wsJ1WSBJLvVFLUa9hRbV9idG8bQgP8BkZFYS1f9zX",
-            "induce rule:AzKyQ3RXMNx3wYeKGcmfmUiR5TAG82PXQc33txvuZFJB",
+            "induce rule:BVty47AmmpJ6KBQgjurbs2qFDzzjzeFYmKNijD6kutBG",
+            "induce rule:Fwz9sy2rGbBTHcXoqRgkeojxZbJj7v1b97makY3FRRsW",
             "deduce rule:7DipRGpareh466VyTBwWDDaRceSZTdnhk6y9FYxecqn3",
         ],
     ),
@@ -191,7 +199,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "deduce rule:DVZbBePtBoG9JqCLPnEEJZ1vaPoxurj7PtaNP8rrZqBS",
             "deduce rule:45LeKTtqQovpNufGfA2S8nFLVdLFAeGc3uT8K4Qh3k1q",
             "deduce rule:9mdJKk2e8PGxXto7Gee8u4dFSaqaFuSjr97VeJCyCNDv",
-            "induce rule:4RCAX1q6oChpPzTdLWt5h8H3FW3NVTHFXkbBEFPJJ2jq",
+            "induce rule:6aLg87FnJAj9sXbdzhv6NtxamhAG6rQipxZvNvEwmBLQ",
             "induce rule:FA4Viacjry4Tij4nPHQM5jexaChbVJgBGVjEMD8E4At8",
             "deduce rule:87WseMVYFy7mQybStja85W4iMFpmFrnVGLSXDvzu3rMG",
             "deduce rule:FkXnp3nehww99HjDQAh1w2ssTdN6kLebPmjQPVReDbJ5",
@@ -201,16 +209,16 @@ const BEFORE: &[(&str, &[&str])] = &[
             "deduce rule:9hVWJPaiJZZ3Mszf8DkcvwBQnpqgPGfiR18AKyuZaFjs",
             "deduce rule:3Nkg6xCsZ8EKoBEBPww9U77HF45wh7bomPyrFqTvKsh4",
             "deduce rule:69qqoqdkzfLQL27qomV9Fmjoi2b5nbKgxbvDwXqhB6By",
-            "induce rule:25aAdfqgCG7C4aY7QAwsufpf1wVBtnSG4HbbudW1W47K",
-            "induce rule:3ZsqpL7QkwHnjvY7F3Yji8fSr8jiwWAuvC9BpgQwcY3n",
+            "induce rule:E3eYKxTszTcFE3tHixEQbm1qdLwwa1xHjeDDdTpxwFEy",
+            "induce rule:AXTQyCMHGH1NCZZxCWCu5BjLMmXd3JiK5RsRcMFuMfww",
             "induce rule:4zA6wWm7Pc7RRKEC6guAioV7dn9wMvDnubDSQfjVGNHC",
             "induce rule:B1buf61mL5K1xvunMoVnYxF3fyCdkEG61K6sr91H1LyZ",
             "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
-            "induce rule:ALWTWh2S8BemyXJvPtuS3ywzBhc4gnXk7HHTxhc1zX1X",
+            "induce rule:5X4ThrQEzh8mRCdaAqZqJqT2tKdun4gNMfYZ7uLkAj6s",
             "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
-            "induce rule:AvqwKma4JZybKBzczCN9pFMNZFWv1r3MmPoNb7tCWhb1",
-            "induce rule:8MUPPPLcefyy6v1Q31bh9QT1XYphNHrH7i8Ae8rtKnkV",
-            "induce rule:6v78i3vWhZc5RiK1GR8cDxXoc9TUEq5VquaRCpamFai1",
+            "induce rule:Ewf7UoVQvMGtGPwb67YXbFvzYKz9dbwVPcELCCuZGvmb",
+            "induce rule:3uGyxETPfqsaFh9bLWt8AigsEYX98xqocmieiUuwq1oA",
+            "induce rule:95DTpcQX5jpTqr2uYPLvDZrZnNDwLqiVBZCsV29LN9ZK",
         ],
     ),
     (
@@ -224,7 +232,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:8KfuJyBfhHZCQF5sSS5LYxizChxAbiz5vb2oevNFQDZ",
             "induce rule:BXZCL3A5eTHaBE72NijzMFftw5xUrypkbQ281YNFvP5c",
             "induce rule:Lf35u4dJDCbJDq5gfBpqbdVb3wYCgDGHSjDUpWuYynC",
-            "induce rule:5e7HhoBdDNSPQRpLcnMzoo5oYe4TasogdCHBySsZXdaX",
+            "induce rule:3guB9SPdjk2vfa1YKMNmp5GRiDudcTg1tLc6bwizWzB2",
             "induce rule:4viUUUQvndt23UQbjmKYG4uM2AyS6NrRzue51yw1ZJxe",
             "induce rule:JAUzDfYz8i48SknNBUpgxcKDVTvHVp7rt7dRzzzaNt2v",
             "induce rule:8FT3DvP5pvd6LTEEH5L5yU61BrTJHoQJ1usKSi3kjsQn",

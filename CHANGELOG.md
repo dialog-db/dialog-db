@@ -14,6 +14,122 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a read naming no layer reads where it is evaluated, and a claim says no layer
+
+Milestone 1.2, C1 part 4 (decision A'). This decision was taken by
+agents on 2026-12-20, to confirm with the maintainer.
+
+A read that names no layer elected one value across every layer, so a
+`select` of a title answered the session's draft as soon as one was
+written, and a claim could say `:in :session` to change what every read
+and write of it meant. Now a read naming no layer reads where it is
+evaluated. Evaluated directly, a `select`'s read, a page's top-level read
+or a premise of an `induce`, `assert`, `retract` or `effect` rule, it
+reads `:in :memory`, the primary, for a stored relation and a deduced one
+alike; a deduced one is then evaluated within the primary. A member of a
+definition's body, a concept's, a view's or a `deduce`'s, reads in the
+layer the definition is read in, to any depth, so a definition read
+`:in :session` reads its members in the session. A member naming a layer
+keeps it. A claim says no layer: where a fact is kept is written on the
+fact, read or written. Writes naming no layer still go to `:memory`. The
+election across every layer is spelled `:in _`.
+
+What this changes for you:
+
+- An unmarked `select`, `(select (?t :todo/title ?x))`, answers what the
+  primary holds: a value only the session (or another layer) holds is
+  not answered, and of two values the primary's is. It answered the
+  value elected across every layer; write `(?t :todo/title ?x :in _)` for
+  that.
+- A premise of an `assert`, `retract`, `induce` or `effect` rule naming
+  no layer reads the primary; it read across every layer. A rule that
+  must see the session writes `:in :session` on the premise, one that
+  must elect across every layer `:in _`.
+- A read of a concept or a view naming no layer, in a `select` or a
+  page, evaluates it within the primary: its members naming no layer read
+  the primary, and its members naming a layer keep it. Read `:in
+  :session`, its members read the session. Read `:in _`, it elects across
+  every layer as a bare read did.
+- A definition read in another's body reads in the layer the outer read
+  names, to any depth; a member naming a layer keeps it at every depth.
+  A member written `:in _` inside a definition is still stored as a
+  blank, and so is read in the outer read's layer.
+- A concept, view or `deduce` whose every member names its own layer,
+  `(concept (?t :todo/pinned {:title ?x}) (?t :todo/title ?x :in
+  :session))`, read in a named layer (`:in :memory`, the default of an
+  unmarked read, or a bound `:in ?l`) is now evaluated within it, each
+  member in the layer it names, and its deduction lies in the layer read.
+  It answered only where its deduction's topmost cited layer was the one
+  read, so an unmarked read answered nothing; a body citing two layers
+  no stack orders no longer fails such a read with
+  `EvaluationError::UnorderedLayers` (read `:in ?layer` with the layer
+  free, or `:in _`, it still does). This is a change to `dialog-query`
+  (`DeductiveRule::within_layer`).
+- An attribute read of a relation derived on a cycle of rules naming its
+  layer by a constant, which every unmarked read now does, answers what a
+  read naming none answered, the fixpoint's rows, as a recursive concept
+  read `:in` a layer already did. It failed with "derived on a cycle of
+  rules … not supported there". A layer the read binds is still refused.
+- A view kept as a shape and placed in another (a call), or selected,
+  reads its body in the layer the call or the select names: a call read
+  `:in :session` places the callee's body with `:session` on its members
+  naming no layer, and a select naming no layer reads the shape's body
+  in the primary. A call naming a layer was refused,
+  `ShapeError::Called`; a select of a shape naming a layer was refused
+  too, as a read of a shape's value other than by a select.
+- `(claim (:x/y text :in :session) …)` and `(claim (:x/y text) {:the
+  :app.x/y :in :session})` are refused at the check,
+  `Error::ClaimLayer`, a new variant naming the layer and the remedy,
+  `:in :session` written on the facts; nothing of the document is
+  written. `Error::Layered`, a claim saying two layers, is no longer
+  raised. `Claim::layer` is `None` for every claim a document declares;
+  the claim a `!` name derives keeps `channel`, so `(:x/y! …)` reads and
+  writes the channel as before. A claim declared in the channel, which a
+  page's handler could post and a write of which went to the channel, is
+  now written `:in :channel` on the fact, or sent by its `!` name.
+- The notation's fixtures and tests are ported: the layered todo's
+  `:layer/hidden`, `:sidebar/destination`, `:sidebar/dragging`,
+  `:sidebar/over` and `:list/dragging`, the chat's page channel and
+  window, the paged query's window, the notebook's `:notebook/retitled`
+  and the draft of `tests/layers.rs` write and read `:in :session` on
+  every fact; the haiku todo's command status is written by its `!` name;
+  tests that meant the election across every layer read `:in _`.
+
+Why: one place answers what a read naming no layer means, where it is
+evaluated. A select no longer changes its answer with what a session
+holds unless it says so, and a definition stays reusable in any layer,
+as SPARQL's `GRAPH` scopes a pattern. A claim saying a layer made one
+spelling of a fact mean different layers in different documents (R46 to
+R48 agreed claims lose `:in`).
+
+#### Compatibility and migration
+
+- Rules whose premises name no layer compile differently: an `induce`,
+  `assert`, `retract` or `effect` rule's premise naming no layer is
+  stored `:in :memory` where it was stored with a blank layer, so such a
+  rule has a new identity. Concepts, views and `deduce` rules compile as
+  before (their unmarked members stay blank) and keep their identities.
+  `rule_identities.rs` records the fixtures' new identities.
+- A rule stored by an earlier release, its premise blank, is not
+  rewritten: it loads and answers under its identity as stored, electing
+  across every layer (pinned by `default_layer.rs`
+  `it_answers_a_rule_stored_with_a_blank_premise_as_stored`). Written now
+  with `:in _` on the premise, the same rule compiles to that identity.
+  A document submitted again after upgrading can store the new rule
+  beside the old one; retract the old one by its entity, `(retract
+  rule:…)`, where both would fire.
+- An older release reads what this one writes: nothing new is stored but
+  a layer constant on a premise, which it already reads. It answers a
+  read of a definition pinned to its own layers `:in` a layer as it did,
+  by the topmost layer the deduction cites.
+- A document author writes `:in :session` (or the layer meant) on every
+  fact of a relation whose claim said `:in`, reads and writes alike,
+  drops `:in` from the claim, and writes `:in _` where a select or a
+  rule's premise meant the value elected across every layer. A fact of
+  several relations takes no `:in`: split it into one fact a relation.
+  An embedder calls nothing: no stored fact moves, and no
+  `Branch::upgrade_rules` is needed.
+
 ### Breaking: a document that writes a concept's relation is refused at the check
 
 [#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
