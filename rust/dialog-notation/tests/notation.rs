@@ -4203,6 +4203,116 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
     Ok(())
 }
 
+/// `(max ?v)` or `(min ?v)` in a select's head, folding a variable
+/// another premise binds, folds the select's rows by the head's subject,
+/// as a concept's head folds a field and as SQL's `SELECT max(v) …
+/// GROUP BY` (the coordinator's call on #1097's question 3, to confirm).
+/// The head's relation is not read: it names what the select answers.
+/// Before, the head was read as an election of `:out/m` and answered
+/// nothing while `:out/m` held nothing. A head that elects what it reads
+/// itself, `(select (?t :c/v* (max ?v)))`, answers as before. A select
+/// kept standing follows a write under it.
+#[dialog_common::test]
+async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:c/name text) :xyz.c/name)
+             (claim (:out/m integer) :xyz.out/m)
+             (assert (c:1 :c/v* 3))
+             (assert (c:1 :c/v* -5))
+             (assert (c:2 :c/v* 7))
+             (assert (c:1 :c/name \"one\"))",
+        )
+        .await?;
+    for (select, answers) in [
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))",
+            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+        ),
+        (
+            "(select (?t :out/m (min ?v)) (?t :c/v* ?v))",
+            vec!["(c:1 :out/m -5)", "(c:2 :out/m 7)"],
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/name _))",
+            vec!["(c:1 :out/m 3)"],
+        ),
+        (
+            "(select (c:1 :out/m (max ?v)) (c:1 :c/v* ?v))",
+            vec!["(c:1 :out/m 3)"],
+        ),
+        (
+            "(select (?t :c/v* (max ?v)))",
+            vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+        ),
+    ] {
+        assert_eq!(report(&mut notebook, select).await?, answers, "{select}");
+    }
+    assert_eq!(
+        report(&mut notebook, "(select (?t :out/m ?m))").await?,
+        Vec::<String>::new(),
+        "the head's relation holds nothing: it is not written"
+    );
+    let select = "(select (?t :out/m (max ?v)) (?t :c/v* ?v))";
+    let live = dialog_notation::live::Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.select(select)?)?;
+    let env = notebook.operator.clone();
+    standing.poll(&env).await?;
+    notebook.submit("(assert (c:2 :c/v* 9))").await?;
+    let answers = standing
+        .poll(&env)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the write moved the select"))?;
+    let mut answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    answers.sort();
+    assert_eq!(answers, ["(c:1 :out/m 3)", "(c:2 :out/m 9)"]);
+    Ok(())
+}
+
+/// A select whose head folds its rows names a subject and a declared
+/// relation, and folds in no premise: a head of no subject is refused,
+/// `Error::Refused`; one of an undeclared relation, `Error::Undeclared`;
+/// one beside a premise that folds too, `Error::Unsupported`. Nothing is
+/// written.
+#[dialog_common::test]
+async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:out/m integer) :xyz.out/m)
+             (assert (c:1 :c/v* 3))",
+        )
+        .await?;
+    for (select, refused_as) in [
+        ("(select (_ :out/m (max ?v)) (?t :c/v* ?v))", "refused"),
+        (
+            "(select (?t :out/none (max ?v)) (?t :c/v* ?v))",
+            "undeclared",
+        ),
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
+            "unsupported",
+        ),
+    ] {
+        let before = notebook.branch.revision();
+        let refused = notebook
+            .submit(select)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        let matched = match refused_as {
+            "refused" => matches!(&refused, Err(Ok(Error::Refused(_)))),
+            "undeclared" => matches!(&refused, Err(Ok(Error::Undeclared(_)))),
+            _ => matches!(&refused, Err(Ok(Error::Unsupported(_)))),
+        };
+        assert!(matched, "{select}: {refused:?}");
+        assert_eq!(notebook.branch.revision(), before, "{select}");
+    }
+    Ok(())
+}
+
 /// A fold stands in a field of a head that derives, or as the term of a
 /// read in a premise: a `sum` in a select's head and a `max` in the
 /// head of a rule that writes are each refused at the check, saying so,

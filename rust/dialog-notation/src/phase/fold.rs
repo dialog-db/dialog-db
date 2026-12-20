@@ -243,6 +243,12 @@ fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
         data::text(shown(read.key)),
         data::text(shown(read.layer)),
     ])?;
+    Ok(format!("{}/{word}", hashed(&framed)))
+}
+
+/// The domain of a fold's relation, named by a hash of `framed`, what
+/// the fold reads: `dialog.n.f.<hash>`.
+fn hashed(framed: &dialog_corpus::Value) -> String {
     let reference = framed.reference();
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut domain = format!("{FOLDED}.");
@@ -259,7 +265,7 @@ fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
     if bits > 0 {
         domain.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
     }
-    Ok(format!("{domain}/{word}"))
+    domain
 }
 
 /// What a fold reads, as its relation is named by.
@@ -327,7 +333,131 @@ fn written_premises<'a>(
 /// `unless`. `display` says whether a word is a display macro's, whose
 /// view reads its premises as a concept does.
 pub(crate) fn reads_a_fold(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> bool {
-    written_premises(tree, display).is_some()
+    written_premises(tree, display).is_some() || head_fold(tree).is_some()
+}
+
+/// The words a select's head folds its rows by, `(max ?v)`: the
+/// electors, which a concept's head folds a field by too.
+const HEAD_FOLDS: [&str; 2] = ["max", "min"];
+
+/// Of a select, its head, the fold its value applies, the variable it
+/// folds and the premises after the head, where the head's value folds a
+/// variable another premise binds: `(select (?t :out/m (max ?v)) (?t
+/// :c/v* ?v))`. `None` for any other form, a select whose head elects
+/// what the head itself reads, `(select (?t :c/v* (max ?v)))`, among
+/// them.
+fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])> {
+    if tree.applies() != Some("select") {
+        return None;
+    }
+    let operand = tree.operand()?;
+    let (head, rest) = operand.items.split_first()?;
+    let (Some(_), _, value) = fact_parts(head)? else {
+        return None;
+    };
+    let (word, out) = HEAD_FOLDS
+        .iter()
+        .find_map(|word| match wrapped(&value, word) {
+            Some(Syntax::Variable(out)) => Some((*word, out.clone())),
+            _ => None,
+        })?;
+    let others: Vec<&Syntax> = rest.iter().collect();
+    bound_by(&out, &others).then_some((head, word, out, rest))
+}
+
+/// A select whose head folds its rows, [`head_fold`], as a select of the
+/// relation a rule of its own derives, folding what the premises bind by
+/// the head's subject, as a concept's head folds a field, and as SQL's
+/// `SELECT max(v) … GROUP BY`: `(select (?t :out/m (max ?v)) (?t :c/v*
+/// ?v))` lays
+///
+/// ```clj
+/// (deduce (?t :fold-<hash>/max* ?v) (?t :c/v* ?v))
+/// ```
+///
+/// and reads `(?t :fold-<hash>/max* (max ?v))`, an election over the
+/// rows' values, reported as `:out/m`. The head's
+/// relation is not read: it names what the select answers, and its claim
+/// gives the fold its type. The relation is named by a hash of the whole
+/// select, so two selects fold two rules. `None` for any other form.
+fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Refusal> {
+    let Some((head, word, out, rest)) = head_fold(tree) else {
+        return Ok(None);
+    };
+    let at_head = || vec![Segment::Item(0)];
+    let refuse = |error: Error| -> Refusal { (at_head(), error) };
+    let Some((Some(subject), relation_name, _)) = fact_parts(head) else {
+        return Ok(None);
+    };
+    if matches!(subject, Syntax::Blank) {
+        return Err(refuse(Error::Refused(format!(
+            "{head} folds the rows of no subject: a select's head folds the rows its \
+             premises bind by its subject, `(?s {relation_name} ({word} ?{out}))`"
+        ))));
+    }
+    if applied_layer(head).is_some() {
+        return Err(refuse(Error::Refused(format!(
+            "{head} folds the select's rows and names a layer: what it answers is in no \
+             layer; name the layer on the premises that read"
+        ))));
+    }
+    let named = relation_name.as_label().unwrap_or_default();
+    let Some(claim) = relations.claims(named).first() else {
+        return Err(refuse(relations.undeclared(named)));
+    };
+    if rest
+        .iter()
+        .any(|premise| folds(premise) || unless_folding(premise).is_some())
+    {
+        return Err(refuse(Error::Unsupported(format!(
+            "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
+             and select the fold over the concept"
+        ))));
+    }
+    let framed = data::list([
+        data::text("select"),
+        data::text(word),
+        data::text(&claim.the),
+        data::text(tree.to_string()),
+    ])
+    .map_err(refuse)?;
+    let attribute = format!("{}/{word}", hashed(&framed));
+    let folded = short(&attribute);
+    let kind = claim.value.form();
+    // The rows' values are derived into a starred relation of the
+    // select's own, each value a claim, and the select elects among them
+    // by the head's word, as a read that elects does: what a deduction
+    // folds by is `count` and `distinct`, and an election over a starred
+    // relation is the fold `max` or `min` of its values.
+    let fold_claim =
+        parsed(&format!("(claim (:{folded}* {kind}) :{attribute})")).map_err(refuse)?;
+    let mut rule = parsed(&format!("(deduce (?s :{folded}* ?{out}))")).map_err(refuse)?;
+    rule = placed(rule, "s", subject);
+    if let Syntax::Application(_, operand) = &mut rule {
+        operand.items.extend(rest.iter().cloned());
+    }
+    let read = placed(
+        parsed(&format!("(?s :{folded}* ({word} ?{out}))")).map_err(refuse)?,
+        "s",
+        subject,
+    );
+    let mut answers = Vec::new();
+    if let (Some((domain, name)), Some((fold_domain, _))) =
+        (claim.the.split_once('/'), attribute.split_once('/'))
+    {
+        answers.push((fold_domain.into(), domain.into(), name.into()));
+    }
+    let Syntax::Application(operator, operand) = tree else {
+        return Ok(None);
+    };
+    let mut operand = operand.clone();
+    operand.items = vec![read];
+    Ok(Some(Lifted {
+        tree: Syntax::Application(operator.clone(), operand),
+        claims: vec![fold_claim],
+        rules: vec![rule],
+        answers,
+    }))
 }
 
 /// `tree` with each read folding in its term read from the fold's
@@ -338,6 +468,9 @@ pub(crate) fn lift(
     relations: &Relations,
     display: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Lifted>, Refusal> {
+    if let Some(lifted) = lift_head(tree, relations)? {
+        return Ok(Some(lifted));
+    }
     let Some((at, written)) = written_premises(tree, display) else {
         return Ok(None);
     };

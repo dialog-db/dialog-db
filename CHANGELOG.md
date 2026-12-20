@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `(max ?v)` in a select's head folds the select's rows
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+finding 3 of #1097, the coordinator's call on its question 3, to
+confirm).
+
+A select reports its first fact and reads it too. A head whose value
+was `(max ?v)` or `(min ?v)` was read as an election of its own
+relation, so `(select (?t :out/m (max ?v)) (?t :c/v* ?v))` read
+`:out/m` and answered nothing while `:out/m` held nothing. Where another
+premise binds `?v`, the head now folds the select's rows instead, by
+the head's subject, as a concept's head folds a field and as SQL's
+`SELECT max(v) … GROUP BY` does: it answers `(c:1 :out/m 3)`, the
+greatest `?v` the premises bind for `c:1`.
+
+What this changes for you:
+
+- `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
+  binds `?v`, answer the greatest or least `?v` of each `S`, reported
+  as `:rel`. The head's relation is not read; its claim gives the
+  answer's type and must be declared, or the select is refused,
+  `Error::Undeclared`. Through a select asked once and a select kept
+  standing alike.
+- A head that elects what it reads itself, `(select (?t :c/v* (max
+  ?v)))`, answers as before.
+- Refused at the check: a head fold of no subject, `(_ :rel (max ?v))`,
+  `Error::Refused`; a head fold beside a premise that folds too,
+  `Error::Unsupported`. `sum`, `count` and the other folds in a
+  select's head stay refused, as before.
+
+Why: a fold in a head means the same in a select as in a concept, and
+the old reading answered nothing for the select an author writes to
+ask for a maximum.
+
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
