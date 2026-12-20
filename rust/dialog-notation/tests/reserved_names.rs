@@ -43,7 +43,7 @@ fn claims(attribute: &str) -> String {
     format!(
         "(claim (:t/n text) :xyz.t/n)
          (claim (:kept/v text) :{attribute})
-         (command (:t/go! {{:n text}}) :xyz.t/go)"
+         (claim (:t/go {{:n text}}) :xyz.t/go)"
     )
 }
 

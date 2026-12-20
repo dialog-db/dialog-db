@@ -28,7 +28,7 @@ const CLAIMS: &str = r#"
 (claim (:x/pair {:a any :b any}) :xyz.x/pair)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/f32! {:n float32}) :xyz.app/f32)"#;
+(claim (:app/f32 {:n float32}) :xyz.app/f32)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new()

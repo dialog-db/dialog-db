@@ -1432,7 +1432,7 @@ mod tests {
 (claim (:todo/completed text) :xyz.done/text)
 
 ; Adding a to-do.
-(command (:todo/add! {:todo entity :text text}) :xyz.todo/add)
+(claim (:todo/add {:todo entity :text text}) :xyz.todo/add)
 
 ; Adding a to-do
 ; opens it.
@@ -1514,7 +1514,7 @@ mod tests {
         let mut analyzer = Analyzer::new()?;
         let checked = check(
             &mut analyzer,
-            "(claim (:todo/text text) :xyz.todo/text)\n(command (:todo/add! {:text text}) :xyz.todo/add)\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
+            "(claim (:todo/text text) :xyz.todo/text)\n(claim (:todo/add {:text text}) :xyz.todo/add)\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
         );
         assert_eq!(checked.refusals().count(), 0);
         let [warning] = checked.diagnostics.as_slice() else {

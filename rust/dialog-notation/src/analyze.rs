@@ -696,7 +696,7 @@ mod tests {
     /// analyzed tree says which tree it came of.
     #[dialog_common::test]
     fn it_says_where_the_form_a_warning_is_about_is() -> Result<(), Error> {
-        let text = "(command (:todo/add! {:text text}) :xyz.todo.add/text)
+        let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
 (claim (:draft/text text) :xyz.draft/text)
 
 (assert (:todo/add! {:text ?x})

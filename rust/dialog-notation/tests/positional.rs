@@ -34,9 +34,9 @@ pub const LIST: &str = r#"
 (claim (:list/item* {position entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
-(command (:list/insert! {:list entity :item entity :after text :before text}) :app.list/insert)
-(command (:list/append! {:list entity :item entity}) :app.list/append)
-(command (:list/move! {:list entity :item entity :after text :before text}) :app.list/move)
+(claim (:list/insert {:list entity :item entity :after text :before text}) :app.list/insert)
+(claim (:list/append {:list entity :item entity}) :app.list/append)
+(claim (:list/move {:list entity :item entity :after text :before text}) :app.list/move)
 
 ; The greatest position of a list.
 (concept (?l :list/last {:at (max ?at)})

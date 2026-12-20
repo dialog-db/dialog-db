@@ -75,14 +75,14 @@
 ; ---- Commands ----
 ;
 ; A command is declared with `command`, a claim of facts kept in the
-; channel. Sending one, `(:todo/create {…})`, its name and its
+; channel. Sending one, `(:todo/create! {…})`, its name and its
 ; payload, writes its fact of the invocation, an entity derived from the
 ; relation and the payload. A rule's premise reads what was delivered as
 ; any fact, binding the invocation to work under it or writing `_` where
 ; it needs none.
 
 ; Add a todo to a list.
-(command (:todo/create {:list entity       ; The list it goes on.
+(claim (:todo/create {:list entity       ; The list it goes on.
                         :title text        ; What has to be done.
                         :position text})   ; Where in the list.
   {:the :app.todo/create})
@@ -94,21 +94,21 @@
           (?task :command/status :done)]
   :name :todo/add
 
-  (?task :todo/create {:list ?list :title ?title :position ?position})
+  (?task :todo/create! {:list ?list :title ?title :position ?position})
   ({:todo ?task} entity/from ?todo))
 
 ; Mark a todo done.
-(command (:todo/complete {:todo entity})   ; The todo.
+(claim (:todo/complete {:todo entity})   ; The todo.
   {:the :app.todo/complete})
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (assert (?todo :todo/status :done)
   :name :todo/mark-done
 
-  (_ :todo/complete {:todo ?todo}))
+  (_ :todo/complete! {:todo ?todo}))
 
 ; Rename a todo.
-(command (:todo/rename {:todo entity       ; The todo.
+(claim (:todo/rename {:todo entity       ; The todo.
                         :title text})      ; Its new title.
   {:the :app.todo/rename})
 
@@ -116,7 +116,7 @@
           (?task :command/status :done)]
   :name :todo/retitle
 
-  (?task :todo/rename {:todo ?todo :title ?title}))
+  (?task :todo/rename! {:todo ?todo :title ?title}))
 
 
 ; ---- Pages ----
@@ -147,12 +147,12 @@
   (?view = [:article
              [:h1 ?title]
              [:p ?status]
-             [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
+             [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]))
 
 
 ; ---- Data to start with ----
 
 (assert (list:home :list/name "Home"))
 
-(assert (:todo/create {:list list:home :title "Buy milk" :position "a"}))
-(assert (:todo/create {:list list:home :title "Call the plumber" :position "b"}))
+(assert (:todo/create! {:list list:home :title "Buy milk" :position "a"}))
+(assert (:todo/create! {:list list:home :title "Call the plumber" :position "b"}))

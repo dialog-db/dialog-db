@@ -14,13 +14,13 @@
 ; says.
 
 ; Adding a to-do, to a list.
-(command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+(claim (:todo/add {:list entity :text text}) :xyz.todo/add)
 
 ; Completing one, found by its list and its text.
-(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)
+(claim (:todo/complete {:list entity :text text}) :xyz.todo/complete)
 
 ; Archiving a list.
-(command (:list/archive! {:list entity}) :xyz.list/archive)
+(claim (:list/archive {:list entity}) :xyz.list/archive)
 
 ; Adding a to-do opens it. Its entity is the one its list and its text
 ; identify, so the same list and text make one to-do on every device.
