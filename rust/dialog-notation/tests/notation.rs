@@ -4325,8 +4325,7 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
 /// - a write placed in the document before the concept's definition.
 ///
 /// Of two claims of one name, only the one the concept derives into is
-/// refused. A deduction concluding into the relation is not refused as a
-/// write.
+/// refused. A deduction concluding into the relation is accepted.
 ///
 /// Nothing of a refused document is kept. A primitive retract of the
 /// attribute is let through, to take away a fact an older release
@@ -4399,19 +4398,11 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
         "{refused:?}"
     );
     // A deduction concluding into the concept's relation is no write: it
-    // is not refused as one, whatever else it meets.
+    // is accepted, a second derivation of the relation.
     let deduced = notebook
         .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
         .await;
-    assert!(
-        !matches!(
-            deduced
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(_)))
-        ),
-        "{deduced:?}"
-    );
+    assert!(deduced.is_ok(), "{deduced:?}");
     // A primitive retract naming the attribute in full is let through:
     // it is how a fact an older release stored there is taken away.
     notebook
@@ -4539,9 +4530,15 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
     let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
-    assert!(
-        !rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
-        "the finding: the peer's fact hides the derived row: {rows:?}"
+    assert_eq!(
+        rows,
+        Vec::<String>::new(),
+        "the finding: the peer's fact hides the only row the concept derives"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+        vec![r#"(todo:1 :todo/name "Tea")"#],
+        "what the concept reads is there"
     );
     Ok(())
 }

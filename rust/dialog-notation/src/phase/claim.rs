@@ -1072,6 +1072,11 @@ pub struct Relations {
     /// a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
     derived: BTreeMap<String, (String, Vec<String>)>,
+    /// Of the document being read, each concept's name with the attribute
+    /// it derives into, as the last pass of its declaration found it.
+    derived_now: BTreeMap<String, String>,
+    /// The attributes derived before the document being read.
+    derived_before: std::collections::BTreeSet<String>,
     /// The head and the equalities of each clause of a concept an
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
@@ -1228,6 +1233,18 @@ impl Relations {
     /// Keep that a concept or a view of `name` derives into `attribute`,
     /// reading `reads`; the reads of each definition are kept, each once.
     pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
+        // An earlier pass of this document's declaration may have found
+        // another claim of the name, its record typed before every
+        // premise was: that attribute, derived by no document before, is
+        // not this concept's.
+        if let Some(earlier) = self.derived_now.get(&name)
+            && *earlier != attribute
+            && !self.derived_before.contains(earlier)
+        {
+            let earlier = earlier.clone();
+            self.derived.remove(&earlier);
+        }
+        self.derived_now.insert(name.clone(), attribute.clone());
         let kept = self
             .derived
             .entry(attribute)
@@ -1240,8 +1257,14 @@ impl Relations {
     }
 
     /// Forget that a concept derives into `attribute`: no rule kept
-    /// derives into it any more.
+    /// derives into it any more, and no concept of the document last read
+    /// does.
     pub(crate) fn underive(&mut self, attribute: &str) {
+        // A concept the document being read defines derives into it,
+        // whatever rule the same document retracts.
+        if self.derived_now.values().any(|now| now == attribute) {
+            return;
+        }
         self.derived.remove(attribute);
     }
 
@@ -1290,6 +1313,8 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
+        self.derived_now.clear();
+        self.derived_before = self.derived.keys().cloned().collect();
     }
 
     /// The clauses the document last read kept, each with the tree of
