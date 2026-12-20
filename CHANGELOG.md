@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: `(max ?v)` in a select's head folds the select's rows
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+[#1151](https://github.com/dialog-db/dialog-db/pull/1151) (milestone 1.2;
 finding 3 of #1097, the coordinator's call on its question 3, to
 confirm).
 
