@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept whose premise elects a claim of a listed type is accepted
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR) (milestone 1.2;
+finding 1 of #1097).
+
+A concept that elects one of a starred relation's claims on the premise,
+`(concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))`,
+over a listed type such as `[:suspended :active :registered :archived]`,
+was refused at the check as `Error::Mistyped`: the member `:status` was
+typed `entity`, since the type of a member did not look through the
+elector to the claim the premise reads. It is now typed by that claim,
+as a bare read `(?a :account/status* ?s)` is, and the concept answers one
+row an entity, the claim the elector chooses, as the same elector
+written in the concept's head does.
+
+What this changes for you:
+
+- A concept with `(min ?x)`, `(max ?x)` or `(last ?x)` on a premise's
+  value over a listed type is accepted and runs, through a select and
+  a select kept standing.
+- A rule that writes the elected value where another type stands is
+  still refused, `Error::Mistyped`.
+- Which case `min` and `max` choose over a listing is unchanged: they
+  rank the cases by name, not by the listing, until ranked order (A2)
+  is built.
+
+Why: the check refused a document that runs, and the refusal named a
+type, `entity`, the author never wrote.
+
 ### Breaking: the older notation is gone, and a formula has one spelling
 
 [#1097](https://github.com/dialog-db/dialog-db/pull/1097) (milestone 1.2,
