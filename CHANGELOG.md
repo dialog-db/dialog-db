@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### `(retract (s :a _))` retracts every fact it matches
 
-[the pull request of C4's retraction by pattern] (target notation C4,
+[#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
 migration step 5).
 
 A retraction at the top level with no premise may hold `_` as its entity
