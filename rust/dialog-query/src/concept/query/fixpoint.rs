@@ -501,7 +501,8 @@ struct Member {
     key_operand: String,
 }
 
-/// The premise's in-component occurrence, when it reads a concept in
+/// The premise's in-component occurrence and the node it reads
+/// ([`ProgramAnalysis::node`]), when it reads a concept in
 /// the same cycle as `root`: an ordinary premise, joined from the
 /// answer table. A negation or an optional read of such a concept
 /// tests for absence in a set the cycle is still deriving, which the
@@ -518,7 +519,7 @@ fn in_component(
     premise: &Premise,
     analysis: &ProgramAnalysis,
     root: &Entity,
-) -> Result<Option<ConceptQuery>, EvaluationError> {
+) -> Result<Option<(ConceptQuery, Entity)>, EvaluationError> {
     // An attribute read of a keyed collection's entries reads the
     // collection top-down: inside its own cycle it would read it anew at
     // every step. The analysis sets a rule of such a cycle aside
@@ -578,7 +579,7 @@ fn in_component(
              layer, cause, pick or whether it was deduced, which the cycle's rows do not keep"
         )));
     }
-    Ok(Some(query))
+    Ok(Some((query, target)))
 }
 
 /// Bind one recursive occurrence's terms from a table row, as
@@ -719,7 +720,7 @@ where
             let mut base = Vec::new();
             for premise in rule.analysis().premises() {
                 match in_component(premise, analysis, &root_entity)? {
-                    Some(query) => {
+                    Some((query, target)) => {
                         // An occurrence names the concept under the
                         // premise's spelling; the table holds the
                         // concept's rows under its canonical one.
@@ -733,7 +734,8 @@ where
                         let ours = descriptor.attribute_field().map(|(_, field)| field.the());
                         own.push(read.is_some() && read == ours);
                         queue.push(query.predicate.clone());
-                        nodes.push(ProgramAnalysis::node(&query.predicate));
+                        // Canonical spelling reads the same node.
+                        nodes.push(target);
                         occurrences.push(query);
                     }
                     None => base.push(premise.clone()),

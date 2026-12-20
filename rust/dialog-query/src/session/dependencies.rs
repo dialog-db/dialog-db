@@ -752,10 +752,13 @@ impl<'a> Entries<'a> {
     /// read declares, which a head of another type the read admits
     /// concludes entries of too.
     fn concludes(&mut self, node: &Entity, rule: &DeductiveRule, implicit: bool) -> Node {
-        if implicit || self.collection(rule.conclusion()).is_none() || self.whole.contains(node) {
+        let Some(concluded) = self.collection(rule.conclusion()) else {
             return Node::Concept(node.clone());
-        }
-        if ProgramAnalysis::relation(rule.conclusion()) != ProgramAnalysis::relation_of(node) {
+        };
+        if implicit
+            || self.whole.contains(node)
+            || ProgramAnalysis::relation_part(&concluded) != ProgramAnalysis::relation_part(node)
+        {
             return Node::Concept(node.clone());
         }
         let whole = node.clone();
@@ -1540,7 +1543,16 @@ impl ProgramAnalysis {
         let node = match (field.content_type(), &reach) {
             (None, _) => reach.on_entity(),
             (Some(kind), Reach::Relation(the)) => {
-                format!("on:{the}{TYPED}{}", kind.uri()).parse().ok()
+                // Spelled into a string of its exact length: a node is
+                // asked of every read the analysis and the fixpoint meet.
+                let (relation, kind) = (the.as_str(), kind.uri());
+                let mut node =
+                    String::with_capacity("on:".len() + relation.len() + TYPED.len() + kind.len());
+                node.push_str("on:");
+                node.push_str(relation);
+                node.push_str(TYPED);
+                node.push_str(kind);
+                node.parse().ok()
             }
             (kind, Reach::Domain { .. }) => reach.on_entity().map(|on| Self::typed(on, kind)),
         };
@@ -1575,15 +1587,21 @@ impl ProgramAnalysis {
     /// The relation of a node ([`node`](Self::node)): a typed node's
     /// relation, and any other node itself.
     pub fn relation_of(node: &Entity) -> Entity {
-        let uri = node.as_str();
-        let typed = uri
-            .strip_prefix("on:")
-            .and_then(|_| uri.rfind(TYPED))
-            .filter(|at| uri[at + TYPED.len()..].contains(':'));
-        match typed {
-            Some(at) => uri[..at].parse().unwrap_or_else(|_| node.clone()),
-            None => node.clone(),
+        let relation = Self::relation_part(node);
+        if relation.len() == node.as_str().len() {
+            return node.clone();
         }
+        relation.parse().unwrap_or_else(|_| node.clone())
+    }
+
+    /// The spelling of a node's relation ([`relation_of`](Self::relation_of)),
+    /// read off the node without building an entity.
+    fn relation_part(node: &Entity) -> &str {
+        let uri = node.as_str();
+        uri.strip_prefix("on:")
+            .and_then(|_| uri.rfind(TYPED))
+            .filter(|at| uri[at + TYPED.len()..].contains(':'))
+            .map_or(uri, |at| &uri[..at])
     }
 
     /// The concepts `rule`'s body reads, each once per premise reading

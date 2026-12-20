@@ -3865,9 +3865,12 @@ impl<'a> QueryEnv<'a> {
             // Only the rules with a head the field's type reads derive
             // it: a rule concluding the relation under another type
             // concludes another attribute.
-            let kind = field.content_type();
             for on in derives_keys(&attribute) {
                 let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+                // Read after the await, not before the loop: held across
+                // it, the type would grow the future of every rule
+                // lookup a read boxes, by 16 bytes a read.
+                let kind = field.content_type();
                 rules.reserve(resolved.len());
                 for (rule, _) in resolved {
                     // The rule's own conclusion answers first, which
