@@ -81,10 +81,12 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
 
 /// What separates a typed node's relation from its type
-/// ([`ProgramAnalysis::node`]): `on:<domain>/<name>@<type>`. A relation's
-/// domain and name hold no `@` (a symbol is lowercase letters, digits,
-/// `-` and `.`; a position is ASCII alphanumeric), and a type's spelling
-/// always holds a `:`. Every byte of the node is one an entity keeps as
+/// ([`ProgramAnalysis::node`]): `on:<domain>/<name>@<code>`, the code the
+/// type's number in the value encoding ([`Type`] as `u8`), spelled in
+/// decimal: short, since a node is spelled for every read the analysis
+/// and the fixpoint meet. A relation's domain and name hold no `@` (a
+/// symbol is lowercase letters, digits, `-` and `.`; a position is ASCII
+/// alphanumeric). Every byte of the node is one an entity keeps as
 /// written, so it is taken without a URL parse, as an `on:` entity is.
 const TYPED: &str = "@";
 
@@ -1526,7 +1528,7 @@ impl ProgramAnalysis {
     /// A read of a relation declaring no type is the relation's own
     /// `on:<domain>/<name>` entity, and finds every rule deriving the
     /// relation. A read declaring a type is a node of its own beside it,
-    /// `on:<domain>/<name>@<type>`, and finds the rules whose head that
+    /// `on:<domain>/<name>@<code>` ([`TYPED`]), and finds the rules whose head that
     /// type reads ([`DeductiveRule::concludes_for`]): each node's rules
     /// are exactly those a read of it evaluates, so every edge drawn from
     /// a premise to the node it reads is a dependency evaluation has, and
@@ -1542,18 +1544,7 @@ impl ProgramAnalysis {
         let reach = Reach::of(field.the());
         let node = match (field.content_type(), &reach) {
             (None, _) => reach.on_entity(),
-            (Some(kind), Reach::Relation(the)) => {
-                // Spelled into a string of its exact length: a node is
-                // asked of every read the analysis and the fixpoint meet.
-                let (relation, kind) = (the.as_str(), kind.uri());
-                let mut node =
-                    String::with_capacity("on:".len() + relation.len() + TYPED.len() + kind.len());
-                node.push_str("on:");
-                node.push_str(relation);
-                node.push_str(TYPED);
-                node.push_str(kind);
-                node.parse().ok()
-            }
+            (Some(kind), Reach::Relation(the)) => Self::spell("on:", the.as_str(), kind),
             (kind, Reach::Domain { .. }) => reach.on_entity().map(|on| Self::typed(on, kind)),
         };
         node.unwrap_or_else(|| concept.this())
@@ -1564,10 +1555,26 @@ impl ProgramAnalysis {
     fn typed(on: Entity, kind: Option<Type>) -> Entity {
         match kind {
             None => on,
-            Some(kind) => format!("{}{TYPED}{}", on.as_str(), kind.uri())
-                .parse()
-                .unwrap_or(on),
+            Some(kind) => Self::spell("", on.as_str(), kind).unwrap_or(on),
         }
+    }
+
+    /// The typed node `<prefix><relation>@<code>` ([`TYPED`]), spelled
+    /// into a string of its exact length.
+    fn spell(prefix: &str, relation: &str, kind: Type) -> Option<Entity> {
+        let code = kind as u8;
+        let mut node = String::with_capacity(prefix.len() + relation.len() + TYPED.len() + 3);
+        node.push_str(prefix);
+        node.push_str(relation);
+        node.push_str(TYPED);
+        if code >= 100 {
+            node.push(char::from(b'0' + code / 100));
+        }
+        if code >= 10 {
+            node.push(char::from(b'0' + code / 10 % 10));
+        }
+        node.push(char::from(b'0' + code % 10));
+        node.parse().ok()
     }
 
     /// The relation a concept reads: an attribute concept's relation,
@@ -1600,7 +1607,10 @@ impl ProgramAnalysis {
         let uri = node.as_str();
         uri.strip_prefix("on:")
             .and_then(|_| uri.rfind(TYPED))
-            .filter(|at| uri[at + TYPED.len()..].contains(':'))
+            .filter(|at| {
+                let code = &uri[at + TYPED.len()..];
+                !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit())
+            })
             .map_or(uri, |at| &uri[..at])
     }
 

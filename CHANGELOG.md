@@ -51,15 +51,21 @@ What this changes for you:
   as `unlike`, the rule of the read's own type now answers it.
 - The program analysis and the recursive fixpoint take a relation read
   under a type as a node of its own (`ProgramAnalysis::node` is
-  `on:<domain>/<name>@<type>` for it; a read declaring no type is
-  `on:<domain>/<name>` as before), whose rules are those the read
-  evaluates. Two types of one relation meet only where a rule of one
-  reads the other: a cycle closed through a rule of another type is
-  found from whichever read enters it, one that only taking two types
-  for one made is no longer reported, and a recursion reading a
-  sibling type's rule evaluates that rule. A rule set aside, its cycle
-  and `dialog.rule/quarantined` are still reported by relation. New:
-  `ProgramAnalysis::relation` and `ProgramAnalysis::relation_of`.
+  `on:<domain>/<name>@<code>` for it, the code the type's number in
+  the value encoding; a read declaring no type is `on:<domain>/<name>`
+  as before), whose rules are those the read evaluates. Two types of
+  one relation meet only where a rule of one reads the other: a cycle
+  closed through a rule of another type is found from whichever read
+  enters it, one that only taking two types for one made is no longer
+  reported, and a recursion reading a sibling type's rule evaluates
+  that rule. A rule set aside, its cycle and `dialog.rule/quarantined`
+  are still reported by relation. New: `ProgramAnalysis::relation` and
+  `ProgramAnalysis::relation_of`.
+- An attribute read reads its relation under no type, so it is on a
+  cycle only where a rule of the cycle reads the relation under no type
+  too. One asking whether a fact was deduced (or its layer or cause) of
+  a relation only a typed read of which is on a cycle now answers,
+  where it was refused as reading the cycle's rows.
 - A cardinality-one read declaring no type elects one value among the
   rules of every type, as it elects one among stored facts of every
   type (until C5-3 makes the cell per type).
