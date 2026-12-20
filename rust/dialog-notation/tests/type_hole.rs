@@ -306,7 +306,6 @@ async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Res
         "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
         "(?p :a/f32 ?x) (?p :a/any ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
         "(?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f32 ?x)",
-        "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ ?x : 1))",
     ] {
         let select = format!("(select {body})");
         assert!(
@@ -772,8 +771,8 @@ fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
 fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/any ?x) (?p :a/f32 ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
-        "(?p :a/f32 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
+        "(?p :a/any ?x) (?p :a/f32 ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/f32 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math/sum ?r)",
     ] {
         for document in [
             format!("(select {body})"),
@@ -865,7 +864,7 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
         ),
         (
             "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))",
-            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) (?r = (+ ?v : 1)))",
+            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math/sum ?r))",
         ),
     ] {
         let document = format!("{concept} {read}");
@@ -975,12 +974,16 @@ fn it_refuses_arithmetic_of_a_hole_a_whole_number_type_narrows() {
     let mut wrong = Vec::new();
     for relation in [":a/i", ":a/n", ":a/f"] {
         for body in [
-            format!("(?p :a/any ?x) (?p {relation} ?x) (?v = (+ ?x : 1)) (?v = 0.1)"),
-            format!("(?p {relation} ?x) (?p :a/any ?x) (?v = (+ ?x : 1)) (?v = 1.5)"),
+            format!(
+                "(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math/sum ?v) (?v = 0.1)"
+            ),
+            format!(
+                "(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math/sum ?v) (?v = 1.5)"
+            ),
             format!("(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math/sum ?v)"),
             format!("(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math/sum ?v)"),
-            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) (?v = (+ ?x : 1))"),
-            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) (?v = (+ ?x : 1))"),
+            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) ({{:of ?x :with 1}} math/sum ?v)"),
+            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) ({{:of ?x :with 1}} math/sum ?v)"),
         ] {
             for document in [
                 format!("(select {body})"),

@@ -188,6 +188,18 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     // read through the type the other reads give it, as in a rule (#1071).
     operand.items = super::resolve::hole_lenses(&operand.items, relations);
     let checked = &operand.items[check_from..];
+    // A number tied to a variable read as a number type that cannot hold
+    // it, as in a rule (#1078).
+    if let Some((tie, error)) =
+        super::resolve::tied_to_what_its_read_cannot_hold(checked, relations)
+    {
+        let at = checked
+            .iter()
+            .position(|item| *item == tie)
+            .map(|at| vec![Segment::Item(at + check_from)])
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     // One value read as two types no value is of, as in a rule.
     if let Some((read, error)) = super::resolve::read_as_disjoint_types(checked, relations) {
         let at = checked
@@ -209,24 +221,25 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     }
     // Close equalities across the select's head and premises: refuses a
     // variable tied to two constants or a self-held list, and substitutes
-    // constants tied through variables before float comparison rounding.
+    // constants that are no number tied through variables; a number stays
+    // an `=` compared by its value, as in a deduce.
     let no_optional = std::collections::BTreeSet::new();
     if let Some(report) = &mut projected {
         let (closed_head, closed_body) =
-            super::closure::closed(report, &operand.items[1..], &no_optional)
+            super::closure::closed_select(report, &operand.items[1..], &no_optional)
                 .map_err(|error| (Path::new(), error))?;
         *report = closed_head;
         operand.items.truncate(1);
         operand.items.extend(closed_body);
     } else if let Some(row) = &mut row {
         let (closed_head, closed_body) =
-            super::closure::closed(&row.report, &operand.items, &no_optional)
+            super::closure::closed_select(&row.report, &operand.items, &no_optional)
                 .map_err(|error| (Path::new(), error))?;
         row.report = closed_head;
         operand.items = closed_body;
     } else if operand.items.len() > 1 {
         let (closed_head, closed_body) =
-            super::closure::closed(&operand.items[0], &operand.items[1..], &no_optional)
+            super::closure::closed_select(&operand.items[0], &operand.items[1..], &no_optional)
                 .map_err(|error| (Path::new(), error))?;
         operand.items = std::iter::once(closed_head).chain(closed_body).collect();
     }

@@ -136,7 +136,7 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
     let mut notebook = notebook().await?;
     for (select, expected) in [
         (
-            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (?t != "one"))"#,
+            r#"(select (?p :a/t ?t) (?p :a/n (option ?n)) (?t > "one"))"#,
             vec![r#"(z:2 :a/t "two")"#],
         ),
         (
