@@ -59,13 +59,12 @@ What this changes for you:
   several claims, or is typed by a listing, `keyword`, `any`, a record
   or a keyed collection: only a head typed by a word, `integer`,
   `natural`, `float`, `text`, `entity` or `boolean`, folds. So does one
-  whose value only a premise's own fold, `(count ?n)`, binds.
+  whose value only a premise's own fold, `(count ?n)`, binds, and one
+  of no subject, `(_ :rel (max ?v))`, which the old reading refuses as
+  a report of no entity, as it did before.
 - Refused at the check, where the fold applies (every premise plain,
   as below, and one binding `?v`), each where the old reading was
   accepted:
-  - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
-    The old reading elected across every subject (to confirm: a fold
-    across every row instead);
   - a subject no read binds, a variable (an equality or a formula
     does not bind it) or a constant, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;

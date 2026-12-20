@@ -4453,14 +4453,17 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   premises are;
 /// - a relation naming several claims, `Error::Several`, as before (it
 ///   reads its head as before);
-/// - a head of no subject, `Error::Refused`;
+/// - a head of no subject, `Error::Refused`, as before (it reads its
+///   head as before);
 /// - a subject no read binds, a variable (an equality or a formula does
 ///   not) or a constant, `Error::Refused`;
 /// - a head naming a layer, `Error::Refused`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
 /// - a value the head's claim holds none of, `Error::Mistyped`, naming
-///   the head as written.
+///   the head as written;
+/// - arithmetic making a value of another kind than the head's claim,
+///   `Error::Unsupported`, naming the head.
 #[dialog_common::test]
 async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4473,11 +4476,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/two integer) :xyz.out/two)
              (claim (:out/two text) :xyz.out/two-text)
              (claim (:c/ref entity) :xyz.c/ref)
+             (claim (:c/k natural) :xyz.c/k)
              (assert (c:1 :c/v* 3))",
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 10] = [
+    let cases: [(&str, Matched); 11] = [
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
             |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
@@ -4487,7 +4491,11 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         (
             "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("no subject")),
+            |error| matches!(error, Error::Refused(why) if why.contains("reported of no entity")),
+        ),
+        (
+            "(select (?t :out/m (max ?n)) (?t :c/k ?x) ({:of ?x :with 1} math/sum ?n))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains(":out/m")),
         ),
         (
             "(select (?t :out/m (max ?v)) (?t = c:1) (?x :c/v* ?v))",
@@ -4565,6 +4573,24 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         optional.refusals().next().is_none(),
         "{:?}",
         optional.diagnostics()
+    );
+    // A `_` subject on an `any` head is not folded either: the head is
+    // read as before, which refuses a report of no entity, and not in the
+    // fold's words.
+    let blank = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?,
+        "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:out/any any) :xyz.out/any)
+         (select (_ :out/any (max ?v)) (?t :c/v* ?v))",
+    );
+    let refusals: Vec<_> = blank.refusals().map(|found| &found.refusal).collect();
+    assert!(
+        matches!(
+            refusals.as_slice(),
+            [Some(Error::Refused(message))] if message.contains("reported of no entity")
+        ),
+        "{:?}",
+        blank.diagnostics()
     );
     Ok(())
 }

@@ -498,17 +498,16 @@ fn mentions(tree: &Syntax, part: &Syntax) -> bool {
     }
 }
 
-/// The constraints that test their sides and make nothing.
-const COMPARISONS: [&str; 6] = ["<", "<=", ">", ">=", "!=", "starts-with"];
-
 /// Whether `variable` is the output of a formula among `others`, `(?x
-/// math/floor ?n)`, which binds it. A comparison, `(?w > ?v)`, tests its
-/// sides and makes nothing.
+/// math/floor ?n)`, which binds it: only a formula the engine computes
+/// makes a value. A comparison, `(?w > ?v)`, tests its sides and makes
+/// nothing, and a word a rule about syntax expands is not counted.
 fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
     others.iter().any(|premise| {
         super::formula_parts(premise).is_some_and(|(_, name, output)| {
-            name != "="
-                && !COMPARISONS.contains(&name)
+            crate::compile::ENGINE_FORMULAS
+                .iter()
+                .any(|(known, _)| *known == name)
                 && matches!(output, Syntax::Variable(found) if found == variable)
         })
     })
@@ -538,11 +537,31 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     let Some((Some(subject), relation_name, _)) = fact_parts(head) else {
         return Ok(None);
     };
-    if matches!(subject, Syntax::Blank) {
-        return Err(refuse(Error::Refused(format!(
-            "{head} folds the rows of no subject: a select's head folds the rows its \
-             premises bind by its subject, `(?s {relation_name} ({word} ?{out}))`"
-        ))));
+    // A head whose relation names one claim typed by a word folds; any
+    // other reads its head as before, its refusals as they were. A name
+    // of several claims is told apart by the value it holds, which a fold
+    // of the rows does not write; and only a head typed by a word,
+    // `integer`, `text`, `entity`, holds one value of a kind the rows'
+    // values are checked against here. A listing, `keyword`, `any`, a
+    // record or a keyed collection reads its head as before, and so does
+    // a relation no claim declares, or one named by a variable. So does a
+    // subject that is neither a variable nor an entity written out.
+    let Some(named) = relation_name.as_label() else {
+        return Ok(None);
+    };
+    let claims = relations.claims(named);
+    let Some(claim) = claims.first() else {
+        return Ok(None);
+    };
+    let worded = matches!(&claim.value, super::claim::Type::Word(_));
+    let subject_kind = matches!(
+        subject,
+        Syntax::Variable(_) | Syntax::Constant(dialog_corpus::Value::Entity(_))
+    );
+    // A head of no subject, `_`, keeps the old reading, which refuses a
+    // report of no entity.
+    if claims.len() > 1 || !worded || !subject_kind {
+        return Ok(None);
     }
     if applied_layer(head).is_some() {
         return Err(refuse(Error::Refused(format!(
@@ -565,20 +584,6 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              are grouped by the head's subject, so a premise reads it"
         ))));
     }
-    let named = relation_name.as_label().unwrap_or_default();
-    let claims = relations.claims(named);
-    let Some(claim) = claims.first() else {
-        return Err(refuse(relations.undeclared(named)));
-    };
-    // A name of several claims is told apart by the value it holds, which
-    // a fold of the rows does not write; and only a head typed by a word,
-    // `integer`, `text`, `entity`, holds one value of a kind the rows'
-    // values are checked against here. A listing, `keyword`, `any`, a
-    // record or a keyed collection reads its head as before.
-    let worded = matches!(&claim.value, super::claim::Type::Word(_));
-    if claims.len() > 1 || !worded {
-        return Ok(None);
-    }
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
     let types = super::view::bound_types(rest, relations);
@@ -592,10 +597,24 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
             bound: unfit,
         }))));
     }
-    if rest
-        .iter()
-        .any(|premise| folds(premise) || unless_folding(premise).is_some())
-    {
+    // Arithmetic making `out` of another kind than the head's claim is
+    // refused naming the head, as the laid rule's write would be.
+    if let Syntax::Application(operator, operand) = head {
+        let mut items = operand.items.clone();
+        items[1] = Syntax::Variable(out.clone());
+        let write = Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: operand.terms.clone(),
+            },
+        );
+        if let Some((_, error)) = super::view::arithmetic_mixed(rest, &[], &[write], &[], relations)
+        {
+            return Err(refuse(error));
+        }
+    }
+    if rest.iter().any(folds) {
         return Err(refuse(Error::Unsupported(format!(
             "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
              and select the fold over the concept"
