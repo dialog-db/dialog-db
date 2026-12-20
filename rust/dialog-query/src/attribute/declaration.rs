@@ -213,7 +213,11 @@ impl Declaration {
     /// where one is expected, or a declaration that is not the attribute
     /// `entity` names is no attribute, and the error says which. Two type
     /// words naming one type are one type. Listed values are read as the
-    /// declared type, as a list keeps numbers in one band. Two
+    /// declared type, as a list keeps numbers in one band. Under no
+    /// declared type, a listed number may read back in another number
+    /// form of the same value (the integer `2` as the natural `2`, the
+    /// float `3.0` as the natural `3`): the same number to the attribute's
+    /// identity and to a pick ranking by the list. Two
     /// descriptions, which concurrent writers leave, are read as the least
     /// of them; a description that is not text is left out and reported
     /// in [`DecodedDeclaration::aside`], and the attribute stands.
@@ -527,16 +531,6 @@ mod tests {
                 Some(Type::Float),
             )
             .with_domain(vec![Value::Float(1.0), Value::Float(2.5)]),
-            // Under no type, listed numbers are held in their narrowest
-            // form, as a list reads them back.
-            AttributeDescriptor::new("note/any".parse()?, "", Cardinality::One, None).with_domain(
-                vec![
-                    Value::SignedInt(2),
-                    Value::Float(3.0),
-                    Value::SignedInt(-4),
-                    Value::Float(2.5),
-                ],
-            ),
             AttributeDescriptor::over(
                 The::collection("note.tags".parse::<Symbol>()?, Keyed::Dictionary),
                 "",
@@ -550,6 +544,45 @@ mod tests {
             let read = read(declaration.entity(), &facts)?;
             assert_eq!(read, attribute);
         }
+        Ok(())
+    }
+
+    /// Under no type, a listed number may read back in another number
+    /// form of the same value: the declaration still reads as its own
+    /// attribute, and each listed value is the same number.
+    #[dialog_common::test]
+    fn it_reads_untyped_listed_numbers_as_the_same_numbers() -> anyhow::Result<()> {
+        let listed = vec![
+            Value::SignedInt(2),
+            Value::Float(3.0),
+            Value::SignedInt(-4),
+            Value::Float(2.5),
+        ];
+        let any = AttributeDescriptor::new("note/any".parse()?, "", Cardinality::One, None)
+            .with_domain(listed.clone());
+        let declaration = Declaration::of(&any)?;
+        let read = read(declaration.entity(), &stored(&declaration))?;
+        assert_eq!(Entity::from(read.clone()), Entity::from(any));
+        assert_eq!(read.among().len(), listed.len());
+        for (read, listed) in read.among().iter().zip(&listed) {
+            assert_eq!(read.reference(), listed.reference(), "{read:?} {listed:?}");
+        }
+        Ok(())
+    }
+
+    /// An untyped attribute listing floats, some whole, keeps its list
+    /// through its serde form, in JSON and in dag-cbor (what a rule body
+    /// is stored as).
+    #[dialog_common::test]
+    fn it_keeps_an_untyped_float_list_through_serde() -> anyhow::Result<()> {
+        let listed = vec![Value::Float(0.5), Value::Float(1.0)];
+        let floats = AttributeDescriptor::new("note/score".parse()?, "", Cardinality::One, None)
+            .with_domain(listed.clone());
+        let json: AttributeDescriptor = serde_json::from_str(&serde_json::to_string(&floats)?)?;
+        assert_eq!(json.among(), listed.as_slice());
+        let cbor: AttributeDescriptor =
+            serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(&floats)?)?;
+        assert_eq!(cbor.among(), listed.as_slice());
         Ok(())
     }
 

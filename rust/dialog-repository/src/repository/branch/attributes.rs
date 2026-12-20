@@ -326,10 +326,13 @@ impl Declarations {
     /// What the commit writes of these declarations over `source`, the
     /// line it builds on, reading what each entity holds: of a withdrawn
     /// declaration, a retraction of every `dialog.attribute/*` fact held
-    /// on its entity, whoever wrote it; of a declared one, each of its
-    /// facts the entity does not hold already, its description where the
-    /// entity holds no other. A declaration held exactly writes nothing,
-    /// and a withdrawal of one never held writes nothing.
+    /// on its entity, whoever wrote it; of a declared one, what makes the
+    /// entity hold exactly that declaration: each of its facts the entity
+    /// lacks, and a retraction of each fact held that it does not carry
+    /// (a peer's other type, another description; a declaration with no
+    /// description keeps the descriptions held). A declaration held
+    /// exactly writes nothing, and a withdrawal of one never held writes
+    /// nothing.
     pub(crate) async fn instructions(
         self,
         source: &Source,
@@ -357,6 +360,24 @@ impl Declarations {
                     }
                 }
                 Pending::Declare(declaration) => {
+                    let said = declaration.description();
+                    let carries = |the: &Relation, is: &Value| {
+                        declaration
+                            .facts()
+                            .iter()
+                            .any(|(at, held)| at == the && held == is)
+                            || (*the == description && said == Some(is))
+                    };
+                    // What the entity holds that the declaration does not
+                    // carry is withdrawn: a peer's other type, another
+                    // description. A declaration with no description keeps
+                    // the descriptions held.
+                    for fact in &held {
+                        let kept = fact.the == description && said.is_none();
+                        if !kept && !carries(&fact.the, &fact.is) {
+                            changes.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
+                        }
+                    }
                     let holds = |the: &Relation, is: &Value| {
                         held.iter().any(|f| f.the == *the && f.is == *is)
                     };
@@ -370,19 +391,15 @@ impl Declarations {
                             );
                         }
                     }
-                    if let Some(said) = declaration.description() {
-                        let only = held
-                            .iter()
-                            .filter(|fact| fact.the == description)
-                            .all(|fact| fact.is == *said);
-                        if !(holds(&description, said) && only) {
-                            changes.associate(
-                                description.clone(),
-                                declaration.entity().clone(),
-                                said.clone(),
-                                Cardinality::One,
-                            );
-                        }
+                    if let Some(said) = said
+                        && !holds(&description, said)
+                    {
+                        changes.associate(
+                            description.clone(),
+                            declaration.entity().clone(),
+                            said.clone(),
+                            Cardinality::One,
+                        );
                     }
                 }
             }
@@ -396,10 +413,13 @@ impl<L: Line> Transaction<L> {
     /// cardinality, listed values and description, stored as the engine's
     /// own `dialog.attribute/*` facts on the attribute's entity
     /// (`the:<reference>`), which [`Branch::attributes`] reads back.
-    /// Declaring an attribute held exactly as declared writes nothing, and
-    /// a transaction left with nothing else to write mints no revision.
-    /// One held with another description has its description replaced;
-    /// declaring it with none leaves the one held. The attribute's layer
+    /// The entity then holds exactly this declaration: what it held
+    /// beside it (a peer's type spelled another way or another type, a
+    /// description another writer left) is withdrawn, which repairs a
+    /// declaration set aside for it. Declaring it with no description
+    /// leaves the description held. Declaring an attribute held exactly
+    /// as declared writes nothing, and a transaction left with nothing
+    /// else to write mints no revision. The attribute's layer
     /// (`in:`) is no part of it and is not stored. Of a `declare` and an
     /// `undeclare` of one attribute in a transaction, the later wins.
     ///

@@ -37,9 +37,12 @@ identifier under two types are two entities, and a read lists both.
 What this changes for you:
 
 - New: `Transaction::declare(&AttributeDescriptor)` declares an
-  attribute, written at the commit as machinery; declaring one held
-  exactly writes nothing, and a transaction left with nothing else to
-  write mints no revision. An identifier under `dialog.` is refused
+  attribute, written at the commit as machinery. The attribute's entity
+  then holds exactly that declaration: a fact held beside it (a peer's
+  other type, another description) is withdrawn, which repairs a
+  declaration set aside for it; a declaration with no description keeps
+  the description held. Declaring one held exactly writes nothing, and a
+  transaction left with nothing else to write mints no revision. An identifier under `dialog.` is refused
   there, `DeclarationError::Reserved`. `Transaction::undeclare` withdraws
   every `dialog.attribute/*` fact held on the attribute's entity,
   whoever wrote it, so the attribute is then neither listed nor set
@@ -72,11 +75,10 @@ What this changes for you:
   too, and its attribute stands. Two spellings of one type
   (`Text`, `text:`) are one type, and listed numbers read back as the
   declared type.
-- Under no declared type, `AttributeDescriptor::with_domain` holds each
-  listed number in its narrowest form (a whole number as a natural, or an
-  integer when negative; any other as a float), new
-  `attribute::canonical_number`. A number's identity is the same under
-  every type, so no attribute's identity moves.
+- Under no declared type, a listed number read back from a declaration
+  may be in another number form of the same value (the integer `2` as
+  the natural `2`): the same number to the attribute's identity, and to a
+  pick ranking by the list (below).
 - A field picking `top`, `min` or `max` over listed values ranks a claim
   of a listed number held as another type (the integer `2` where the
   natural `2` is listed) where the list places it; before, it ranked as

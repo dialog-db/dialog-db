@@ -148,12 +148,6 @@ async fn declare_once_scenario<S: PeerSpace>(
         .with_domain(vec![Value::SignedInt(-1), Value::SignedInt(2)]);
     let score = attribute("note/score", Type::Float)?
         .with_domain(vec![Value::Float(1.0), Value::Float(2.5)]);
-    // Under no type, listed numbers are held in their narrowest form, and
-    // read back so.
-    let any =
-        AttributeDescriptor::new("note/any".parse()?, "", Cardinality::One, None).with_domain(
-            vec![Value::SignedInt(2), Value::Float(3.0), Value::Float(2.5)],
-        );
     let declare = || -> Result<_> {
         Ok(branch
             .transaction()
@@ -161,12 +155,11 @@ async fn declare_once_scenario<S: PeerSpace>(
             .declare(&level)?
             .declare(&title)?
             .declare(&offset)?
-            .declare(&score)?
-            .declare(&any)?)
+            .declare(&score)?)
     };
     declare()?.commit().publish().perform(session).await?;
 
-    for declared in [&summary, &level, &title, &offset, &score, &any] {
+    for declared in [&summary, &level, &title, &offset, &score] {
         let named = branch.attributes().named(declared.the(), session).await?;
         assert_eq!(
             named,
@@ -177,7 +170,7 @@ async fn declare_once_scenario<S: PeerSpace>(
         );
     }
     let all = branch.attributes().all(session).await?;
-    assert_eq!(all.attributes.len(), 6, "{all:?}");
+    assert_eq!(all.attributes.len(), 5, "{all:?}");
     let entity = Entity::from(title.clone());
     let before = held(&branch, session, &entity).await?;
     assert_eq!(before.len(), 3, "identifier, type and cardinality");
@@ -450,6 +443,127 @@ async fn withdraw_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             .await?
             .is_empty()
     );
+    Ok(())
+}
+
+/// A declaration leaves its entity holding exactly it: a later
+/// description replaces an earlier one, a peer's other description is
+/// withdrawn when the local one is declared again, and a declaration set
+/// aside for a peer's extra type is repaired by declaring it again.
+async fn redeclare_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (repo, branch) = seeded(session, peer, "main").await?;
+    let described = |description: &str| -> Result<AttributeDescriptor> {
+        Ok(AttributeDescriptor::new(
+            "note/title".parse()?,
+            description,
+            Cardinality::One,
+            Some(Type::String),
+        ))
+    };
+    let descriptions = |facts: &[dialog_corpus::Fact]| -> Vec<Value> {
+        facts
+            .iter()
+            .filter(|fact| fact.the == description_attr())
+            .map(|fact| fact.is.clone())
+            .collect()
+    };
+    let title = Entity::from(described("")?);
+    for description in ["A first", "B second"] {
+        branch
+            .transaction()
+            .declare(&described(description)?)?
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+    }
+    assert_eq!(
+        branch
+            .attributes()
+            .get(&title, session)
+            .await?
+            .map(|read| read.map(|decoded| decoded.attribute)),
+        Some(Ok(described("B second")?))
+    );
+
+    // A peer's description beside the local one, then the local declare
+    // of the peer's: the entity holds that one alone.
+    let mut changes = Changes::new();
+    changes.associate(
+        description_attr(),
+        title.clone(),
+        Value::String("C peer".into()),
+        Cardinality::Many,
+    );
+    // A peer's extra type on another declaration, which sets it aside.
+    let tag = attribute("note/tag", Type::String)?;
+    let tag_entity = Entity::from(tag.clone());
+    branch
+        .transaction()
+        .declare(&tag)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    changes.associate(
+        type_attr(),
+        tag_entity.clone(),
+        Value::String("integer:".into()),
+        Cardinality::Many,
+    );
+    let remote = repo.branch("remote").open().perform(session).await?;
+    arrive(&remote, session, changes).await?;
+    branch
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut held_descriptions = descriptions(&held(&branch, session, &title).await?);
+    held_descriptions.sort_by_key(|value| format!("{value:?}"));
+    assert_eq!(
+        held_descriptions,
+        vec![
+            Value::String("B second".into()),
+            Value::String("C peer".into())
+        ]
+    );
+    assert!(matches!(
+        branch.attributes().get(&tag_entity, session).await?,
+        Some(Err(DeclarationError::Several { .. }))
+    ));
+
+    branch
+        .transaction()
+        .declare(&described("C peer")?)?
+        .declare(&tag)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        descriptions(&held(&branch, session, &title).await?),
+        vec![Value::String("C peer".into())]
+    );
+    assert_eq!(held(&branch, session, &tag_entity).await?.len(), 3);
+    let all = branch.attributes().all(session).await?;
+    assert!(all.set_aside.is_empty(), "{all:?}");
+    assert!(all.attributes.contains(&tag) && all.attributes.contains(&described("C peer")?));
+
+    // Declared again exactly, nothing is written.
+    let revision = branch.revision();
+    branch
+        .transaction()
+        .declare(&described("C peer")?)?
+        .declare(&tag)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(branch.revision(), revision);
     Ok(())
 }
 
@@ -730,6 +844,25 @@ async fn it_withdraws_a_declaration_and_every_description_on_a_filesystem_branch
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     withdraw_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_an_entity_holding_exactly_its_declaration_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    redeclare_scenario(&session, &peer).await
+}
+
+/// [`redeclare_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there
+/// `it_leaves_an_entity_holding_exactly_its_declaration_on_a_volatile_branch`
+/// runs the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_an_entity_holding_exactly_its_declaration_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    redeclare_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
