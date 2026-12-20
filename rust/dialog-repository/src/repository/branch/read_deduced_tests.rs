@@ -13,6 +13,7 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::error::EvaluationError;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::types::Any;
@@ -1198,22 +1199,29 @@ async fn layered<S: PeerSpace>(
     .await
 }
 
-/// A deduction's layer is the topmost layer among every fact it cites,
-/// whichever is newer and whichever its value is drawn from: the primary
-/// lies beneath every other layer of the stack, so a deduction citing a
-/// fact of the primary and one of `session:` lies in `session:`, and is
-/// read neither from the branch nor by a read narrowed to the primary. A
-/// premise under `unless` and a formula cite nothing; a premise that is
-/// itself deduced cites the layer inferred for it. Two layers above the
-/// primary have no order between them: a read that binds or narrows the
-/// layer of a deduction citing both is refused with
-/// `EvaluationError::UnorderedLayers`, and one that asks no layer reads
-/// it.
+/// A read of a deduction naming a layer, by a constant or a variable,
+/// evaluates the deduction within that layer (taken by agents
+/// 2026-12-19, to confirm): each premise naming no layer reads in it, as
+/// SPARQL's `GRAPH ?g { … }` matches a group within one graph. A
+/// deduction whose facts are split across layers answers in no layer for
+/// such a read, whichever layers they are, and two layers with no order
+/// between them raise nothing. A premise under `unless` is tested within
+/// the layer too; a premise that is itself deduced is evaluated within
+/// it; a formula reads no layer.
+///
+/// A read naming no layer elects across every layer as before: the
+/// deduction lies in the topmost layer it cites, so a split deduction
+/// answers through the stack, and the branch, which holds the primary
+/// alone, reads only what cites the primary alone. A deduction whose
+/// premises each name their own layer is not evaluated within the read's
+/// layer: read `:in` a variable, one citing two layers with no order is
+/// refused with `EvaluationError::UnorderedLayers`.
 async fn cited_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     const JOINED: &str = "probe.layers/joined";
+    const PLACED: &str = "probe.layers/placed";
     const LEFT: &str = "probe.layers/left";
     const RIGHT: &str = "probe.layers/right";
     const GUARDED: &str = "probe.layers/guarded";
@@ -1231,6 +1239,22 @@ async fn cited_layers_scenario<S: PeerSpace>(
         vec![
             field_read(LEFT, "this", "value"),
             field_read(RIGHT, "this", "other"),
+        ],
+        vec![],
+    )?;
+    let placed_read = |the: &str, value: &str, layer: &str| {
+        json!({
+            "assert": { "with": {
+                "value": { "the": the, "as": "text:", "in": { "?": { "name": "in" } } }
+            } },
+            "where": { "this": variable("this"), "value": variable(value), "in": variable(layer) }
+        })
+    };
+    let placed = deduce_from(
+        PLACED,
+        vec![
+            placed_read(LEFT, "value", "left"),
+            placed_read(RIGHT, "other", "right"),
         ],
         vec![],
     )?;
@@ -1268,6 +1292,7 @@ async fn cited_layers_scenario<S: PeerSpace>(
     branch
         .transaction()
         .assert(&joined)
+        .assert(&placed)
         .assert(&guarded)
         .assert(&mid)
         .assert(&chained)
@@ -1302,82 +1327,101 @@ async fn cited_layers_scenario<S: PeerSpace>(
     // not match.
     write(LEFT, "e", None).await?;
     write(RIGHT, "e", None).await?;
+    // g: both in `session:`.
+    write(LEFT, "g", Some(&session_name)).await?;
+    write(RIGHT, "g", Some(&session_name)).await?;
+    // h: the value's fact in the primary, and a block in `session:` alone.
+    write(LEFT, "h", None).await?;
     stack
         .transaction()
         .assert(claim(BLOCK, &entity("e"), "go", Cardinality::One).at(session_name.clone()))
+        .assert(claim(BLOCK, &entity("h"), "stop", Cardinality::One).at(session_name.clone()))
         .commit()
         .publish()
         .perform(session)
         .await?;
 
     let at = |of: &str, layer: &Entity| format!("id:{of} {layer}");
+    let ids = |of: &[&str]| -> Vec<String> { of.iter().map(|of| format!("id:{of}")).collect() };
     assert_eq!(
         layered(&stack, session, JOINED).await?,
-        vec![
-            at("a", &session_name),
-            at("b", &session_name),
-            at("c", &session_name),
-            at("d", &state),
-            at("e", &memory),
-        ],
-        "a deduction lies in the topmost layer it cites"
+        vec![at("e", &memory), at("g", &session_name)],
+        "a deduction read in a layer is evaluated within it: one split across layers answers in none"
     );
-    let narrowed = async |layer: &Entity| -> Result<Vec<String>> {
+    let narrowed = async |the: &str, layer: &Entity| -> Result<Vec<String>> {
         stack_rows(
             &stack,
             session,
-            read_of(JOINED, Term::from(layer.clone())),
+            read_of(the, Term::from(layer.clone())),
             &["this"],
         )
         .await
     };
-    assert_eq!(narrowed(&memory).await?, vec!["id:e".to_string()]);
+    assert_eq!(narrowed(JOINED, &memory).await?, ids(&["e"]));
+    assert_eq!(narrowed(JOINED, &session_name).await?, ids(&["g"]));
+    assert_eq!(narrowed(JOINED, &state).await?, Vec::<String>::new());
     assert_eq!(
-        narrowed(&session_name).await?,
-        vec!["id:a".to_string(), "id:b".to_string(), "id:c".to_string()]
+        stack_rows(&stack, session, read_of(JOINED, Term::blank()), &["this"]).await?,
+        ids(&["a", "b", "c", "d", "e", "g"]),
+        "a read naming no layer elects across every layer: a split deduction answers"
     );
-    assert_eq!(narrowed(&state).await?, vec!["id:d".to_string()]);
     assert_eq!(
         branch_rows(&branch, session, read_of(JOINED, Term::blank()), &["this"]).await?,
-        vec!["id:e".to_string()],
+        ids(&["e"]),
         "the branch reads only what cites the primary alone"
     );
+    let guarded_rows = layered(&stack, session, GUARDED).await?;
     assert!(
-        layered(&stack, session, GUARDED)
-            .await?
-            .contains(&at("e", &memory)),
-        "a premise under `unless` cites nothing"
+        guarded_rows.contains(&at("e", &memory)) && guarded_rows.contains(&at("h", &memory)),
+        "a premise under `unless` is tested within the layer read: {guarded_rows:?}"
     );
-    let chained_rows = layered(&stack, session, CHAINED).await?;
     assert!(
-        chained_rows.contains(&at("a", &session_name)) && chained_rows.contains(&at("e", &memory)),
-        "a deduced premise cites the layer inferred for it: {chained_rows:?}"
+        !guarded_rows.contains(&at("h", &session_name)),
+        "{guarded_rows:?}"
+    );
+    let guarded_bare =
+        stack_rows(&stack, session, read_of(GUARDED, Term::blank()), &["this"]).await?;
+    assert!(
+        guarded_bare.contains(&"id:e".to_string()) && !guarded_bare.contains(&"id:h".to_string()),
+        "read naming no layer, a premise under `unless` tests every layer: {guarded_bare:?}"
+    );
+    assert_eq!(
+        layered(&stack, session, CHAINED).await?,
+        vec![at("e", &memory), at("g", &session_name)],
+        "a deduced premise is evaluated within the layer too"
     );
     let measured_rows = layered(&stack, session, MEASURED).await?;
     assert!(
         measured_rows.contains(&at("a", &session_name))
             && measured_rows.contains(&at("e", &memory)),
-        "a formula cites no layer: {measured_rows:?}"
+        "a formula reads no layer: {measured_rows:?}"
     );
 
     // f: `session:` and `session:state`, which have no order.
     write(LEFT, "f", Some(&session_name)).await?;
     write(RIGHT, "f", Some(&state)).await?;
-    let refused = layered(&stack, session, JOINED).await;
-    assert!(
-        matches!(
-            refused.as_ref().map_err(|error| error.to_string()),
-            Err(reason) if reason.contains("have no order")
-        ),
-        "a deduction citing two layers above the primary: {refused:?}"
+    assert_eq!(
+        layered(&stack, session, JOINED).await?,
+        vec![at("e", &memory), at("g", &session_name)],
+        "split across two layers with no order, it answers in none and raises nothing"
     );
     let plain = stack_rows(&stack, session, read_of(JOINED, Term::blank()), &["this"]).await?;
     assert!(plain.contains(&"id:f".to_string()), "{plain:?}");
+    let refused = layered(&stack, session, PLACED).await;
+    assert!(
+        matches!(
+            refused.as_ref().map_err(|error| error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<EvaluationError>())),
+            Err(Some(EvaluationError::UnorderedLayers { .. }))
+        ),
+        "premises naming their own layers, citing two above the primary: {refused:?}"
+    );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_gives_a_deduction_the_topmost_layer_it_cites_on_a_volatile_branch() -> Result<()> {
+async fn it_evaluates_a_deduction_read_in_a_layer_within_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     cited_layers_scenario(&session, &peer).await
 }
@@ -1385,7 +1429,7 @@ async fn it_gives_a_deduction_the_topmost_layer_it_cites_on_a_volatile_branch() 
 /// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_gives_a_deduction_the_topmost_layer_it_cites_on_a_filesystem_branch() -> Result<()> {
+async fn it_evaluates_a_deduction_read_in_a_layer_within_it_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     cited_layers_scenario(&session, &peer).await

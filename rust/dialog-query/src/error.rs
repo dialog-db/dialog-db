@@ -1094,6 +1094,19 @@ pub enum EvaluationError {
         /// Why it is no rule, as the store says it.
         reason: String,
     },
+
+    /// A rule deriving a concept read `:in` a layer could not be
+    /// evaluated within that layer (`DeductiveRule::within_layer`): the
+    /// read fails rather than answer with the rule evaluated across every
+    /// layer, which is another answer.
+    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
+    UnlayeredRule {
+        /// The rule's entity, or its concept's for a rule with no
+        /// identity.
+        rule: String,
+        /// Why its rewriting failed.
+        reason: String,
+    },
 }
 
 /// Result type for query operations
