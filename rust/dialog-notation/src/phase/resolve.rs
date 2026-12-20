@@ -1288,6 +1288,13 @@ fn resolved(
     // (R45, by R28); `:in ?layer` binds each layer's. A write names one
     // layer: `_` there is refused, `Error::Unplaced`.
     let layer = if let Some(at) = super::applied_layer(form) {
+        // `!` is the channel (R46): a `!` fact names no layer beside it.
+        if relations.sent(name) {
+            return Err((
+                member.written(&[Segment::Item(3)]),
+                Error::Sent(form.to_string()),
+            ));
+        }
         if *at == Syntax::Blank && matches!(role, Role::Write | Role::Retract) {
             return Err((
                 member.written(&[Segment::Item(3)]),
