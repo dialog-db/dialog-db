@@ -28,6 +28,7 @@ pub use transact::Transact;
 use crate::Channel;
 use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::commit::{Minted, Outcome};
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
@@ -103,6 +104,9 @@ pub struct Transaction<L: Line> {
     /// [`Staged`]); exported to a [`Changes`] batch once, at commit.
     changes: Staged,
     transients: Staged,
+    /// The attributes it declares and withdraws: written at commit as
+    /// machinery, apart from `changes` (see [`Transaction::declare`]).
+    pub(super) declarations: Declarations,
     /// The stack this transaction commits through, if one: its layers,
     /// which its reads and its induction see, and which take the writes
     /// named for them.
@@ -220,6 +224,7 @@ impl<L: Line> Transaction<L> {
             pinned,
             changes: Staged::default(),
             transients: Staged::default(),
+            declarations: Declarations::default(),
             stack: None,
         }
     }
@@ -283,6 +288,7 @@ impl<L: Line> Transaction<L> {
             pinned: self.pinned,
             changes: self.changes.clone(),
             transients: self.transients.export(),
+            declarations: self.declarations.clone(),
             allow_empty: false,
             canonicalize: false,
             amend: false,
@@ -429,6 +435,7 @@ pub struct TransactionCommit<L: Line> {
     pub(super) pinned: L::Pin,
     pub(super) changes: Staged,
     pub(super) transients: Changes,
+    pub(super) declarations: Declarations,
     pub(super) allow_empty: bool,
     pub(super) canonicalize: bool,
     pub(super) amend: bool,
@@ -523,6 +530,7 @@ impl TransactionCommit<&Snapshot> {
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
             self.transients,
+            self.declarations,
             self.allow_empty,
             self.canonicalize,
             None,

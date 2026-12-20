@@ -5,12 +5,17 @@
 //! - declaring attributes stores them, and declaring them again changes
 //!   nothing held; installing a rule declares nothing;
 //! - two attributes over one identifier under two types are two
-//!   declarations, both listed;
-//! - an application's own write of `dialog.attribute/*` is refused,
+//!   declarations, both listed; an identifier under `dialog.` is refused
+//!   at `declare`, `DeclarationError::Reserved`;
+//! - an application's own write of `dialog.attribute/*`, plain or through
+//!   `Update::record`, into the primary or `session:`, is refused,
 //!   `ReservedRelation`, and writes nothing;
+//! - a declaration withdrawn leaves nothing listed and nothing set aside;
 //! - a peer's declaration that is no attribute (an unknown type word, no
-//!   cardinality, two types, an identifier naming no relation, one that
-//!   does not hash to its entity) is set aside and reported, the branch
+//!   cardinality, two types, an identifier naming no relation or under
+//!   `dialog.`, one missing a part or not hashing to its entity) is set
+//!   aside and reported, a description that is not text is reported and
+//!   its attribute stands, the branch
 //!   still opens, and every other declaration and fact reads as before.
 //!
 //! Each runs on the volatile and the filesystem providers.
@@ -19,7 +24,9 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Relation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::attribute::declaration::{cardinality_attr, identifier_attr, type_attr};
+use dialog_query::attribute::declaration::{
+    cardinality_attr, description_attr, identifier_attr, type_attr,
+};
 use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
 use dialog_query::{AttributeStatement, Cardinality, DeductiveRule, Type};
 use futures_util::TryStreamExt as _;
@@ -135,16 +142,24 @@ async fn declare_once_scenario<S: PeerSpace>(
         Value::String("high".into()),
     ]);
     let title = attribute("doc/title", Type::String)?;
+    // Listed numbers read back as the declared type, though a list keys
+    // every number in one band.
+    let offset = attribute("note/offset", Type::SignedInt)?
+        .with_domain(vec![Value::SignedInt(-1), Value::SignedInt(2)]);
+    let score = attribute("note/score", Type::Float)?
+        .with_domain(vec![Value::Float(1.0), Value::Float(2.5)]);
     let declare = || -> Result<_> {
         Ok(branch
             .transaction()
             .declare(&summary)?
             .declare(&level)?
-            .declare(&title)?)
+            .declare(&title)?
+            .declare(&offset)?
+            .declare(&score)?)
     };
     declare()?.commit().publish().perform(session).await?;
 
-    for declared in [&summary, &level, &title] {
+    for declared in [&summary, &level, &title, &offset, &score] {
         let named = branch.attributes().named(declared.the(), session).await?;
         assert_eq!(
             named,
@@ -155,7 +170,7 @@ async fn declare_once_scenario<S: PeerSpace>(
         );
     }
     let all = branch.attributes().all(session).await?;
-    assert_eq!(all.attributes.len(), 3, "{all:?}");
+    assert_eq!(all.attributes.len(), 5, "{all:?}");
     let entity = Entity::from(title.clone());
     let before = held(&branch, session, &entity).await?;
     assert_eq!(before.len(), 3, "identifier, type and cardinality");
@@ -172,6 +187,11 @@ async fn declare_once_scenario<S: PeerSpace>(
 /// by its entity; an application cannot write a declaration itself.
 async fn declare_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let (_repo, branch) = seeded(session, peer, "main").await?;
+    let reserved = attribute("dialog.rule/source", Type::String)?;
+    assert!(matches!(
+        branch.transaction().declare(&reserved).err(),
+        Some(DeclarationError::Reserved(said)) if said == "dialog.rule/source"
+    ));
     let text = attribute("note/value", Type::String)?;
     let integer = AttributeDescriptor::new(
         "note/value".parse()?,
@@ -188,20 +208,21 @@ async fn declare_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .perform(session)
         .await?;
 
-    let declared = branch
+    let declared_before = branch
         .attributes()
         .named(&identifier("note/value")?, session)
         .await?;
-    assert_eq!(declared.attributes.len(), 2, "{declared:?}");
-    assert!(declared.attributes.contains(&text));
-    assert!(declared.attributes.contains(&integer));
-    assert!(declared.set_aside.is_empty());
+    assert_eq!(declared_before.attributes.len(), 2, "{declared_before:?}");
+    assert!(declared_before.attributes.contains(&text));
+    assert!(declared_before.attributes.contains(&integer));
+    assert!(declared_before.set_aside.is_empty());
 
     assert_eq!(
         branch
             .attributes()
             .get(&Entity::from(integer.clone()), session)
-            .await?,
+            .await?
+            .map(|read| read.map(|decoded| decoded.attribute)),
         Some(Ok(integer.clone()))
     );
     assert_eq!(
@@ -217,40 +238,142 @@ async fn declare_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     );
 
     // An application's own write of a declaration is refused, and writes
-    // nothing.
+    // nothing: a plain write, and one through `Update::record`, into the
+    // primary and into `session:`, of an entity holding nothing and of one
+    // holding a valid declaration.
     let target = Entity::from(attribute("note/forged", Type::String)?);
-    for (the, is) in [
-        (identifier_attr(), "note/forged"),
-        (type_attr(), "text:"),
-        (cardinality_attr(), "one"),
-    ] {
-        let before = branch.revision();
-        let committed = branch
-            .transaction()
-            .assert(AttributeStatement {
+    let declared = Entity::from(text.clone());
+    for of in [&target, &declared] {
+        let before_facts = held(&branch, session, of).await?;
+        for (the, is) in [
+            (identifier_attr(), "note/forged"),
+            (type_attr(), "integer:"),
+            (cardinality_attr(), "many"),
+            (description_attr(), "forged"),
+        ] {
+            let plain = AttributeStatement {
                 the: the.to_string().parse()?,
-                of: target.clone(),
+                of: of.clone(),
                 is: Value::String(is.into()),
                 cardinality: Some(Cardinality::Many),
-            })
-            .commit()
-            .publish()
-            .perform(session)
-            .await;
-        assert!(
-            matches!(
-                &committed,
-                Err(crate::CommitError::Fact(
-                    dialog_corpus::DialogCorpusError::ReservedRelation(said)
-                )) if *said == the.to_string()
-            ),
-            "{the}: {committed:?}"
+            };
+            let recorded = |layer: Option<Entity>| Recording {
+                layer,
+                the: the.clone(),
+                of: of.clone(),
+                is: Value::String(is.into()),
+            };
+            let attempts = [
+                ("plain", branch.transaction().assert(plain.clone())),
+                (
+                    "plain into session:",
+                    branch
+                        .transaction()
+                        .assert(plain.at(crate::session_layer())),
+                ),
+                ("recorded", branch.transaction().assert(recorded(None))),
+                (
+                    "recorded into session:",
+                    branch
+                        .transaction()
+                        .assert(recorded(Some(crate::session_layer()))),
+                ),
+            ];
+            for (how, transaction) in attempts {
+                let before = branch.revision();
+                let committed = transaction.commit().publish().perform(session).await;
+                assert!(
+                    matches!(
+                        &committed,
+                        Err(crate::CommitError::Fact(
+                            dialog_corpus::DialogCorpusError::ReservedRelation(said)
+                        )) if *said == the.to_string()
+                    ),
+                    "{the} {how}: {committed:?}"
+                );
+                assert_eq!(branch.revision(), before, "{the} {how}: nothing is written");
+            }
+        }
+        assert_eq!(
+            held(&branch, session, of).await?,
+            before_facts,
+            "{of} is as it was"
         );
-        assert_eq!(branch.revision(), before, "{the}: nothing is written");
     }
-    assert!(held(&branch, session, &target).await?.is_empty());
     assert_eq!(branch.attributes().get(&target, session).await?, None);
+    assert_eq!(
+        branch
+            .attributes()
+            .named(&identifier("note/value")?, session)
+            .await?,
+        declared_before,
+        "the declarations read as they did"
+    );
     Ok(())
+}
+
+/// A declaration withdrawn is gone, its description with it: nothing is
+/// listed and nothing is set aside, whatever description it was declared
+/// with.
+async fn withdraw_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (_repo, branch) = seeded(session, peer, "main").await?;
+    let described = AttributeDescriptor::new(
+        "note/title".parse()?,
+        "A title",
+        Cardinality::One,
+        Some(Type::String),
+    );
+    branch
+        .transaction()
+        .declare(&described)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        branch.attributes().all(session).await?.attributes,
+        vec![described.clone()]
+    );
+    let undescribed = attribute("note/title", Type::String)?;
+    branch
+        .transaction()
+        .undeclare(&undescribed)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(branch.attributes().all(session).await?, Declared::default());
+    assert!(
+        held(&branch, session, &Entity::from(described))
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A statement an embedder defines that writes a declaration's fact as
+/// the engine's own (`Update::record`), into the primary or a layer.
+struct Recording {
+    layer: Option<Entity>,
+    the: Relation,
+    of: Entity,
+    is: Value,
+}
+
+impl dialog_corpus::Statement for Recording {
+    fn assert(self, update: &mut impl dialog_corpus::Update) {
+        match self.layer {
+            None => update.record(self.the, self.of, self.is, Cardinality::Many),
+            Some(layer) => update.record_in(layer, self.the, self.of, self.is, Cardinality::Many),
+        }
+    }
+
+    fn retract(self, update: &mut impl dialog_corpus::Update) {
+        match self.layer {
+            None => update.unrecord(self.the, self.of, self.is),
+            Some(layer) => update.unrecord_in(layer, self.the, self.of, self.is),
+        }
+    }
 }
 
 /// A peer's declarations, good and bad, arriving through a pull.
@@ -267,7 +390,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 
     let good = attribute("peer/good", Type::String)?;
     let mut changes = Changes::new();
-    Declaration::of(&good)?.assert(&mut changes);
+    Declaration::of(&good)?.assert_into(&mut changes);
     let write = |changes: &mut Changes, of: &Entity, the: Relation, is: &str| {
         changes.associate(the, of.clone(), Value::String(is.into()), Cardinality::Many);
     };
@@ -287,13 +410,41 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     write(&mut changes, &uncounted, type_attr(), "text:");
     // Two types where one is expected.
     let doubled = Entity::from(attribute("peer/doubled", Type::String)?);
-    Declaration::of(&attribute("peer/doubled", Type::String)?)?.assert(&mut changes);
+    Declaration::of(&attribute("peer/doubled", Type::String)?)?.assert_into(&mut changes);
     write(&mut changes, &doubled, type_attr(), "integer:");
     // An identifier that names no relation.
     let unnamed = Entity::from(attribute("peer/unnamed", Type::String)?);
     write(&mut changes, &unnamed, identifier_attr(), "no relation");
     write(&mut changes, &unnamed, type_attr(), "text:");
     write(&mut changes, &unnamed, cardinality_attr(), "one");
+    // An identifier under `dialog.`, the engine's own.
+    let engine = Entity::from(attribute("dialog.rule/source", Type::String)?);
+    write(
+        &mut changes,
+        &engine,
+        identifier_attr(),
+        "dialog.rule/source",
+    );
+    write(&mut changes, &engine, type_attr(), "text:");
+    write(&mut changes, &engine, cardinality_attr(), "one");
+    // A description that is not text, and the type spelled as the release
+    // before type entities spelled it beside its entity: the attribute
+    // stands, the description is left out and reported.
+    let described = attribute("peer/described", Type::String)?;
+    let described_entity = Entity::from(described.clone());
+    Declaration::of(&described)?.assert_into(&mut changes);
+    write(&mut changes, &described_entity, type_attr(), "Text");
+    changes.associate(
+        description_attr(),
+        described_entity.clone(),
+        Value::UnsignedInt(7),
+        Cardinality::One,
+    );
+    // A declaration missing a part: without its type it is another
+    // attribute than the one its entity names.
+    let partial = Entity::from(attribute("peer/partial", Type::String)?);
+    write(&mut changes, &partial, identifier_attr(), "peer/partial");
+    write(&mut changes, &partial, cardinality_attr(), "one");
     // A declaration stored on an entity it does not hash to.
     let forged = Entity::from(attribute("peer/forged", Type::String)?);
     write(&mut changes, &forged, identifier_attr(), "peer/forged");
@@ -332,8 +483,13 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     );
 
     let all = local.attributes().all(session).await?;
-    assert_eq!(all.attributes.len(), 2, "the good and the own: {all:?}");
+    assert_eq!(
+        all.attributes.len(),
+        3,
+        "the good, the described and the own: {all:?}"
+    );
     assert!(all.attributes.contains(&good) && all.attributes.contains(&own));
+    assert!(all.attributes.contains(&described));
     let reason = |entity: &Entity| {
         all.set_aside
             .iter()
@@ -363,10 +519,28 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         "{all:?}"
     );
     assert!(
-        matches!(reason(&forged), Some(DeclarationError::Forged)),
+        matches!(reason(&forged), Some(DeclarationError::Mismatch)),
         "{all:?}"
     );
-    assert_eq!(all.set_aside.len(), 5, "{all:?}");
+    assert!(
+        matches!(reason(&partial), Some(DeclarationError::Mismatch)),
+        "{all:?}"
+    );
+    assert!(
+        matches!(
+            reason(&engine),
+            Some(DeclarationError::Reserved(said)) if said == "dialog.rule/source"
+        ),
+        "{all:?}"
+    );
+    assert!(
+        matches!(
+            reason(&described_entity),
+            Some(DeclarationError::NotText { attribute }) if attribute == "dialog.attribute/description"
+        ),
+        "{all:?}"
+    );
+    assert_eq!(all.set_aside.len(), 8, "{all:?}");
 
     // Read by identifier, a declaration set aside is reported there too,
     // and by entity it says why.
@@ -398,7 +572,8 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         local
             .attributes()
             .get(&Entity::from(next.clone()), session)
-            .await?,
+            .await?
+            .map(|read| read.map(|decoded| decoded.attribute)),
         Some(Ok(next))
     );
     Ok(())
@@ -410,6 +585,9 @@ async fn it_declares_an_attribute_once_on_a_volatile_branch() -> Result<()> {
     declare_once_scenario(&session, &peer).await
 }
 
+/// [`declare_once_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_declares_an_attribute_once_on_a_volatile_branch` runs the same
+/// scenario.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_declares_an_attribute_once_on_a_filesystem_branch() -> Result<()> {
@@ -424,6 +602,9 @@ async fn it_lists_every_attribute_of_an_identifier_on_a_volatile_branch() -> Res
     declare_scenario(&session, &peer).await
 }
 
+/// [`declare_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_lists_every_attribute_of_an_identifier_on_a_volatile_branch` runs the same
+/// scenario.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_lists_every_attribute_of_an_identifier_on_a_filesystem_branch() -> Result<()> {
@@ -433,12 +614,32 @@ async fn it_lists_every_attribute_of_an_identifier_on_a_filesystem_branch() -> R
 }
 
 #[dialog_common::test]
+async fn it_withdraws_a_declaration_and_every_description_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    withdraw_scenario(&session, &peer).await
+}
+
+/// [`withdraw_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_withdraws_a_declaration_and_every_description_on_a_volatile_branch` runs the same
+/// scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_a_declaration_and_every_description_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    withdraw_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
 async fn it_sets_aside_a_peer_declaration_that_is_no_attribute_on_a_volatile_branch() -> Result<()>
 {
     let (session, peer) = test_session_with_peer().await;
     peer_scenario(&session, &peer).await
 }
 
+/// [`peer_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_sets_aside_a_peer_declaration_that_is_no_attribute_on_a_volatile_branch` runs the same
+/// scenario.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_sets_aside_a_peer_declaration_that_is_no_attribute_on_a_filesystem_branch() -> Result<()>

@@ -1690,9 +1690,11 @@ const ENGINE_WRITTEN: [&str; 9] = [
 /// The attributes an attribute's declaration is stored as, on the
 /// attribute's entity (`the:<reference>`): its identifier (the relation,
 /// or a collection's domain and key kind), its type, its cardinality,
-/// the values it lists, and its description. The engine writes them when
-/// an attribute is declared through its API
-/// (`dialog_query::attribute::Declaration`); no application does
+/// the values it lists, and its description. The engine writes them as
+/// machinery, past every statement, when an attribute is declared through
+/// its API (`Transaction::declare` in `dialog-repository`): no statement
+/// writes them as the engine's own ([`is_engine_written`]), so an
+/// application's write of one, plain or recorded, is refused
 /// ([`is_reserved`]).
 pub const ATTRIBUTE_STORAGE: [&str; 5] = [
     "dialog.attribute/identifier",
@@ -1710,13 +1712,14 @@ pub fn is_attribute_storage(the: &str) -> bool {
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]), an attribute's declaration
-/// ([`ATTRIBUTE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. A cell of any other
+/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
+/// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
 pub fn is_engine_written(the: &str) -> bool {
-    is_rule_storage(the) || is_attribute_storage(the) || ENGINE_WRITTEN.contains(&the)
+    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
 }
 
 /// The names under `dialog.` an application still writes, each a

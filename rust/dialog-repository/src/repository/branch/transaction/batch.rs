@@ -32,6 +32,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -888,6 +889,7 @@ impl TransactionCommit<&Branch> {
             |profile, issuer| branch.commit_identity(profile, issuer),
             self.changes,
             self.transients,
+            self.declarations,
             self.allow_empty,
             self.canonicalize,
             None,
@@ -1138,6 +1140,7 @@ impl TransactionCommit<TransactionBatch> {
                 |_, issuer| (line.clone(), origin_of(&line, issuer)),
                 self.changes,
                 self.transients,
+                self.declarations,
                 self.allow_empty,
                 self.canonicalize,
                 amend,
@@ -1433,6 +1436,7 @@ pub(super) async fn mint_link<Env>(
     line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     changes: Staged,
     transients: Changes,
+    attributes: Declarations,
     allow_empty: bool,
     canonicalize: bool,
     amend: Option<Amended>,
@@ -1741,6 +1745,10 @@ where
     if !pointers.is_empty() {
         machinery.extend(pointers.into_instructions());
     }
+    // The attributes the link declares and withdraws are the engine's own
+    // writes, machinery past the refusal of a `dialog.` relation the
+    // link's own writes meet: no statement can write them.
+    machinery.extend(attributes.instructions(&view.to_source(), env).await?);
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
     // `Update::record`) is machinery; the rest is the application's, and

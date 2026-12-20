@@ -37,25 +37,37 @@ identifier under two types are two entities, and a read lists both.
 What this changes for you:
 
 - New: `Transaction::declare(&AttributeDescriptor)` declares an
-  attribute, as the engine's own writes; declaring it again writes the
-  same facts. `Branch::attributes()` reads them back:
+  attribute, written at the commit as machinery; declaring it again
+  writes the same facts. An identifier under `dialog.` is refused there,
+  `DeclarationError::Reserved`. `Transaction::undeclare` withdraws a
+  declaration and every description held on its entity.
+  `Branch::attributes()` reads them back:
   `.named(&The, env)` lists every attribute of an identifier, all types
   and cardinalities at once, `.get(&Entity, env)` the one on an entity,
   and `.all(env)` every declaration the branch holds. Each answers a
-  `Declared { attributes, set_aside }`.
-- New in `dialog_query::attribute`: the `Declaration` statement (its
-  `of`, `read`, `of_deductive` and `of_inductive`), `DeclarationError`,
+  `Declared { attributes, set_aside }`; `.get` answers the
+  `DecodedDeclaration`.
+- New in `dialog_query::attribute`: `Declaration` (its `of`, `read`,
+  `assert_into`, `retract_from`, `of_deductive` and `of_inductive`),
+  `DecodedDeclaration`, `DeclarationError`,
   and the `dialog.attribute/*` relations in `attribute::declaration`; in
   `dialog_corpus::tree`, `ATTRIBUTE_STORAGE` and `is_attribute_storage`.
-- An application's own write of `dialog.attribute/*` is refused,
-  `CommitError::Fact(ReservedRelation)`, and writes nothing, as every
-  `dialog.` name is.
+- `Transaction::declare` and `undeclare` are the only way to write
+  `dialog.attribute/*`. An application's own write of one, a plain write
+  or a statement it defines calling `Update::record`, into the primary
+  or a layer, is refused, `CommitError::Fact(ReservedRelation)`, and
+  writes nothing: these names are not among those `Update::record`
+  writes as the engine's own (`is_engine_written`).
 - A peer's declaration that is no attribute here (a type word naming no
   type, no cardinality, two types or identifiers, an identifier naming no
-  relation, one that does not hash to the entity it is stored on) is
-  never read as an attribute: it is in `Declared::set_aside`, with the
-  entity and the `DeclarationError`, and every other declaration and fact
-  reads as before.
+  relation or under `dialog.`, one missing a part or altered, so that it
+  is not the attribute its entity names) is never read as an attribute:
+  it is in `Declared::set_aside`, with the entity and the
+  `DeclarationError`, and every other declaration and fact reads as
+  before. A description that is not text is left out and reported there
+  too, and its attribute stands. Two spellings of one type
+  (`Text`, `text:`) are one type, and listed numbers read back as the
+  declared type.
 
 #### Compatibility and migration
 

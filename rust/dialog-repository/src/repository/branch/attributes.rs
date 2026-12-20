@@ -16,19 +16,25 @@ use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode};
-use dialog_corpus::{DialogCorpusError, Entity, Fact, Relation, Selector, Value};
+use dialog_corpus::{
+    Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Update as _, Value,
+};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_query::attribute::declaration::{
     among_attr, cardinality_attr, description_attr, identifier_attr, type_attr,
 };
-use dialog_query::attribute::{AttributeDescriptor, Declaration, DeclarationError, The};
+use dialog_query::attribute::{
+    AttributeDescriptor, Declaration, DeclarationError, DecodedDeclaration, The,
+};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
 
+use super::session::{Erased, select_from_source};
 use super::transaction::{Line, Transaction};
-use crate::Branch;
+use crate::repository::source::Source;
+use crate::{Branch, CommitError};
 
 /// What a branch declares of some attributes: each attribute its
 /// declarations decode to, and each declaration set aside.
@@ -38,7 +44,9 @@ pub struct Declared {
     pub attributes: Vec<AttributeDescriptor>,
     /// The declarations that are no attribute here, a peer's or a newer
     /// release's: each attribute entity and why. None of them is read as
-    /// an attribute, and none fails a read.
+    /// an attribute, and none fails a read. A fact left out of an
+    /// attribute that stands (a description that is not text) is here
+    /// too, under the attribute's entity.
     pub set_aside: Vec<SetAsideDeclaration>,
 }
 
@@ -121,14 +129,15 @@ impl BranchAttributes<'_> {
         Ok(read(declarations))
     }
 
-    /// The attribute declared on `entity`, `the:<reference>`: `None` when
-    /// the branch declares nothing there, and why it is no attribute when
-    /// what it declares there does not decode or hash to `entity`.
+    /// The attribute declared on `entity`, `the:<reference>`, with what of
+    /// its facts was left out: `None` when the branch declares nothing
+    /// there, and why it is no attribute when what it declares there does
+    /// not decode or is not the attribute `entity` names.
     pub async fn get<Env>(
         &self,
         entity: &Entity,
         env: &Env,
-    ) -> Result<Option<Result<AttributeDescriptor, DeclarationError>>, DialogCorpusError>
+    ) -> Result<Option<Result<DecodedDeclaration, DeclarationError>>, DialogCorpusError>
     where
         Env: Provider<Get>
             + Provider<ArchiveLoad>
@@ -243,13 +252,73 @@ fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
     let mut declared = Declared::default();
     for (entity, facts) in declarations {
         match Declaration::read(&entity, facts.iter().map(|(the, is)| (the, is))) {
-            Ok(attribute) => declared.attributes.push(attribute),
+            Ok(decoded) => {
+                for reason in decoded.aside {
+                    declared.set_aside.push(SetAsideDeclaration {
+                        entity: entity.clone(),
+                        reason,
+                    });
+                }
+                declared.attributes.push(decoded.attribute);
+            }
             Err(reason) => declared
                 .set_aside
                 .push(SetAsideDeclaration { entity, reason }),
         }
     }
     declared
+}
+
+/// The declarations a transaction writes and withdraws: the engine's own
+/// writes, which reach the commit apart from the transaction's statements
+/// and are written as machinery there. Nothing else writes
+/// `dialog.attribute/*`: an application's write of it, plain or recorded
+/// (`Update::record`), is refused.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Declarations {
+    declared: Vec<Declaration>,
+    withdrawn: Vec<Declaration>,
+}
+
+impl Declarations {
+    /// What the commit writes of these declarations over `source`, the
+    /// line it builds on: each withdrawn declaration's facts and every
+    /// description held on its entity, then each declared one's facts.
+    /// Reads nothing, and costs nothing, when there are none.
+    pub(crate) async fn instructions(
+        self,
+        source: &Source,
+        env: &Erased,
+    ) -> Result<Vec<Instruction>, CommitError> {
+        if self.declared.is_empty() && self.withdrawn.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut changes = Changes::new();
+        let description = description_attr();
+        for withdrawn in &self.withdrawn {
+            withdrawn.retract_from(&mut changes);
+            let held: Vec<Fact> = select_from_source(
+                source,
+                env,
+                Selector::new()
+                    .the(description.clone())
+                    .of(withdrawn.entity().clone()),
+            )
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?
+            .into_iter()
+            .filter_map(|row| row.to_owned().ok())
+            .collect();
+            for fact in held {
+                changes.dissociate(description.clone(), fact.of, fact.is);
+            }
+        }
+        for declared in &self.declared {
+            declared.assert_into(&mut changes);
+        }
+        Ok(changes.into_instructions())
+    }
 }
 
 impl<L: Line> Transaction<L> {
@@ -259,15 +328,26 @@ impl<L: Line> Transaction<L> {
     /// (`the:<reference>`), which [`Branch::attributes`] reads back.
     /// Declaring an attribute declared before writes nothing new but its
     /// description, where it has one, which replaces the one held. The
-    /// attribute's layer
-    /// (`in:`) is no part of it and is not stored.
+    /// attribute's layer (`in:`) is no part of it and is not stored.
     ///
-    /// An application cannot write `dialog.attribute/*` itself: a
-    /// commit refuses it
-    /// ([`DialogCorpusError::ReservedRelation`]).
-    ///
-    /// Fails only for an attribute whose listed values do not make a list.
-    pub fn declare(self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
-        Ok(self.assert(Declaration::of(attribute)?))
+    /// Refuses an attribute under `dialog.` ([`DeclarationError::Reserved`])
+    /// and one whose listed values do not make a list
+    /// ([`DeclarationError::Among`]). This is the one way a declaration is
+    /// written: an application's own write of `dialog.attribute/*`, plain
+    /// or through `Update::record`, into the primary or a layer, is refused
+    /// at the commit with [`DialogCorpusError::ReservedRelation`].
+    pub fn declare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        self.declarations.declared.push(Declaration::of(attribute)?);
+        Ok(self)
+    }
+
+    /// Withdraw the declaration of `attribute`: its identity facts and
+    /// every description held on its entity, whichever writer left it.
+    /// The attribute is then neither listed nor set aside.
+    pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        self.declarations
+            .withdrawn
+            .push(Declaration::of(attribute)?);
+        Ok(self)
     }
 }

@@ -8,7 +8,7 @@ pub mod query;
 pub mod statement;
 mod the;
 
-pub use declaration::{Declaration, DeclarationError};
+pub use declaration::{Declaration, DeclarationError, DecodedDeclaration};
 pub use descriptor::*;
 pub use expression::*;
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
