@@ -470,7 +470,8 @@ fn met_into(
 ) -> Option<Error> {
     let word = declared.word()?;
     let whole = |word: &str| matches!(word, "natural" | "integer");
-    if word != "float" || !whole(bound) {
+    // `float64` is the same 64-bit float (R78(6) drops the word).
+    if !matches!(word, "float" | "float64") || !whole(bound) {
         return None;
     }
     let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
@@ -494,12 +495,13 @@ fn met_into(
             .find(|(variable, read, _)| class.contains(variable) && wanted(read))
             .map(|(variable, read, _)| (variable.clone(), read.clone()))
     };
-    let (through, _) = read_as(&|read| read == word)?;
+    let float = |read: &str| matches!(read, "float" | "float64");
+    let (through, read) = read_as(&|read| float(read))?;
     let (other, narrower) = read_as(&|read| whole(read))?;
     Some(Error::Unsupported(format!(
-        "{write} writes ?{name}, which is read as {word} (?{through}) and as {narrower} \
+        "{write} writes ?{name}, which is read as {read} (?{through}) and as {narrower} \
          (?{other}), so it holds the numbers both hold, {bound}: a value of {bound} concluded \
-         into a claim of {word} is not widened yet; read ?{name} through the claim of {word} \
+         into a claim of {word} is not widened yet; read ?{name} through the claim of {read} \
          alone, or write it into a claim of {bound}"
     )))
 }

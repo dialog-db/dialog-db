@@ -592,7 +592,10 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
 async fn it_refuses_a_met_number_concluded_into_one_of_its_types_until_widening() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
     let (_, said) = notebook
-        .submit("(claim (:h/f float) :xyz.h/f) (claim (:h/i integer) :xyz.h/i)")
+        .submit(
+            "(claim (:h/f float) :xyz.h/f) (claim (:h/i integer) :xyz.h/i) \
+             (claim (:h/f64 float64) :xyz.h/f64)",
+        )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();
@@ -601,6 +604,9 @@ async fn it_refuses_a_met_number_concluded_into_one_of_its_types_until_widening(
         "(rule (?p :h/f ?x) (?p :a/f ?x) (?p :a/i ?x))",
         "(deduce (?p :h/f ?x) (?p :a/i ?x) (?p :a/f ?x))",
         "(rule (?p :h/f ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))",
+        "(deduce (?p :h/f ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))",
+        "(deduce (?p :h/f ?y) (?p :a/n ?x) (?p :a/f ?y) (?y = ?x))",
+        "(rule (?p :h/f64 ?x) (?p :a/i ?x) (?p :a/f ?x))",
     ] {
         let refused = notebook.submit(document).await;
         let fits = matches!(
@@ -620,5 +626,72 @@ async fn it_refuses_a_met_number_concluded_into_one_of_its_types_until_widening(
         answered(&mut notebook, "(select (?p :h/i ?v))").await?,
         set(&["x:1", "x:2", "x:3"])
     );
+    Ok(())
+}
+
+/// A variable `=` ties to a read of another number type is the value both
+/// reads hold, in a `deduce` as in a `rule` (both are closed over their
+/// equalities): writing the variable read as the wider type concludes the
+/// narrower one, `3` and not `3.0`, into an `any` claim, and is accepted
+/// into a claim of the narrower type, in either form alike.
+#[dialog_common::test]
+async fn it_concludes_a_tied_number_alike_in_a_rule_and_a_deduce() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (at, (claim, body, read)) in [
+        (
+            "any",
+            "(?p :a/i ?x) (?p :a/f ?y) (?x = ?y)",
+            "(select (?p :h{at}/v ?v))",
+        ),
+        (
+            "integer",
+            "(?p :a/i ?x) (?p :a/f ?y) (?x = ?y)",
+            "(select (?p :h{at}/v ?v))",
+        ),
+        (
+            "integer",
+            "(?p :a/n ?x) (?p :a/f ?y) (?y = ?x)",
+            "(select (?p :h{at}/v ?v))",
+        ),
+        (
+            "natural",
+            "(?p :a/n ?x) (?p :a/i ?y) (?x = ?y)",
+            "(select (?p :h{at}/v ?v))",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut answers = Vec::new();
+        for form in ["rule", "deduce"] {
+            let mut notebook = notebook(&facts()).await?;
+            let read = read.replace("{at}", &at.to_string());
+            let claims = format!("(claim (:h{at}/v {claim}) :xyz.h{at}/v)");
+            let (_, said) = notebook.submit(&claims).await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            let document = format!("({form} (?p :h{at}/v ?y) {body})");
+            match notebook.submit(&document).await {
+                Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
+                other => {
+                    wrong.push(format!("{document}: {:?}", other.map(|(_, said)| said)));
+                    continue;
+                }
+            }
+            answers.push(rows(&mut notebook, &read).await?);
+        }
+        if let [rule, deduce] = answers.as_slice()
+            && rule != deduce
+        {
+            wrong.push(format!(
+                "{body} into {claim}: rule {rule:?}, deduce {deduce:?}"
+            ));
+        }
+        if let Some(rule) = answers.first()
+            && rule.iter().any(|row| row.contains(".0"))
+        {
+            wrong.push(format!("{body} into {claim}: a float concluded, {rule:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }

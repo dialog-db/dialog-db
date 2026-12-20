@@ -352,13 +352,18 @@ type Expected = dyn Fn(&Error) -> bool;
 /// What still contradicts is refused at the check, and a rule so refused
 /// is not installed: arithmetic of a variable two declared number types
 /// read, also beside a read of no declared type, as `Mistyped`, as
-/// before; the same through a `=`, as `Unsupported`; a fraction added to
+/// before; the same through a `=`, as `Unsupported` in a select and as
+/// the joined body in a deduce, which is closed over it; a fraction added to
 /// a variable an integer read narrows, as `Mistyped`; and a `float32`
 /// sum read as an integer, as `Unsupported`.
 #[dialog_common::test]
 async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     let mistyped = |error: &Error| matches!(error, Error::Mistyped(_));
     let unsupported = |error: &Error| matches!(error, Error::Unsupported(_));
+    // A deduce is closed over its `=` as a rule is (#1078), so the tied
+    // body is the joined one there and refused as it is, `Mistyped`; a
+    // select, which is not closed, refuses the tie as `Unsupported`.
+    let tied = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Mistyped(_));
     let mut wrong = Vec::new();
     let cases: [(&str, &Expected); 5] = [
         (
@@ -371,7 +376,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
         ),
         (
             "(?p :a/any ?x) (?p :a/f32 ?y) (?p :a/i ?x) (?x = ?y) ({:of ?x :with 1} math/sum ?r)",
-            &unsupported,
+            &tied,
         ),
         (
             "(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 0.5} math/sum ?r)",

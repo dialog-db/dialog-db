@@ -933,7 +933,9 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
         ] {
             let document = format!("(deduce (?p :dst/any ?r) (?p :a/n _) {binding} {formula})");
             let refused = refusals(&document);
-            if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
+            // A deduce is closed over its `=` as a rule is (#1078), so a
+            // refusal of `?o` tied by `=` names what it is tied to (#1147).
+            if !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
                 wrong.push(format!("{document}: {refused:?}"));
             }
         }
