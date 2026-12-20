@@ -714,12 +714,14 @@ pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// The fuel of the forms of a document judged apart ([`apart`]): what each
-/// form's own base is, what each has left of it in the pass under way,
-/// and the burst pool they share.
+/// form's own base is, what each has left of it, the burst pool they
+/// share, and what each walk to be taken again was allowed ([`rewalk`]).
+/// Forms and walks are known by their full text ([`account`]).
 struct Accounts {
     base: usize,
-    kept: std::collections::HashMap<u64, usize>,
+    kept: std::collections::HashMap<String, usize>,
     pool: usize,
+    again: std::collections::HashMap<String, usize>,
 }
 
 thread_local! {
@@ -737,8 +739,10 @@ thread_local! {
 /// stands, a lone form has its base and the whole pool, and forms
 /// refused for their fuel cost their bases and the pool once. Each
 /// form's base and the pool last the whole of `run`, however many times
-/// it walks the forms again. Checking a document form by form judges
-/// each form so; checking it whole bounds its forms together.
+/// it walks the forms again; a walk taken again is not charged again
+/// ([`rewalk`], and the agreed spelling's cache of walks). Checking a
+/// document form by form judges each form so; checking it whole bounds
+/// its forms together.
 pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<Accounts>);
     impl Drop for Restore {
@@ -751,6 +755,7 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
             base,
             kept: std::collections::HashMap::new(),
             pool,
+            again: std::collections::HashMap::new(),
         })
     }));
     run()
@@ -764,49 +769,118 @@ pub(crate) fn judged_apart() -> bool {
 }
 
 /// What a form is known by among the accounts of forms judged apart
-/// ([`apart`]): a hash of what `key` writes.
-pub(crate) fn account(key: &impl std::fmt::Display) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    key.to_string().hash(&mut hasher);
-    hasher.finish()
+/// ([`apart`]): its full text, so no two forms share an account.
+pub(crate) fn account(key: &impl std::fmt::Display) -> String {
+    key.to_string()
 }
 
 /// What `run` gives as one walk of the form known by `key` ([`account`]),
-/// bounded by `limit` with `grant` ([`bounded`]). Where the forms are
-/// judged apart ([`apart`]), the walk burns the form's base and grant,
-/// then the shared pool, and leaves the document's fuel as it was;
-/// elsewhere it burns the document's.
+/// bounded by `limit` with its grant and its own allowance ([`bounded_with`]).
+/// Where the forms are judged apart ([`apart`]), the walk burns the
+/// form's base and grant, then the shared pool, and leaves the
+/// document's fuel as it was; elsewhere it burns the document's.
 pub(crate) fn walk<T>(
-    key: impl FnOnce() -> u64,
+    key: impl FnOnce() -> String,
     limit: usize,
-    (grant, local): (usize, usize),
+    grants: (usize, usize),
     run: impl FnOnce() -> T,
 ) -> T {
     if !judged_apart() {
-        return bounded_with(limit, grant, local, run).0;
+        return bounded_with(limit, grants.0, grants.1, run).0;
     }
-    let key = key();
-    let Some((own, pool)) = ACCOUNTS.with(|accounts| {
-        accounts.borrow().as_ref().map(|accounts| {
-            (
-                accounts.kept.get(&key).copied().unwrap_or(accounts.base),
-                accounts.pool,
-            )
-        })
-    }) else {
-        return bounded_with(limit, grant, local, run).0;
-    };
+    walk_apart(key(), limit, grants, run).0
+}
+
+/// [`walk`] of the form known by `key` where the forms are judged apart,
+/// taken again in a later pass under the name `again`: the first time it
+/// is charged as a walk is, and what it may burn is kept; each time after
+/// it may burn as much again, charged to no one. So a walk the older
+/// spelling takes in each pass of a check form by form costs its form
+/// once, and a form's verdict does not hang on how many passes other
+/// forms' refusals make. A walk that needs more than it was allowed the
+/// first time, its rules having changed, is refused for its fuel.
+pub(crate) fn rewalk<T>(
+    keys: impl FnOnce() -> (String, String),
+    limit: usize,
+    grants: (usize, usize),
+    run: impl FnOnce() -> T,
+) -> T {
+    if !judged_apart() {
+        return bounded_with(limit, grants.0, grants.1, run).0;
+    }
+    let (key, again) = keys();
+    let allowed = ACCOUNTS.with(|accounts| {
+        accounts
+            .borrow()
+            .as_ref()
+            .and_then(|accounts| accounts.again.get(&again).copied())
+    });
+    if let Some(allowed) = allowed {
+        return alone(allowed, run);
+    }
+    let (made, allowed) = walk_apart(key, limit, grants, run);
+    ACCOUNTS.with(|accounts| {
+        if let Some(accounts) = accounts.borrow_mut().as_mut() {
+            accounts.again.insert(again, allowed);
+        }
+    });
+    made
+}
+
+/// What `run` gives with at most `limit` burnt, charged to no account,
+/// pool or outer run.
+fn alone<T>(limit: usize, run: impl FnOnce() -> T) -> T {
     struct Restore {
-        key: u64,
-        own: usize,
-        pool: usize,
-        grant: usize,
         fuel: Option<usize>,
         spent: bool,
         cut: bool,
     }
     impl Drop for Restore {
+        fn drop(&mut self) {
+            FUEL.with(|fuel| fuel.set(self.fuel));
+            SPENT.with(|spent| spent.set(self.spent));
+            CUT.with(|cut| cut.set(self.cut));
+        }
+    }
+    let _restore = Restore {
+        fuel: FUEL.with(|fuel| fuel.replace(None)),
+        spent: SPENT.with(|spent| spent.replace(false)),
+        cut: cut(),
+    };
+    bounded(limit, 0, run).0
+}
+
+/// [`walk`] where the forms are judged apart, and the most the walk could
+/// have burnt: what [`rewalk`] allows it after.
+fn walk_apart<T>(
+    key: String,
+    limit: usize,
+    (grant, local): (usize, usize),
+    run: impl FnOnce() -> T,
+) -> (T, usize) {
+    let (own, pool) = ACCOUNTS
+        .with(|accounts| {
+            accounts.borrow().as_ref().map(|accounts| {
+                (
+                    accounts.kept.get(&key).copied().unwrap_or(accounts.base),
+                    accounts.pool,
+                )
+            })
+        })
+        .unwrap_or((0, 0));
+    struct Restore<'a> {
+        key: String,
+        own: usize,
+        pool: usize,
+        grant: usize,
+        local: usize,
+        limit: usize,
+        burnt: &'a mut usize,
+        fuel: Option<usize>,
+        spent: bool,
+        cut: bool,
+    }
+    impl Drop for Restore<'_> {
         fn drop(&mut self) {
             // What the walk burnt comes out of the form's base and grant
             // first, and only past them out of the pool.
@@ -816,6 +890,10 @@ pub(crate) fn walk<T>(
                 .saturating_add(self.pool)
                 .saturating_add(self.grant);
             let used = given.saturating_sub(left);
+            *self.burnt = used
+                .saturating_add(self.local)
+                .saturating_add(1)
+                .min(self.limit);
             let own = self.own.saturating_add(self.grant);
             let (own, pool) = match used <= own {
                 true => (own - used, self.pool),
@@ -823,7 +901,7 @@ pub(crate) fn walk<T>(
             };
             ACCOUNTS.with(|accounts| {
                 if let Some(accounts) = accounts.borrow_mut().as_mut() {
-                    accounts.kept.insert(self.key, own);
+                    accounts.kept.insert(std::mem::take(&mut self.key), own);
                     accounts.pool = pool;
                 }
             });
@@ -832,16 +910,23 @@ pub(crate) fn walk<T>(
             CUT.with(|cut| cut.set(self.cut));
         }
     }
-    let _restore = Restore {
-        key,
-        own,
-        pool,
-        grant,
-        fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
-        spent: SPENT.with(|spent| spent.replace(false)),
-        cut: cut(),
+    let mut burnt = 0;
+    let made = {
+        let _restore = Restore {
+            key,
+            own,
+            pool,
+            grant,
+            local,
+            limit,
+            burnt: &mut burnt,
+            fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
+            spent: SPENT.with(|spent| spent.replace(false)),
+            cut: cut(),
+        };
+        bounded_with(limit, grant, local, run).0
     };
-    bounded_with(limit, grant, local, run).0
+    (made, burnt)
 }
 
 /// What `run` gives, with at most `limit` fuel burnt by the patterns it

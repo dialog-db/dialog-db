@@ -613,10 +613,11 @@ fn form_refusals(text: &str) -> Result<Vec<Error>> {
 
 /// A lone form gets the same verdict checked whole or form by form: a
 /// form checked form by form has its own base and the whole pool the
-/// forms share, at least what a document of it alone is given. A use of a pattern that names its member last, against
-/// sixty-one members, burns more than its walks' grants and is taken
-/// both ways. Given an eighth of a document's fuel, it was refused form
-/// by form and taken whole.
+/// forms share, at least what a document of it alone is given. A use of
+/// a pattern that names its member last, against sixty-one members,
+/// burns more than its walks' grants and is taken both ways. Given an
+/// eighth of a document's fuel and nothing more, it was refused form by
+/// form and taken whole.
 #[dialog_common::test]
 fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()> {
     let text = named_last(1, 60);
@@ -657,13 +658,15 @@ fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
     Ok(())
 }
 
-/// Checked form by form, a form's fuel lasts every pass: a pass that
+/// Checked form by form, a form's fuel lasts every pass, and a pass that
 /// walks the forms again is given the walks of the one before. A chain
 /// of forty concepts, each refused in a pass of its own, beside a
-/// hundred uses that each burn more than their grants, is checked in a
-/// small multiple of the time the same document takes with no rule
-/// about syntax, and every use is taken. With fuel given afresh in each
-/// pass, every pass burnt it again: forty-one times the work.
+/// hundred uses that each burn more than their grants, is checked in
+/// little more time than the same document whose rule names its member
+/// first, whose uses are as cheap as uses come, and every use is taken.
+/// With fuel given afresh in each pass, every pass burnt it again.
+/// The pass loop itself is quadratic in the chain either way
+/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
 ///
 /// The verdict is checked on every platform; the time only natively, as
 /// a test in a browser has no clock here, and the native run covers it.
@@ -677,7 +680,10 @@ fn it_checks_form_by_form_in_one_passs_fuel() -> Result<()> {
         ));
     }
     let text = format!("{chain}{}", named_last(100, 30));
-    let control = text.replace("(rec g:", "(nop g:");
+    let cheap = text.replace(
+        "#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}",
+        "#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}",
+    );
     #[cfg(not(target_arch = "wasm32"))]
     let start = std::time::Instant::now();
     let refused = form_refusals(&text)?;
@@ -686,16 +692,111 @@ fn it_checks_form_by_form_in_one_passs_fuel() -> Result<()> {
     assert!(!refuses_a_use(&refused), "{refused:?}");
     assert_eq!(refused.len(), 41, "{refused:?}");
     #[cfg(not(target_arch = "wasm32"))]
+    let start = std::time::Instant::now();
+    assert_eq!(form_refusals(&cheap)?.len(), 41);
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        let start = std::time::Instant::now();
-        form_refusals(&control)?;
         let without = start.elapsed();
         assert!(
-            took < without * 6 + std::time::Duration::from_secs(1),
+            took < without * 2 + std::time::Duration::from_secs(1),
             "{took:?} against {without:?}"
         );
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = control;
+    Ok(())
+}
+
+/// A walk is given again in a later pass only by the same rules, every
+/// definition of them: a document's rule refused in the first pass gives
+/// way, in the next, to the rule of that name an earlier document kept,
+/// and the form it expands is expanded by that rule, never by the one
+/// refused. Known by the rules' names alone, the walk the refused rule
+/// took was given again, and its expansion was kept.
+#[dialog_common::test]
+fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let earlier = check(
+        &mut analyzer,
+        "(claim (:g/id text) :xyz.g/id)\n\
+         (deduce {:when #{(expand (app/doc ?e ?t))} \
+         :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})",
+    );
+    assert_eq!(earlier.refusals().count(), 0);
+    let checked = check_forms(
+        &mut analyzer,
+        "(deduce {:when #{(expand (app/doc ?e ?t))} \
+         :assert #{(syntax (assert (?e :g/id \"FROM-Y\")))} :name :doc :x ([1] 2)})\n\
+         (app/doc g:e1 \"orig\")",
+    );
+    let analyzed = checked
+        .analyzed()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        checked.refusals().count() == 1,
+        "{:?}",
+        checked.diagnostics()
+    );
+    assert!(
+        analyzed.contains("orig") && !analyzed.contains("FROM-Y"),
+        "{analyzed}"
+    );
+    Ok(())
+}
+
+/// The older spelling's rules cost a form once checked form by form: a
+/// walk they take again in a later pass may burn what it burnt the first
+/// time, charged to no one. So a lone form's verdict does not hang on
+/// how many passes other forms' refusals make: a warning whose set
+/// pattern burns past its form's base is taken alone and beside a chain
+/// of forty-five refused concepts. Charged again in every pass, it ran
+/// out of its base and the pool past some forty links.
+#[dialog_common::test]
+fn it_charges_an_older_rule_once_however_many_passes() -> Result<()> {
+    let form = "(concept (app/t ?e tags: ?x) (xyz.t ?e tags: ?x))\n\
+                (rule (warning \"hi\") \
+                 (expand (app/t ?e tags: #{?a ?b ?c ?d ?f ?g (:never ?h)})))\n\
+                (select (app/t ?e tags: #{1 2 3 4 5 1000}))";
+    let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
+    for at in 1..=45 {
+        chain.push_str(&format!(
+            "(concept (?p :app/c{at} {{:x ?x}}) (?p :app/c{} {{:x ?x}}))\n",
+            at - 1
+        ));
+    }
+    let endless = |refused: &[Error]| {
+        refused
+            .iter()
+            .any(|error| matches!(error, Error::Endless(_)))
+    };
+    let alone = form_refusals(form)?;
+    assert!(!endless(&alone), "{alone:?}");
+    let chained = form_refusals(&format!("{chain}{form}"))?;
+    assert!(!endless(&chained), "{chained:?}");
+    assert_eq!(chained.len(), 46, "{chained:?}");
+    Ok(())
+}
+
+/// Checked form by form, a document of many costly forms may be taken
+/// where checked whole it is refused, never the other way: each form has
+/// its base, and its walks are taken once a check. Five uses of a
+/// pattern that names its member last, against sixty-one members,
+/// beside twenty forms refused for their fuel: checked whole, the twenty
+/// spend the document's fuel and all twenty-five are refused; form by
+/// form the five are taken.
+#[dialog_common::test]
+fn it_may_take_form_by_form_what_it_refuses_whole() -> Result<()> {
+    let slow = (0..20)
+        .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("{SLOW}\n{}\n{slow}", named_last(5, 60));
+    let whole = refusals(&text)?;
+    assert_eq!(whole.len(), 25, "{whole:?}");
+    assert!(whole.iter().all(|error| matches!(error, Error::Endless(_))));
+    let forms = form_refusals(&text)?;
+    assert!(!refuses_a_use(&forms), "{forms:?}");
+    assert_eq!(forms.len(), 20, "{forms:?}");
     Ok(())
 }

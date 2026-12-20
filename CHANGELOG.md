@@ -39,11 +39,17 @@ and 48 more for each part of the form, a leaf one part however long its
 name or constant. A walk may also burn 8 for each byte of its form's
 leaves, of its own: burnt first, and never given back to the document, so
 a macro can copy the long strings its form carries while a long string
-funds no other form. Checked form by form, each form instead has a
+funds no other form. The allowance funds any work of its own walk, so a
+form holding 512 KiB of string may burn a whole walk's bound; that is
+linear in the bytes written, about 0.02 seconds more a MiB. Checked form by form, each form instead has a
 guaranteed base of 524,288 of its own and the same grants for each of its
 walks, and once that is spent draws on a shared burst pool of
-33,554,432. Base and pool last every pass of the check, a walk taken in
-one pass is given again in the next, and a form is known by its text. A form within
+33,554,432. Base and pool last every pass of the check: a walk of the
+agreed spelling taken again by the same rules, every definition of them,
+is given again, and one of the older spelling may burn again what it
+burnt the first time, charged to no one. A form is known by its full
+text. A built-in macro may now be asked fewer times, since walks are
+given again. A form within
 its base is never starved by the others; a lone form has its base and
 the whole pool, so it gets one verdict checked whole or form by form;
 and a heavy form that needs the pool can be starved by forms that drain
@@ -92,10 +98,14 @@ What this changes for you:
   uses it twenty times three uses are refused. Checked form by form,
   each use is walked once a check and fits its base, so all twenty are
   taken, and five such uses beside twenty forms refused for their fuel
-  are taken too, where checked whole all twenty-five are refused. Two
-  hundred such uses against thirty members beside a chain of eighty
-  concepts, each refused in a pass of its own, are checked form by form
-  in 8.3 seconds, against 3.2 for the same forms no rule expands.
+  are taken too, where checked whole all twenty-five are refused: checked
+  form by form, a document of many costly forms may be taken where
+  checked whole it is refused, never the other way. Two hundred such
+  uses against thirty members beside a chain of eighty concepts, each
+  refused in a pass of its own, are checked form by form in 8.0 seconds,
+  against 8.0 for the same document whose rule names `[:id ?i]` first;
+  the pass loop itself is quadratic in such a chain
+  ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a

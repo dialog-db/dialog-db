@@ -338,20 +338,19 @@ impl Analyzer {
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
         // Each form is judged apart: a guaranteed base of its own and a
         // burst pool the forms share, both lasting every pass, and a walk
-        // taken in one pass is given again in the next, so the passes
-        // together burn no more than one would (`phase::expand::FORM_WORK`). The document's bound holds what
-        // no walk of a form does.
-        crate::phase::expand::forget_walks();
-        let analysis = crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+        // taken again in a later pass is not charged again, so the passes
+        // together burn no more than one would
+        // (`phase::expand::FORM_WORK`). The document's bound holds what no
+        // walk of a form does.
+        let _forget = crate::phase::expand::forget_walks();
+        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
             crate::pattern::apart(
                 crate::phase::expand::FORM_WORK,
                 crate::phase::expand::DOCUMENT_WORK,
                 || self.analyze_forms_within(trees),
             )
         })
-        .0;
-        crate::phase::expand::forget_walks();
-        analysis
+        .0
     }
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.

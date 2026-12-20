@@ -1734,9 +1734,9 @@ fn spent(tree: &Syntax, rule: &Definition) -> Error {
         // The form's own fuel ran out over its walks, where the forms are
         // judged apart.
         true if crate::pattern::judged_apart() => {
-            "the fuel one form of a document checked form by form may burn, its own base and the pool the forms share, over its walks \
-             (a set pattern that names the members it wants before members of any shape \
-             tries far less)"
+            "the fuel one form of a document checked form by form may burn, its own \
+             base and the pool the forms share, over its walks (a set pattern that names \
+             the members it wants before members of any shape tries far less)"
                 .to_string()
         }
         // The document's fuel ran out, not this form's.
@@ -1948,7 +1948,7 @@ pub struct Expander {
     /// forms judged apart ([`crate::pattern::account`]), by its index:
     /// its text, as the agreed spelling's walks know it. Kept only where
     /// the forms are judged apart.
-    accounts: BTreeMap<usize, u64>,
+    accounts: BTreeMap<usize, String>,
     /// For each primitive rule of the last document, which tree it came of.
     origin: Vec<usize>,
     /// Each tree of the last document a primitive rule of which is the same
@@ -3463,12 +3463,18 @@ impl Expander {
         // The rules are tried within a bound of fuel of their own, as a
         // walk of a form of the agreed spelling is
         // (`crate::phase::expand::WORK`).
-        let tried = crate::pattern::walk(
+        // Where the forms are judged apart, the rules are tried again in
+        // a later pass for no more than they were the first time, charged
+        // to no one (`crate::pattern::rewalk`).
+        let tried = crate::pattern::rewalk(
             || {
-                self.accounts
+                let account = self
+                    .accounts
                     .get(&self.tree)
-                    .copied()
-                    .unwrap_or_else(|| crate::pattern::account(&said))
+                    .cloned()
+                    .unwrap_or_else(|| crate::pattern::account(&said));
+                let again = format!("ask {position:?} {said}\u{0}{account}");
+                (account, again)
             },
             crate::phase::expand::WORK,
             crate::phase::expand::grant(&said),
@@ -3715,12 +3721,15 @@ impl Expander {
             // Each form's warnings are matched within a bound of fuel of
             // their own, as it was when it was asked about
             // ([`ask`](Self::ask)).
-            let warned = crate::pattern::walk(
+            let warned = crate::pattern::rewalk(
                 || {
-                    self.accounts
+                    let account = self
+                        .accounts
                         .get(&tree)
-                        .copied()
-                        .unwrap_or_else(|| crate::pattern::account(&form))
+                        .cloned()
+                        .unwrap_or_else(|| crate::pattern::account(&form));
+                    let again = format!("warn {position:?} {form}\u{0}{account}");
+                    (account, again)
                 },
                 crate::phase::expand::WORK,
                 crate::phase::expand::grant(&form),
