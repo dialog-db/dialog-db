@@ -28,7 +28,7 @@ const CLAIMS: &str = r#"
 (claim (:todo/count natural) :xyz.todo/count)
 (claim (:todo/at text) :xyz.todo/at)
 (claim (:todo/rows {:html any}) :xyz.todo/rows)
-(command (:todo/add! {:title text}) :xyz.todo/add)
+(claim (:todo/add {:title text}) :xyz.todo/add)
 (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))
 "#;
 

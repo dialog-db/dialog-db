@@ -50,8 +50,8 @@ const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 /// The toggle written with its retraction.
 const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
 (claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
-(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
-(induce {:when    #{(_ :grocery/toggle {:item ?item})
+(claim (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
+(induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
                     (?done boolean/not ?flipped)}
          :retract #{(?item :grocery/done* ?done)}
@@ -66,8 +66,8 @@ const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinali
 
 /// A retraction of whatever a cell holds, in the layer it names.
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
-(command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
-(induce {:when    #{(_ :grocery/clear {:item ?item})}
+(claim (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
+(induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
@@ -97,28 +97,28 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
-const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
+const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
 (claim (:demo/go text) {:the :demo.test/go})
 (claim (:demo/button {:html any}) {:the :demo.test/button})
-(assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
-(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
+(assert (?task :demo/heard* ?n) (?task :demo/ping! {:n ?n}))
+(assert (:demo/ping! {:n ?n}) (?x :demo/go ?n))
 (view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
-  (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
+  (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))"#;
 
 /// A command whose payload holds a member that may be missing, sent from
 /// a rule and received under its invocation.
 const SCHEDULE: &str = r#"(claim (:todo/due text) {:the :app.todo/due :cardinality :one})
-(command (:todo/plan {:todo entity}) {:the :app.todo/plan})
-(command (:todo/schedule {:todo entity :due (option text)})
+(claim (:todo/plan {:todo entity}) {:the :app.todo/plan})
+(claim (:todo/schedule {:todo entity :due (option text)})
   {:the :app.todo/schedule})
 (claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
-(assert (:todo/schedule {:todo ?todo :due (option ?due)})
-  (_ :todo/plan {:todo ?todo})
+(assert (:todo/schedule! {:todo ?todo :due (option ?due)})
+  (_ :todo/plan! {:todo ?todo})
   (?todo :todo/due (option ?due)))
 (assert (?todo :todo/scheduled* ?task)
-  (?task :todo/schedule {:todo ?todo}))"#;
+  (?task :todo/schedule! {:todo ?todo}))"#;
 
 /// What the round trip found of one fixture: for each rule, a line
 /// naming what it holds.
@@ -621,13 +621,13 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     for (name, text, claims) in [
-        ("grocery", GROCERY, 5),
-        ("haiku-todo", TODO, 11),
-        ("toggle", TOGGLE, 2),
+        ("grocery", GROCERY, 6),
+        ("haiku-todo", TODO, 14),
+        ("toggle", TOGGLE, 3),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),
-        ("ping", PING, 3),
-        ("schedule", SCHEDULE, 2),
+        ("ping", PING, 4),
+        ("schedule", SCHEDULE, 4),
     ] {
         let mut shown = 0;
         for tree in phase::read(text)?

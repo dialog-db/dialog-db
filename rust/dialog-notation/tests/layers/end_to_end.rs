@@ -629,7 +629,7 @@ on_both!(
 );
 
 /// A view of the notes in `session:a`, each with a button that sends
-/// `:note/stamp`; and the rule that writes what the command says into
+/// `:note/stamp!`; and the rule that writes what the command says into
 /// `session:a`.
 ///
 /// CHANGED: the view was written as the rule a `view` is, a `deduce`
@@ -639,12 +639,12 @@ on_both!(
 /// nothing), so it is a `view`, kept on the stack as its shape and drawn
 /// on a page that posts the button's command.
 const STAMPED: &str = r#"
-(command (:note/stamp {:note entity}) {:the :xyz.note/stamp})
+(claim (:note/stamp {:note entity}) {:the :xyz.note/stamp})
 (claim (:note/row {:html any}) {:the :xyz.note/row})
 (view/html (?n :note/row ?view)
   (?n :note/text ?t :in session:a)
-  (?view = [:li [:button {:onclick (:note/stamp {:note ?n})}] ?t]))
-(induce {:when   #{(_ :note/stamp {:note ?n})}
+  (?view = [:li [:button {:onclick (:note/stamp! {:note ?n})}] ?t]))
+(induce {:when   #{(_ :note/stamp! {:note ?n})}
          :assert #{(session:a claim/one {:the :xyz.note/text :of ?n :is "stamped"})}})"#;
 
 /// Each text node `ops` create or set.

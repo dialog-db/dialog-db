@@ -35,42 +35,6 @@
 ; The first rule written here that applies is the step; a document's
 ; rules come after these.
 
-; A command: a claim of a relation whose facts are kept in the channel,
-; its layer written in its head, `(claim (:todo/create {:title text}
-; :in :channel) :app.todo/create)`. It holds one value a subject as any
-; claim with no star does: each send is the fact of the invocation its
-; relation and payload derive, so two sends of other payloads are two
-; invocations. What follows the head is the claim's attributes, then
-; the map that says its attribute. Its payload is a record: the reader
-; reads a record of field names applied, `(:name {:title text})`, as the
-; call of its fields, which `{... ?fields}` takes and gives back as the
-; record.
-(deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} {:the ?the}))
-                   (:keyword ?relation)}
-         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
-                             ... {?key ?attribute}
-                             {:the ?the}))}
-         :name   :command})
-; Its attribute may follow the head bare, `(command (:todo/create
-; {:title text}) :app.todo/create)`, and its layer end the head, `(command
-; (:todo/create {:title text} :in :memory) :app.todo/create)`, in place
-; of the channel.
-(deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} ?the))
-                   (:keyword ?relation) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation {... ?fields} :in :channel)
-                             ... {?key ?attribute}
-                             {:the ?the}))}
-         :name   :command})
-(deduce {:when   #{(expand (command (?relation ?payload :in ?layer) ... {?key ?attribute} ?the))
-                   (:keyword ?relation) (:map ?payload) (:keyword ?layer) (:keyword ?the)}
-         :assert #{(syntax (claim (?relation ?payload :in ?layer)
-                             ... {?key ?attribute}
-                             {:the ?the}))}
-         :name   :command})
-(deduce {:when   #{(expand (command ?head ... _))}
-         :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) :app.todo/create)`, its name, its payload's type and its attribute")}
-         :name   :command})
-
 ; A send on its own, `(:todo/create {:title "Buy milk"})`, is asserted.
 ; A bare fact with a subject, `(todo:1 :todo/title "milk")`, is no form:
 ; write `(assert (todo:1 :todo/title "milk"))`.

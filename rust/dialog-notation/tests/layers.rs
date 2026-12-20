@@ -266,8 +266,8 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 /// layer's, one value a layer (R45).
 const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
-(command (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
-(induce {:when   #{(_ :grocery/toggle {:item ?item :layer ?layer})
+(claim (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
+(induce {:when   #{(_ :grocery/toggle! {:item ?item :layer ?layer})
                    (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
                    (?done boolean/not ?flipped)}
          :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
@@ -319,7 +319,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         branch,
         &stack,
         operator,
-        "(:grocery/toggle {:item item:1 :layer session:})",
+        "(:grocery/toggle! {:item item:1 :layer session:})",
     )
     .await?;
     assert_eq!(

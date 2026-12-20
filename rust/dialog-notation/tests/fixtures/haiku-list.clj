@@ -14,17 +14,17 @@
   (?todo :todo/title ?title :todo/status ?status)
   (?view = [:section [:h1 ?name]
              [:ul ... {?position [:li [:span ?status] ?title
-                                  [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]}]]))
+                                  [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]}]]))
 
 ; Take the todo at a position off a list.
-(command (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
-(induce {:when    #{(_ :todo/remove {:list ?list :position ?position})
+(claim (:todo/remove {:list entity :position text}) {:the :app.todo/remove})
+(induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}
          :retract #{(?list :list/item {?position ?todo})}})
 
 ; Move the todo at a position of a list to another position.
-(command (:todo/move {:list entity :from text :to text}) {:the :app.todo/move})
-(induce {:when    #{(_ :todo/move {:list ?list :from ?from :to ?to})
+(claim (:todo/move {:list entity :from text :to text}) {:the :app.todo/move})
+(induce {:when    #{(_ :todo/move! {:list ?list :from ?from :to ?to})
                     (?list :list/item {?from ?todo})}
          :retract #{(?list :list/item {?from ?todo})}
          :assert  #{(?list :list/item {?to ?todo})}})

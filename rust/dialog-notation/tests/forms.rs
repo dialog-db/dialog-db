@@ -33,9 +33,9 @@ const CLAIMS: &str = r#"
   {:the :demo.list/title :cardinality :many})
 (claim (:list/slot {text entity})
   {:the :demo.list.slot :cardinality :one})
-(command (:grocery/add {:list entity :title text})
+(claim (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add})
-(command (:grocery/toggle {:item entity})
+(claim (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle})
 "#;
 
@@ -70,13 +70,13 @@ async fn it_keeps_the_record_of_each_command_whole() -> Result<()> {
     notebook
         .submit(
             "(assert (?list :list/title* ?title)
-               (_ :grocery/add {:list ?list :title ?title}))",
+               (_ :grocery/add! {:list ?list :title ?title}))",
         )
         .await?;
     notebook
         .submit(
-            r#"(:grocery/add {:list list:a :title "milk"})
-               (:grocery/add {:list list:b :title "eggs"})"#,
+            r#"(:grocery/add! {:list list:a :title "milk"})
+               (:grocery/add! {:list list:b :title "eggs"})"#,
         )
         .await?;
     assert_eq!(
@@ -120,18 +120,18 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
             r#"(assert* [(?item :grocery/name ?title :grocery/done false)
                          (?list :list/title* ?title)]
                  :name :grocery/add
-                 (_ :grocery/add {:list ?list :title ?title})
+                 (_ :grocery/add! {:list ?list :title ?title})
                  ({:list ?list :title ?title} entity/from ?item))
                (retract* [(?item :grocery/done false)
                           (?item :grocery/note* "new")]
-                 (_ :grocery/toggle {:item ?item}))
+                 (_ :grocery/toggle! {:item ?item}))
                (retract (?list :list/title* ?title)
                  (?list :list/title* ?title)
                  (?item :grocery/name ?title :grocery/done true))"#,
         )
         .await?;
     notebook
-        .submit(r#"(:grocery/add {:list list:a :title "milk"})"#)
+        .submit(r#"(:grocery/add! {:list list:a :title "milk"})"#)
         .await?;
     let items = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
     assert_eq!(items.len(), 1, "{items:?}");
@@ -152,7 +152,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(assert ({item} :grocery/note* "new"))
-               (:grocery/toggle {{:item {item}}})"#
+               (:grocery/toggle! {{:item {item}}})"#
         ))
         .await?;
     assert_eq!(
@@ -219,11 +219,11 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
 /// yet (`tests/phases.rs`).
 #[dialog_common::test]
 fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
-    let bare = "(assert (?l :list/title* ?t) (_ :grocery/add {:list ?l :title ?t}))";
+    let bare = "(assert (?l :list/title* ?t) (_ :grocery/add! {:list ?l :title ?t}))";
     let commented = "; Adds a title.
-(assert (?l :list/title* ?t) (_ :grocery/add {:list ?l :title ?t}))";
+(assert (?l :list/title* ?t) (_ :grocery/add! {:list ?l :title ?t}))";
     let attributed = "(assert (?l :list/title* ?t) :name :list/add :description \"Adds a title.\"
-       (_ :grocery/add {:list ?l :title ?t}))";
+       (_ :grocery/add! {:list ?l :title ?t}))";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
     assert_eq!(facts, 0);
@@ -245,7 +245,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
                (assert (?item :grocery/done ?flipped)
                  :name :grocery/toggle
-                 (_ :grocery/toggle {:item ?item})
+                 (_ :grocery/toggle! {:item ?item})
                  (?item :grocery/done ?done)
                  (?done boolean/not ?flipped))"#,
         )
@@ -275,12 +275,12 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         .await?,
         [r#"(item:1 :grocery/name "milk")"#]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
@@ -481,12 +481,12 @@ fn accepted_forms() -> Result<String> {
 }
 
 /// The todo list run on its own data: `:todo/add` makes a todo of each
-/// `:todo/create` invocation, under it, and puts it on the list, its
+/// `:todo/create!` invocation, under it, and puts it on the list, its
 /// concepts answer, and its commands to mark a todo done and to rename
 /// one take effect (`tests/commands.rs` follows each invocation).
 #[dialog_common::test]
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
-    // The todos `:todo/add` derives from the two `:todo/create`
+    // The todos `:todo/add` derives from the two `:todo/create!`
     // invocations.
     const MILK: &str = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
     const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
@@ -549,7 +549,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     );
     // Marking the milk done takes it off what is open.
     notebook
-        .submit(&format!("(:todo/complete {{:todo {MILK}}})"))
+        .submit(&format!("(:todo/complete! {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
@@ -567,7 +567,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     // Renaming is made under its invocation, as adding is.
     notebook
         .submit(&format!(
-            r#"(:todo/rename {{:todo {PLUMBER} :title "Call Mario"}})"#
+            r#"(:todo/rename! {{:todo {PLUMBER} :title "Call Mario"}})"#
         ))
         .await?;
     assert_eq!(

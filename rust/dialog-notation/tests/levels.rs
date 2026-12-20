@@ -394,7 +394,7 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 const ORDER: &str = r#"
     (claim (:notebook/name text) :xyz.example.notebook/name)
     (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
-    (command (:notebook/insert! {:notebook entity :block entity :after text :before text})
+    (claim (:notebook/insert {:notebook entity :block entity :after text :before text})
       :xyz.example.notebook/insert)
     (assert (?n :notebook/blocks* {?at ?b})
       (_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
