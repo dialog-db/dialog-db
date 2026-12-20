@@ -84,13 +84,11 @@ pub enum RuleError {
     /// nothing a reader could hold it to.
     Placed {
         /// The layer the head names: the entity, or, for a variable,
-        /// the variable as the stored rule spells it, `?~1`, never as its
-        /// author wrote it. A stored body is a rule's canonical spelling,
-        /// which keeps no name its author wrote, and every way a rule
-        /// reaches this check (a commit, a query it is laid over, a peer)
-        /// reaches it as a stored body. The notation's check, which reads
-        /// what the author wrote, names the variable as written
-        /// (`Error::Placed`, `?layer`).
+        /// the variable as its author wrote it, `?layer`. A stored body
+        /// is a rule's canonical spelling, which keeps no name its author
+        /// wrote (`?~1`), so the written name is read from the source map
+        /// kept beside the rule, on every way a rule reaches this check (a
+        /// commit, a query it is laid over, a peer).
         layer: String,
     },
     /// The rule needs a relation derived (see
