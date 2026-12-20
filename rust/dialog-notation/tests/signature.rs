@@ -21,11 +21,10 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30, each with a title.
 const THINGS: &str = r#"
-    (concept (thing ?x size: ?n title: ?t)
-      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-      (xyz.thing/title of: ?x is: ?t as: :text cardinality: :one))
-    (assert (thing thing:a size: 3 title: "small"))
-    (assert (thing thing:b size: 30 title: "large"))
+    (claim (:thing/size integer) :xyz.thing/size)
+    (claim (:thing/title text) :xyz.thing/title)
+    (assert (thing:a :thing/size 3 :thing/title "small"))
+    (assert (thing:b :thing/size 30 :thing/title "large"))
 "#;
 
 /// A notebook holding `THINGS` and `document`, which it says nothing of.
@@ -50,8 +49,6 @@ async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 async fn it_lays_out_a_chain_of_views_for_the_thing_asked() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (claim (:thing/size integer) :xyz.thing/size)
-        (claim (:thing/title text) :xyz.thing/title)
         (claim (:thing/shown {:html any}) :xyz.thing/shown)
         (view/html (?x :thing/shown ?v)
           (?x :thing/title ?t)

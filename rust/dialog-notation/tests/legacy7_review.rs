@@ -187,7 +187,7 @@ const OPS: [Op; 4] = [
 #[dialog_common::test]
 async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> {
     let mut wrong = Vec::new();
-    for (infix, name, cell, op, op64) in OPS {
+    for (_infix, name, cell, op, op64) in OPS {
         for c in [3.0f64, 7.0] {
             let Some(a) = telling(op, op64, c) else {
                 continue;
@@ -202,38 +202,34 @@ async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> 
             ])
             .await?;
             let c = c as u64;
-            for formula in [
-                format!("(?r = ({infix} ?x : {c}))"),
-                format!("({{:of ?x {cell} {c}}} {name} ?r)"),
+            let formula = format!("({{:of ?x {cell} {c}}} {name} ?r)");
+            for (read, expected) in [
+                (
+                    format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) {formula})"),
+                    ["x:1"],
+                ),
+                (
+                    format!("(select (?p :r/f32 ?r) {formula} (?p :a/f32 ?x))"),
+                    ["x:1"],
+                ),
+                (
+                    format!("(select (?p :a/f32 ?x) {formula} (?p :r/f32 ?r))"),
+                    ["x:1"],
+                ),
+                (
+                    format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) (unless {formula}))"),
+                    ["x:2"],
+                ),
+                (
+                    format!("(select (?p :r/f32 ?r) (unless {formula}) (?p :a/f32 ?x))"),
+                    ["x:2"],
+                ),
             ] {
-                for (read, expected) in [
-                    (
-                        format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) {formula})"),
-                        ["x:1"],
-                    ),
-                    (
-                        format!("(select (?p :r/f32 ?r) {formula} (?p :a/f32 ?x))"),
-                        ["x:1"],
-                    ),
-                    (
-                        format!("(select (?p :a/f32 ?x) {formula} (?p :r/f32 ?r))"),
-                        ["x:1"],
-                    ),
-                    (
-                        format!("(select (?p :a/f32 ?x) (?p :r/f32 ?r) (unless {formula}))"),
-                        ["x:2"],
-                    ),
-                    (
-                        format!("(select (?p :r/f32 ?r) (unless {formula}) (?p :a/f32 ?x))"),
-                        ["x:2"],
-                    ),
-                ] {
-                    match answer(&mut notebook, &read).await {
-                        Ok(found) if found == set(&expected) => {}
-                        other => wrong.push(format!(
-                            "a = {a}, c = {c}: {read}: expected {expected:?}, {other:?}"
-                        )),
-                    }
+                match answer(&mut notebook, &read).await {
+                    Ok(found) if found == set(&expected) => {}
+                    other => wrong.push(format!(
+                        "a = {a}, c = {c}: {read}: expected {expected:?}, {other:?}"
+                    )),
                 }
             }
         }
@@ -249,7 +245,7 @@ async fn it_answers_each_float32_operation_exactly_in_any_order() -> Result<()> 
 async fn it_combines_two_float32_reads_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     let (a, b) = (0.1f64, 0.7f64);
-    for (infix, name, cell, op, op64) in OPS {
+    for (_infix, name, cell, op, op64) in OPS {
         let narrow = op(a as f32, b as f32);
         let wide = op64(a, b);
         if narrow == wide as f32 {
@@ -264,36 +260,30 @@ async fn it_combines_two_float32_reads_exactly() -> Result<()> {
             ("xyz.r/f32", "x:2", Value::Float(wide)),
         ])
         .await?;
-        for formula in [
-            format!("(?r = ({infix} ?x : ?y))"),
-            format!("({{:of ?x {cell} ?y}} {name} ?r)"),
+        let formula = format!("({{:of ?x {cell} ?y}} {name} ?r)");
+        for (read, expected) in [
+            (
+                format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) {formula})"),
+                ["x:1"],
+            ),
+            (
+                format!("(select (?p :r/f32 ?r) {formula} (?p :b/f32 ?y) (?p :a/f32 ?x))"),
+                ["x:1"],
+            ),
+            (
+                format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) (unless {formula}))"),
+                ["x:2"],
+            ),
         ] {
-            for (read, expected) in [
-                (
-                    format!("(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) {formula})"),
-                    ["x:1"],
-                ),
-                (
-                    format!("(select (?p :r/f32 ?r) {formula} (?p :b/f32 ?y) (?p :a/f32 ?x))"),
-                    ["x:1"],
-                ),
-                (
-                    format!(
-                        "(select (?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r) (unless {formula}))"
-                    ),
-                    ["x:2"],
-                ),
-            ] {
-                // A quotient under `unless` by a divisor a premise binds
-                // is refused by the ruling; that refusal is not asked
-                // here.
-                if name == "math/quotient" && read.contains("unless") {
-                    continue;
-                }
-                match answer(&mut notebook, &read).await {
-                    Ok(found) if found == set(&expected) => {}
-                    other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
-                }
+            // A quotient under `unless` by a divisor a premise binds
+            // is refused by the ruling; that refusal is not asked
+            // here.
+            if name == "math/quotient" && read.contains("unless") {
+                continue;
+            }
+            match answer(&mut notebook, &read).await {
+                Ok(found) if found == set(&expected) => {}
+                other => wrong.push(format!("{read}: expected {expected:?}, {other:?}")),
             }
         }
     }
@@ -328,11 +318,11 @@ async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ (* ?x : 3) : 1)))",
+            "(select (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r))",
             ["x:1"],
         ),
         (
-            "(select (?p :r/f32 ?r) (?r = (+ (* ?x : 3) : 1)) (?p :a/f32 ?x))",
+            "(select (?p :r/f32 ?r) ({:of ?x :times 3} math/product ?_n) ({:of ?_n :with 1} math/sum ?r) (?p :a/f32 ?x))",
             ["x:1"],
         ),
         (
@@ -365,27 +355,60 @@ async fn it_chains_float32_arithmetic_exactly() -> Result<()> {
 fn it_refuses_a_result_written_into_another_number_type_everywhere() {
     let mut wrong = Vec::new();
     for (head, body) in [
-        ("(?p :c/n ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/n8 ?r)", "(?p :a/n16 ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/n ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/n8 ?r)",
+            "(?p :a/n16 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
         (
             "(?p :c/n16 ?r)",
             "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
         ),
-        ("(?p :c/i ?r)", "(?p :a/i8 ?x) (?r = (* ?x : 2))"),
-        ("(?p :c/i8 ?r)", "(?p :a/i ?x) (?r = (- ?x : 1))"),
-        ("(?p :c/i ?r)", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/f ?r)", "(?p :a/f32 ?x) (?r = (* ?x : 2))"),
-        ("(?p :c/f32 ?r)", "(?p :a/f ?x) (?r = (* ?x : 2))"),
+        (
+            "(?p :c/i ?r)",
+            "(?p :a/i8 ?x) ({:of ?x :times 2} math/product ?r)",
+        ),
+        (
+            "(?p :c/i8 ?r)",
+            "(?p :a/i ?x) ({:of ?x :subtract 1} math/difference ?r)",
+        ),
+        (
+            "(?p :c/i ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/f ?r)",
+            "(?p :a/f32 ?x) ({:of ?x :times 2} math/product ?r)",
+        ),
+        (
+            "(?p :c/f32 ?r)",
+            "(?p :a/f ?x) ({:of ?x :times 2} math/product ?r)",
+        ),
         ("(?p :c/i8 ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
-        ("(?p :c/recn {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/rec {:v ?r})", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/k {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/recn {:v ?r})",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/rec {:v ?r})",
+            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/k {:v ?r})",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
         // Through a variable `=` ties to what arithmetic makes.
         (
             "(?p :c/n ?r)",
             "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s)",
         ),
-        ("(?p :c/i ?r)", "(?p :a/n ?x) (?s = (+ ?x : 1)) (?s = ?r)"),
+        (
+            "(?p :c/i ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?s) (?s = ?r)",
+        ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
             let document = format!("({kind} {head} {body})");
@@ -416,23 +439,59 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
 fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
     let mut wrong = Vec::new();
     for (head, body) in [
-        ("(?p :c/n8 ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/n8 ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
         (
             "(?p :c/n16 ?r)",
             "(?p :a/n16 ?x) ({:of ?x :times 2} math/product ?r)",
         ),
-        ("(?p :c/i8 ?r)", "(?p :a/i8 ?x) (?r = (- ?x : 1))"),
-        ("(?p :c/f32 ?r)", "(?p :a/f32 ?x) (?r = (* ?x : 2))"),
-        ("(?p :c/f32 ?r)", "(?p :a/f32 ?x) (?r = (/ ?x : 2))"),
-        ("(?p :c/f32 ?r)", "(?p :a/n ?x) (?r = (/ ?x : 2))"),
-        ("(?p :c/f ?r)", "(?p :a/n ?x) (?r = (/ ?x : 2))"),
-        ("(?p :c/i ?r)", "(?p :a/n ?x) (?r = (- ?x : 5))"),
+        (
+            "(?p :c/i8 ?r)",
+            "(?p :a/i8 ?x) ({:of ?x :subtract 1} math/difference ?r)",
+        ),
+        (
+            "(?p :c/f32 ?r)",
+            "(?p :a/f32 ?x) ({:of ?x :times 2} math/product ?r)",
+        ),
+        (
+            "(?p :c/f32 ?r)",
+            "(?p :a/f32 ?x) ({:of ?x :by 2} math/quotient ?r)",
+        ),
+        (
+            "(?p :c/f32 ?r)",
+            "(?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r)",
+        ),
+        (
+            "(?p :c/f ?r)",
+            "(?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r)",
+        ),
+        (
+            "(?p :c/i ?r)",
+            "(?p :a/n ?x) ({:of ?x :subtract 5} math/difference ?r)",
+        ),
         ("(?p :c/i ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
-        ("(?p :c/n ?r)", "(?p :a/n ?x) (?r = (+ (+ ?x : 1) : 1))"),
-        ("(?p :dst/any ?r)", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/n8 ?r)", "(?p :a/n ?x) (?r = (+ 1 : 2))"),
-        ("(?p :c/rec {:v ?r})", "(?p :a/n8 ?x) (?r = (+ ?x : 1))"),
-        ("(?p :c/k {:v ?r})", "(?p :a/n ?x) (?r = (+ ?x : 1))"),
+        (
+            "(?p :c/n ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?_n) ({:of ?_n :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :dst/any ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/n8 ?r)",
+            "(?p :a/n ?x) ({:of 1 :with 2} math/sum ?r)",
+        ),
+        (
+            "(?p :c/rec {:v ?r})",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
+        (
+            "(?p :c/k {:v ?r})",
+            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+        ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
             let document = format!("({kind} {head} {body})");
@@ -474,7 +533,7 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))",
+            "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))",
             "(select (?p :c/n8-any ?v))",
             vec!["(x:2 :c/n8-any 120)"],
         ),
@@ -484,17 +543,17 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
             vec!["x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) (?r = (+ ?x : 100)))",
+            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :with 100} math/sum ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:3", "x:2"],
         ),
         (
-            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) (?r = (- ?x : 100)))",
+            "(deduce (?p :c/i8 ?r) (?p :a/i8 ?x) ({:of ?x :subtract 100} math/difference ?r))",
             "(select (?p :c/i8 ?v))",
             vec!["x:1", "x:3"],
         ),
         (
-            "(deduce (?p :c/n16 ?r) (?p :a/n16 ?x) (?r = (+ ?x : 10000)))",
+            "(deduce (?p :c/n16 ?r) (?p :a/n16 ?x) ({:of ?x :with 10000} math/sum ?r))",
             "(select (?p :c/n16 ?v))",
             vec!["x:2"],
         ),
@@ -547,7 +606,7 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) (?r = (+ ?x : 100)))";
+    let rule = "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))";
     let refused = refusals(rule);
     anyhow::ensure!(refused.is_empty(), "{rule}: {refused:?}");
     notebook.submit(rule).await?;
@@ -573,9 +632,9 @@ async fn it_keeps_a_float_sum_tied_to_a_float32_read_exact() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) (?a = (+ ?x : 1)))",
         "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) ({:of ?x :with 1} math/sum ?a))",
     ] {
         if refused_at_check(&refusals(read)) {
             continue;

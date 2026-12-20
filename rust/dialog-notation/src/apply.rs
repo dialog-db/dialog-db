@@ -7,7 +7,7 @@
 //!   a write's premises read the branch as the forms before it left it, through
 //!   the transaction it is part of: what they asserted and retracted,
 //!   and what the rules they installed derive. A write under
-//!   `cardinality: :one` reads as the commit will leave its cell.
+//!   claim of one value a subject reads as the commit will leave its cell.
 //! - Every match of a write's premises is read before any of them is written, so
 //!   a write does not see itself.
 //! - A command a form issues, and what the inductive rules it fires
@@ -15,7 +15,7 @@
 //!   the same document reads the command itself, through the relations
 //!   of the layer commands are on, but not what rules make of it. What
 //!   a rule writes lands in the commit the forms' writes do, and under
-//!   `cardinality: :one` succeeds the newest claim, one a form of the
+//!   a claim of one value a subject succeeds the newest claim, one a form of the
 //!   same document wrote too.
 //! - The document commits once. A refusal or an error on the way writes
 //!   nothing. When another writer moves the branch first, the document

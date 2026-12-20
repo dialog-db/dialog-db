@@ -41,9 +41,9 @@ const CHAT: &str = include_str!("fixtures/chat.clj");
 const LIST: &str = include_str!("fixtures/chat-list.clj");
 
 /// Ada, Bob and Cy, and the channel `general`, its log begun at `a`.
-const PEOPLE: &str = r#"(person:ada :person/name "ada")
-(person:bob :person/name "bob")
-(person:cy :person/name "cy")
+const PEOPLE: &str = r#"(assert (person:ada :person/name "ada"))
+(assert (person:bob :person/name "bob"))
+(assert (person:cy :person/name "cy"))
 (:chat/create {:channel channel:general :name "general" :position "a"})"#;
 
 /// A post to `general` from page:1, saying `text`, by `author`, at
@@ -958,9 +958,9 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     Ok(())
 }
 
-/// An inequality of what a concept it reads binds, `(?k != "b")` where
-/// `?k` is a member of `:chat/entry*`'s answer, is checked of each row the
-/// read joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// An inequality of what a concept it reads binds, `(unless (?k = "b"))`
+/// where `?k` is a member of `:chat/entry*`'s answer, is checked of each
+/// row the read joins, as Dialog-DB decides an equality under `unless`. An equality is not moved, and
 /// needs no moving: the analysis joins the read on the value or the
 /// variable it equates.
 #[dialog_common::test]
@@ -992,15 +992,15 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     };
     for (at, (premises, expected)) in [
         (
-            r#"(?c :chat/entry* {:key ?k}) (?k != "b")"#,
+            r#"(?c :chat/entry* {:key ?k}) (unless (?k = "b"))"#,
             vec!["a", "c", "d"],
         ),
         (
-            r#"(?c :chat/entry* {:key ?k}) ("b" != ?k)"#,
+            r#"(?c :chat/entry* {:key ?k}) (unless ("b" = ?k))"#,
             vec!["a", "c", "d"],
         ),
         (
-            "(?c :chat/entry* {:key ?k :text ?x}) (?k != ?x)",
+            "(?c :chat/entry* {:key ?k :text ?x}) (unless (?k = ?x))",
             vec!["a", "b", "c"],
         ),
         (r#"(?c :chat/entry* {:key ?k}) (?k = "b")"#, vec!["b"]),
@@ -1045,8 +1045,8 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n ?n})
                ({:of ?n :with 1} math/sum ?more))
-             (seat:1 :seat/number 1)
-             (seat:2 :seat/number 41)",
+             (assert (seat:1 :seat/number 1))
+             (assert (seat:2 :seat/number 41))",
         )
         .await?;
     assert!(said.is_empty(), "{said:?}");

@@ -120,11 +120,6 @@ pub(crate) fn is_rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Application(operator, _) if rows(operator))
 }
 
-/// Whether `tree` is the retired repeat, `(... ROW)`.
-fn retired(tree: &Syntax) -> bool {
-    matches!(tree, Syntax::Application(operator, _) if dots(operator))
-}
-
 /// The row a repeat node holds, and the key it is ordered by where it
 /// is keyed.
 pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
@@ -182,16 +177,15 @@ pub(crate) fn said(tree: &Syntax) -> String {
 /// #{ROW}`, read as the node the shape reads; a node already read stays
 /// as it is, so reading twice is reading once. A tuple keeps a spread in
 /// its place, as one of its parts; a field's tuple that is a spread
-/// alone is that spread's vector. A repeat written `(... ROW)`, the
-/// retired spelling, is refused here, `ShapeError::Malformed`, and so is
-/// `...` followed by a map that is no spread of rows: one of several
-/// entries, or of one under a key that is no variable. A gathering,
-/// `(distinct ?x)` or `(count ?x)`, where a value stands, a field's value
-/// or a tuple's part, is read as its node ([`Gather`]); a fact's whole
-/// value, `:is (count ?t)`, is not a field and stays as it is.
+/// alone is that spread's vector. `...` followed by a map that is no
+/// spread of rows — one of several entries, or of one under a key that
+/// is no variable — is refused here, `ShapeError::Malformed`. A
+/// gathering, `(distinct ?x)` or `(count ?x)`, where a value stands, a
+/// field's value or a tuple's part, is read as its node ([`Gather`]); a
+/// fact's whole value, `:is (count ?t)`, is not a field and stays as it
+/// is.
 pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
     Ok(match tree {
-        _ if retired(tree) => return Err(ShapeError::Malformed(tree.to_string())),
         _ if is_rows(tree) => collapsed_rows(tree)?,
         Syntax::Tuple(items) => {
             let mut kept = Vec::with_capacity(items.len());
@@ -307,17 +301,11 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_the_retired_repeat() {
-        for text in [
-            "[:ul (... [:li ?title])]",
-            "{:items (... {:text ?t})}",
-            "[:ul ... {?a [:li ?a] ?b [:li ?b]}]",
-        ] {
-            assert!(
-                matches!(collapsed(&one(text)), Err(ShapeError::Malformed(_))),
-                "{text}"
-            );
-        }
+    fn it_refuses_a_malformed_spread() {
+        assert!(matches!(
+            collapsed(&one("[:ul ... {?a [:li ?a] ?b [:li ?b]}]")),
+            Err(ShapeError::Malformed(_))
+        ));
     }
 
     #[test]

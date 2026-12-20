@@ -345,59 +345,16 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
     ),
 ];
 
-// legacy-only: goes with the older pipeline
-/// The older head, `(entity :grocery/done boolean)`, is still read (the
-/// maintainer, 2026-12-07). The two are one claim: equal, of one
-/// reference, shown in the new head, and the rules over either compile to
-/// the same entities.
-#[dialog_common::test]
-fn it_reads_a_claim_in_the_older_head_as_the_same_claim() -> Result<()> {
-    let older_heads = [
-        "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-        "(claim (entity :grocery/card {:title text :note (option text)})
-           {:the :demo.grocery/card :cardinality :one})",
-        "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
-        "(claim (entity :list/item {text entity}) {:the :app.list.item :cardinality :one})",
-        "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
-        "(claim (entity :html/render* any) {:the :app.html/render :cardinality :many})",
-    ];
-    for ((name, new), old) in CLAIM_HEADS.into_iter().zip(older_heads) {
-        let [written] = declared(new, name)?.try_into().expect("one claim");
-        let [older] = declared(old, name)?.try_into().expect("one claim");
-        assert_eq!(older, written, "{old}");
-        assert_eq!(older.refers(), written.refers(), "{old}");
-        assert_eq!(older.form.to_string(), written.form.to_string());
-    }
-
-    // What the claims declare compiles the same: the old head gives the
-    // rules of the new one.
-    let older = CLAIMS.replace("(claim (:", "(claim (entity :");
-    assert_ne!(older, CLAIMS);
-    let text = "(assert (?item :grocery/done true)
-       (_ :grocery/pick {:item ?item})
-       (?item :grocery/name ?name))
-     (assert (?item :grocery/tag* \"seen\")
-       (?item :grocery/card {:title ?title}))";
-    assert_eq!(rules(&older, text)?, rules(CLAIMS, text)?);
-    assert_eq!(rules(CLAIMS, text)?.len(), 2);
-    Ok(())
-}
-
 /// A claim names a short relation and keeps its facts under the
-/// attribute `:the` says: a relation named in full in its head, in
-/// either spelling, is refused at the name, saying so (the maintainer,
-/// 2026-12-07: "you should not be able to claim full names is kind of the
-/// point"). Before, `(claim (entity :demo.grocery/done boolean) {:the
-/// :demo.other/done …})` was read, and a fact of `:demo.grocery/done` was
-/// kept under `demo.other/done`. Nothing is declared, and a document that
-/// writes such a claim writes nothing.
+/// attribute `:the` says: a relation named in full in its head is refused
+/// at the name, saying so (the maintainer, 2026-12-07: "you should not be
+/// able to claim full names is kind of the point"). Nothing is declared,
+/// and a document that writes such a claim writes nothing.
 #[dialog_common::test]
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
-    for claim in [
-        "(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-        // legacy-only: goes with the older pipeline
-        "(claim (entity :demo.grocery/done boolean) {:the :demo.other/done :cardinality :one})",
-    ] {
+    for claim in
+        ["(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})"]
+    {
         let refused = refusals(claim)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]

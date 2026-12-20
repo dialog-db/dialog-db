@@ -249,8 +249,8 @@ async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() ->
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/done false)
-               (item:2 :grocery/name "eggs" :grocery/done true)"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/done false))
+               (assert (item:2 :grocery/name "eggs" :grocery/done true))"#,
         )
         .await?;
     let milk = r#"(item:1 :grocery/row {:html [:li [:input {:type "checkbox" :checked false :onchange (:grocery/toggle {:item item:1})}] "milk"]})"#;
@@ -398,7 +398,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
     let mut notebook = Notebook::open().await?;
     notebook.submit(GROCERY).await?;
     notebook
-        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .submit(r#"(assert (item:1 :grocery/name "milk" :grocery/done false))"#)
         .await?;
     // The toggle of item:1 as a handler record: its entity the invocation
     // `(:grocery/toggle {:item item:1})` derives.
@@ -618,8 +618,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         .await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/note "oat")
-               (item:2 :grocery/name "eggs")"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/note "oat"))
+               (assert (item:2 :grocery/name "eggs"))"#,
         )
         .await?;
     assert_eq!(
@@ -700,8 +700,8 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         .await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/note "oat")
-               (item:2 :grocery/name "eggs")"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/note "oat"))
+               (assert (item:2 :grocery/name "eggs"))"#,
         )
         .await?;
     for (item, sent) in [
@@ -749,8 +749,8 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
         .await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/note "oat")
-               (item:2 :grocery/name "eggs")"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/note "oat"))
+               (assert (item:2 :grocery/name "eggs"))"#,
         )
         .await?;
     assert_eq!(

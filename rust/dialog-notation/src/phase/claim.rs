@@ -566,8 +566,8 @@ impl Claim {
     }
 
     /// Read a `(claim …)` a document declares, written or expanded from
-    /// a `command` or a rule about syntax: its head in either spelling,
-    /// `(:grocery/done boolean)` or `(entity :grocery/done boolean)`.
+    /// a `command` or a rule about syntax: its head `(:grocery/done
+    /// boolean)`.
     ///
     /// A relation named in full in its head, `(:demo.grocery/done
     /// boolean)`, is refused: a claim names a short relation, and keeps
@@ -673,27 +673,12 @@ impl Claim {
                 _ => Err(refused(at(&[]), shape())),
             }
         };
-        // The head, `(:grocery/done boolean)`, or in the older spelling
-        // `(entity :grocery/done boolean)`: the name, the type as written,
-        // where each was written, and the layer it ends with. A record the
-        // head applies its name to, `(:todo/create {:title text})`, reads
-        // as the call of its fields, and is the record again.
+        // The head, `(:grocery/done boolean)`: the name, the type as
+        // written, where each was written, and the layer it ends with. A
+        // record the head applies its name to, `(:todo/create {:title
+        // text})`, reads as the call of its fields, and is the record
+        // again.
         let (name, value, name_at, value_at, head_layer) = match &**operator {
-            Syntax::Reference(word) if word == "entity" => {
-                let [name, value, ..] = parts.items.as_slice() else {
-                    return Err(refused(at(&[]), shape()));
-                };
-                if !parts.terms.is_empty() {
-                    return Err(refused(at(&[]), shape()));
-                }
-                (
-                    name,
-                    value.clone(),
-                    at(&[Segment::Item(0)]),
-                    at(&[Segment::Item(1)]),
-                    layered(2)?,
-                )
-            }
             name if name.as_label().is_some() => match (parts.items.as_slice(), &parts.terms) {
                 ([value, ..], terms) if terms.is_empty() => (
                     name,
@@ -1072,6 +1057,12 @@ pub(crate) type Clause = (Syntax, Vec<Syntax>);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
     claims: BTreeMap<String, Vec<Claim>>,
+    /// The claim each `!` name is shorthand for: of every claim `:x/y`
+    /// declared in no layer, the same claim kept in the channel, under
+    /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
+    /// from [`claims`](Self::claims) whenever it changes; a claim
+    /// declared under the `!` name itself, a `command`'s, comes first.
+    channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
@@ -1100,7 +1091,8 @@ impl Relations {
     /// for it, and replaces the one a concept inferred for that name
     /// before ([`infer`](Self::infer)).
     pub fn declare(&mut self, claim: Claim) {
-        let claims = self.claims.entry(claim.name.clone()).or_default();
+        let name = claim.name.clone();
+        let claims = self.claims.entry(name.clone()).or_default();
         match claims
             .iter_mut()
             .find(|known| known.same_signature(&claim) || (claim.concept && known.concept))
@@ -1108,6 +1100,58 @@ impl Relations {
             Some(known) => *known = claim,
             None => claims.push(claim),
         }
+        self.rechannel_name(&name);
+    }
+
+    /// Derive [`channels`](Self::channels) from the claims declared.
+    fn rechannel(&mut self) {
+        let names: Vec<String> = self.claims.keys().cloned().collect();
+        self.channels.clear();
+        for name in names {
+            self.rechannel_name(&name);
+        }
+    }
+
+    /// Derive the `!` entry of the claims of `name`, or of the claim it
+    /// is the `!` name of: one claim's declaration changes no other.
+    fn rechannel_name(&mut self, name: &str) {
+        let bare = name.strip_suffix('!').unwrap_or(name);
+        let sent = format!("{bare}!");
+        self.channels.remove(&sent);
+        if self.claims.contains_key(&sent) {
+            return;
+        }
+        let derived: Vec<Claim> = self
+            .claims
+            .get(bare)
+            .into_iter()
+            .flatten()
+            .filter(|claim| claim.layer.is_none() && !claim.concept)
+            .map(|claim| Claim {
+                name: sent.clone(),
+                layer: Some(crate::primitive::CHANNEL.to_string()),
+                ..claim.clone()
+            })
+            .collect();
+        if !derived.is_empty() {
+            self.channels.insert(sent, derived);
+        }
+    }
+
+    /// The claims declared under `name` itself, a concept's among them,
+    /// with no `!` shorthand ([`channels`](Self::channels)): what a concept
+    /// of the name derives into. A concept named `:x/y!` takes the name
+    /// whatever was declared before it, so `(:x/y! …)` reads the concept in
+    /// either order the two were declared.
+    pub(crate) fn declared(&self, name: &str) -> &[Claim] {
+        self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Whether `name` is a `!` name read as the shorthand of a claim kept
+    /// in no layer, `:x/y!` of `:x/y` ([`channels`](Self::channels)), and
+    /// not declared under itself.
+    pub(crate) fn sent(&self, name: &str) -> bool {
+        !self.claims.contains_key(name) && self.channels.contains_key(name)
     }
 
     /// Declare the claims a document's concepts inferred, `inferred`,
@@ -1137,6 +1181,7 @@ impl Relations {
             claims.push(claim);
         }
         self.claims.retain(|_, claims| !claims.is_empty());
+        self.rechannel();
     }
 
     /// The attribute of every claim of cardinality one: a relation a read
@@ -1231,7 +1276,11 @@ impl Relations {
 
     /// The claims of the short name `name`, every signature.
     pub fn claims(&self, name: &str) -> &[Claim] {
-        self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+        self.claims
+            .get(name)
+            .or_else(|| self.channels.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -1240,12 +1289,24 @@ impl Relations {
     /// ([`Error::Misnamed`]), or else [`Error::Undeclared`].
     pub fn undeclared(&self, name: &str) -> Error {
         let bare = name.trim_end_matches(['!', '*']);
-        let near = [
-            bare.to_string(),
-            format!("{bare}!"),
-            format!("{bare}*"),
-            format!("{bare}!*"),
-        ];
+        // A `!` name is near the `!` names first, a starred claim's
+        // written `*!` (R46): `:todo/tag!*` for `:todo/tag*!`.
+        let near = match name.contains('!') {
+            true => [
+                format!("{bare}*!"),
+                format!("{bare}!"),
+                format!("{bare}!*"),
+                bare.to_string(),
+                format!("{bare}*"),
+            ],
+            false => [
+                bare.to_string(),
+                format!("{bare}!"),
+                format!("{bare}*"),
+                format!("{bare}!*"),
+                format!("{bare}*!"),
+            ],
+        };
         match near
             .iter()
             .find(|near| near.as_str() != name && !self.claims(near).is_empty())
@@ -1396,7 +1457,7 @@ impl Relations {
                 (declared, typed) => declared == typed,
             }
         }
-        self.claims(name)
+        self.declared(name)
             .iter()
             .any(|claim| fits(&claim.value, value))
     }

@@ -122,7 +122,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     checked(&mut analyzer, BOARDS)?;
     let refused = check(
         &mut analyzer,
-        "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))",
+        "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
     );
     let refusal = refused
         .refusals()
@@ -172,7 +172,9 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let refused = check(
         &mut analyzer,
-        &boards_with("(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (?l != []))"),
+        &boards_with(
+            "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
+        ),
     );
     let refusal = refused
         .refusals()
@@ -260,16 +262,32 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     Ok(())
 }
 
-/// A repetition is a spread of rows: the retired `(... ROW)`, with or
-/// without a `key:` or a `by:` after its row, and `...` before a map that
-/// is no spread of rows, are refused, and nothing is installed.
+/// A repetition is a spread of rows: `...` before a map that is no
+/// spread of rows is refused as malformed, and the removed `(... ROW)`
+/// form is refused by the ordinary value rule; nothing is installed.
 #[dialog_common::test]
 fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let refused = check(
+        &mut analyzer,
+        "(deduce (?b :board/titles {:titles [... {:title ?title}]})
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
+    );
+    let refusal = refused
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone());
+    assert!(
+        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "[... {{:title ?title}}]: {refusal:?}"
+    );
+    assert!(refused.steps().is_empty(), "nothing is installed");
+
     for repeat in [
         "(... {:title ?title})",
         "(... {:title ?title} key: ?t)",
         "(... {:title ?title} by: ?title)",
-        "[... {:title ?title}]",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
@@ -285,7 +303,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
             .next()
             .and_then(|diagnostic| diagnostic.refusal.clone());
         assert!(
-            matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+            matches!(&refusal, Some(Error::Refused(_))),
             "{repeat}: {refusal:?}"
         );
         assert!(refused.steps().is_empty(), "{repeat}: nothing is installed");

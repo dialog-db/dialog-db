@@ -542,16 +542,12 @@ const NOTE_VIEW: &str = r#"
 
 /// A write of `xyz.memo/text` of `of` into `layer`.
 fn memo_into(layer: &str, of: &str, text: &str) -> String {
-    format!(
-        r#"(assert (xyz.memo/text of: {of} is: "{text}" as: :text cardinality: :one in: {layer}))"#
-    )
+    format!(r#"(assert ({of} :memo/text "{text}" :in {layer}))"#)
 }
 
 /// A retraction of `xyz.memo/text` of `of` from `layer`.
 fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
-    format!(
-        r#"(retract (xyz.memo/text of: {of} is: "{text}" as: :text cardinality: :one in: {layer}))"#
-    )
+    format!(r#"(retract ({of} :memo/text "{text}" :in {layer}))"#)
 }
 
 /// A view of a session layer watched on the stack: the write into the

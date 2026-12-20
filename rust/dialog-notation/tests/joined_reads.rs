@@ -97,9 +97,7 @@ fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
             "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
             "?x",
         ),
-        // Tied by the prefix equality, and read in a fact of several
-        // relations, first or later.
-        ("(select (?p :a/n ?x) (?q :a/i ?y) (== ?x is: ?y))", "?y"),
+        // Read in a fact of several relations, first or later.
         ("(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))", "?x"),
         ("(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))", "?z"),
         // A record's member that may be missing is read as its type.

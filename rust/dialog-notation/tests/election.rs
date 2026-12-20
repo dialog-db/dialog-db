@@ -1864,7 +1864,7 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
 /// compares, and by the gathered field placed whole in its head; a view
 /// reading it so keeps the read current. A board's rows enter and leave
 /// as its name starts and stops matching. The gathered field compared
-/// rather than placed, `(?a != #{})`, is refused at the check,
+/// rather than placed, `(unless (?a = #{}))`, is refused at the check,
 /// `Error::Unsupported` (a known gap, `design/notation-integration.md`
 /// §6): nothing of the gathering concept is stored for a premise to
 /// filter by.
@@ -1885,9 +1885,9 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
 (assert (b:2 :board/name \"Away\"))
 (concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n}}))
 (concept (?b :board/home {{:name ?n}}) (?b :board/card {{:name \"Home\"}}) (?b :board/name ?n))
-(concept (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (?n != \"Home\"))
+(concept (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (unless (?n = \"Home\")))
 (concept (?b :board/set {{:all ?s}}) (?b :board/card {{:all ?s}}))
-(view/html (?b :board/titled [:p ?n]) (?b :board/card {{:name ?n}}) (?n != \"Gone\"))"
+(view/html (?b :board/titled [:p ?n]) (?b :board/card {{:name ?n}}) (unless (?n = \"Gone\")))"
     ))
     .await?;
     assert_eq!(
@@ -1927,7 +1927,7 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
     assert_eq!(page.value(), "{:html [:p \"Back\"]}");
 
     let refused = refusal(&format!(
-        "{SCORES}\n{READ}\n(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (?a != #{{}}))"
+        "{SCORES}\n{READ}\n(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (unless (?a = #{{}})))"
     ))?;
     assert!(
         matches!(

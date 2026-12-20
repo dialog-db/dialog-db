@@ -219,7 +219,7 @@ fn it_expands_a_send_to_the_fact_of_its_invocation() -> Result<()> {
         .iter()
         .map(|step| step.rule.clone())
         .collect();
-    assert_eq!(rules, ["fact", "assert", "send"]);
+    assert_eq!(rules, ["send", "assert", "send"]);
     // A variable the rule makes is named apart, `?invocation[0]`.
     assert_eq!(
         phase::expand(&send)
@@ -496,7 +496,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
     notebook
         .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))"#)
         .await?;
-    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
+    notebook.submit(r#"(assert (x:1 :demo/go "a"))"#).await?;
     assert_eq!(
         rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
         heard
@@ -547,7 +547,7 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit(r#"(x:1 :demo/go "b")"#).await?;
+    notebook.submit(r#"(assert (x:1 :demo/go "b"))"#).await?;
     let expected = rows(&mut notebook, "(select (?x :demo/expected ?e))").await?;
     let [expected] = expected.as_slice() else {
         panic!("{expected:?}");
@@ -827,7 +827,9 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
                  (?l :list/watered true))"#,
         )
         .await?;
-    notebook.submit("(list:home :list/watered true)").await?;
+    notebook
+        .submit("(assert (list:home :list/watered true))")
+        .await?;
     let titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
     assert_eq!(titled(&titles, "Water plants"), 1, "{titles:?}");
     assert_eq!(titled(&titles, "Feed the cat"), 1, "{titles:?}");
@@ -887,8 +889,8 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
     notebook.submit(GROCERY).await?;
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/done false)
-               (item:2 :grocery/name "eggs" :grocery/done false)"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/done false))
+               (assert (item:2 :grocery/name "eggs" :grocery/done false))"#,
         )
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
@@ -925,7 +927,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
     let claims = "(claim (:doc/index* {keyword any})
                     {:the :demo.doc.index :cardinality :many})";
-    let refused = refusals(claims, "(doc:1 :doc/index* {:todo/create 1})")?;
+    let refused = refusals(claims, "(assert (doc:1 :doc/index* {:todo/create 1}))")?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
@@ -938,7 +940,7 @@ fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
     );
-    assert!(refusals(claims, "(doc:1 :doc/index* {:todo 1})")?.is_empty());
+    assert!(refusals(claims, "(assert (doc:1 :doc/index* {:todo 1}))")?.is_empty());
     Ok(())
 }
 
@@ -1020,12 +1022,12 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     notebook
         .submit(
-            r#"(item:1 :grocery/name "milk" :grocery/done false)
-               (item:2 :grocery/name "eggs" :grocery/done false)"#,
+            r#"(assert (item:1 :grocery/name "milk" :grocery/done false))
+               (assert (item:2 :grocery/name "eggs" :grocery/done false))"#,
         )
         .await?;
     notebook
-        .submit("(request:1 :grocery/request* {:item item:1})")
+        .submit("(assert (request:1 :grocery/request* {:item item:1}))")
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
@@ -1129,7 +1131,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
         "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R",
     );
     notebook
-        .submit(&format!(r#"({milk} :todo/due "monday")"#))
+        .submit(&format!(r#"(assert ({milk} :todo/due "monday"))"#))
         .await?;
     notebook
         .submit(&format!(
@@ -1195,7 +1197,7 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
     assert_eq!(heard.len(), 1, "two identical sends are one: {heard:?}");
 
     notebook
-        .submit(r#"(task:1 :demo/ping {:n "x"}) (task:1 :demo/ping {:n "y"})"#)
+        .submit(r#"(assert (task:1 :demo/ping {:n "x"})) (assert (task:1 :demo/ping {:n "y"}))"#)
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (task:1 :demo/heard* ?n))").await?,
@@ -1237,7 +1239,7 @@ async fn it_refuses_a_handler_posting_a_command_kept_outside_the_channel() -> Re
         "{submitted:?}"
     );
     notebook.submit(claims).await?;
-    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
+    notebook.submit(r#"(assert (x:1 :demo/go "a"))"#).await?;
     assert!(
         rows(&mut notebook, "(select (?x :demo/button {:html ?h}))")
             .await
