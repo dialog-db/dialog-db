@@ -755,9 +755,9 @@ fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
     for name in ["concept", "all", "bound"] {
         let refusals = refusals_of(&format!(
             r#"(deduce {{:when #{{(expand (frob ?r ?the))}}
-                        :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
+                        :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the}}))}}
                         :name :{name}}})
-               (frob :app/go! :demo.app/go)"#
+               (frob :app/go :demo.app/go)"#
         ))?;
         assert!(
             matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Unknown(used), _)]
@@ -782,18 +782,19 @@ fn a_document_may_name_a_rule_command() -> Result<()> {
     Ok(())
 }
 
-/// A claim an expansion writes in the channel, as the prelude's `command`
-/// writes it, is a command whatever the rule that wrote it is called: a
-/// view's handler may post it, the page draws it, and fired it posts the
-/// command, which is accepted.
+/// A claim an expansion writes is sent by its `!` name, as any claim is,
+/// whatever the rule that wrote it is called: a view's handler may post
+/// it, the page draws it, and fired it posts the command, which is
+/// accepted. (The expansion wrote the claim `:in :channel` under the `!`
+/// name until a claim came to say no layer, decision A' of 2026-12-20.)
 #[dialog_common::test]
 async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
     let document = format!(
         r#"{PAGES}
            (deduce {{:when #{{(expand (frob ?r ?the))}}
-                     :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
+                     :assert #{{(syntax (claim (?r {{:page entity}}) {{:the ?the}}))}}
                      :name :frob}})
-           (frob :app/go! :demo.app/go)
+           (frob :app/go :demo.app/go)
            (assert (app:main :app/title "Home"))
            (view/html (?p :app/page [:h1 {{:onclick (:app/go! {{:page ?p}})}} ?t]) (?p :app/title ?t))"#
     );

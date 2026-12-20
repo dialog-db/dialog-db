@@ -399,13 +399,13 @@
 
 ; The notebook a followed retitle renamed, as its invocation's output, kept
 ; in `session:`.
-(claim (:notebook/retitled entity :in :session) :xyz.tonk.invocation/output)
+(claim (:notebook/retitled entity) :xyz.tonk.invocation/output)
 
 ; A followed retitle produces the notebook it renamed: the premise names
 ; the invocation, which core's stamp is on. YAML 870.
 (induce {:when   #{(?r :notebook/retitle! {:subject ?output})
                    (?r :command/invoked-at ?at :command/concept ?concept)}
-         :assert #{(?r :notebook/retitled ?output)}})
+         :assert #{(?r :notebook/retitled ?output :in :session)}})
 
 ; Write one notebook block's source: the block entity, stamped on the
 ; element's data-subject; the block's new markdown source; and the

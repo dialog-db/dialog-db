@@ -1821,7 +1821,8 @@ impl ConceptQuery {
     ///
     /// A relation on a cycle of rules is read by its fixpoint, which
     /// keeps no layer, deduction or cause of a row: a read asking for
-    /// any of them there is refused.
+    /// any of them there is refused, but a read naming its layer by a
+    /// constant, which reads the fixpoint as a read naming none does.
     ///
     /// `exact` is the narrowing of a read the rule joins with a read of
     /// another number type ([`ConceptNarrowing::exact_value`]), `None`
@@ -1840,7 +1841,13 @@ impl ConceptQuery {
     {
         let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
         if rules.recursion().is_some() {
-            let asks = !self.layer_free()
+            // A read naming one layer by a constant reads the fixpoint
+            // as a read naming none does, as a concept on a cycle read
+            // `:in` a layer does: a read naming no layer in the notation
+            // names the primary (decision A', taken by agents 2026-12-20,
+            // to confirm), and must answer where it answered before. A
+            // layer the read binds is still refused: no row holds one.
+            let asks = !(self.layer_free() || self.layer_constant())
                 || self.terms.get(DEDUCED).is_some()
                 || self.terms.get(CAUSE).is_some()
                 || ranking.is_some();
@@ -1905,6 +1912,14 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// Whether this query reads its attribute in one layer a constant
+    /// names.
+    pub(crate) fn layer_constant(&self) -> bool {
+        self.predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| matches!(field.descriptor().layer(), Some(Term::Constant(_))))
     }
 
     /// Whether this query reads its attribute concept set-widened: the
