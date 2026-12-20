@@ -197,7 +197,7 @@ fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
         let checked = check(
             &mut analyzer()?,
             &format!(
-                r#"(deduce {{:when #{{(expand ({word} ?x))}} :assert #{{(syntax (frob ?x))}} :name :lines}})"#
+                r#"(deduce {{:when #{{(expand ({word} ?x))}} :assert #{{(syntax (app/frob ?x))}} :name :lines}})"#
             ),
         );
         let refusal = checked
@@ -225,10 +225,10 @@ fn a_document_names_no_rule_by_a_display_macros_word() -> Result<()> {
             &mut analyzer()?,
             &format!(
                 r#"(claim (:app/title text) :demo.app/title)
-                   (deduce {{:when #{{(expand (frob ?x))}}
+                   (deduce {{:when #{{(expand (app/frob ?x))}}
                              :assert #{{(syntax (assert (?x :app/title "a")))}}
                              :name :{word}}})
-                   (frob app:main)"#
+                   (app/frob app:main)"#
             ),
         );
         let refusal = checked
@@ -366,8 +366,8 @@ const PAGES: &str = r#"
 (command (:app/open! {:page entity}) :demo.app/open)"#;
 
 /// A document's rule about syntax that writes a view of the markup it
-/// is given: `(page ?p ?t MARKUP)`.
-const PAGE_RULE: &str = r#"(deduce {:when   #{(expand (page ?p ?t ?m))}
+/// is given: `(app/page ?p ?t MARKUP)`.
+const PAGE_RULE: &str = r#"(deduce {:when   #{(expand (app/page ?p ?t ?m))}
          :assert #{(syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
          :name   :page})"#;
 
@@ -396,22 +396,22 @@ type Expected = fn(&Error) -> bool;
 #[dialog_common::test]
 fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<()> {
     let through_rule =
-        |handler: &str| format!("{PAGE_RULE}\n(page app:main ?t [:h1 {{{handler}}} ?t])");
+        |handler: &str| format!("{PAGE_RULE}\n(app/page app:main ?t [:h1 {{{handler}}} ?t])");
     let view = |handler: &str| {
         format!("(view/html (?p :app/page [:h1 {{{handler}}} ?t]) (?p :app/title ?t))")
     };
     // One of several forms a rule about syntax concludes (R10, which
     // replaced `(all form…)`), and the same reached through a rule whose
     // form is that rule's use: nested.
-    const BOTH: &str = "(deduce {:when #{(expand (both ?form))}
+    const BOTH: &str = "(deduce {:when #{(expand (app/both ?form))}
                                  :assert #{(syntax ?form)
                                            (syntax (assert (app:main :app/title \"Home\")))}
                                  :name :both})";
-    let several = |form: &str| format!("{BOTH}\n(both {form})");
+    let several = |form: &str| format!("{BOTH}\n(app/both {form})");
     let nested = |form: &str| {
         format!(
-            "{BOTH}\n(deduce {{:when #{{(expand (nest ?form))}} :assert #{{(syntax (both ?form))}} \
-             :name :nest}})\n(nest {form})"
+            "{BOTH}\n(deduce {{:when #{{(expand (app/nest ?form))}} :assert #{{(syntax (app/both ?form))}} \
+             :name :nest}})\n(app/nest {form})"
         )
     };
     let cases: Vec<(String, Expected)> = vec![
@@ -459,11 +459,11 @@ fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Result<(
 #[dialog_common::test]
 fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
+        r#"(deduce {:when   #{(expand (app/pages ?p ?t ?m))}
                      :assert #{(syntax (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
                                (syntax (concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
-           (pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
+           (app/pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
     )?;
     assert!(
         matches!(refusals.as_slice(), [(Error::Handler(handler, why), _)]
@@ -472,11 +472,11 @@ fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     );
     // The same rule with no handler beside the view is accepted.
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(expand (pages ?p ?t ?m))}
+        r#"(deduce {:when   #{(expand (app/pages ?p ?t ?m))}
                      :assert #{(syntax (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
                                (syntax (concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
-           (pages ?p ?t [:h2 ?t])"#,
+           (app/pages ?p ?t [:h2 ?t])"#,
     )?;
     assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())
@@ -493,7 +493,7 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
             r#"{PAGES}
                {PAGE_RULE}
                (assert (app:main :app/title "Home"))
-               (page app:main ?t [:h1 {{:onclick (:app/open! {{:page app:main}})}} ?t])"#
+               (app/page app:main ?t [:h1 {{:onclick (:app/open! {{:page app:main}})}} ?t])"#
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -538,12 +538,12 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
         .submit(
             r#"(claim (:app/title text) :demo.app/title)
                (claim (:app/page {:html any}) :demo.app/page)
-               (deduce {:when   #{(expand (go-page ?p ?t ?m))}
+               (deduce {:when   #{(expand (app/go-page ?p ?t ?m))}
                         :assert #{(syntax (command (:app/go! {:page entity}) :demo.app/go))
                                   (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
                         :name   :go-page})
                (assert (app:main :app/title "Home"))
-               (go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
+               (app/go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
@@ -567,10 +567,10 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     // A command the expansion does not declare is still refused.
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(expand (go-page ?p ?t ?m))}
+        r#"(deduce {:when   #{(expand (app/go-page ?p ?t ?m))}
                     :assert #{(syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
                     :name   :go-page})
-           (go-page app:main ?t [:h1 {:onclick (:app/gone! {:page app:main})} ?t])"#,
+           (app/go-page app:main ?t [:h1 {:onclick (:app/gone! {:page app:main})} ?t])"#,
     )?;
     assert!(
         matches!(refusals.as_slice(), [(Error::Refused(why), _)]
@@ -749,19 +749,20 @@ fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> Result<
 /// name of the rule that took it, and the analyzer would read the rule's
 /// steps as the prelude's (a claim the rule wrote as a command's). It is
 /// refused at check, `Error::Builtin`, its word is then defined by
-/// nothing, so its use is `Error::Unknown`, and nothing is kept.
+/// nothing, so its use is refused as a namespaced form nothing defines
+/// is, a call at the top level, and nothing is kept.
 #[dialog_common::test]
 fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
     for name in ["command", "concept", "all", "bound"] {
         let refusals = refusals_of(&format!(
-            r#"(deduce {{:when #{{(expand (frob ?r ?the))}}
+            r#"(deduce {{:when #{{(expand (app/frob ?r ?the))}}
                         :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
                         :name :{name}}})
-               (frob :app/go! :demo.app/go)"#
+               (app/frob :app/go! :demo.app/go)"#
         ))?;
         assert!(
-            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Unknown(used), _)]
-                if taken == name && why.contains("prelude") && used.starts_with("(frob ")),
+            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Refused(used), _)]
+                if taken == name && why.contains("prelude") && used.starts_with("(app/frob ")),
             "{name}: {refusals:?}"
         );
     }
@@ -776,10 +777,10 @@ fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
 async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
     let document = format!(
         r#"{PAGES}
-           (deduce {{:when #{{(expand (frob ?r ?the))}}
+           (deduce {{:when #{{(expand (app/frob ?r ?the))}}
                      :assert #{{(syntax (claim (?r {{:page entity}} :in :channel) {{:the ?the}}))}}
                      :name :frob}})
-           (frob :app/go! :demo.app/go)
+           (app/frob :app/go! :demo.app/go)
            (assert (app:main :app/title "Home"))
            (view/html (?p :app/page [:h1 {{:onclick (:app/go! {{:page ?p}})}} ?t]) (?p :app/title ?t))"#
     );
@@ -1142,22 +1143,22 @@ fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
 /// the handler inside a view is accepted, and so is its use.
 #[dialog_common::test]
 fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
-    let rule = r#"(deduce {:when   #{(expand (panel ?p))}
+    let rule = r#"(deduce {:when   #{(expand (app/panel ?p))}
                          :assert #{(syntax (concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
                                                (?p :app/title ?t)))}
                          :name   :panel})"#;
     let alone = refusals_of(rule)?;
     assert!(alone.is_empty(), "{alone:?}");
-    let refusals = refusals_of(&format!("{rule}\n(panel app:main)"))?;
+    let refusals = refusals_of(&format!("{rule}\n(app/panel app:main)"))?;
     assert!(
         matches!(refusals.as_slice(), [(Error::Handler(handler, _), _)] if handler.contains(":onclick")),
         "{refusals:?}"
     );
-    let view = r#"(deduce {:when   #{(expand (panel ?p))}
+    let view = r#"(deduce {:when   #{(expand (app/panel ?p))}
                          :assert #{(syntax (view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
                                                (?p :app/title ?t)))}
                          :name   :panel})
-                  (panel app:main)"#;
+                  (app/panel app:main)"#;
     let refusals = refusals_of(view)?;
     assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())

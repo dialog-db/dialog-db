@@ -2351,11 +2351,11 @@ async fn it_refuses_a_line_with_no_cardinality_whatever_the_body_holds() -> Resu
 #[dialog_common::test]
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
-        (deduce {:when #{(expand (memo-kind ?name))}
+        (deduce {:when #{(expand (app/memo-kind ?name))}
                  :assert #{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}
                  :name :memo-kind})";
     let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
-    let declare = "(memo-kind :memo/note)";
+    let declare = "(app/memo-kind :memo/note)";
     for order in [[kind, declare, card], [kind, card, declare]] {
         let mut notebook = Notebook::open().await?;
         notebook

@@ -1,14 +1,16 @@
-//! The core form, `(do {:effect #{…} :when #{…} …})`, and the forms over
-//! it, `assert-each`, `retract-each`, `derive` and `derive-each`, defined
+//! The core form, `(app/do {:effect #{…} :when #{…} …})`, and the forms over
+//! it, `app/assert-each`, `app/retract-each`, `app/derive` and
+//! `app/derive-each`, defined
 //! by rules about syntax alone over the notation's core forms, `induce`
 //! and `deduce` (`fixtures/core-form.clj`), and the same in the other
-//! shape, a key for each kind of effect, `(do {:assert #{…} :retract #{…}
+//! shape, a key for each kind of effect, `(app/do {:assert #{…} :retract #{…}
 //! :deduce #{…} :when #{…}})` (`fixtures/core-form-keys.clj`).
 //!
 //! The words are a document's own: `deduce`, `induce`, `assert*`,
 //! `retract*` and `deduce*` are the notation's (its prelude's rules about
 //! syntax come first), so a document's word for a deduction here is
-//! `derive`, and for several facts `…-each`.
+//! `app/derive`, and for several facts `app/…-each`: a document's macro
+//! word carries a namespace, a word without one being the dialog core's.
 
 #![allow(deprecated)]
 
@@ -48,13 +50,13 @@ const ITEMS: &str = r#"
 fn rules(retag: &str) -> String {
     format!(
         r#"
-(assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
+(app/assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
   (_ :item/add {{:name ?n}})
   ({{:name ?n}} entity/from ?i))
-(derive (?i :item/fresh ?n)
+(app/derive (?i :item/fresh ?n)
   (?i :item/name ?n)
   (?i :item/tag* "new"))
-(derive-each #{{(?i :item/named ?n) (?i :item/known ?n)}}
+(app/derive-each #{{(?i :item/named ?n) (?i :item/known ?n)}}
   (?i :item/name ?n))
 {retag}
 "#
@@ -62,11 +64,11 @@ fn rules(retag: &str) -> String {
 }
 
 /// Retagging, in the shape of `fixtures/core-form.clj`.
-const RETAG_EFFECTS: &str = r#"(do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
+const RETAG_EFFECTS: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
      :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
 
 /// Retagging, in the shape of `fixtures/core-form-keys.clj`.
-const RETAG_KEYS: &str = r#"(do {:assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}
+const RETAG_KEYS: &str = r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}
      :when #{(_ :item/retag {:item ?i :from ?a :to ?b})}})"#;
 
 /// The primitive core forms `text` comes to, as text, after `ITEMS`:
@@ -167,13 +169,13 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
     for (shape, asserting, retracting) in [
         (
             EFFECTS,
-            "(do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})",
-            "(do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})",
+            "(app/do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})",
+            "(app/do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})",
         ),
         (
             KEYS,
-            "(do {:assert #{(?i :item/tag* ?n)} :deduce #{(?i :item/named ?n)} :when #{(?i :item/name ?n)}})",
-            "(do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
+            "(app/do {:assert #{(?i :item/tag* ?n)} :deduce #{(?i :item/named ?n)} :when #{(?i :item/name ?n)}})",
+            "(app/do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
         ),
     ] {
         let mut notebook = Notebook::open().await?;
@@ -224,7 +226,8 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 /// them, here as a record it asserts, is given `:name` and `:doc`.
 #[dialog_common::test]
 fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
-    let lets_be = "(deduce {:when   #{(expand (do {:assert #{... ?assert} :retract #{... ?retract}
+    let lets_be =
+        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{... ?retract}
                                 :when #{... ?premise} ... _}))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
@@ -233,13 +236,13 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
     assert!(KEYS.contains(lets_be));
     let keeps = KEYS.replace(
         lets_be,
-        "(deduce {:when   #{(expand (do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
+        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
          :assert #{(syntax (induce {:assert #{(x:1 :item/made {... ?keys})}}))}
          :name   :do/write})",
     );
     let rules = expanded(
         &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
-        r#"(assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add {:name ?n}) ({:name ?n} entity/from ?i))"#,
+        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add {:name ?n}) ({:name ?n} entity/from ?i))"#,
     )?;
     assert_eq!(
         rules,

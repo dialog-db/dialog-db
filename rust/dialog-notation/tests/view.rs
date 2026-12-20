@@ -1455,20 +1455,21 @@ fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
     Ok(())
 }
 
-/// `view` is no word of the notation (`track-concept.md` C35), so the
-/// name is free for a document's own macro: here a rule about syntax that
-/// expands to a `concept`. It checks, installs, and a select of the
+/// `view` is no word of the notation (`track-concept.md` C35), and a
+/// document's own view macro is named under a namespace, `app/view`: a
+/// word without one is the dialog core's (D2). Here a rule about syntax
+/// that expands to a `concept`. It checks, installs, and a select of the
 /// concept it defines answers.
 #[dialog_common::test]
-async fn a_document_may_define_a_macro_named_view() -> Result<()> {
+async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (report, diagnostics) = notebook
         .submit(
             r#"(claim (:card/title text) :xyz.card/title)
-               (deduce {:when #{(expand (view ?head ?premise))}
+               (deduce {:when #{(expand (app/view ?head ?premise))}
                         :assert #{(syntax (concept ?head ?premise))}
-                        :name :view})
-               (view (?c :card/heading {:title ?t}) (?c :card/title ?t))
+                        :name :app/view})
+               (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
                (select (?c :card/heading {:title ?t}))"#,
         )

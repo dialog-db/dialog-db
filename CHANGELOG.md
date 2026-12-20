@@ -14,6 +14,80 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a macro word has one definition, and carries a namespace
+
+The milestone "Macros as data", plan pull request 3 (decisions D1,
+option C, and D2).
+
+A macro word has one definition: the clauses one document writes for
+it, whatever each is named, tried in the order written, the first that
+applies taking the form. A word with a second definition in force is
+refused at the check, each definition listed so its author can choose:
+a later document's definition of a word an earlier document defined, or
+one document's definitions of a word in both spellings, a rule about
+syntax and a rule of the older spelling `(rule (syntax …) (expand …))`.
+The same definition written again is the one in force, and is taken.
+And a document's macro word carries a namespace, `app/toggle`: a word
+without one is the dialog core's, the prelude's written forms among
+them, and is refused where the macro is defined.
+
+What this changes for you:
+
+- New: `Error::Unnamespaced(word, why)`, for a macro word without a
+  namespace that a document's rule about syntax defines. A rule about
+  syntax for a word of the prelude, `(expand (command …))`, was refused
+  as `Error::Refused` ("a written form of the prelude") and is now this
+  variant, since the word is the core's. A bare word the prelude does
+  not hold, `(expand (query …))` or `(expand (toggle …))`, was accepted
+  and is now refused. Name it under a namespace, `app/query`.
+- New: `Error::Definitions(word, definitions)`, for a word with two or
+  more definitions in force, each definition said by whose it is and
+  its clauses. A `match` on `dialog_notation::Error` that lists every
+  variant needs an arm for each of the two.
+- A later document that defines a word again replaced the earlier
+  definition when it used the same `:name`, and stood beside it,
+  tried after it, when it used another. Both are now refused as
+  `Error::Definitions`, and the earlier definition stays in force.
+  `phase::Rules::define` called twice for one word refuses the second
+  the same way.
+- A word one document defined both as a rule about syntax and as a rule
+  of the older spelling was taken, the rule about syntax silently
+  winning. Each form is now refused as `Error::Definitions`.
+- Clauses of one word that one document names apart, `:name :do/both`
+  and `:name :do/deduce`, were already tried in the order written and
+  still are: they are one definition, not two.
+- The analyzer's rows of refusals say `unnamespaced` and `definitions`
+  for the two.
+- A macro of the older spelling, `(rule (syntax …) (expand (word …)))`,
+  is not held to a namespace: that spelling is being removed, a
+  namespaced word of it does not expand at the top level, and it cannot
+  tell a macro from a concept written in it. It counts as a definition
+  of its word beside a rule about syntax all the same.
+
+Why: once macros are stored and synced, a word without a namespace is a
+name any peer could claim for every replica, which the maintainer keeps
+for the core (R40, D2: "Unnamespaced macros are reserved for the dialog
+core, user space defines namespaced ones"). Two definitions of one word
+would be picked between by the order they arrived in, which differs
+between replicas; refusing the ambiguity and listing the choices is how
+names resolve from the database (D1, option C, to confirm).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. Rules about syntax are not stored yet:
+  a document's macros live in the analyzer's memory, and what a use
+  expands to is compiled and stored as before, without the macro's
+  word, so no stored rule identity moves.
+- A document that defined a bare macro word, or defined a word twice
+  across documents, checked before and is now refused at its check.
+  Rename its macro words under a namespace, `app/word`, and keep one
+  definition of each.
+- Data from peers: stored macros do not exist yet. How a replica treats
+  a peer's macro that is unnamespaced or a second definition of a word
+  comes with stored macros (plan pull request 4), which sets such a
+  definition aside and reports it rather than refusing what a peer has
+  already written.
+
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
 The milestone "Macros as data", delivery (f), the driver half: the

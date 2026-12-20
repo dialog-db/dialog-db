@@ -119,6 +119,7 @@
 //! rule for a word away and that word expands to nothing
 //! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 pub mod builtin;
@@ -730,6 +731,13 @@ impl Rule {
     }
 }
 
+/// Whether a macro word carries a namespace, `app/toggle`: a word and
+/// a name joined by `/`. A word without one is the dialog core's.
+fn namespaced(word: &str) -> bool {
+    word.split_once('/')
+        .is_some_and(|(namespace, name)| !namespace.is_empty() && !name.is_empty())
+}
+
 /// A test of a rule about syntax, `(:keyword ?k)`: what it says a part
 /// is, and the part.
 fn test(premise: &Member) -> Result<(String, Syntax), String> {
@@ -759,13 +767,27 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 }
 
 /// The rules about syntax a form is expanded by: the prelude's, and
-/// after them those a document defined; and the built-in macros, each
+/// after them those the documents defined; and the built-in macros, each
 /// tried before them for the forms of its word ([`Macro`]).
+///
+/// A word has one definition: the clauses one document writes for it,
+/// tried in the order written. A word with a second definition in force
+/// is refused at the check, each definition listed ([`Error::Definitions`]),
+/// and a document's word carries a namespace, `app/toggle`: one without
+/// is the dialog core's ([`Error::Unnamespaced`]).
 #[derive(Clone, Debug)]
 pub struct Rules {
     rules: Vec<Rule>,
     /// How many of them are the prelude's.
     prelude: usize,
+    /// The definition of each word a document defined, by the word: its
+    /// clauses as written, in order. What tells a second definition from
+    /// the same one given again.
+    defined: BTreeMap<String, Vec<String>>,
+    /// Each word a rule of the older spelling defined, `(rule (syntax …)
+    /// (expand (word …)))`, by the word, with the rule as written: a
+    /// definition of the word too.
+    older: BTreeMap<String, String>,
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
     /// The number these rules are known by in a check form by form
@@ -773,6 +795,10 @@ pub struct Rules {
     /// rules change.
     id: crate::pattern::Interned,
 }
+
+/// One clause of a word's definition a document writes: its place in
+/// the document, the rule as written, and the rule.
+type Clause<'a> = (usize, &'a Syntax, Rule);
 
 /// The prelude's rules, read once.
 static PRELUDE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -1156,6 +1182,8 @@ impl Rules {
         Rules {
             rules,
             prelude,
+            defined: BTreeMap::new(),
+            older: BTreeMap::new(),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1171,6 +1199,8 @@ impl Rules {
         Rules {
             rules,
             prelude,
+            defined: BTreeMap::new(),
+            older: BTreeMap::new(),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1241,57 +1271,135 @@ impl Rules {
         &self.rules
     }
 
-    /// Keep the rule about syntax `form` is, after the ones kept. A rule
-    /// for a word the prelude has a rule for is refused: the prelude's
-    /// would be tried first, and the document's would never apply. So is
-    /// a rule whose pattern applies no word, which would be tried on
-    /// every form. A rule defined again under its name, of whatever
-    /// pattern, replaces every one of that name before: the old one
-    /// would be tried first.
+    /// Keep the rule about syntax `form` is, after the ones kept, as the
+    /// one clause of its word's definition: a document of that one rule
+    /// ([`define_all`](Self::define_all)). A word a document defined
+    /// before is refused, [`Error::Definitions`], unless `form` is its
+    /// definition again: a word has one definition, and a second never
+    /// replaces the first silently. So is a word without a namespace,
+    /// the core's, [`Error::Unnamespaced`], the prelude's words among
+    /// them; and a rule whose pattern applies no word, which would be
+    /// tried on every form.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
-        let rule = self.read(form)?;
-        self.forget(&rule.name);
-        self.rules.push(rule);
-        self.id.reset();
-        Ok(())
+        match self.define_all([(0, form)], &[]).into_iter().next() {
+            Some((_, refusal)) => Err(refusal),
+            None => Ok(()),
+        }
     }
 
     /// Keep the rules about syntax `forms` are, one document's, each
-    /// with its place, after the ones kept, as [`define`](Self::define)
-    /// keeps one: the document's rules of one name are kept together, a
-    /// rule and the refusal beside it as the prelude writes them, in
-    /// place of every one of that name kept before. What is refused is
-    /// given back, by its place.
+    /// with its place, after the ones kept. The rules of one word are its
+    /// one definition, whatever each is named, tried in the order
+    /// written: a rule and the refusal beside it, as the prelude writes
+    /// them. `older` is each word the document's rules of the older
+    /// spelling define, with the place and the rule as written.
+    ///
+    /// A word with two or more definitions in force is refused, each
+    /// definition listed so its author can choose ([`Error::Definitions`]):
+    /// this document's and one an earlier document kept, unless they are
+    /// the same clauses, or this document's in both spellings. Each
+    /// rule of the word the document writes is refused, in either
+    /// spelling, and none is kept. What is refused is given back, by its
+    /// place.
     pub(crate) fn define_all<'a>(
         &mut self,
         forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
+        older: &[(usize, String, String)],
     ) -> Vec<(usize, Refusal)> {
-        let mut named = std::collections::BTreeSet::new();
         let mut refused = Vec::new();
+        // The document's rules by word, each word where it is first
+        // written, its clauses in the order written.
+        let mut words: Vec<(String, Vec<Clause>)> = Vec::new();
         for (at, form) in forms {
             match self.read(form) {
                 Ok(rule) => {
-                    if named.insert(rule.name.clone()) {
-                        self.forget(&rule.name);
+                    let word = rule.word().unwrap_or_default().to_string();
+                    match words.iter_mut().find(|(kept, _)| *kept == word) {
+                        Some((_, clauses)) => clauses.push((at, form, rule)),
+                        None => words.push((word, vec![(at, form, rule)])),
                     }
-                    self.rules.push(rule);
                 }
                 Err(refusal) => refused.push((at, refusal)),
             }
         }
+        let written = |clauses: &[Clause]| -> Vec<String> {
+            clauses
+                .iter()
+                .map(|(_, form, _)| form.to_string())
+                .collect()
+        };
+        let mut torn = std::collections::BTreeSet::new();
+        for (word, clauses) in words {
+            let mine = written(&clauses);
+            let kept = self.defined.get(&word);
+            if kept == Some(&mine) {
+                // The definition in force, given again.
+                continue;
+            }
+            let mut each = Vec::new();
+            if let Some(kept) = kept {
+                each.push(format!("an earlier document's, {}", kept.join(" ")));
+            }
+            if let Some(rule) = self.older.get(&word) {
+                each.push(format!(
+                    "an earlier document's in the older spelling, {rule}"
+                ));
+            }
+            each.push(format!("this document's, {}", mine.join(" ")));
+            each.extend(
+                older
+                    .iter()
+                    .filter(|(_, other, _)| *other == word)
+                    .map(|(_, _, rule)| format!("this document's in the older spelling, {rule}")),
+            );
+            if each.len() > 1 {
+                for (at, ..) in &clauses {
+                    refused.push((
+                        *at,
+                        (Path::new(), Error::Definitions(word.clone(), each.clone())),
+                    ));
+                }
+                torn.insert(word);
+                continue;
+            }
+            self.defined.insert(word, mine);
+            self.rules
+                .extend(clauses.into_iter().map(|(_, _, rule)| rule));
+        }
+        // A rule of the older spelling for a word a rule about syntax
+        // defines, this document's or an earlier one's, is the second
+        // definition of it.
+        for (at, word, rule) in older {
+            if torn.contains(word) {
+                let each = refused
+                    .iter()
+                    .find_map(|(_, (_, error))| match error {
+                        Error::Definitions(other, each) if other == word => Some(each.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                refused.push((*at, (Path::new(), Error::Definitions(word.clone(), each))));
+            } else if let Some(kept) = self.defined.get(word) {
+                refused.push((
+                    *at,
+                    (
+                        Path::new(),
+                        Error::Definitions(
+                            word.clone(),
+                            vec![
+                                format!("an earlier document's, {}", kept.join(" ")),
+                                format!("this document's in the older spelling, {rule}"),
+                            ],
+                        ),
+                    ),
+                ));
+            } else {
+                self.older.insert(word.clone(), rule.clone());
+            }
+        }
+        refused.sort_by_key(|(at, _)| *at);
         self.id.reset();
         refused
-    }
-
-    /// Every rule a document defined under `name` let go.
-    fn forget(&mut self, name: &str) {
-        let mut at = 0;
-        let prelude = self.prelude;
-        self.rules.retain(|kept| {
-            at += 1;
-            at <= prelude || kept.name != name
-        });
-        self.id.reset();
     }
 
     /// The rule about syntax `form` is, as a document may define one.
@@ -1307,7 +1415,7 @@ impl Rules {
             return Err((
                 at_pattern(),
                 Error::Refused(format!(
-                    "{form}: a document's rule about syntax is for a word, `(expand (toggle \
+                    "{form}: a document's rule about syntax is for a word, `(expand (app/toggle \
                      ?x))`, and its pattern applies none"
                 )),
             ));
@@ -1349,15 +1457,43 @@ impl Rules {
                 ),
             ));
         }
-        if self.rules[..self.prelude]
+        let prelude: Vec<&Rule> = self.rules[..self.prelude]
             .iter()
-            .any(|kept| kept.word() == Some(word))
-        {
+            .filter(|kept| kept.word() == Some(word))
+            .collect();
+        // A word without a namespace is the dialog core's: the prelude's
+        // written forms, and any the core comes to write.
+        if !namespaced(word) {
+            let whose = match prelude.is_empty() {
+                true => "a word without a namespace, which the dialog core keeps for its own",
+                false => {
+                    "a written form of the prelude, and a word without a namespace is the \
+                          dialog core's"
+                }
+            };
             return Err((
                 at_pattern(),
-                Error::Refused(format!(
-                    "{form} is a rule about syntax for `{word}`, a written form of the prelude"
-                )),
+                Error::Unnamespaced(
+                    word.to_string(),
+                    format!(
+                        "{form} is a rule about syntax for `{word}`, {whose}: a document's \
+                         macro is named under a namespace of its own, `app/{word}`"
+                    ),
+                ),
+            ));
+        }
+        // A namespaced word of the prelude, were there one, has its
+        // definition there: a document's would be a second.
+        if !prelude.is_empty() {
+            return Err((
+                Path::new(),
+                Error::Definitions(
+                    word.to_string(),
+                    vec![
+                        format!("the prelude's, which every replica holds, for `{word}`"),
+                        format!("this document's, {form}"),
+                    ],
+                ),
             ));
         }
         // A step is said by the name of the rule that took it, and the

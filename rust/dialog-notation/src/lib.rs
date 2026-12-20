@@ -342,6 +342,10 @@ impl Error {
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
+            Error::Unnamespaced(word, why) => Error::Unnamespaced(word, say(&why)),
+            Error::Definitions(word, each) => {
+                Error::Definitions(word, each.iter().map(|one| say(one)).collect())
+            }
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
@@ -851,6 +855,23 @@ pub enum Error {
     /// it took would be read as the macro's.
     #[error("{1}")]
     Builtin(String, String),
+    /// A macro word without a namespace defined outside the dialog core,
+    /// `(expand (toggle …))`: the word, and why. A word without a
+    /// namespace is the core's, the prelude's written forms among them,
+    /// and a document's macro carries a namespace, `app/toggle`.
+    #[error("{1}")]
+    Unnamespaced(String, String),
+    /// A macro word with two or more definitions in force: the word, and
+    /// each definition, said by where it is and its clauses as written.
+    /// A word has one definition, its clauses tried in the order written,
+    /// so its author keeps one of those listed.
+    #[error(
+        "`{0}` has {count} definitions, and a macro word has one: keep one of them and \
+         remove the others, or name one under another word; {listed}",
+        count = .1.len(),
+        listed = .1.join("; ")
+    )]
+    Definitions(String, Vec<String>),
     /// A head field bound by more than one `=` among a concept's
     /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
     /// = [:h2 …])`, or bound to a list and equated to a variable the
