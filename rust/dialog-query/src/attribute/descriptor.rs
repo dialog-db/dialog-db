@@ -626,7 +626,20 @@ impl AttributeDescriptor {
     /// This descriptor over the listed value domain: the values the
     /// attribute holds, least first: the order a field picking `max`,
     /// `min` or `top` ranks them by.
+    ///
+    /// Under no declared type, each listed number is held in its
+    /// narrowest form ([`canonical_number`]): a whole number as a natural
+    /// when it is not negative and as an integer when it is, any other as
+    /// a float. A number is one value whatever type holds it (its
+    /// [`reference`](Value::reference) is the same), so this changes no
+    /// attribute's identity, and the attribute reads back from what a
+    /// branch stores as it was built. Under a declared type the values are
+    /// held as given.
     pub fn with_domain(mut self, values: Vec<Value>) -> Self {
+        let values = match self.content_type {
+            Some(_) => values,
+            None => values.into_iter().map(canonical_number).collect(),
+        };
         self.rare_mut().among = values;
         self.settle();
         self
@@ -870,6 +883,32 @@ impl AttributeDescriptor {
     /// `None` if `uri` is not one.
     pub fn parse_uri(uri: &str) -> Option<Reference> {
         identity::parse("the:", uri)
+    }
+}
+
+/// `value` in its narrowest form when it is a number: a whole number
+/// that a float tells apart from its neighbours (below 2^53 in size) as a
+/// natural when it is not negative and as an integer when it is; any
+/// other value as it is. A negative zero stays a float.
+pub fn canonical_number(value: Value) -> Value {
+    /// The largest size of a whole number every float near it tells
+    /// apart from its neighbours.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    match value {
+        Value::SignedInt(integer) if integer >= 0 => Value::UnsignedInt(integer as u128),
+        Value::Float(float)
+            if float.is_finite()
+                && float.fract() == 0.0
+                && float.abs() < EXACT
+                && !(float == 0.0 && float.is_sign_negative()) =>
+        {
+            if float >= 0.0 {
+                Value::UnsignedInt(float as u128)
+            } else {
+                Value::SignedInt(float as i128)
+            }
+        }
+        value => value,
     }
 }
 

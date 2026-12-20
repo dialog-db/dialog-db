@@ -148,6 +148,12 @@ async fn declare_once_scenario<S: PeerSpace>(
         .with_domain(vec![Value::SignedInt(-1), Value::SignedInt(2)]);
     let score = attribute("note/score", Type::Float)?
         .with_domain(vec![Value::Float(1.0), Value::Float(2.5)]);
+    // Under no type, listed numbers are held in their narrowest form, and
+    // read back so.
+    let any =
+        AttributeDescriptor::new("note/any".parse()?, "", Cardinality::One, None).with_domain(
+            vec![Value::SignedInt(2), Value::Float(3.0), Value::Float(2.5)],
+        );
     let declare = || -> Result<_> {
         Ok(branch
             .transaction()
@@ -155,11 +161,12 @@ async fn declare_once_scenario<S: PeerSpace>(
             .declare(&level)?
             .declare(&title)?
             .declare(&offset)?
-            .declare(&score)?)
+            .declare(&score)?
+            .declare(&any)?)
     };
     declare()?.commit().publish().perform(session).await?;
 
-    for declared in [&summary, &level, &title, &offset, &score] {
+    for declared in [&summary, &level, &title, &offset, &score, &any] {
         let named = branch.attributes().named(declared.the(), session).await?;
         assert_eq!(
             named,
@@ -170,16 +177,31 @@ async fn declare_once_scenario<S: PeerSpace>(
         );
     }
     let all = branch.attributes().all(session).await?;
-    assert_eq!(all.attributes.len(), 5, "{all:?}");
+    assert_eq!(all.attributes.len(), 6, "{all:?}");
     let entity = Entity::from(title.clone());
     let before = held(&branch, session, &entity).await?;
     assert_eq!(before.len(), 3, "identifier, type and cardinality");
 
-    // Declaring them again holds what was held: the same entities and
-    // facts.
+    // Declaring them again writes nothing: no revision is minted, and the
+    // same entities and facts are held. Nor does withdrawing an attribute
+    // never declared.
+    let revision = branch.revision();
     declare()?.commit().publish().perform(session).await?;
+    assert_eq!(branch.revision(), revision, "a held declaration is a no-op");
     assert_eq!(branch.attributes().all(session).await?, all);
     assert_eq!(held(&branch, session, &entity).await?, before);
+    branch
+        .transaction()
+        .undeclare(&attribute("note/never", Type::String)?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        branch.revision(),
+        revision,
+        "withdrawing nothing is a no-op"
+    );
     Ok(())
 }
 
@@ -312,11 +334,11 @@ async fn declare_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
-/// A declaration withdrawn is gone, its description with it: nothing is
-/// listed and nothing is set aside, whatever description it was declared
-/// with.
+/// A declaration withdrawn is gone, its description and whatever a peer
+/// wrote beside it with it: nothing is listed and nothing is set aside.
+/// Of a declare and an undeclare in one transaction, the later wins.
 async fn withdraw_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let (_repo, branch) = seeded(session, peer, "main").await?;
+    let (repo, branch) = seeded(session, peer, "main").await?;
     let described = AttributeDescriptor::new(
         "note/title".parse()?,
         "A title",
@@ -345,6 +367,86 @@ async fn withdraw_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     assert_eq!(branch.attributes().all(session).await?, Declared::default());
     assert!(
         held(&branch, session, &Entity::from(described))
+            .await?
+            .is_empty()
+    );
+
+    // Of a declare and an undeclare of one attribute in a transaction,
+    // the later wins, in either order.
+    let body = attribute("note/body", Type::String)?;
+    branch
+        .transaction()
+        .declare(&body)?
+        .undeclare(&body)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(branch.attributes().all(session).await?, Declared::default());
+    branch
+        .transaction()
+        .undeclare(&body)?
+        .declare(&body)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        branch.attributes().all(session).await?.attributes,
+        vec![body.clone()]
+    );
+    branch
+        .transaction()
+        .declare(&body)?
+        .undeclare(&body)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(branch.attributes().all(session).await?, Declared::default());
+
+    // What a peer wrote beside a declaration (its type spelled as the
+    // release before type entities spelled it) is withdrawn with it.
+    let tagged = attribute("note/tag", Type::String)?;
+    branch
+        .transaction()
+        .declare(&tagged)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut changes = Changes::new();
+    changes.associate(
+        type_attr(),
+        Entity::from(tagged.clone()),
+        Value::String("Text".into()),
+        Cardinality::Many,
+    );
+    let remote = repo.branch("remote").open().perform(session).await?;
+    arrive(&remote, session, changes).await?;
+    branch
+        .pull(crate::Download::MinimalRanges)
+        .from(&remote)
+        .perform(session)
+        .await?;
+    let branch = repo.branch("main").open().perform(session).await?;
+    assert_eq!(
+        held(&branch, session, &Entity::from(tagged.clone()))
+            .await?
+            .len(),
+        4,
+        "identifier, both spellings of the type, cardinality"
+    );
+    branch
+        .transaction()
+        .undeclare(&tagged)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(branch.attributes().all(session).await?, Declared::default());
+    assert!(
+        held(&branch, session, &Entity::from(tagged))
             .await?
             .is_empty()
     );

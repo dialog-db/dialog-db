@@ -159,6 +159,18 @@ impl Declaration {
         &self.entity
     }
 
+    /// The declaration's identity facts, each its attribute and value:
+    /// stored under cardinality many.
+    pub fn facts(&self) -> &[(CorpusRelation, Value)] {
+        &self.facts
+    }
+
+    /// The declaration's description, when it has one: stored under
+    /// cardinality one.
+    pub fn description(&self) -> Option<&Value> {
+        self.description.as_ref()
+    }
+
     /// Write the declaration's facts into `update`, as ordinary writes:
     /// its identity facts under cardinality many, its description, when
     /// it has one, under cardinality one.
@@ -515,6 +527,16 @@ mod tests {
                 Some(Type::Float),
             )
             .with_domain(vec![Value::Float(1.0), Value::Float(2.5)]),
+            // Under no type, listed numbers are held in their narrowest
+            // form, as a list reads them back.
+            AttributeDescriptor::new("note/any".parse()?, "", Cardinality::One, None).with_domain(
+                vec![
+                    Value::SignedInt(2),
+                    Value::Float(3.0),
+                    Value::SignedInt(-4),
+                    Value::Float(2.5),
+                ],
+            ),
             AttributeDescriptor::over(
                 The::collection("note.tags".parse::<Symbol>()?, Keyed::Dictionary),
                 "",

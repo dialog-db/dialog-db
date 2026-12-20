@@ -17,7 +17,8 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{ATTRIBUTE_STORAGE, CorpusNode};
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Selector, Update as _, Value,
+    Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Selector,
+    Update as _, Value,
 };
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -275,15 +276,25 @@ fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
 /// `dialog.attribute/*`: an application's write of it, plain or recorded
 /// (`Update::record`), is refused.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Declarations(Option<Box<Pending>>);
+pub(crate) struct Declarations(Option<Box<Vec<Pending>>>);
 
-/// What [`Declarations`] holds once a transaction declares or withdraws
-/// anything: boxed, so a transaction that declares nothing, nearly every
-/// one, carries a pointer and nothing more.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Pending {
-    pub(crate) declared: Vec<Declaration>,
-    pub(crate) withdrawn: Vec<Declaration>,
+/// What a transaction asked of one attribute's entity: the last call for
+/// it, which replaces any earlier one.
+#[derive(Clone, Debug)]
+enum Pending {
+    /// Declare it.
+    Declare(Declaration),
+    /// Withdraw every declaration fact held on it.
+    Withdraw(Entity),
+}
+
+impl Pending {
+    fn entity(&self) -> &Entity {
+        match self {
+            Pending::Declare(declaration) => declaration.entity(),
+            Pending::Withdraw(entity) => entity,
+        }
+    }
 }
 
 impl Declarations {
@@ -292,44 +303,82 @@ impl Declarations {
         self.0.is_none()
     }
 
-    pub(crate) fn pending(&mut self) -> &mut Pending {
-        self.0.get_or_insert_with(Box::default)
+    /// Ask `pending` of its entity, replacing what was asked of it before:
+    /// of a declare and an undeclare of one attribute, the later wins.
+    fn ask(&mut self, pending: Pending) {
+        let asked = self.0.get_or_insert_with(Box::default);
+        match asked
+            .iter_mut()
+            .find(|held| held.entity() == pending.entity())
+        {
+            Some(held) => *held = pending,
+            None => asked.push(pending),
+        }
     }
 
     /// What the commit writes of these declarations over `source`, the
-    /// line it builds on: each withdrawn declaration's facts and every
-    /// description held on its entity, then each declared one's facts.
+    /// line it builds on, reading what each entity holds: of a withdrawn
+    /// declaration, a retraction of every `dialog.attribute/*` fact held
+    /// on its entity, whoever wrote it; of a declared one, each of its
+    /// facts the entity does not hold already, its description where the
+    /// entity holds no other. A declaration held exactly writes nothing,
+    /// and a withdrawal of one never held writes nothing.
     pub(crate) async fn instructions(
         self,
         source: &Source,
         env: &Erased,
     ) -> Result<Vec<Instruction>, CommitError> {
-        let Some(pending) = self.0 else {
+        let Some(asked) = self.0 else {
             return Ok(Vec::new());
         };
         let mut changes = Changes::new();
         let description = description_attr();
-        for withdrawn in &pending.withdrawn {
-            withdrawn.retract_from(&mut changes);
-            let held: Vec<Fact> = select_from_source(
-                source,
-                env,
-                Selector::new()
-                    .the(description.clone())
-                    .of(withdrawn.entity().clone()),
-            )
-            .await?
-            .try_collect::<Vec<_>>()
-            .await?
-            .into_iter()
-            .filter_map(|row| row.to_owned().ok())
-            .collect();
-            for fact in held {
-                changes.dissociate(description.clone(), fact.of, fact.is);
+        for pending in asked.into_iter() {
+            let held: Vec<Fact> =
+                select_from_source(source, env, Selector::new().of(pending.entity().clone()))
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await?
+                    .into_iter()
+                    .filter_map(|row| row.to_owned().ok())
+                    .filter(|fact| ATTRIBUTE_STORAGE.contains(&fact.the.as_str()))
+                    .collect();
+            match pending {
+                Pending::Withdraw(_) => {
+                    for fact in held {
+                        changes.dissociate(fact.the, fact.of, fact.is);
+                    }
+                }
+                Pending::Declare(declaration) => {
+                    let holds = |the: &Relation, is: &Value| {
+                        held.iter().any(|f| f.the == *the && f.is == *is)
+                    };
+                    for (the, is) in declaration.facts() {
+                        if !holds(the, is) {
+                            changes.associate(
+                                the.clone(),
+                                declaration.entity().clone(),
+                                is.clone(),
+                                Cardinality::Many,
+                            );
+                        }
+                    }
+                    if let Some(said) = declaration.description() {
+                        let only = held
+                            .iter()
+                            .filter(|fact| fact.the == description)
+                            .all(|fact| fact.is == *said);
+                        if !(holds(&description, said) && only) {
+                            changes.associate(
+                                description.clone(),
+                                declaration.entity().clone(),
+                                said.clone(),
+                                Cardinality::One,
+                            );
+                        }
+                    }
+                }
             }
-        }
-        for declared in &pending.declared {
-            declared.assert_into(&mut changes);
         }
         Ok(changes.into_instructions())
     }
@@ -340,9 +389,12 @@ impl<L: Line> Transaction<L> {
     /// cardinality, listed values and description, stored as the engine's
     /// own `dialog.attribute/*` facts on the attribute's entity
     /// (`the:<reference>`), which [`Branch::attributes`] reads back.
-    /// Declaring an attribute declared before writes nothing new but its
-    /// description, where it has one, which replaces the one held. The
-    /// attribute's layer (`in:`) is no part of it and is not stored.
+    /// Declaring an attribute held exactly as declared writes nothing, and
+    /// a transaction left with nothing else to write mints no revision.
+    /// One held with another description has its description replaced;
+    /// declaring it with none leaves the one held. The attribute's layer
+    /// (`in:`) is no part of it and is not stored. Of a `declare` and an
+    /// `undeclare` of one attribute in a transaction, the later wins.
     ///
     /// Refuses an attribute under `dialog.` ([`DeclarationError::Reserved`])
     /// and one whose listed values do not make a list
@@ -351,23 +403,24 @@ impl<L: Line> Transaction<L> {
     /// or through `Update::record`, into the primary or a layer, is refused
     /// at the commit with [`DialogCorpusError::ReservedRelation`].
     pub fn declare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        let declaration = Declaration::of(attribute)?;
         self.changes
             .declarations_mut()
-            .pending()
-            .declared
-            .push(Declaration::of(attribute)?);
+            .ask(Pending::Declare(declaration));
         Ok(self)
     }
 
-    /// Withdraw the declaration of `attribute`: its identity facts and
-    /// every description held on its entity, whichever writer left it.
-    /// The attribute is then neither listed nor set aside.
+    /// Withdraw the declaration of `attribute`: every `dialog.attribute/*`
+    /// fact held on its entity, whichever writer left it (a peer's type
+    /// spelled another way, a description). The attribute is then neither
+    /// listed nor set aside. Withdrawing one never declared writes
+    /// nothing. Of a `declare` and an `undeclare` of one attribute in a
+    /// transaction, the later wins.
     pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
+        let entity = Declaration::of(attribute)?.entity().clone();
         self.changes
             .declarations_mut()
-            .pending()
-            .withdrawn
-            .push(Declaration::of(attribute)?);
+            .ask(Pending::Withdraw(entity));
         Ok(self)
     }
 }

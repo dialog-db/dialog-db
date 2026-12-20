@@ -37,10 +37,14 @@ identifier under two types are two entities, and a read lists both.
 What this changes for you:
 
 - New: `Transaction::declare(&AttributeDescriptor)` declares an
-  attribute, written at the commit as machinery; declaring it again
-  writes the same facts. An identifier under `dialog.` is refused there,
-  `DeclarationError::Reserved`. `Transaction::undeclare` withdraws a
-  declaration and every description held on its entity.
+  attribute, written at the commit as machinery; declaring one held
+  exactly writes nothing, and a transaction left with nothing else to
+  write mints no revision. An identifier under `dialog.` is refused
+  there, `DeclarationError::Reserved`. `Transaction::undeclare` withdraws
+  every `dialog.attribute/*` fact held on the attribute's entity,
+  whoever wrote it, so the attribute is then neither listed nor set
+  aside. Of a `declare` and an `undeclare` of one attribute in a
+  transaction, the later wins.
   `Branch::attributes()` reads them back:
   `.named(&The, env)` lists every attribute of an identifier, all types
   and cardinalities at once, `.get(&Entity, env)` the one on an entity,
@@ -68,6 +72,15 @@ What this changes for you:
   too, and its attribute stands. Two spellings of one type
   (`Text`, `text:`) are one type, and listed numbers read back as the
   declared type.
+- Under no declared type, `AttributeDescriptor::with_domain` holds each
+  listed number in its narrowest form (a whole number as a natural, or an
+  integer when negative; any other as a float), new
+  `attribute::canonical_number`. A number's identity is the same under
+  every type, so no attribute's identity moves.
+- A field picking `top`, `min` or `max` over listed values ranks a claim
+  of a listed number held as another type (the integer `2` where the
+  natural `2` is listed) where the list places it; before, it ranked as
+  unlisted.
 
 #### Compatibility and migration
 
