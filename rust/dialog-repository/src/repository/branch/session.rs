@@ -62,8 +62,8 @@ use crate::rules::is_rule_attribute;
 use crate::rules::{
     Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
     builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
-    derives_keys, derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr,
-    rule_entities, source_attr, source_bytes, source_selector,
+    derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
+    quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3185,8 +3185,7 @@ static INVALID: LazyLock<CorpusRelation> = LazyLock::new(invalid_attr);
 static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
 
 /// The `dialog.rule/dormant` attribute, compared on every select.
-static DORMANT: LazyLock<CorpusRelation> =
-    LazyLock::new(dialog_query::rule::statement::dormant_attr);
+static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.

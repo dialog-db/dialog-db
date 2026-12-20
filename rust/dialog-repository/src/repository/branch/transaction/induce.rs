@@ -5365,7 +5365,7 @@ mod tests {
             &mut changes,
             transients,
             None,
-            &crate::repository::branch::attributes::Declarations::none(),
+            &super::Declarations::none(),
             &operator,
         )
         .await?;

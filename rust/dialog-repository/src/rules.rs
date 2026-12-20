@@ -90,7 +90,7 @@ use dialog_common::Blake3Hash;
 // rule types themselves; this module re-uses them for its selectors,
 // caches, and dispatch probing.
 pub(crate) use dialog_query::rule::statement::{
-    conclusion_attr, derives_attr, error_attr, head_entities, invalid_attr, on_attr,
+    conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
     quarantined_attr, reads_attr, source_attr,
 };
 
