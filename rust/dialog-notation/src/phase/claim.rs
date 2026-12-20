@@ -1074,10 +1074,10 @@ pub struct Relations {
     /// it is named by and the relations its definitions read, each once:
     /// a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
-    derived: Uncompared<BTreeMap<String, (String, Vec<String>)>>,
+    derived: Uncompared<DerivedMap>,
     /// What [`derived`](Self::derived) held before the document being
     /// read: each pass of its declaration starts from it.
-    derived_before: Uncompared<Option<BTreeMap<String, (String, Vec<String>)>>>,
+    derived_before: Uncompared<Option<DerivedMap>>,
     /// The head and the equalities of each clause of a concept an
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
@@ -1581,6 +1581,10 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
         output: entity.clone(),
     }
 }
+
+/// Each attribute a concept derives into, with the relation it is named
+/// by and the relations its definitions read ([`Relations::derive`]).
+pub(crate) type DerivedMap = BTreeMap<String, (String, Vec<String>)>;
 
 /// A part of [`Relations`] its equality leaves out: what the declaration's
 /// fixpoint compares, pass to pass, is the claims, and what is derived is
