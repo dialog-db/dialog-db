@@ -1325,9 +1325,13 @@ fn resolved(
     // A concept is read and never written: a write of the attribute a
     // concept or a view derives into is refused here, where the author
     // can act on it, naming the relations it reads, which are what is
-    // written. A send into the channel, `(:item/card! {…})`, is not
-    // refused: it holds for one round where the concept never reads, so
-    // a handler sending it before the concept was defined still runs.
+    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // channel:…`, is not refused: a page's host checks a handler's send
+    // again each time it fires, so refusing it would break a handler
+    // accepted before the concept was defined. The concept's own rule
+    // never reads the channel, but a read of the relation in no layer
+    // does, for the round the send holds (to confirm: refusing the
+    // concept instead where a handler sends into its claim).
     let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
         || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
     if matches!(role, Role::Write | Role::Retract)

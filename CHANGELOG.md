@@ -35,7 +35,8 @@ What this changes for you:
   never written; write the relations it reads instead, `:todo/name`,
   `:todo/where`"), however the document names it:
   - an asserted or retracted fact;
-  - an `assert` or `retract` rule's head, with or without `:in`;
+  - an `assert` or `retract` rule's head, with or without `:in` (but
+    into the channel, below);
   - a primitive fact asserting the attribute in full;
   - a second claim declared over the attribute;
   - a retract by pattern, `(retract (i:1 :item/card _))`.
@@ -47,9 +48,13 @@ What this changes for you:
   Nothing of the document is kept. Write the relations the concept
   reads.
 - A `deduce` that concludes into a concept's relation is accepted, as
-  before, and so is a send of it into the channel, `(:item/card!
-  {…})`: a send holds for one round where the concept never reads, so a
-  view's handler that sent it before the concept was defined still runs.
+  before, and so is a write of it into the channel, `(:item/card!
+  {…})` or `:in channel:…`: a page's host checks a handler's send again
+  each time it fires, so refusing it would break a handler accepted
+  before the concept was defined. The concept's rule never reads the
+  channel, but a read of the relation in no layer sees the send for the
+  round it holds (to confirm: refusing the concept instead where a
+  handler sends into its claim).
 - A concept defined and its rule retracted in one document leaves the
   relation a plain claim's.
 - The check knows a concept from the documents the analyzer has
