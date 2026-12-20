@@ -45,10 +45,10 @@ const NUMBERS: &str = r#"
 (claim (:board/flt float) :demo.board/flt)
 (claim (:board/n8 natural8) :demo.board/n8)
 (claim (:board/score* text) :demo.board/score)
-(command (:app/n! {:n natural}) :demo.app/n)
-(command (:app/n8! {:n natural8}) :demo.app/n8)
-(command (:app/i! {:n integer}) :demo.app/i)
-(command (:app/f! {:n float}) :demo.app/f)
+(claim (:app/n {:n natural}) :demo.app/n)
+(claim (:app/n8 {:n natural8}) :demo.app/n8)
+(claim (:app/i {:n integer}) :demo.app/i)
+(claim (:app/f {:n float}) :demo.app/f)
 (claim (:got/v* any) :demo.got/v)"#;
 
 /// The refusals of `document` checked whole after [`NUMBERS`].
@@ -573,8 +573,8 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
 (claim (:any/out any) :demo.any/out)
 (claim (:dst/t text) :demo.dst/t)
 (claim (:dst/e entity) :demo.dst/e)
-(command (:app/t! {:t text}) :demo.app/t)
-(command (:app/b! {:b boolean}) :demo.app/b)"#;
+(claim (:app/t {:t text}) :demo.app/t)
+(claim (:app/b {:b boolean}) :demo.app/b)"#;
     for (formula, send, declared, bound) in [
         (
             "({:of ?x :subtract 1} math/difference ?r)",

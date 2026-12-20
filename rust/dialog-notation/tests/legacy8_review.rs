@@ -62,8 +62,8 @@ const CLAIMS: &str = r#"
 (claim (:c/k {:v natural}) :xyz.c/k)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/n! {:n natural}) :xyz.app/n)
-(command (:app/n8! {:n natural8}) :xyz.app/n8)
+(claim (:app/n {:n natural}) :xyz.app/n)
+(claim (:app/n8 {:n natural8}) :xyz.app/n8)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:item/page {:html any}) :xyz.item/page)"#;
 

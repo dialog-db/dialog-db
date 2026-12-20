@@ -42,15 +42,15 @@
 
 ; What the page's controls send. Each names the layer or the todo it is
 ; about, and nothing of where it is written: the rules below route it.
-(command (:todo/create-layer! {:name text}) :app.todo/create-layer)
-(command (:todo/raise-layer! {:layer entity}) :app.todo/raise-layer)
-(command (:todo/lower-layer! {:layer entity}) :app.todo/lower-layer)
-(command (:todo/select-layer! {:layer entity}) :app.todo/select-layer)
-(command (:todo/hide-layer! {:layer entity :hidden boolean}) :app.todo/hide-layer)
-(command (:todo/add! {:title text :at float}) :app.todo/add)
-(command (:todo/rename! {:item entity :title text}) :app.todo/rename)
-(command (:todo/check! {:item entity :done boolean}) :app.todo/check)
-(command (:todo/remove! {:item entity}) :app.todo/remove)
+(claim (:todo/create-layer {:name text}) :app.todo/create-layer)
+(claim (:todo/raise-layer {:layer entity}) :app.todo/raise-layer)
+(claim (:todo/lower-layer {:layer entity}) :app.todo/lower-layer)
+(claim (:todo/select-layer {:layer entity}) :app.todo/select-layer)
+(claim (:todo/hide-layer {:layer entity :hidden boolean}) :app.todo/hide-layer)
+(claim (:todo/add {:title text :at float}) :app.todo/add)
+(claim (:todo/rename {:item entity :title text}) :app.todo/rename)
+(claim (:todo/check {:item entity :done boolean}) :app.todo/check)
+(claim (:todo/remove {:item entity}) :app.todo/remove)
 
 ; A layer's rank: its position in the sidebar, one a layer. A higher
 ; position ranks higher, so which title wins and what Up and Down do
@@ -140,12 +140,12 @@
 ; follows.
 (claim (:sidebar/dragging entity :in :session) :app.sidebar/dragging)
 (claim (:sidebar/over entity :in :session) :app.sidebar/over)
-(command (:todo/drag-layer! {:layer entity}) :app.todo/drag-layer)
-(command (:todo/drag-enter! {:layer entity}) :app.todo/drag-enter)
-(command (:todo/drag-leave! {:layer entity}) :app.todo/drag-leave)
-(command (:todo/drop-layer! {:onto entity}) :app.todo/drop-layer)
-(command (:todo/drag-end! {:layer entity}) :app.todo/drag-end)
-(command (:page/begun! {}) :app.page/begun)
+(claim (:todo/drag-layer {:layer entity}) :app.todo/drag-layer)
+(claim (:todo/drag-enter {:layer entity}) :app.todo/drag-enter)
+(claim (:todo/drag-leave {:layer entity}) :app.todo/drag-leave)
+(claim (:todo/drop-layer {:onto entity}) :app.todo/drop-layer)
+(claim (:todo/drag-end {:layer entity}) :app.todo/drag-end)
+(claim (:page/begun {}) :app.page/begun)
 
 (assert (cfg:sidebar :sidebar/dragging ?layer)
   (_ :todo/drag-layer! {:layer ?layer}))
@@ -299,9 +299,9 @@
 ; below it, it is where it would go, and nothing moves. A drop writes
 ; the dragged todo's position and nothing else.
 (claim (:list/dragging entity :in :session) :app.list/dragging)
-(command (:todo/drag-todo! {:item entity}) :app.todo/drag-todo)
-(command (:todo/drop-todo! {:onto entity}) :app.todo/drop-todo)
-(command (:todo/drag-todo-end! {:item entity}) :app.todo/drag-todo-end)
+(claim (:todo/drag-todo {:item entity}) :app.todo/drag-todo)
+(claim (:todo/drop-todo {:onto entity}) :app.todo/drop-todo)
+(claim (:todo/drag-todo-end {:item entity}) :app.todo/drag-todo-end)
 
 (assert (cfg:sidebar :list/dragging ?todo)
   (_ :todo/drag-todo! {:item ?todo}))

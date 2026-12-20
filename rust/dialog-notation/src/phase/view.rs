@@ -2119,9 +2119,11 @@ fn posted(
             .collect();
         if claimed.is_empty() {
             return Err(at(Error::Refused(format!(
-                ":on{} posts {}, which is no command declared: a page posts a claim kept in the \
-                 channel, `(command (:{} {{…}}) …)`",
-                event.kind, command, command
+                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
+                 channel by its `!` name, `(claim (:{bare} {{…}}) …)` sent as `(:{bare}! {{…}})`",
+                event.kind,
+                command,
+                bare = command.trim_end_matches('!'),
             ))));
         }
         let given: BTreeSet<String> = event

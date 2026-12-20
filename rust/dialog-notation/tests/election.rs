@@ -1309,8 +1309,8 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     let text = r#"
 (claim (:board/score* integer) :app.board/score)
 (claim (:board/best integer) :app.board/best)
-(command (:board/pick {:board entity}) :app.board/pick)
-(induce {:when   #{(_ :board/pick {:board ?b}) (?b :board/score* ?x)}
+(claim (:board/pick {:board entity}) :app.board/pick)
+(induce {:when   #{(_ :board/pick! {:board ?b}) (?b :board/score* ?x)}
          :assert #{(?b :board/best ?x)}})
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
@@ -1321,8 +1321,8 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     // Each replica picks on its own, unsynced: the commit's election of
     // the two writes, the greater value hash at one version, is the same
     // on both, and lands 3.
-    here.write("(:board/pick {:board b:1})").await?;
-    there.write("(:board/pick {:board b:1})").await?;
+    here.write("(:board/pick! {:board b:1})").await?;
+    there.write("(:board/pick! {:board b:1})").await?;
     let landed = ["(b:1 :board/best 3)"];
     assert_eq!(here.rows("(select (b:1 :board/best ?x))").await?, landed);
     assert_eq!(there.rows("(select (b:1 :board/best ?x))").await?, landed);

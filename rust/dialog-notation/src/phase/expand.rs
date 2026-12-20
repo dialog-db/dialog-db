@@ -10,7 +10,6 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…} :in :channel) {:the attribute})`, the layer the head says in place of `:channel` | `command` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |

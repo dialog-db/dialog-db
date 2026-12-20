@@ -330,7 +330,7 @@
 ; follows, or `tonk:notebook/edge` at the document head. Only the chain's
 ; last block consults `prev`; the others take their bound from their
 ; successor.
-(command (:block/insert! {:notebook entity :source text :next entity :prev entity})
+(claim (:block/insert {:notebook entity :source text :next entity :prev entity})
   :xyz.example.notebook.command/insert)
 
 ; Create a notebook from the index's heading switcher: the switcher's create
@@ -366,7 +366,7 @@
 
 ; Set a notebook's title from its leading heading: the notebook entity,
 ; and the heading text, without its `#` markers.
-(command (:notebook/retitle! {:subject entity :title text})
+(claim (:notebook/retitle {:subject entity :title text})
   :xyz.example.notebook.command/retitle)
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
@@ -412,7 +412,7 @@
 ; notebook the block belongs to. The notebook is carried on every edit: a
 ; block written with only its source has no `:block/notebook`, so it
 ; renders no row. Re-asserting it on an existing block changes nothing.
-(command (:block/edit! {:subject entity :source text :notebook entity})
+(claim (:block/edit {:subject entity :source text :notebook entity})
   :xyz.tonk.block/edit)
 
 ; Placement is per block: put this block into its notebook's sequence under a
@@ -421,7 +421,7 @@
 
 ; Place one block in its notebook's sequence: the block entity, the
 ; notebook whose sequence the block joins, and the block's position in it.
-(command (:block/place! {:subject entity :notebook entity :key text})
+(claim (:block/place {:subject entity :notebook entity :key text})
   :xyz.tonk.block/place)
 
 ; A move re-keys a block that already has an entry: its entries go and one
@@ -432,13 +432,13 @@
 ; Move one block to another position in its notebook's sequence: the block
 ; entity, the notebook whose sequence it moves in, the position it held
 ; and the position it moves to.
-(command (:block/move! {:subject entity :notebook entity :from text :key text})
+(claim (:block/move {:subject entity :notebook entity :from text :key text})
   :xyz.tonk.block/move)
 
 ; Take one block out of its notebook's sequence: the block entity, the
 ; notebook whose sequence it leaves, and the position it held. Its own
 ; relation: two commands of one shape would both decode from one event.
-(command (:block/remove! {:subject entity :notebook entity :key text})
+(claim (:block/remove {:subject entity :notebook entity :key text})
   :xyz.tonk.block/remove)
 
 ; An inserted block exists. Its entity is the insert's own: the premise
