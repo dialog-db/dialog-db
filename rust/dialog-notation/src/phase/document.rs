@@ -204,6 +204,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused.extend(defined);
     let (trees, held) = hold(&trees, |_| true);
     refused.extend(held);
+    relations.begin_declaration();
     refused.extend(declare_with(&trees, relations, &rules, &mut Vec::new()));
     refused
 }
@@ -394,6 +395,7 @@ fn declare_with(
     let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
+        relations.begin_pass();
         said = infer(trees, &deriving, relations, &prior, rules);
         if *relations == before {
             break;
@@ -444,7 +446,11 @@ fn infer(
         for core in &cores {
             let declared = owned(&claims, core);
             let own = declared.is_none();
-            match declare_concept(tree, core, declared, relations) {
+            let concept = declare_concept(tree, core, declared, relations);
+            if let Ok(found) = &concept {
+                keep_derived(core, found.as_ref(), relations);
+            }
+            match concept {
                 // Every definition of a concept that infers its claim gives
                 // its head the same members.
                 Ok(Some(claim)) if own => {
@@ -505,6 +511,54 @@ fn infer(
     }
     relations.infer(inferred);
     refused
+}
+
+/// Keep in `relations` that the concept `core` defines derives into
+/// its claim's attribute, `found` the claim it infers or `None` for one
+/// a document declares, with the relations its body reads, each once in
+/// the order read: a write of the attribute is refused, naming them
+/// ([`Relations::derived_write`]).
+fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+    if core.kind != super::core::Kind::Deduce {
+        return;
+    }
+    let Some(name) = core.key("name").and_then(Syntax::as_label) else {
+        return;
+    };
+    let attribute = match found {
+        Some(claim) => claim.the.clone(),
+        // A claim the document declares: the one whose record the
+        // concept's fits, as `declare_concept` found it, of the claims of
+        // its name, which may be several.
+        None => {
+            let when: Vec<_> = core
+                .when
+                .iter()
+                .filter_map(|member| resolve::premise(member, relations).ok())
+                .map(|(premise, _)| premise)
+                .collect();
+            let Some(head) = core.assert.first() else {
+                return;
+            };
+            let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+            match relations.concept_claim(name, &Type::Record(members)) {
+                Some(claim) => claim.the.clone(),
+                None => return,
+            }
+        }
+    };
+    let mut reads: Vec<String> = Vec::new();
+    for member in &core.when {
+        let Some((_, relation, _)) = super::fact_parts(&member.form) else {
+            continue;
+        };
+        if let Some(read) = relation.as_label().map(|name| format!(":{name}"))
+            && !reads.contains(&read)
+        {
+            reads.push(read);
+        }
+    }
+    relations.derive(attribute, name.to_string(), reads);
 }
 
 /// The claim the rule `core`, of the form `tree`, derives into, as
@@ -1080,6 +1134,27 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             );
             continue;
         }
+        // `(retract (effect :todo/toggle! :name :app.todo/flip))`: the
+        // effects stored on the trigger under the name are revoked where
+        // the document is applied, the trigger resolved here.
+        if tree.applies() == Some("retract")
+            && let Some(operand) = tree.operand()
+            && operand.terms.is_empty()
+            && let [effect] = operand.items.as_slice()
+            && effect.applies() == Some(EFFECT)
+        {
+            match revoked(effect, relations) {
+                Ok(revoke) => {
+                    phased.primitive.insert(at, vec![revoke]);
+                }
+                Err((inside, error)) => {
+                    let mut path = vec![Segment::Item(0)];
+                    path.extend(inside);
+                    phased.refuse(at, tree, (path, error));
+                }
+            }
+            continue;
+        }
         // The rules its folding reads derive by, each its primitive form.
         if let Some(lifted) = folds.get(&at) {
             let resolved = lifted
@@ -1144,4 +1219,89 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
     }
     phased
+}
+
+/// The word of an effect: `(effect head :name … premise… (assert …))`
+/// defines one (`prelude.clj`), and `(retract (effect trigger :name …))`
+/// revokes the effects stored on a trigger under a name.
+pub(crate) const EFFECT: &str = "effect";
+
+/// The primitive form of `(retract (effect :todo/toggle! :name
+/// :app.todo/flip))`, `effect` its operand: the revoke of every effect
+/// stored firing on the trigger whose body calls it the name, or, of
+/// `:name _`, of every effect on the trigger
+/// ([`Step::Revoke`](crate::Step::Revoke)). The trigger is written as an
+/// effect's head writes it and resolved through the claims of `relations`
+/// to the attribute an effect is stored firing on; one written in full,
+/// a dotted domain and a name, no claim declares as a short name is that
+/// attribute. A trigger no claim declares is refused as a read of it is,
+/// [`Relations::undeclared`]; one of several claims keeping their facts
+/// under several attributes is refused, [`Error::Ambiguous`], as which is
+/// meant is not said: a revoke resolves the trigger by its name alone,
+/// where an effect's head is told among claims of one name by its value,
+/// so such a trigger is revoked by the attribute written in full.
+fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
+    let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
+                 :todo/toggle! :name :app.todo/flip))`, or every effect on a trigger by `:name _`";
+    let operand = effect.operand().filter(|operand| operand.terms.is_empty());
+    let Some([trigger, key, name]) = operand.map(|operand| operand.items.as_slice()) else {
+        return Err((
+            Vec::new(),
+            Error::Refused(format!("{effect} revokes no effect: {shape}")),
+        ));
+    };
+    if key.as_label() != Some("name") {
+        return Err((
+            vec![Segment::Item(1)],
+            Error::Refused(format!("{effect} revokes no effect: {shape}")),
+        ));
+    }
+    let Some(written) = trigger.as_label() else {
+        return Err((
+            vec![Segment::Item(0)],
+            Error::Refused(format!("{trigger} is no trigger: {shape}")),
+        ));
+    };
+    let claims = relations.claims(written);
+    let mut attributes: Vec<&str> = Vec::new();
+    for claim in claims {
+        if !attributes.contains(&claim.the.as_str()) {
+            attributes.push(&claim.the);
+        }
+    }
+    let attribute = match attributes.as_slice() {
+        [one] => one.to_string(),
+        [] if super::claim::attribute_shape(written) => written.to_string(),
+        [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
+        several => {
+            return Err((
+                vec![Segment::Item(0)],
+                Error::Ambiguous(
+                    trigger.to_string(),
+                    several
+                        .iter()
+                        .map(|attribute| format!(":{attribute}"))
+                        .collect(),
+                ),
+            ));
+        }
+    };
+    let name = match name {
+        Syntax::Blank => Syntax::Blank,
+        named => match named.as_label() {
+            Some(label) if label.parse::<dialog_query::attribute::Relation>().is_ok() => {
+                super::keyword(label)
+            }
+            _ => {
+                return Err((
+                    vec![Segment::Item(2)],
+                    Error::Unnamed("name".into(), named.to_string()),
+                ));
+            }
+        },
+    };
+    Ok(super::apply(
+        crate::compile::REVOKED,
+        vec![super::keyword(&attribute), name],
+    ))
 }

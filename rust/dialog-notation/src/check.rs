@@ -249,12 +249,15 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         {
             stored.push((*origin, tree.clone(), rules));
         }
-        analyzed.push(tree);
+        analyzed.push(tree.clone());
         match compiled {
             Ok(compiled) => {
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
+                checked
+                    .diagnostics
+                    .extend(unlabeled(&tree, &compiled, &trees, *origin));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -282,6 +285,13 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             error,
         ));
     }
+    for (origin, error) in retracted_again(&steps, &forms, &stored, &trial, &trees) {
+        checked.diagnostics.push(Diagnostic::refused(
+            trees.get(origin).cloned(),
+            vec![Segment::Item(origin)],
+            error,
+        ));
+    }
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -296,22 +306,25 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         stored.sort_by_key(|(origin, _, _)| *origin);
         let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
-            let Step::Unrule(rule) = step else {
+            if !matches!(step, Step::Unrule(_) | Step::Revoke { .. }) {
                 continue;
-            };
+            }
             while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
                 trial.keep_stored(at, &tree, rules);
             }
-            // A rule the document defines again after retracting it
-            // stands, and so do the clauses it kept.
-            if pending.clone().any(|(_, _, rules)| rules.contains(rule)) {
-                continue;
+            for rule in trial.retracting(step) {
+                // A rule the document defines again after retracting it
+                // stands, and so do the clauses it kept.
+                if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
+                    continue;
+                }
+                trial.unrule(&rule);
             }
-            trial.unrule(rule);
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
         }
+        trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -556,6 +569,92 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// A warning on a rule of `tree`, a primitive form `steps` compile, that
+/// is an `induce` written with `:name` and no `:on`, the form of a
+/// premised `(assert … :name … premise…)`: its name is a fact about the
+/// form, stored nowhere, so no revoke finds it. It is taken, as it was
+/// before an effect could be written; the warning names the rule and
+/// says how to make it one a revoke takes.
+fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> Option<Diagnostic> {
+    use crate::phase::Kind;
+    use crate::phase::primitive::Definition;
+    if !steps.iter().any(|step| matches!(step, Step::Induce(_))) {
+        return None;
+    }
+    let definition = Definition::read(tree).ok()?;
+    if definition.kind != Kind::Induce || definition.key("on").is_some() {
+        return None;
+    }
+    let name = definition.key("name")?;
+    Some(Diagnostic::warned(
+        trees.get(origin).cloned(),
+        vec![Segment::Item(origin)],
+        format!(
+            "the rule `:name {name}` {UNREVOCABLE} and no revoke takes it: to revoke it by \
+             `(retract (effect <trigger> :name {name}))`, add `:on <trigger>`, the relation it \
+             fires on, or write it as an `effect`",
+            UNREVOCABLE = crate::diagnostic::UNREVOCABLE
+        ),
+    ))
+}
+
+/// Each `(retract rule:…)` among `steps`, at the forms `forms` gives,
+/// of a rule a step before it in the document retracts already and none
+/// installs again between: a revoke that takes the effect, as `analyzer`
+/// knows the rules kept on the branch with `stored`, the rules the
+/// document installs, or another retraction. Applied, it would find no
+/// rule ([`crate::ApplyError::NotARule`]), so it is refused here,
+/// [`Error::Unruled`], naming the form that retracts it first.
+fn retracted_again(
+    steps: &[Step],
+    forms: &[usize],
+    stored: &[(usize, Syntax, Vec<dialog_corpus::Entity>)],
+    analyzer: &Analyzer,
+    trees: &[Syntax],
+) -> Vec<(usize, Error)> {
+    if !steps.iter().any(|step| matches!(step, Step::Revoke { .. })) {
+        return Vec::new();
+    }
+    let mut trial = analyzer.clone();
+    let mut stored = stored.to_vec();
+    stored.sort_by_key(|(origin, _, _)| *origin);
+    let mut pending = stored.into_iter().peekable();
+    let mut taken: BTreeMap<dialog_corpus::Entity, usize> = BTreeMap::new();
+    let mut refused = Vec::new();
+    for (step, origin) in steps.iter().zip(forms) {
+        match step {
+            Step::Deduce(rule) => {
+                taken.remove(&rule.this());
+            }
+            Step::Induce(rule) => {
+                taken.remove(&rule.this());
+            }
+            Step::Unrule(_) | Step::Revoke { .. } => {
+                while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
+                    trial.keep_stored(at, &tree, rules);
+                }
+                if let Step::Unrule(rule) = step
+                    && let Some(earlier) = taken.get(rule)
+                    && earlier != origin
+                {
+                    let by = trees
+                        .get(*earlier)
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    refused.push((*origin, Error::Unruled(rule.to_string(), by)));
+                    continue;
+                }
+                for rule in trial.retracting(step) {
+                    trial.unrule(&rule);
+                    taken.insert(rule, *origin);
+                }
+            }
+            _ => {}
+        }
+    }
+    refused
+}
+
 /// Keep under `analyzer` every shape the forms `trees` of one document
 /// define, before any of them is compiled, so that what a form means
 /// does not hang on where it is written: a select or a rule written
@@ -707,6 +806,9 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         match compiled_under(&tree, analyzer, &prior) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
+                checked
+                    .diagnostics
+                    .extend(unlabeled(&tree, &steps, &trees, *origin));
                 compiled.push((*origin, tree, steps));
             }
             Err(error) => {
@@ -777,15 +879,17 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
         for step in steps.iter() {
-            if let Step::Unrule(rule) = step
-                && !kept[at + 1..]
+            for rule in analyzer.retracting(step) {
+                if !kept[at + 1..]
                     .iter()
-                    .any(|(_, _, _, later)| later.contains(rule))
-            {
-                analyzer.unrule(rule);
+                    .any(|(_, _, _, later)| later.contains(&rule))
+                {
+                    analyzer.unrule(&rule);
+                }
             }
         }
     }
+    analyzer.settle_derived();
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
             for step in steps {
@@ -1282,6 +1386,7 @@ mod tests {
             Error::Unbuilt(..) => "unbuilt",
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",
+            Error::Derived(_) => "derived",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",
             Error::Builtin(..) => "builtin",
@@ -1289,6 +1394,11 @@ mod tests {
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
+            Error::Untriggered(_) => "untriggered",
+            Error::Unnamed(..) => "unnamed",
+            Error::Untriggerable(_) => "untriggerable",
+            Error::Ambiguous(..) => "ambiguous",
+            Error::Unruled(..) => "unruled",
         }
     }
 

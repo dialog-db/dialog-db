@@ -227,6 +227,13 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             into.push(premise);
         }
     }
+    if let Some(on) = trigger(core, &primitive.when)? {
+        for (key, value) in &mut primitive.keys {
+            if key == "on" {
+                *value = on.clone();
+            }
+        }
+    }
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
@@ -315,6 +322,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 if set == "assert" {
                     conclusion_layer(&fact, member, core.kind)?;
                 }
+                // A primitive fact names the attribute it writes in full:
+                // one a concept derives into is refused as a write
+                // through its claim is. Its retract is let through: it is
+                // how a fact an older release stored under the attribute
+                // is taken away.
+                if matches!(role, Role::Write)
+                    && set == "assert"
+                    && let super::primitive::The::Attribute(attribute) = &fact.the
+                    && let Some(error) = relations.derived_write(attribute, &member.form)
+                {
+                    return Err((member.written(&[]), error));
+                }
                 into.push(fact);
                 continue;
             }
@@ -342,6 +361,57 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The trigger `core` is written with, `:on :todo/toggle!`, as the
+/// attribute the premise of `when` reading it reads, `:app.todo/toggle`:
+/// resolved through the claims as that premise's relation is, so an
+/// effect is stored with the attribute it fires on, whatever short name
+/// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
+/// premise a member. A trigger written in full, the attribute, is one a
+/// premise reads by any name. `None` where `core` names no trigger.
+///
+/// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
+/// is no relation is [`Error::Unnamed`], one no premise reads,
+/// [`Error::Untriggered`], and a short name its premises read as two
+/// attributes, [`Error::Ambiguous`].
+fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
+    let Some(on) = core.key("on") else {
+        return Ok(None);
+    };
+    if core.kind == Kind::Deduce {
+        return Err((Vec::new(), Error::Untriggerable(on.to_string())));
+    }
+    let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
+        return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
+    };
+    let mut read: Vec<&str> = Vec::new();
+    for (member, premise) in core.when.iter().zip(when) {
+        let Premise::Fact(fact) = premise else {
+            continue;
+        };
+        let The::Attribute(attribute) = &fact.the else {
+            continue;
+        };
+        let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
+        if (written == Some(name) || attribute == name) && !read.contains(&attribute.as_str()) {
+            read.push(attribute);
+        }
+    }
+    match read.as_slice() {
+        [one] => Ok(Some(keyword(one))),
+        [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
+        several => Err((
+            Vec::new(),
+            Error::Ambiguous(
+                on.to_string(),
+                several
+                    .iter()
+                    .map(|attribute| format!(":{attribute}"))
+                    .collect(),
+            ),
+        )),
+    }
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -1310,6 +1380,24 @@ fn resolved(
             (None, _) => Syntax::Blank,
         }
     };
+    // A concept is read and never written: a write of the attribute a
+    // concept or a view derives into is refused here, where the author
+    // can act on it, naming the relations it reads, which are what is
+    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // channel:…`, is not refused: a page's host checks a handler's send
+    // again each time it fires, so refusing it would break a handler
+    // accepted before the concept was defined. A read of the relation in
+    // no layer sees the send for the round it holds, a recursive
+    // concept's own premise among them (to confirm: refusing the concept
+    // instead where a handler sends into its claim).
+    let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
+        || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
+    if matches!(role, Role::Write | Role::Retract)
+        && !channel
+        && let Some(error) = relations.derived_write(&claim.the, form)
+    {
+        return Err((member.written(&relation_at), error));
+    }
     // A read that elects, `(?t :todo/label* (min ?label))`, reads the
     // relation's least or greatest value of its subject: one value a
     // subject, whatever the claim holds.

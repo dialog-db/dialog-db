@@ -42,6 +42,45 @@
          :assert #{(syntax (assert ?send))}
          :name   :send})
 
+; An effect: what is written when a fact of its trigger comes to hold,
+; `(effect (?todo :todo/toggle! {}) :name :app.todo/flip premise…
+; (assert (?todo :todo/status ?next)))`. Its head is a premise and its
+; relation the trigger, `:on`, which the check resolves to the attribute
+; its claim keeps; `:name` follows the head, then any other attribute;
+; what it writes is each `(assert FACT)` and `(retract FACT)` among its
+; premises (`syntax/effect`), one fact each, its layer inside the fact,
+; `(assert (?todo :todo/status ?next :in :session))`. What must not hold
+; is written among its premises too, `(unless (?todo :todo/done true))`,
+; and goes under the `induce`'s `:unless` (the `unless` rule below). Its
+; name and trigger are part of what the rule is, and it is revoked by
+; them, `(retract (effect :todo/toggle! :name :app.todo/flip))`, every
+; effect on the trigger by `:name _`. A premised `assert` or `retract`
+; written with `:on` and `:name` is an effect as well.
+(deduce {:when   #{(expand (effect ?head :name ?name ... {?key ?value} ... ?body))
+                   (:fact ?head) (:keyword ?name)
+                   ({:head ?head :body [... ?body]} syntax/effect
+                    {:on ?on :when [... ?premise] :assert [... ?asserted]
+                     :retract [... ?retracted]})}
+         :assert #{(syntax (induce {:when    #{?head ... ?premise}
+                                    :assert  #{... ?asserted}
+                                    :retract #{... ?retracted}
+                                    :on      ?on
+                                    :name    ?name
+                                    ... {?key ?value}}))}
+         :name   :effect})
+(deduce {:when   #{(expand (effect ?head :name ?name ... _)) (:fact ?head) (:keyword ?name)}
+         :assert #{(refusal ?head "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`")}
+         :name   :effect})
+(deduce {:when   #{(expand (effect ?head :name ?name ... _)) (:fact ?head)}
+         :assert #{(refusal ?name "names an effect, and is no keyword: an effect is called by a relation's name, `:name :app.todo/flip`")}
+         :name   :effect})
+(deduce {:when   #{(expand (effect ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is the head of an effect with no name: `:name` follows its head, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+         :name   :effect})
+(deduce {:when   #{(expand (effect ... ?parts))}
+         :assert #{(refusal (effect ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+         :name   :effect})
+
 ; Asserting a fact when the premises come to hold. What follows the
 ; head is its attributes, then its premises.
 (deduce {:when   #{(expand (assert ?head ... {?key ?value} ... ?premise))
