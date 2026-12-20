@@ -5,8 +5,9 @@
 //! number into each read of the variable, and a whole number written in
 //! a read matches through its own lens, which reads `1.5` as `1`; written
 //! as the float it is, it compares with the stored float as it is. A read
-//! of `any` beside the `float` read is read through `float` (#1071), as
-//! through a sized float.
+//! of `any` beside the `float` read is read through `float64`, the
+//! float `float` is (#1071), as through a sized float. A number written
+//! straight into a `float` read, `(?p :a/f 1)`, is read the same way.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -109,6 +110,8 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
                 "(?p :a/f ?v) (1 = ?v)",
                 "(?p :a/f ?v) (== ?v is: 1)",
                 "(?p :a/f ?v) (== 1 is: ?v)",
+                "(?p :a/f ?v) (== ?v 1)",
+                "(?p :a/f 1) (?p :a/f ?v)",
             ],
             set(&["x:1", "x:2", "x:5"]),
         ),

@@ -1561,6 +1561,12 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
             match kind.word() {
                 Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
+                // Read through `float`, a whole number written out is the
+                // float nearest it, `1` as `1.0`: a number is matched
+                // through its own type's lens, and a whole number's lens
+                // reads a stored `1.5` as `1` (R78: a read reads through
+                // its claim's type).
+                Some("float") => float_constant(value).unwrap_or_else(|| value.clone()),
                 _ => nearest(value, kind),
             }
         }
@@ -1779,8 +1785,9 @@ pub(crate) fn variable_types(
 /// a variable, but a variable tied to a number is that number in every
 /// read of it ([`crate::expand::closure`]), which a read of `any` would
 /// compare exactly. Every other premise is as it is.
-pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
-    let premises: &[Syntax] = &premises.iter().map(infix_tie).collect::<Vec<_>>();
+pub(crate) fn hole_lenses(as_written: &[Syntax], relations: &Relations) -> Vec<Syntax> {
+    let ties: Vec<Syntax> = as_written.iter().map(infix_tie).collect();
+    let premises: &[Syntax] = &ties;
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -1844,39 +1851,13 @@ pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syn
                 .or_insert_with(|| Some(word.clone()));
         }
     }
-    premises
+    // Only reads are rewritten, each through the lens its tied class
+    // takes; every other premise stays as written. A number tied to a
+    // `float` read is read as the float nearest it where the read is
+    // resolved (`annotate`).
+    as_written
         .iter()
-        .map(|premise| {
-            // A whole number tied to a variable read as `float` is written
-            // as the float it is, so each read of it compares it exactly.
-            match formula_parts(premise) {
-                Some(
-                    (Syntax::Variable(this), "=", constant)
-                    | (constant, "=", Syntax::Variable(this)),
-                ) if lens.get(&find(&root, this)) == Some(&Some("float".to_string())) => {
-                    match (float_constant(constant), premise) {
-                        (Some(float), Syntax::Application(input, operand)) => {
-                            // `(?v = 1)` holds `?v` as its input and `1`
-                            // as its operand's output; `(1 = ?v)` the
-                            // other way round.
-                            let mut input = input.clone();
-                            let mut operand = operand.clone();
-                            if *input == *constant {
-                                *input = float.clone();
-                            }
-                            if let Some(output) = operand.items.get_mut(1)
-                                && output == constant
-                            {
-                                *output = float.clone();
-                            }
-                            Syntax::Application(input, operand)
-                        }
-                        _ => premise.clone(),
-                    }
-                }
-                _ => lensed(premise, &lens, &root, relations),
-            }
-        })
+        .map(|premise| lensed(premise, &lens, &root, relations))
         .collect()
 }
 
@@ -1996,10 +1977,17 @@ pub(crate) fn any_reads(
 /// variables ties are one; an equality under `unless` is a test of a
 /// row, which compares through the meet as the join does, and is kept.
 pub(crate) fn tied_across_number_types(
-    premises: &[Syntax],
+    written: &[Syntax],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
-    let premises: &[Syntax] = &premises.iter().map(infix_tie).collect::<Vec<_>>();
+    let ties: Vec<Syntax> = written.iter().map(infix_tie).collect();
+    // The refusal names the premise as written.
+    let (tie, error) = tied_across(&ties, relations)?;
+    let at = ties.iter().position(|premise| *premise == tie);
+    Some((at.map_or(tie, |at| written[at].clone()), error))
+}
+
+fn tied_across(premises: &[Syntax], relations: &Relations) -> Option<(Syntax, Error)> {
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -2404,30 +2392,38 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
     known
 }
 
-/// The two variables a positive equality of `premise` ties, `(?x = ?y)`
-/// or `(== ?x is: ?y)`; none for any other premise.
-/// `premise` with an equality written by keyword, `(== ?v is: 1)`, as the
-/// same equality written infix, `(?v = 1)`, the one spelling the checks of
-/// a tie to a number read ([`hole_lenses`], [`tied_across_number_types`]).
-/// Every other premise as it is.
+/// `premise` with an equality of two terms written by keyword, `(== ?v
+/// is: 1)` or `(== ?v 1)`, as the same equality written infix, `(?v = 1)`:
+/// the one spelling the checks of a tie to a number read
+/// ([`hole_lenses`], [`tied_across_number_types`]), which keep the
+/// premise as written. Every other premise as it is.
 fn infix_tie(premise: &Syntax) -> Syntax {
-    match premise {
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == "==") => {
-            match (operand.items.as_slice(), operand.terms.get("is")) {
-                ([this], Some(is)) if operand.terms.len() == 1 => Syntax::Application(
-                    Box::new(this.clone()),
-                    crate::syntax::Parameters {
-                        items: vec![Syntax::Reference("=".into()), is.clone()],
-                        terms: Default::default(),
-                    },
-                ),
-                _ => premise.clone(),
-            }
-        }
+    let term = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
+    let Syntax::Application(operator, operand) = premise else {
+        return premise.clone();
+    };
+    if !matches!(&**operator, Syntax::Reference(word) if word == "==") {
+        return premise.clone();
+    }
+    let sides = match (operand.items.as_slice(), operand.terms.get("is")) {
+        ([this], Some(is)) if operand.terms.len() == 1 => Some((this, is)),
+        ([this, is], None) if operand.terms.is_empty() => Some((this, is)),
+        _ => None,
+    };
+    match sides {
+        Some((this, is)) if term(this) && term(is) => Syntax::Application(
+            Box::new(this.clone()),
+            crate::syntax::Parameters {
+                items: vec![Syntax::Reference("=".into()), is.clone()],
+                terms: Default::default(),
+            },
+        ),
         _ => premise.clone(),
     }
 }
 
+/// The two variables a positive equality of `premise` ties, `(?x = ?y)`
+/// or `(== ?x is: ?y)`; none for any other premise.
 fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     match formula_parts(premise) {
         Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),
