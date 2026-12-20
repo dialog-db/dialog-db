@@ -679,6 +679,7 @@ mod tests {
     /// read, or the source itself, has a key of its own.
     #[dialog_common::test]
     fn it_keys_a_rewritten_rules_memo_by_what_it_was_rewritten_for() -> anyhow::Result<()> {
+        use std::sync::Arc;
         let memory: Entity = "memory:".parse()?;
         let session: Entity = "session:".parse()?;
         let rewrite = |within: Within| -> anyhow::Result<DeductiveRule> {
@@ -688,7 +689,7 @@ mod tests {
         };
         let first = rewrite(Within::Layer(memory.clone()))?;
         let second = rewrite(Within::Layer(memory))?;
-        assert!(!std::sync::Arc::ptr_eq(&first.analysis, &second.analysis));
+        assert!(!Arc::ptr_eq(&first.analysis, &second.analysis));
         assert_eq!(first.memo_key(), second.memo_key());
         assert_ne!(
             first.memo_key(),
