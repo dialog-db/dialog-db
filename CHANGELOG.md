@@ -196,8 +196,9 @@ Each write is one fact, with its layer inside the fact, `(assert
 (?todo :todo/status ?next :in :session))`. What must not hold is written
 among the premises, `(unless (?todo :todo/done true))`, and goes under
 the `induce`'s `:unless`. The core `induce` takes `:on` and `:name`
-written by hand too, and so does a premised `(assert head :on :todo/toggle!
-:name :app.todo/flip premise…)`: that also makes a stored effect.
+written by hand too, and that also makes a stored effect. (A premised
+top-level `assert` took them as well until it was retired, in the entry
+above.)
 
 The check resolves `:on` through the claims to the attribute that the
 premise reading it reads, `:todo/toggle!` to `:app.todo/toggle`. The
@@ -240,9 +241,8 @@ What this changes for you:
 - An `induce` with `:on` is a different rule from the same body without
   it: its name and trigger are part of its identity.
 - An `induce` with no `:on` compiles to the rule it compiled to before,
-  with the same identity. That includes one with `:name` alone, such as
-  a premised `(assert … :name :grocery/flip …)`: there the name is still
-  a fact about the form, and nothing stores it. Such a rule is now
+  with the same identity. That includes one with `:name` alone: there
+  the name is still a fact about the form, and nothing stores it. Such a rule is now
   warned of at the check, a warning that names the rule and says how to
   make it revocable: add `:on <trigger>`, or write it as an `effect`
   (`dialog_notation::UNREVOCABLE` is the text it holds). A `deduce`'s
