@@ -32,8 +32,9 @@ written in the concept's head does.
 What this changes for you:
 
 - A concept with `(min ?x)` or `(max ?x)` on a premise's value over a
-  listed type or a `keyword` claim is accepted and runs, through a
-  select and a select kept standing. Its member is typed by the claim.
+  listed type or a `keyword` claim is accepted and runs through a
+  select (and, as pinned for a listed type, a select kept standing).
+  Its member is typed by the claim where no other read types it.
 - A concept accepted before keeps its members as they were, each
   member's type and whether it is optional.
 - Which case `min` and `max` choose over a listing is unchanged: they

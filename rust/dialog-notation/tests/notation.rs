@@ -1650,7 +1650,7 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
 /// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
 /// as before: the member's first read gives it, and the elected read
 /// only types a member nothing else does. A claim declaring it
-/// optional fits, and the concept is accepted and answers.
+/// optional fits, and the concept is accepted.
 #[dialog_common::test]
 async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
     let mut notebook = Notebook::open().await?;
