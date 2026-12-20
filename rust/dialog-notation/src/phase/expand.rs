@@ -169,40 +169,42 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// The guaranteed base of fuel each form has, before its walks' grants
 /// ([`grant`]), where a document is checked form by form
 /// (`Analyzer::analyze_forms`). Each form burns its base and grants
-/// first, and only then a burst pool of [`DOCUMENT_WORK`] that the forms
-/// share; with both spent, it is refused ([`crate::pattern::apart`]).
-/// Base and pool last every pass of the check. A walk taken in one pass
-/// is given again in a later one, burning nothing and doing no work,
-/// where it is of the same form by the same rules in force, every
-/// definition of them: the agreed spelling's walks ([`Rules::walked`]),
-/// and what the older spelling's tries of its rules gave, with what
-/// their premises read (`Expander::ask`, `Expander::diagnose`). A walk
-/// whose rules in force differ in a later pass is taken again and
-/// charged as any walk is. So every walk is charged, and what the
-/// passes burn together is bounded by the forms' bases, their walks'
-/// grants and the pool, though the pass loop's own work is quadratic in
-/// a chain of refusals
-/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)). Forms,
-/// parts and rules are known by a number the check gives their full
-/// text, kept once ([`crate::pattern::intern`]). So a form within its
-/// base is never starved by others, wherever it stands; a lone form has
-/// its base and the whole pool, at least what a document of it alone is
-/// given, and gets one verdict checked whole or form by form; and a
-/// heavy form that needs the pool can be starved by forms that drain it,
-/// as it would be in the same document checked whole. A walk draws first
-/// on its grant, then on the form's base, then on the pool, and what it
-/// leaves of its grant goes to the pool, as a walk checked whole leaves
-/// it to the document; a walk given again gives the pool its surplus
-/// again ([`crate::pattern::Kept`]). So a check form by form has at
-/// least the fuel the check whole has, and its bases besides, and what
-/// holds is: (a) where a document checked whole is taken, every form of
-/// it is taken form by form; and (c) where checked whole no form is
-/// refused for its fuel or as defining what another form defines, every
-/// form the check whole refuses is refused form by form: then the first
-/// pass makes the same walks as the check whole, and its refusals stick.
-/// Where checked whole forms are refused for their fuel, or as twins,
-/// refusals that follow from them may be lifted form by form, as form by
-/// form may take more: a twin is skipped and the document checked again
+/// first, and only then a burst pool of [`DOCUMENT_WORK`] that the
+/// forms share; with both spent, it is refused
+/// ([`crate::pattern::apart`]). Base and pool last every pass of the
+/// check. A walk taken in one pass is given again in a later one,
+/// burning nothing and doing no work, where it is of the same form by
+/// the same rules in force, every definition of them: the agreed
+/// spelling's walks ([`Rules::walked`]), and what the older spelling's
+/// tries of its rules gave, with what their premises read
+/// (`Expander::ask`, `Expander::diagnose`). A walk whose rules in force
+/// differ in a later pass is taken again and charged as any walk is. So
+/// every walk is charged, and what the passes burn together is bounded
+/// by the forms' bases, their walks' grants and the pool, though the
+/// pass loop's own work is quadratic in a chain of refusals
+/// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
+/// Forms, parts and rules are known by a number the check gives their
+/// full text, kept once ([`crate::pattern::intern`]). So a form within
+/// its base is never starved by others, wherever it stands; a lone form
+/// has its base and the whole pool, at least what a document of it
+/// alone is given, and gets one verdict checked whole or form by form;
+/// and a heavy form that needs the pool can be starved by forms that
+/// drain it, as it would be in the same document checked whole. A walk
+/// draws first on its grant, then on the form's base, then on the pool,
+/// and what it leaves of its grant goes to the pool, as a walk checked
+/// whole leaves it to the document; a walk given again gives the pool
+/// its surplus again ([`crate::pattern::Kept`]). So a check form by
+/// form has at least the fuel the check whole has, and its bases
+/// besides, and what holds is: (a) where a document checked whole is
+/// taken, every form of it is taken form by form; and (c) where checked
+/// whole no form is refused for its fuel, and neither check refuses a
+/// form as defining what another form defines, every form the check
+/// whole refuses is refused form by form: then the first pass makes the
+/// same walks as the check whole, no twin is recorded in any pass, and
+/// the first pass's refusals stick, while any twin a check form by form
+/// records ends as a twin's refusal there. Otherwise refusals that
+/// follow from those forms may be lifted form by form, as form by form
+/// may take more: a twin is skipped and the document checked again
 /// without either. Both are tested over documents mixed at random.
 /// Where the document checked whole is refused, which forms run out of
 /// fuel follows the order the walks draw on what is shared, so the

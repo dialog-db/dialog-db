@@ -1063,11 +1063,11 @@ impl Verdicts {
     /// What breaks the guarantees of a check form by form, if anything:
     /// (a) where the document checked whole is taken, every form is taken
     /// form by form, and nothing is refused with no place either; (c)
-    /// where checked whole no form is refused for its fuel or as defining
-    /// what another defines, every form and every refusal with no place
-    /// refused whole is refused form by form. Where forms are refused
-    /// whole for their fuel, or as twins, what follows from them may be
-    /// taken form by form
+    /// where checked whole no form is refused for its fuel, and neither
+    /// check refuses a form as defining what another defines, every form
+    /// and every refusal with no place refused whole is refused form by
+    /// form. Where forms are refused whole for their fuel, or either check
+    /// refuses twins, what follows from them may be taken form by form
     /// ([`it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole`],
     /// [`it_may_take_form_by_form_what_follows_from_a_twin`]), so nothing
     /// is asserted of those.
@@ -1079,7 +1079,7 @@ impl Verdicts {
                 self.forms.forms, self.forms.unplaced
             ));
         }
-        if self.whole.fuel.is_empty() && !self.whole.twice {
+        if self.whole.fuel.is_empty() && !self.whole.twice && !self.forms.twice {
             let lost: Vec<&usize> = self.whole.forms.difference(&self.forms.forms).collect();
             let unplaced: Vec<&String> = self
                 .whole
@@ -1088,7 +1088,7 @@ impl Verdicts {
                 .collect();
             if !lost.is_empty() || !unplaced.is_empty() {
                 return Some(format!(
-                    "whole refused none for fuel or as a twin, form by form took {lost:?} and \
+                    "whole refused none for fuel, neither a twin, form by form took {lost:?} and \
                      {unplaced:?}"
                 ));
             }
@@ -1133,8 +1133,9 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
 /// selects' surplus goes to another. So a check form by form does not
 /// promise to refuse only what the check whole refuses: it promises that
 /// a document taken whole has every form taken, and that where no form
-/// is refused whole for its fuel or as a twin, every form refused whole
-/// is refused form by form, neither of which this document tests.
+/// is refused whole for its fuel and neither check refuses a twin, every
+/// form refused whole is refused form by form, neither of which this
+/// document tests.
 #[dialog_common::test]
 fn it_may_refuse_other_forms_form_by_form_in_a_document_refused_whole() -> Result<()> {
     let mut text = String::from(
@@ -1234,8 +1235,9 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
 /// one document, and a failure names its seed, so it can be made again.
 /// It asserts (a) and (c) of [`Verdicts::broken`]: the documents taken
 /// whole are taken form by form, and where checked whole no form is
-/// refused for its fuel or as a twin, every form refused whole is
-/// refused form by form; its documents seldom leave (c) to assert, which
+/// refused for its fuel and neither check refuses a twin, every form
+/// refused whole is refused form by form; its documents seldom leave (c)
+/// to assert, which
 /// [`it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random`]
 /// does. That form by form refuses only what whole refuses is not
 /// claimed: in a document refused whole, which forms run dry follows the
@@ -1442,10 +1444,64 @@ fn it_may_take_form_by_form_what_follows_from_a_twin() -> Result<()> {
             .collect::<Vec<_>>()
     };
     assert!(
-        whole.iter().any(|(at, _)| *at == 3)
+        whole.iter().any(|(at, refusal)| *at == 3
+            && matches!(refusal, Some(Error::Refused(why)) if why.contains("list/count")))
             && whole
                 .iter()
                 .any(|(at, refusal)| *at == 5 && matches!(refusal, Some(Error::Twice(..)))),
+        "{whole:?}"
+    );
+    assert!(
+        !forms.iter().any(|(at, _)| *at == 3)
+            && [4, 5].iter().all(|form| {
+                forms
+                    .iter()
+                    .any(|(at, refusal)| at == form && matches!(refusal, Some(Error::Twice(..))))
+            }),
+        "{forms:?}"
+    );
+    Ok(())
+}
+
+/// A twin recorded checked form by form may end as another refusal
+/// checked whole, and still lift what follows from it: the document of
+/// [`it_may_take_form_by_form_what_follows_from_a_twin`] with a last form
+/// declaring a concept named as the second declaration's word. Checked
+/// whole, the second declaration is refused as `Ambiguous` and no form as
+/// a twin, while the rule reading `list/count` is refused; form by form,
+/// the declarations are refused as twins and the rule is taken.
+#[dialog_common::test]
+fn it_may_take_form_by_form_what_follows_from_a_twin_refused_otherwise_whole() -> Result<()> {
+    let text = "(rule (syntax (concept (?name ?t name: ?x) \
+                (xyz.list/name of: ?t is: ?x as: :text cardinality: :one))) \
+                (expand (list-kind ?name)))\n\
+                (list-kind list)\n\
+                (rule (syntax (concept (?name ?t is: ?x) \
+                (xyz.list/count of: ?t is: ?x as: :text cardinality: :one))) \
+                (expand (count-kind ?name)))\n\
+                (rule (xyz.out ?t v: ?x) (list/count ?t ?x))\n\
+                (count-kind list/count)\n\
+                (count-kind list/count)\n\
+                (list-kind count-kind)";
+    let placed = |checked: &dialog_notation::Checked| {
+        checked
+            .refusals()
+            .filter_map(|diagnostic| match diagnostic.path.first() {
+                Some(Segment::Item(at)) => Some((*at, diagnostic.refusal.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let whole = placed(&check(&mut Analyzer::new()?, text));
+    let forms = placed(&check_forms(&mut Analyzer::new()?, text));
+    assert!(
+        whole.iter().any(|(at, _)| *at == 3)
+            && whole
+                .iter()
+                .any(|(at, refusal)| *at == 5 && matches!(refusal, Some(Error::Ambiguous(..))))
+            && !whole
+                .iter()
+                .any(|(_, refusal)| matches!(refusal, Some(Error::Twice(..)))),
         "{whole:?}"
     );
     assert!(
@@ -1458,28 +1514,119 @@ fn it_may_take_form_by_form_what_follows_from_a_twin() -> Result<()> {
     Ok(())
 }
 
-/// A refusal for fuel says "fuel", and no other `Endless` does: what
-/// [`refused_forms`] tells them apart by, kept by a test so that a
-/// rewording breaks it rather than misreads a refusal. A costly set use
-/// runs out of its fuel; a rule whose expansion wraps its form again at
-/// each step is refused past its steps or its growth, not its fuel.
+/// A refusal for fuel says "fuel", and the other `Endless` refusals
+/// this test reaches do not: what [`refused_forms`] tells them apart by,
+/// kept by a test so that a rewording breaks it rather than misreads a
+/// refusal. Each wording of the two `spent` functions is pinned: a walk
+/// of a form past its own fuel, the document's fuel spent by earlier
+/// forms, and a form's base and the shared pool spent checked form by
+/// form, each for the agreed spelling's rules and for the older's. So are
+/// a form past its rewrites, past the syntax nodes it may grow to, and,
+/// in the older spelling, past its steps and its parts. An expansion past
+/// the depth a tree may nest is not pinned: no small document reaches it
+/// before its steps.
 #[dialog_common::test]
 fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
-    let fuel = refusals(&format!(
-        "{SLOW}\n(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 12}})"
-    ))?;
-    assert!(
-        matches!(fuel.as_slice(), [Error::Endless(endless)] if endless.past.contains("fuel")),
-        "{fuel:?}"
-    );
-    let looping = refusals(
-        "(deduce {:when #{(expand (app/loop ?x))} \
-         :assert #{(syntax (app/loop (?x)))} :name :loop})\n(app/loop 1)",
-    )?;
-    assert!(
-        matches!(looping.as_slice(), [Error::Endless(endless)] if !endless.past.contains("fuel")),
-        "{looping:?}"
-    );
+    let pasts = |text: &str, forms: bool| -> Result<Vec<String>> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = match forms {
+            true => check_forms(&mut analyzer, text),
+            false => check(&mut analyzer, text),
+        };
+        Ok(checked
+            .refusals()
+            .filter_map(|diagnostic| match &diagnostic.refusal {
+                Some(Error::Endless(endless)) => Some(endless.past.clone()),
+                _ => None,
+            })
+            .collect())
+    };
+    let slow = |count: usize| {
+        (0..count)
+            .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let older = "(rule (warning \"hi\") \
+                 (expand (old/slow #{?a ?b ?c ?d ?e ?f (:never ?g)})))";
+    let old = |count: usize| {
+        (0..count)
+            .map(|at| {
+                format!(
+                    "(select (old/slow #{{1 2 3 4 5 6 7 8 9 10 11 12 {}}}))",
+                    1000 + at
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let fuel = [
+        (
+            format!("{SLOW}\n{}", slow(1)),
+            false,
+            "units of fuel the rules about syntax may burn on one walk",
+        ),
+        (
+            format!("{SLOW}\n{}", slow(30)),
+            false,
+            "fuel the rules about syntax of a document of this size",
+        ),
+        (
+            format!("{SLOW}\n{}", slow(30)),
+            true,
+            "fuel one form of a document checked form by form",
+        ),
+        (
+            format!("{older}\n{}", old(1)),
+            false,
+            "units of fuel the rules about syntax may burn on one form",
+        ),
+        (
+            format!("{older}\n{}", old(30)),
+            false,
+            "fuel the rules about syntax of a document of this size",
+        ),
+        (
+            format!("{older}\n{}", old(30)),
+            true,
+            "fuel one form of a document checked form by form",
+        ),
+    ];
+    for (text, forms, wording) in &fuel {
+        let pasts = pasts(text, *forms)?;
+        assert!(
+            pasts.iter().any(|past| past.contains(wording))
+                && pasts.iter().all(|past| past.contains("fuel")),
+            "{wording}: {pasts:?}"
+        );
+    }
+    let other = [
+        (
+            "(deduce {:when #{(expand (app/loop ?x))} \
+             :assert #{(syntax (app/loop (?x)))} :name :loop})\n(app/loop 1)",
+            "rewrites",
+        ),
+        (
+            "(deduce {:when #{(expand (app/grow ?x))} \
+             :assert #{(syntax (app/grow [?x ?x]))} :name :grow})\n(app/grow 1)",
+            "syntax nodes",
+        ),
+        (
+            "(rule (syntax (old/s [?x])) (expand (old/s ?x)))\n(select (old/s 1))",
+            "steps",
+        ),
+        (
+            "(rule (syntax (old/g [?x ?x])) (expand (old/g ?x)))\n(select (old/g 1))",
+            "parts",
+        ),
+    ];
+    for (text, wording) in other {
+        let pasts = pasts(text, false)?;
+        assert!(
+            matches!(pasts.as_slice(), [past] if past.contains(wording) && !past.contains("fuel")),
+            "{wording}: {pasts:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1490,7 +1637,10 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
 /// its steps, a rule defined again halfway, selects of a relation no
 /// claim declares, and in some documents twin concepts and a rule that
 /// reads a relation a later form declares a concept (which a twin's skip
-/// lifts). Each seed gives one document, and a failure names its seed.
+/// lifts), and in some a word a macro declares a concept by, declared a
+/// concept of its own by another macro, whose twin ends checked whole as
+/// another refusal. (c) is asserted where neither check refuses a twin.
+/// Each seed gives one document, and a failure names its seed.
 #[dialog_common::test]
 fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Result<()> {
     struct Numbers(u64);
@@ -1519,6 +1669,10 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         let twice = numbers.next(2) == 0;
         let misread = numbers.next(2) == 0;
         let steps = numbers.next(3) == 0;
+        // A word a macro declares a concept by, declared a concept of its
+        // own by another macro: a twin recorded, which may end as another
+        // refusal.
+        let shadow = numbers.next(3) == 0;
         let mut rest: Vec<String> = Vec::new();
         for at in 0..count {
             let form = match numbers.next(14) {
@@ -1561,6 +1715,17 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
                 rest.insert(at, "(count-kind list/count)".to_string());
             }
         }
+        if shadow {
+            for form in [
+                "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))",
+                "(count-kind list/count)",
+                "(count-kind list/count)",
+                "(list-kind count-kind)",
+            ] {
+                let at = numbers.next(rest.len() + 1);
+                rest.insert(at, form.to_string());
+            }
+        }
         rest.insert(
             0,
             "(deduce {:when #{(expand (app/cyc ?x))} :assert #{(syntax (app/cyd ?x))} \
@@ -1584,7 +1749,7 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
             }
         }
         let mut text = MIXED.to_string();
-        if misread {
+        if misread || shadow {
             text.push('\n');
             text.push_str(KIND);
         }
@@ -1597,7 +1762,11 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
     let mut kept = 0;
     for seed in 1..=WITHOUT_FUEL_SEEDS {
         let found = verdicts(&document(seed))?;
-        if found.whole.fuel.is_empty() && !found.whole.twice && !found.whole.forms.is_empty() {
+        if found.whole.fuel.is_empty()
+            && !found.whole.twice
+            && !found.forms.twice
+            && !found.whole.forms.is_empty()
+        {
             kept += 1;
         }
         assert!(
@@ -1615,5 +1784,6 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
 
 /// How many seeds the documents refused whole without fuel are made of:
 /// of the forty, seventeen are refused whole with no refusal for fuel and
-/// no twin, which (c) is asserted of, and twenty-three have twins.
+/// no twin in either check, which (c) is asserted of; twenty-one have a
+/// twin refused whole, and two a twin recorded form by form alone.
 const WITHOUT_FUEL_SEEDS: u64 = 40;
