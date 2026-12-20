@@ -47,9 +47,13 @@ What this changes for you:
 - A head that elects what only it reads, `(select (?t :c/v* (max
   ?v)))`, answers as before, and so does one whose value a comparison
   only tests, `(0 < ?v)`. A comparison binds nothing; an equality binds
-  through one tie to a value or to a read. A select asking a supplied
+  through one tie to a read or to a value written out in full (no
+  variable, no `_`). A select asking a supplied
   formula, `syntax/read`, reads its head as before too: it is answered
-  on a path of its own.
+  on a path of its own. So does one whose value a premise reads only
+  where it may be missing, `(option ?v)`, one whose head relation names
+  several claims, and one whose head holds a record or a keyed
+  collection.
 - Refused at the check, each where the old reading was accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
@@ -59,10 +63,7 @@ What this changes for you:
     `Error::Refused`;
   - a head electing a value only a premise's fold binds,
     `(?t :c/v* (count ?n))`, `Error::Unsupported`;
-  - a head relation naming several claims, `Error::Refused`;
   - a head fold naming a layer, `Error::Refused`;
-  - a value a premise reads optionally, `(?t :c/v* (option ?v))`,
-    `Error::Unsupported`;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
     the head.

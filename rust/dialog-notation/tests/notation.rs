@@ -4409,7 +4409,9 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 /// nothing is written:
 /// - a variable tied to two values, `Error::Refused`, as a select's own
 ///   premises are;
-/// - a relation naming several claims, `Error::Refused`;
+/// - a relation naming several claims, `Error::Several`, as before (it
+///   reads its head as before);
+/// - a subject read only where it may be missing, `Error::Refused`;
 /// - a head of no subject, `Error::Refused`;
 /// - a subject no premise reads, a variable or a constant,
 ///   `Error::Refused`;
@@ -4419,7 +4421,6 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   the select's own premises are refused;
 /// - a head naming a layer, `Error::Refused`;
 /// - a relation no claim declares, `Error::Undeclared`;
-/// - a value a premise reads optionally, `Error::Unsupported`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
 /// - a value the head's claim holds none of, `Error::Mistyped`, naming
 ///   the head as written.
@@ -4434,6 +4435,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/any any) :xyz.out/any)
              (claim (:out/two integer) :xyz.out/two)
              (claim (:out/two text) :xyz.out/two-text)
+             (claim (:c/ref entity) :xyz.c/ref)
              (assert (c:1 :c/v* 3))",
         )
         .await?;
@@ -4441,11 +4443,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
     let cases: [(&str, Matched); 13] = [
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
-            |error| matches!(error, Error::Refused(_)),
+            |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
         ),
+        ("(select (?t :out/two (max ?v)) (?t :c/v* ?v))", |error| {
+            matches!(error, Error::Several(..))
+        }),
         (
-            "(select (?t :out/two (max ?v)) (?t :c/v* ?v))",
-            |error| matches!(error, Error::Refused(why) if why.contains("several claims")),
+            "(select (?t :out/m (max ?v)) (?x :c/v* ?v) (?x :c/ref (option ?t)))",
+            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
             "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
@@ -4478,10 +4483,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ("(select (?t :out/none (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Undeclared(_))
         }),
-        (
-            "(select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("may be missing")),
-        ),
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
             |error| matches!(error, Error::Unsupported(why) if why.contains("in a premise")),
@@ -4517,6 +4518,23 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         asked.refusals().next().is_none(),
         "{:?}",
         asked.diagnostics()
+    );
+    // A value bound only where it may be missing, directly or through an
+    // equality, binds no value a row holds: the head reads its relation
+    // as before.
+    let optional = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?,
+        "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:out/m integer) :xyz.out/m)
+         (select (?t :out/m (max ?v)) (?t :c/v* (option ?x)) (?v = ?x))
+         (select (?t :out/m (max ?v)) (?t :c/v* (option ?v)))",
+    );
+    assert!(
+        !optional
+            .refusals()
+            .any(|refusal| refusal.message.contains("fold")),
+        "{:?}",
+        optional.diagnostics()
     );
     // A fold whose subject is the head's variable binds no value the head
     // elects: it is not refused as a fold of a fold (what else meets it

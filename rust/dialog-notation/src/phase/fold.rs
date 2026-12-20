@@ -392,7 +392,7 @@ fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
                 return false;
             }
             let mut named = Vec::new();
-            value.variables(&mut named);
+            required(&value, &mut named);
             if let Some(subject) = subject {
                 subject.variables(&mut named);
             }
@@ -414,11 +414,34 @@ fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
             matches!(this, Syntax::Variable(name) if name == variable)
                 && match other {
                     Syntax::Variable(other) => read(other),
-                    _ => true,
+                    value => ground(value),
                 }
         };
         tied(left, right) || tied(right, left)
     })
+}
+
+/// The variables `value`, a read's value, binds wherever it holds: each
+/// but those read under `option`, which may be missing.
+fn required(value: &Syntax, into: &mut Vec<String>) {
+    if wrapped(value, "option").is_some() {
+        return;
+    }
+    match value {
+        Syntax::Map(entries) => {
+            for (_, member) in entries {
+                required(member, into);
+            }
+        }
+        other => other.variables(into),
+    }
+}
+
+/// Whether `value`, written out, is one value: no variable and no `_`.
+fn ground(value: &Syntax) -> bool {
+    let mut named = Vec::new();
+    value.variables(&mut named);
+    named.is_empty() && !mentions(value, &Syntax::Blank)
 }
 
 /// Whether `tree` holds `part` anywhere in it.
@@ -459,7 +482,11 @@ fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
             Some(Syntax::Variable(out)) => Some(out.clone()),
             _ => None,
         })?;
-    if head_binds(&out, rest) {
+    let supplied = rest.iter().any(|premise| {
+        super::formula_parts(premise)
+            .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+    });
+    if supplied || head_binds(&out, rest) {
         return None;
     }
     let folding = rest.iter().any(|premise| {
@@ -497,32 +524,6 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
                 && matches!(output, Syntax::Variable(found) if found == variable)
         })
     })
-}
-
-/// Whether a read among `premises` binds `variable` where it may be
-/// missing, `(?t :c/v* (option ?v))`.
-fn read_optionally(variable: &str, premises: &[Syntax]) -> bool {
-    premises.iter().any(|premise| {
-        let Some((_, _, value)) = fact_parts(premise) else {
-            return false;
-        };
-        let mut optional = Vec::new();
-        collect_options(&value, &mut optional);
-        optional.iter().any(|name| name == variable)
-    })
-}
-
-/// The variables of `value` read under `option`, at any depth.
-fn collect_options(value: &Syntax, into: &mut Vec<String>) {
-    if let Some(inner) = wrapped(value, "option") {
-        inner.variables(into);
-        return;
-    }
-    if let Syntax::Map(entries) = value {
-        for (_, member) in entries {
-            collect_options(member, into);
-        }
-    }
 }
 
 /// A select whose head folds its rows, [`head_fold`], as a select of the
@@ -576,22 +577,21 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              are grouped by the head's subject, so a premise reads it"
         ))));
     }
-    if read_optionally(&out, rest) {
-        return Err(refuse(Error::Unsupported(format!(
-            "{head} folds ?{out}, which a premise reads where it may be missing: fold a \
-             value every row holds"
-        ))));
-    }
     let named = relation_name.as_label().unwrap_or_default();
     let claims = relations.claims(named);
     let Some(claim) = claims.first() else {
         return Err(refuse(relations.undeclared(named)));
     };
-    if claims.len() > 1 {
-        return Err(refuse(Error::Refused(format!(
-            "{head} folds into `:{named}`, which names several claims: what the fold answers \
-             is typed by one, so name the relation in full"
-        ))));
+    // A name of several claims is told apart by the value it holds, which
+    // a fold of the rows does not write; a record or a keyed collection
+    // holds no one value a row's is. Either reads its head as before.
+    if claims.len() > 1
+        || matches!(
+            claim.value,
+            super::claim::Type::Record(_) | super::claim::Type::Keyed { .. }
+        )
+    {
+        return Ok(None);
     }
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
