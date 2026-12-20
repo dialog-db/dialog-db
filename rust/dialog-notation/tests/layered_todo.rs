@@ -1016,7 +1016,7 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     // Milestone 2's row (its criterion 2). Draft, a layer below review that
     // holds a title of T, is given a newer one, "Kale", while review is
     // shown: the list keeps review's "Tea". Then, with draft hidden, T is
-    // renamed in review to "Juice", which never saw "Kale", and draft is
+    // renamed in review to "Juice", and draft is
     // shown again. The list shows the top shown layer's "Juice", and
     // draft still holds "Kale": a lower layer's value does not take the
     // top, whether written after the top's ("Kale" over "Tea") or before
@@ -1902,20 +1902,22 @@ async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Resul
     Ok(())
 }
 
-/// Milestone 2's criterion 1 across two replicas, delivered in both
-/// orders (criterion 3). `here` holds T, "Milk" in Base, and the layer
-/// review above it, where T is "Tea"; `there` pulls them. Then, at once,
-/// `there` renames T in review to "Juice", and `here`, after it, renames
-/// T in Base to "Coffee" and still shows "Tea". They sync, `there`
-/// pulling first where `there_first` says, so each receives the other's
-/// write in the other order. Both show T once with review's "Juice", the
-/// top shown layer's, in either order, and each layer read alone holds
-/// its own write. The two renames are concurrent; what catches an engine
-/// where the latest write wins across layers is `here` before the sync,
-/// where "Coffee" is written after "Tea" and "Tea" stays shown. Which layers are hidden is a
-/// replica's own (`session:`), never synced, so criterion 2's list on a
-/// second replica rests on these writes alone. T, the titles shown, and
-/// T's title in Base and in review.
+/// Milestone 2's criterion 1 across two replicas, each receiving the
+/// other's write after its own (criterion 3). `here` holds T, "Milk" in
+/// Base, and the layer review above it, where T is "Tea"; `there` pulls
+/// them. Then, at once, `there` renames T in review to "Juice", and
+/// `here`, after it, renames T in Base to "Coffee" and still shows
+/// "Tea". They sync: `here` applies "Coffee" then "Juice", `there`
+/// "Juice" then "Coffee", the two orders opposite; `there_first` says
+/// which side pulls, and so merges, first. Both show T once with
+/// review's "Juice", the top shown layer's, and each layer read alone
+/// holds its own write. The two renames are concurrent: what catches an
+/// engine where the latest write wins across layers is `here` before the
+/// sync, where "Coffee" is written after "Tea" and "Tea" stays shown.
+/// Which layers are hidden is a replica's own (`session:`), never
+/// synced, so criterion 2's list on a second replica rests on these
+/// writes alone. T, the titles shown, and T's title in Base and in
+/// review.
 async fn top_layer_at_once<E: Replicates>(
     here: &mut Session<'_, E>,
     there: &mut Session<'_, E>,
