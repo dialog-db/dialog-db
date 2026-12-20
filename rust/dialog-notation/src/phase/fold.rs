@@ -368,8 +368,35 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
         super::formula_parts(premise)
             .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
     });
-    (!supplied && rest.iter().all(plain) && head_binds(&out, rest))
-        .then_some((head, word, out, rest))
+    (!supplied
+        && rest.iter().all(plain)
+        && rest.iter().all(|premise| settled(premise, rest))
+        && head_binds(&out, rest))
+    .then_some((head, word, out, rest))
+}
+
+/// Whether what `premise`, a formula among `premises`, reads is bound by
+/// another premise, [`head_binds`]: each side of an equality or a
+/// comparison, and each input of a formula the engine computes. A rule
+/// derives only what its premises bind, so a laid rule holding `(?q =
+/// ?r)` with neither side read would be refused in its own words; such a
+/// select reads its head as before. Any other premise is settled.
+fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
+    let Some((input, name, output)) = super::formula_parts(premise) else {
+        return true;
+    };
+    let comparison = !name.chars().any(char::is_alphanumeric);
+    let engine = crate::compile::ENGINE_FORMULAS
+        .iter()
+        .any(|(known, _)| *known == name);
+    let mut read = Vec::new();
+    if comparison {
+        input.variables(&mut read);
+        output.variables(&mut read);
+    } else if engine {
+        input.variables(&mut read);
+    }
+    read.iter().all(|variable| head_binds(variable, premises))
 }
 
 /// Whether `premise` is a form a head fold's laid rule takes as the
@@ -431,29 +458,26 @@ fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
 /// as its subject or in its value, not under `option`: what binds a head
 /// fold's subject, and one way to bind its value.
 fn read_binds(variable: &str, premises: &[Syntax]) -> bool {
-    let read = |variable: &str| {
-        premises.iter().any(|premise| {
-            if premise.applies() == Some("unless")
-                || folds(premise)
-                || super::formula_parts(premise).is_some()
-            {
-                return false;
-            }
-            let Some((subject, relation, value)) = fact_parts(premise) else {
-                return false;
-            };
-            if relation.as_label().is_none() {
-                return false;
-            }
-            let mut named = Vec::new();
-            required(&value, &mut named);
-            if let Some(subject) = subject {
-                subject.variables(&mut named);
-            }
-            named.iter().any(|name| name == variable)
-        })
-    };
-    read(variable)
+    premises.iter().any(|premise| {
+        if premise.applies() == Some("unless")
+            || folds(premise)
+            || super::formula_parts(premise).is_some()
+        {
+            return false;
+        }
+        let Some((subject, relation, value)) = fact_parts(premise) else {
+            return false;
+        };
+        if relation.as_label().is_none() {
+            return false;
+        }
+        let mut named = Vec::new();
+        required(&value, &mut named);
+        if let Some(subject) = subject {
+            subject.variables(&mut named);
+        }
+        named.iter().any(|name| name == variable)
+    })
 }
 
 /// The variables `value`, a read's value, binds wherever it holds: each

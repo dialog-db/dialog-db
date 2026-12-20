@@ -53,7 +53,10 @@ What this changes for you:
   on a path of its own. So does a select with a premise that is not a
   read of one relation in no layer named and of no value it may miss, a
   formula applied by name, or an equality of variables or of a variable
-  and a value written out in full: a fact of several relations, infix
+  and a value written out in full, and whose equalities, comparisons
+  and computed formulas read only what another premise binds (a tie of
+  two variables nothing reads, `(?q = ?r)`, keeps the old reading): a
+  fact of several relations, infix
   arithmetic, `:in`, `(option …)` and `unless` among them (to confirm:
   widening the fold to them). And so does one whose head relation names
   several claims, or is typed by a listing, `keyword`, `any`, a record
@@ -70,7 +73,12 @@ What this changes for you:
   - a head fold naming a layer, `Error::Refused`;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
-    the head.
+    the head. A value read of `any` is not checked: a row whose value
+    the head's claim does not hold is left out, as a rule writing it
+    leaves it out;
+  - a value arithmetic makes of a class the head's claim does not
+    hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
+    naming the head.
 - `sum`, `count` and the other folds in a select's head stay refused,
   as before.
 

@@ -4372,7 +4372,10 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
              (assert (c:1 :c/v* -5))
              (assert (c:2 :c/v* 7))
              (assert (c:1 :c/name \"one\"))
-             (assert (c:3 :c/name \"three\"))",
+             (assert (c:3 :c/name \"three\"))
+             (claim (:c/a any) :xyz.c/a)
+             (assert (c:1 :c/a \"txt\"))
+             (assert (c:2 :c/a 4))",
         )
         .await?;
     for (select, answers) in [
@@ -4421,6 +4424,19 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         (
             "(select (?t :c/v* (max ?v)))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+        ),
+        // A tie of two variables no premise reads would leave the laid
+        // rule deriving what it does not bind: the select reads its head
+        // as before, an election of `:out/m`, which holds nothing.
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?q = ?r))",
+            vec![],
+        ),
+        // A value read of `any` that the head's claim does not hold is
+        // left out, as a rule writing it leaves it out: c:1's text.
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/a ?v))",
+            vec!["(c:2 :out/m 4)"],
         ),
     ] {
         assert_eq!(report(&mut notebook, select).await?, answers, "{select}");
@@ -4481,7 +4497,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 11] = [
+    let cases: [(&str, Matched); 12] = [
+        // A tie of two variables no premise reads keeps the old reading,
+        // which refuses an elector over what only a premise binds, as
+        // before: not the laid rule's refusal of what it does not bind.
+        (
+            "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3) (?q = ?r))",
+            |error| matches!(error, Error::Refused(why) if why.contains("is a fold") && !why.contains("rule")),
+        ),
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
             |error| matches!(error, Error::Refused(why) if why.contains("tied to both")),
