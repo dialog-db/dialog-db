@@ -1,7 +1,9 @@
 //! The layered todo notebook (`tests/fixtures/layered-todo.clj`), driven
 //! through every row of milestone 1's interaction table
 //! (`design/notation-integration.md`, "Milestone 1 — top visible layer
-//! wins") on the volatile provider and, natively, on the filesystem one.
+//! wins") and milestone 2's row (criterion 2 of
+//! `design/notation-handoff/2026-12-19-m2/criteria.md`) on the volatile
+//! provider and, natively, on the filesystem one.
 //!
 //! The notebook is kept by the example's host
 //! (`examples/layered_todo/host.rs`), the code the browser page talks
@@ -729,9 +731,9 @@ struct Table {
     bread: String,
 }
 
-/// Rows 1 to 5 of the table, reordering and milestone 2's row 6, on
-/// the session's branch,
-/// each step's ops checked to touch what it changed and nothing else.
+/// Rows 1 to 5 of the table, reordering and milestone 2's row, on the
+/// session's branch, each step's ops checked to touch what it changed
+/// and nothing else.
 async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> {
     ensure!(at.todos()?.is_empty(), "the notebook starts empty");
     assert_eq!(
@@ -1011,13 +1013,14 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     assert_eq!((shown_t.title.as_str(), shown_t.done), ("Oat milk", false));
     at.on_layer("memory:review", "visible").await?;
 
-    // Row 6 (milestone 2, criterion 2). Draft, a layer below review that
+    // Milestone 2's row (its criterion 2). Draft, a layer below review that
     // holds a title of T, is given a newer one, "Kale", while review is
     // shown: the list keeps review's "Tea". Then, with draft hidden, T is
     // renamed in review to "Juice", which never saw "Kale", and draft is
     // shown again. The list shows the top shown layer's "Juice", and
-    // draft still holds "Kale": showing a lower layer does not put its
-    // value on top, however recent. The criterion hides Base; T is listed
+    // draft still holds "Kale": a lower layer's value does not take the
+    // top, whether written after the top's ("Kale" over "Tea") or before
+    // it ("Kale" under "Juice"). The criterion hides Base; T is listed
     // in Base alone (the list lives in the layer edits go to), so hiding
     // Base takes T off the page, and draft stands in as the lower layer.
     at.on_layer("memory:draft", "edit").await?;
@@ -1906,8 +1909,10 @@ async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Resul
 /// T in Base to "Coffee" and still shows "Tea". They sync, `there`
 /// pulling first where `there_first` says, so each receives the other's
 /// write in the other order. Both show T once with review's "Juice", the
-/// top shown layer's, though Base's write is the later one, and each
-/// layer read alone holds its own write. Which layers are hidden is a
+/// top shown layer's, in either order, and each layer read alone holds
+/// its own write. The two renames are concurrent; what catches an engine
+/// where the latest write wins across layers is `here` before the sync,
+/// where "Coffee" is written after "Tea" and "Tea" stays shown. Which layers are hidden is a
 /// replica's own (`session:`), never synced, so criterion 2's list on a
 /// second replica rests on these writes alone. T, the titles shown, and
 /// T's title in Base and in review.
@@ -2937,7 +2942,7 @@ async fn it_creates_no_layer_of_a_name_no_layer_can_have_on_a_filesystem_stack()
 /// layer shown, edits going to Base. Native only: the filesystem provider
 /// is the native one; the web run of the volatile test,
 /// `it_runs_the_interaction_table_on_a_volatile_stack`, covers rows 1 to
-/// 5 in the browser.
+/// 5 and milestone 2's row in the browser.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Result<()> {
@@ -2975,6 +2980,13 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
         catalog
     );
     assert_eq!(at.titles_in_each(&table.milk).await?, held);
+    assert_eq!(
+        at.titles()?
+            .into_iter()
+            .find(|(_, source)| source == "review"),
+        Some(pair("Juice", "review")),
+        "every layer shown again: milestone 2's row's title from review"
+    );
     assert_eq!(
         at.layers()?
             .iter()
