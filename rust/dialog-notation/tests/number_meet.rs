@@ -738,3 +738,52 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A number tied to a read whose number type does not hold it, a
+/// fraction tied to an integer or a natural or a negative tied to a
+/// natural, is refused as `Refused` in every form, however the tie is
+/// spelled: a deduce keeps the tie as written, so it is refused at the
+/// check as the select, the rule and the concept are, not answered
+/// through the read's type (3.5 matching the integer 3).
+#[dialog_common::test]
+async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() -> Result<()> {
+    let mut notebook = notebook(&facts()).await?;
+    let mut wrong = Vec::new();
+    for (at, body) in [
+        "(?p :a/i ?x) (?x = 3.5)",
+        "(?p :a/i ?x) (3.5 = ?x)",
+        "(?p :a/i ?x) (?x = ?y) (?y = 3.5)",
+        "(?p :a/i ?x) (?y = 3.5) (?x = ?y)",
+        "(?p :a/i ?x) (?x = 3.5) (?r = (+ ?x : 1))",
+        "(?p :a/n ?x) (?x = 2.5)",
+        "(?p :a/n ?x) (?x = -3)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, said) = notebook
+            .submit(&format!(
+                "(claim (:d{at}/v any) :xyz.d{at}/v) (claim (:r{at}/v any) :xyz.r{at}/v)"
+            ))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?p :d{at}/v ?x) {body})"),
+            format!("(rule (?p :r{at}/v ?x) {body})"),
+            format!("(concept (?p :oc{at}/k {{:x ?x}}) {body})"),
+        ] {
+            let refused = notebook.submit(&document).await;
+            let fits = matches!(
+                refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+                Err(Some(dialog_notation::Error::Refused(why)))
+                    if why.contains("is no") || why.contains("is not")
+            );
+            if !fits {
+                wrong.push(format!("{document}: {refused:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

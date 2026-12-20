@@ -289,6 +289,15 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
+    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == tie)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
     if let Some((read, error)) = read_as_disjoint_types(&premises, relations) {
         let at = core
             .when
@@ -2456,6 +2465,84 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         }
     }
     known
+}
+
+/// The first positive `=` tying a variable, directly or through other
+/// variables it is tied to, to a number that a number type it is read as
+/// does not hold: `(?p :a/i ?x) (?x = 3.5)`, or a negative tied to a
+/// natural. A rule writes the number into the read, which the claim
+/// refuses, and a select refuses it as it compiles the equality; a
+/// deduce keeps the equality as written (`closed_deduce`), so it is
+/// refused here alike, never answered through the read's type (#1078).
+pub(crate) fn tied_to_what_its_read_cannot_hold(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    let number = |value: &Syntax| match value {
+        Syntax::Constant(
+            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+        ) => Some(value.clone()),
+        _ => None,
+    };
+    let pinned: Vec<(&Syntax, &str, &Syntax, Value)> = premises
+        .iter()
+        .filter_map(|premise| {
+            let (left, name, right) = formula_parts(premise)?;
+            if name != "=" {
+                return None;
+            }
+            match (left, right) {
+                (Syntax::Variable(this), constant) | (constant, Syntax::Variable(this)) => {
+                    number(constant).map(|value| (premise, this.as_str(), constant, value))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if pinned.is_empty() {
+        return None;
+    }
+    let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let reads = typed_reads(&written, relations);
+    for (premise, variable, constant, value) in pinned {
+        // The variables tied to `variable`.
+        let mut class: Vec<&str> = vec![variable];
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for (this, is) in &ties {
+                for (from, to) in [(this, is), (is, this)] {
+                    if class.contains(from) && !class.contains(to) {
+                        class.push(to);
+                        grown = true;
+                    }
+                }
+            }
+        }
+        let misread = reads.iter().find(|(name, word, _)| {
+            class.contains(&name.as_str())
+                && super::claim::number(word)
+                && super::claim::as_number(word, &value).is_none()
+        });
+        if let Some((name, word, _)) = misread {
+            let tied = match name == variable {
+                true => String::new(),
+                false => format!(", which ?{variable} is tied to,"),
+            };
+            return Some((
+                premise.clone(),
+                Error::Refused(format!(
+                    "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
+                     {word}: `{constant}` is no {word}, so the body holds of nothing"
+                )),
+            ));
+        }
+    }
+    None
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
