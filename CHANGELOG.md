@@ -36,11 +36,14 @@ syntax is its fuel times a small constant, whatever the rule. Each walk
 of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
 and 48 more for each part of the form, a leaf one part however long its
-name or constant. Checked form by form, each form instead burns fuel of
-its own, what a document of that form alone is given and the same grants
-for each of its walks, afresh in each pass: a lone form gets one verdict
-either way, and a form refused for its fuel leaves the others theirs.
-The prelude's own rules burn none.
+name or constant. Checked form by form, each form instead has a
+guaranteed base of 524,288 of its own and the same grants for each of its
+walks, given afresh in each pass, and once that is spent draws on a
+shared burst pool of 33,554,432 that lasts the whole check. A form within
+its base is never starved by the others; a lone form has its base and
+the whole pool, so it gets one verdict checked whole or form by form;
+and a heavy form that needs the pool can be starved by forms that drain
+it, as it would be checked whole. The prelude's own rules burn none.
 A form that runs out is refused as `Error::Endless`, naming the rule,
 with the advice to name a set's wanted members first; a form refused
 because the document's fuel ran out says so.
@@ -56,10 +59,10 @@ seconds more than its document takes to check without the rule: two
 thousand uses of a rule padded with a hundred thousand parts in 0.78 to
 0.87 seconds, a single form in at most 0.79, four hundred costly uses
 beside a string of four million bytes in 0.26, and a `syntax/bound`
-whose output would be quadratic in its input in 0.28. A thousand distinct costly uses take 74
-seconds checked form by form, against 0.1 for the same forms no rule
-expands and 0.6 checked whole: each costs what a document of it alone
-does.
+whose output would be quadratic in its input in 0.28. A thousand distinct
+costly uses take 2.2 seconds checked form by form, against 0.08 for the
+same forms no rule expands and 0.5 checked whole: each costs its base,
+and the pool is spent once.
 
 What this changes for you:
 
@@ -83,8 +86,10 @@ What this changes for you:
   times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
   walk: a document that uses it fifteen times is taken, and of one that
   uses it twenty times three uses are refused. Checked form by form,
-  each use has fuel of its own, so all twenty are taken, as one alone is
-  either way.
+  each use has its base and draws on the pool past it, and all twenty
+  are taken. Five such uses beside twenty forms that drain the pool are
+  refused both ways; five against thirty members, each within its base,
+  are taken checked form by form beside forty such forms.
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a

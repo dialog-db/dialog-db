@@ -707,38 +707,62 @@ pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
+/// The fuel of the forms of a document judged apart ([`apart`]): what each
+/// form's own base is, what each has left of it in the pass under way,
+/// and the burst pool they share.
+struct Accounts {
+    base: usize,
+    kept: std::collections::HashMap<u64, usize>,
+    pool: usize,
+}
+
 thread_local! {
-    /// The fuel each form has left where the forms of a document are
-    /// judged apart ([`apart`]), and what each begins with; `None` where
-    /// they share the document's.
-    static ACCOUNTS: std::cell::RefCell<Option<(usize, std::collections::HashMap<u64, usize>)>> =
+    /// The fuel of the forms judged apart ([`apart`]); `None` where the
+    /// forms of a document share the document's.
+    static ACCOUNTS: std::cell::RefCell<Option<Accounts>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// What `run` gives with the forms of a document judged apart: each walk
-/// of a form ([`walk`]) burns fuel of the form's own, `base` to begin
-/// with and the walk's grant, never fuel the forms share. So a form
-/// refused for its fuel leaves the others theirs, wherever it stands.
-/// Checking a document form by form judges each form so; checking it
-/// whole bounds its forms together.
-pub(crate) fn apart<T>(base: usize, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<(usize, std::collections::HashMap<u64, usize>)>);
+/// What `run` gives with the forms of a document judged apart. Each walk
+/// of a form ([`walk`]) burns first a guaranteed base of the form's own,
+/// `base` and the walk's grant, and only once that is spent a burst pool
+/// of `pool` every form shares; with both spent, the form is refused. So
+/// a form within its base is never starved by the others, wherever it
+/// stands, a lone form has its base and the whole pool, and forms
+/// refused for their fuel cost their bases and the pool once. The pool
+/// lasts the whole of `run`; each form's base is given afresh in each
+/// pass ([`next_pass`]). Checking a document form by form judges each
+/// form so; checking it whole bounds its forms together.
+pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Accounts>);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACCOUNTS.with(|accounts| *accounts.borrow_mut() = self.0.take());
         }
     }
     let _restore = Restore(ACCOUNTS.with(|accounts| {
-        accounts
-            .borrow_mut()
-            .replace((base, std::collections::HashMap::new()))
+        accounts.borrow_mut().replace(Accounts {
+            base,
+            kept: std::collections::HashMap::new(),
+            pool,
+        })
     }));
     run()
 }
 
+/// Give each form judged apart its base afresh ([`apart`]), for a pass
+/// that walks the forms again; the pool is as the passes before left it.
+pub(crate) fn next_pass() {
+    ACCOUNTS.with(|accounts| {
+        if let Some(accounts) = accounts.borrow_mut().as_mut() {
+            accounts.kept.clear();
+        }
+    });
+}
+
 /// Whether the forms of the document under way are judged apart
-/// ([`apart`]): a form that runs out has then spent fuel of its own, not
-/// the document's.
+/// ([`apart`]): a form that runs out has then spent its base and the
+/// pool, not the document's fuel.
 pub(crate) fn judged_apart() -> bool {
     ACCOUNTS.with(|accounts| accounts.borrow().is_some())
 }
@@ -754,29 +778,48 @@ pub(crate) fn account(key: &impl std::fmt::Display) -> u64 {
 
 /// What `run` gives as one walk of the form known by `key` ([`account`]),
 /// bounded by `limit` with `grant` ([`bounded`]). Where the forms are
-/// judged apart ([`apart`]), the walk burns the form's own fuel and
-/// leaves the document's as it was; elsewhere it burns the document's.
+/// judged apart ([`apart`]), the walk burns the form's base and grant,
+/// then the shared pool, and leaves the document's fuel as it was;
+/// elsewhere it burns the document's.
 pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -> T) -> T {
-    let Some(left) = ACCOUNTS.with(|accounts| {
-        accounts
-            .borrow()
-            .as_ref()
-            .map(|(base, kept)| kept.get(&key).copied().unwrap_or(*base))
+    let Some((own, pool)) = ACCOUNTS.with(|accounts| {
+        accounts.borrow().as_ref().map(|accounts| {
+            (
+                accounts.kept.get(&key).copied().unwrap_or(accounts.base),
+                accounts.pool,
+            )
+        })
     }) else {
         return bounded(limit, grant, run).0;
     };
     struct Restore {
         key: u64,
+        own: usize,
+        pool: usize,
+        grant: usize,
         fuel: Option<usize>,
         spent: bool,
         cut: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
+            // What the walk burnt comes out of the form's base and grant
+            // first, and only past them out of the pool.
             let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
+            let given = self
+                .own
+                .saturating_add(self.pool)
+                .saturating_add(self.grant);
+            let used = given.saturating_sub(left);
+            let own = self.own.saturating_add(self.grant);
+            let (own, pool) = match used <= own {
+                true => (own - used, self.pool),
+                false => (0, self.pool.saturating_sub(used - own)),
+            };
             ACCOUNTS.with(|accounts| {
-                if let Some((_, kept)) = accounts.borrow_mut().as_mut() {
-                    kept.insert(self.key, left);
+                if let Some(accounts) = accounts.borrow_mut().as_mut() {
+                    accounts.kept.insert(self.key, own);
+                    accounts.pool = pool;
                 }
             });
             FUEL.with(|fuel| fuel.set(self.fuel));
@@ -786,7 +829,10 @@ pub(crate) fn walk<T>(key: u64, limit: usize, grant: usize, run: impl FnOnce() -
     }
     let _restore = Restore {
         key,
-        fuel: FUEL.with(|fuel| fuel.replace(Some(left))),
+        own,
+        pool,
+        grant,
+        fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
         spent: SPENT.with(|spent| spent.replace(false)),
         cut: cut(),
     };

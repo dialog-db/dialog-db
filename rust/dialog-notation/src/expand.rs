@@ -1734,7 +1734,7 @@ fn spent(tree: &Syntax, rule: &Definition) -> Error {
         // The form's own fuel ran out over its walks, where the forms are
         // judged apart.
         true if crate::pattern::judged_apart() => {
-            "the fuel one form of a document checked form by form may burn over its walks \
+            "the fuel one form of a document checked form by form may burn, its own base and the pool the forms share, over its walks \
              (a set pattern that names the members it wants before members of any shape \
              tries far less)"
                 .to_string()

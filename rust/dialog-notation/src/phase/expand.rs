@@ -166,18 +166,18 @@ pub(crate) const WALKS: usize = 8;
 /// before any walk's grant ([`grant`]).
 pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 
-/// The fuel each form may burn before its walks' grants ([`grant`]) where
-/// a document is checked form by form (`Analyzer::analyze_forms`): what a
-/// document of that form alone is given, so a lone form gets one verdict
-/// checked whole or form by form. Each form is judged under fuel of its
-/// own, afresh in each pass, so a form refused for its fuel leaves the
-/// others theirs, wherever they stand ([`crate::pattern::apart`]). Each
-/// form refused for its fuel costs a check form by form what it costs a
-/// document of it alone: measured 2026-12-20 in the dev profile, a
-/// thousand distinct uses of a set pattern of seven members against
-/// twelve take 74 seconds checked form by form, against
-/// 0.1 for the same forms no rule expands, and 0.6 checked whole.
-pub(crate) const FORM_WORK: usize = DOCUMENT_WORK;
+/// The guaranteed base of fuel each form has, before its walks' grants
+/// ([`grant`]), where a document is checked form by form
+/// (`Analyzer::analyze_forms`). Each form burns its base and grants
+/// first, given afresh in each pass, and only then a burst pool of
+/// [`DOCUMENT_WORK`] that the forms share across every pass; with both
+/// spent, it is refused ([`crate::pattern::apart`]). So a form within its
+/// base is never starved by others, wherever it stands; a lone form has
+/// its base and the whole pool, at least what a document of it alone is
+/// given, and gets one verdict checked whole or form by form; and a
+/// heavy form that needs the pool can be starved by forms that drain it,
+/// as it would be in the same document checked whole.
+pub(crate) const FORM_WORK: usize = WORK / 8;
 
 /// How much fuel each walk of a form grants the document, beyond
 /// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
@@ -529,7 +529,7 @@ impl Rule {
             // The form's own fuel ran out over its walks, where the forms
             // are judged apart.
             true if crate::pattern::judged_apart() => {
-                "the fuel one form of a document checked form by form may burn over \
+                "the fuel one form of a document checked form by form may burn, its own base and the pool the forms share, over \
                  its walks (a set pattern that names the members it wants before members \
                  of any shape tries far less)"
                     .to_string()

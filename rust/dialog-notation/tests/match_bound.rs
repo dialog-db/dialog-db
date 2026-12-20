@@ -574,30 +574,24 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
     Ok(())
 }
 
-/// Checked form by form, each form is judged under fuel of its own: five
-/// uses of a pattern that names its member last, against sixty-one
-/// members, are taken beside twenty forms refused for their fuel, as
-/// they are alone, and the twenty are refused. Under fuel the forms
-/// shared, the twenty spent it, and all five uses were refused.
+/// Checked form by form, each form has a guaranteed base of fuel of its
+/// own before it draws on the pool the forms share: five uses of a
+/// pattern that names its member last, against thirty members, each
+/// within its base, are taken beside forty forms that drain the pool and
+/// are refused for their fuel, as the five are alone, and the forty are
+/// refused. Under fuel the forms shared, the forty spent it, and all
+/// five uses were refused.
 #[dialog_common::test]
-fn it_judges_each_form_apart_when_checked_form_by_form() -> Result<()> {
-    let slow = (0..20)
+fn it_keeps_each_forms_base_when_checked_form_by_form() -> Result<()> {
+    let slow = (0..40)
         .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
         .collect::<Vec<_>>()
         .join("\n");
-    let forms = |text: &str| -> Result<Vec<Error>> {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check_forms(&mut analyzer, text);
-        Ok(checked
-            .refusals()
-            .filter_map(|diagnostic| diagnostic.refusal.clone())
-            .collect())
-    };
-    let good = named_last(5, 60);
-    assert!(forms(&good)?.is_empty());
-    let refused = forms(&format!("{SLOW}\n{good}\n{slow}"))?;
+    let good = named_last(5, 30);
+    assert!(form_refusals(&good)?.is_empty());
+    let refused = form_refusals(&format!("{SLOW}\n{good}\n{slow}"))?;
     assert!(!refuses_a_use(&refused), "{refused:?}");
-    assert_eq!(refused.len(), 20, "{refused:?}");
+    assert_eq!(refused.len(), 40, "{refused:?}");
     assert!(
         refused.iter().all(
             |error| matches!(error, Error::Endless(endless) if endless.through == ["app/slow"])
@@ -617,9 +611,9 @@ fn form_refusals(text: &str) -> Result<Vec<Error>> {
         .collect())
 }
 
-/// A lone form gets the same verdict checked whole or form by form: each
-/// form checked form by form is given the fuel a document of that form
-/// alone is. A use of a pattern that names its member last, against
+/// A lone form gets the same verdict checked whole or form by form: a
+/// form checked form by form has its own base and the whole pool the
+/// forms share, at least what a document of it alone is given. A use of a pattern that names its member last, against
 /// sixty-one members, burns more than its walks' grants and is taken
 /// both ways. Given an eighth of a document's fuel, it was refused form
 /// by form and taken whole.
