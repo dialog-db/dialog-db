@@ -281,7 +281,13 @@ impl Analyzer {
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
         let mut trial = self.expander.clone();
-        let (analyzed, diagnostics) = trial.check(trees.to_vec());
+        // The document's forms are bounded together, each within its own
+        // bound and a grant for each (`phase::expand::WALK_GRANT`).
+        let (analyzed, diagnostics) =
+            crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+                trial.check(trees.to_vec())
+            })
+            .0;
         let analysis = Analysis {
             analyzed,
             origin: trial.origin().to_vec(),
@@ -330,6 +336,27 @@ impl Analyzer {
     /// first, and what neither defines is analyzed without them: which
     /// of them would stand would depend on their order.
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
+        // Each form is judged apart: a guaranteed base of its own and a
+        // burst pool the forms share, both lasting every pass. A walk
+        // taken again in a later pass does no work and is not charged
+        // again, but gives the pool its surplus once a pass, so what the
+        // passes may burn grows with them: one pass's grants for each,
+        // linear in the passes, as the pass loop's own cost is (#1141;
+        // `phase::expand::FORM_WORK`). The document's bound holds what no
+        // walk of a form does.
+        let _forget = crate::phase::expand::forget_walks();
+        crate::pattern::bounded(crate::phase::expand::DOCUMENT_WORK, 0, || {
+            crate::pattern::apart(
+                crate::phase::expand::FORM_WORK,
+                crate::phase::expand::DOCUMENT_WORK,
+                || self.analyze_forms_within(trees),
+            )
+        })
+        .0
+    }
+
+    /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
+    fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
         let before = self.expander.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a
@@ -341,6 +368,7 @@ impl Analyzer {
             _ => None,
         };
         loop {
+            crate::pattern::next_pass();
             let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {
