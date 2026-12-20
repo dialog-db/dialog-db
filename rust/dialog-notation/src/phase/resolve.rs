@@ -2234,26 +2234,11 @@ pub(crate) fn read_as_disjoint_types(
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
-        // The variables a fact's whole value may be missing as, `(?p :a/f
-        // (option ?y))`; a record's member that may be missing is read as
-        // its type and joins as any read does.
-        let whole: Vec<String> = members
-            .iter()
-            .filter_map(|member| match fact_parts(&member.form) {
-                Some((_, _, value)) => match option(&value) {
-                    Some(Syntax::Variable(name)) => Some(name.clone()),
-                    // A type written inside, `(option (float ?y))`.
-                    Some(inner) => match typed(inner) {
-                        Some((_, Syntax::Variable(name))) => Some(name.clone()),
-                        _ => None,
-                    },
-                    None => None,
-                },
-                None => None,
-            })
-            .collect();
-        for (name, word, _) in typed_reads(&members, relations) {
-            let optional = whole.contains(&name);
+        // `optional`: the fact's whole value may be missing, however the
+        // option is written, `(option ?y)`, `(option (float ?y))` or
+        // `(option (option ?y))`; a record's member that may be missing
+        // is read as its type and joins as any read does.
+        for (name, word, optional) in typed_reads(&members, relations) {
             // A value only facts that may be missing read is compared only
             // for number types: reads of no common type match where all
             // are missing (#1077), but two number types would meet through
@@ -2303,6 +2288,23 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     None
+}
+
+/// Whether a fact's value as written may be missing: an `option` at any
+/// depth of the wrapping around it, `(option ?y)`, `(option (float ?y))`,
+/// `(option (option ?y))`. A record's member that may be missing is not
+/// its fact's value.
+fn may_be_missing(value: &Syntax) -> bool {
+    let mut at = value;
+    loop {
+        if option(at).is_some() {
+            return true;
+        }
+        match typed(at) {
+            Some((_, inner)) => at = inner,
+            None => return false,
+        }
+    }
 }
 
 /// Each variable the facts of `written` read and the type word the read
@@ -2378,7 +2380,7 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         bind(&value, &claim.value, &mut bound);
         // A fact whose whole value may be missing reads its value only
         // where it is there ([`read_as_disjoint_types`]).
-        let optional = option(&value).is_some();
+        let optional = may_be_missing(&value);
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
         if let Syntax::Map(entries) = &value {
             for (key, value) in entries {

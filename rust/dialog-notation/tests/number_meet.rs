@@ -553,6 +553,10 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         "(?q :a/i ?y) (?q :a/f (option ?z)) (?z = ?y)",
         "(?q :a/t ?t) (?q :a/n (option ?y)) (?q :a/f (option ?y))",
         "(?q :a/t ?t) (?q :a/f (option ?y)) (?q :a/i (option ?y))",
+        "(?q :a/i ?y) (?q :a/f (option (option ?y)))",
+        "(?q :a/f ?y) (?q :a/n (option (option ?y)))",
+        "(?q :a/n ?y) (?q :a/f (option (option ?z))) (?y = ?z)",
+        "(?q :a/t ?t) (?q :a/n (option (option ?y))) (?q :a/f (option ?y))",
     ]
     .into_iter()
     .enumerate()
