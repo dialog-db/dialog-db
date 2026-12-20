@@ -99,7 +99,7 @@ fn it_refuses_a_handler_in_every_place_no_view_holds() -> Result<()> {
 
 /// In a view, wherever it writes its markup, a key not spelled as HTML
 /// spells it is refused as `Error::EventKey`, naming `:onclick`, and a
-/// send of a command no document declares as no command declared.
+/// send of a command no document declares as no claim in the channel.
 #[dialog_common::test]
 fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
     for place in VIEWS {
@@ -118,7 +118,7 @@ fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
         let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
         assert!(
             refusals.iter().any(|error| matches!(error,
-                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no command declared"))),
+                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
             "{view}: {refusals:?}"
         );
     }
@@ -185,7 +185,7 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
     let refusals = refused(&primitive("item/nothing!"))?;
     assert!(
         refusals.iter().any(|error| matches!(error,
-            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no command declared"))),
+            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
         "{refusals:?}"
     );
     Ok(())

@@ -2119,7 +2119,7 @@ fn posted(
             .collect();
         if claimed.is_empty() {
             return Err(at(Error::Refused(format!(
-                ":on{} posts {}, which is no command declared: a page posts a claim in the \
+                ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
                  channel by its `!` name, `(claim (:{bare} {{…}}) …)` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,

@@ -1366,7 +1366,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
                (?x = [:h2 {:onclick (:todo/nothing! {:todo ?l})} ?name]))",
             |error| {
                 matches!(error, Error::Refused(why)
-                    if why.contains("todo/nothing!") && why.contains("no command declared"))
+                    if why.contains("todo/nothing!") && why.contains("no claim in the channel"))
             },
         ),
         (

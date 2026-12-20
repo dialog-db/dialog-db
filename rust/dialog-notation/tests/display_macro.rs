@@ -574,7 +574,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     )?;
     assert!(
         matches!(refusals.as_slice(), [(Error::Refused(why), _)]
-            if why.contains("app/gone!") && why.contains("no command declared")),
+            if why.contains("app/gone!") && why.contains("no claim in the channel")),
         "{refusals:?}"
     );
     Ok(())
@@ -765,6 +765,20 @@ fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
             "{name}: {refusals:?}"
         );
     }
+    Ok(())
+}
+
+/// `command` is no rule of the prelude any more (C1): a document may
+/// name a rule about syntax `:command`, and its word expands by it.
+#[dialog_common::test]
+fn a_document_may_name_a_rule_command() -> Result<()> {
+    let refusals = refusals_of(
+        r#"(deduce {:when #{(expand (frob ?r ?the))}
+                    :assert #{(syntax (claim (?r {:page entity}) {:the ?the}))}
+                    :name :command})
+           (frob :app/go :demo.app/go)"#,
+    )?;
+    assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())
 }
 

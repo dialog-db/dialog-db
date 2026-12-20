@@ -786,7 +786,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let refused = refusals(&view("(:grocery/untoggle {:item ?item})"))?;
     assert!(
         matches!(refused.as_slice(), [(path, Error::Refused(message))]
-            if message.contains("grocery/untoggle") && message.contains("no command declared")
+            if message.contains("grocery/untoggle") && message.contains("no claim in the channel")
                 && *path == [at.clone(), vec![Segment::Item(1), Segment::Item(1),
                                               Segment::Item(1), Segment::Value(0)]].concat()),
         "{refused:?}"

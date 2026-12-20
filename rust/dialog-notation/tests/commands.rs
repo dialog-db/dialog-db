@@ -1,5 +1,5 @@
-//! Commands. A command is declared with `command`, which expands to an
-//! ordinary claim of facts kept in the channel. It is sent by
+//! Commands. A command is an ordinary claim, `(claim (:todo/create {…})
+//! …)`, sent and read in the channel by its `!` name (R46). It is sent by
 //! writing its name and its payload, `(:todo/create! {…})`, in a rule's
 //! conclusion, a handler or as data: the expansion writes the fact of the
 //! invocation, an entity derived from the relation and the payload, and
@@ -21,10 +21,10 @@ use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
 mod session;
 use session::Notebook;
 
-/// The todo list, its commands declared with `command`.
+/// The todo list, its commands declared as claims.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 
-/// Bob's grocery list, its toggle declared with `command`.
+/// Bob's grocery list, its toggle declared as a claim.
 const GROCERY: &str = include_str!("fixtures/grocery.clj");
 
 /// `text` read as one form.
@@ -919,17 +919,17 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
     let claims = "(claim (:doc/index* {keyword any})
                     {:the :demo.doc.index :cardinality :many})";
-    let refused = refusals(claims, "(assert (doc:1 :doc/index* {:todo/create! 1}))")?;
+    let refused = refusals(claims, "(assert (doc:1 :doc/index* {:todo/create 1}))")?;
     assert!(
-        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create!")),
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
     );
     let refused = refusals(
         claims,
-        "(assert (doc:1 :doc/index* {:todo ?e}) ({:todo/create! ?e} entity/from ?e))",
+        "(assert (doc:1 :doc/index* {:todo ?e}) ({:todo/create ?e} entity/from ?e))",
     )?;
     assert!(
-        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create!")),
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
     );
     assert!(refusals(claims, "(assert (doc:1 :doc/index* {:todo 1}))")?.is_empty());
@@ -1198,45 +1198,81 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
     Ok(())
 }
 
-/// A command keeps the layer its head ends with, and a view's handler
-/// may post only a command kept in the channel: one kept `:in :memory`
-/// is no command a page sends, refused at the check, and nothing of
-/// the document is kept.
+/// A view's handler posts only a claim in the channel, by its `!` name:
+/// a bare post, `(:demo/save {…})`, is no command a page sends, whether
+/// the claim is kept in no layer (a command declared without `!` was
+/// posted so before C1, the port trap) or `:in :memory`. It is refused at
+/// the check, naming the `!` send, and nothing of the document is kept.
 #[dialog_common::test]
 async fn it_refuses_a_handler_posting_a_command_kept_outside_the_channel() -> Result<()> {
-    let claims = r#"(claim (:demo/save {:n text} :in :memory) :demo.test/save)
-                    (claim (:demo/go text) :demo.test/go)
-                    (claim (:demo/button {:html any}) :demo.test/button)"#;
-    let relations = relations(claims)?;
-    let [save] = relations.claims("demo/save") else {
-        panic!("one claim of demo/save");
-    };
-    assert_eq!(save.layer.as_deref(), Some("memory"));
-    let view = r#"(view/html (?x :demo/button ?view)
-                    (?x :demo/go ?n)
-                    (?view = [:button {:onclick (:demo/save! {:n ?n})}]))"#;
-    let refused = refusals(claims, view)?;
-    assert!(
-        matches!(refused.as_slice(), [(_, Error::Refused(why))]
-            if why.contains("demo/save") && why.contains("channel")),
-        "{refused:?}"
-    );
+    for save in [
+        "(claim (:demo/save {:n text}) :demo.test/save)",
+        "(claim (:demo/save {:n text} :in :memory) :demo.test/save)",
+    ] {
+        let claims = format!(
+            r#"{save}
+               (claim (:demo/go text) :demo.test/go)
+               (claim (:demo/button {{:html any}}) :demo.test/button)"#
+        );
+        let view = r#"(view/html (?x :demo/button ?view)
+                        (?x :demo/go ?n)
+                        (?view = [:button {:onclick (:demo/save {:n ?n})}]))"#;
+        let refused = refusals(&claims, view)?;
+        assert!(
+            matches!(refused.as_slice(), [(_, Error::Refused(why))]
+                if why.contains("posts demo/save,") && why.contains("(:demo/save! {…})")),
+            "{save}: {refused:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        let submitted = notebook.submit(&format!("{claims}\n{view}")).await;
+        assert!(
+            matches!(
+                submitted.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+                Err(Some(Error::Refused(_)))
+            ),
+            "{save}: {submitted:?}"
+        );
+        notebook.submit(&claims).await?;
+        notebook.submit(r#"(assert (x:1 :demo/go "a"))"#).await?;
+        assert!(
+            rows(&mut notebook, "(select (?x :demo/button {:html ?h}))")
+                .await
+                .map(|found| found.is_empty())
+                .unwrap_or(true),
+            "{save}: nothing of the view is kept"
+        );
+    }
+    Ok(())
+}
+
+/// A command written by its bare name is the claim in the layer the
+/// fact names: a rule writes it `:in :memory`, and it reads back there;
+/// the `!` read of the channel does not see it.
+#[dialog_common::test]
+async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let submitted = notebook.submit(&format!("{claims}\n{view}")).await;
-    assert!(
-        matches!(
-            submitted.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Refused(_)))
-        ),
-        "{submitted:?}"
+    notebook
+        .submit(
+            "(claim (:mail/relay {:to text}) :demo.mail/relay)
+             (claim (:mail/to text) :demo.mail/to)
+             (claim (:mail/heard* text) :demo.mail/heard)
+             (assert (?i :mail/relay {:to ?t} :in :memory) (?i :mail/to ?t))
+             (assert (?i :mail/heard* ?t) (?i :mail/relay! {:to ?t}))",
+        )
+        .await?;
+    notebook.submit(r#"(assert (x:1 :mail/to "ada"))"#).await?;
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?i :mail/relay {:to ?t} :in :memory))"
+        )
+        .await?,
+        [r#"(x:1 :mail/relay {:to "ada"})"#]
     );
-    notebook.submit(claims).await?;
-    notebook.submit(r#"(assert (x:1 :demo/go "a"))"#).await?;
     assert!(
-        rows(&mut notebook, "(select (?x :demo/button {:html ?h}))")
-            .await
-            .map(|found| found.is_empty())
-            .unwrap_or(true)
+        rows(&mut notebook, "(select (?i :mail/heard* ?t))")
+            .await?
+            .is_empty()
     );
     Ok(())
 }
@@ -1662,7 +1698,7 @@ async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
     Ok(())
 }
 
-/// A retract of a command in a named channel, `(retract (?i :mail/relay!
+/// A retract of a command in a named channel, `(retract (?i :mail/relay
 /// {:to ?t} :in channel:outbox) …)` or through `retract*`, is refused at
 /// the check, `Error::Unsupported`, as a retract of one in the default
 /// channel is: what retracting a command means is not decided. Accepted

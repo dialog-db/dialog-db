@@ -990,7 +990,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add` carries it |
 /// | `todo/add` no entity | a command is a claim: its invocation's entity is derived, no head names one |
 /// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, sent as `todo/add!` in the channel |
-/// | `todo/add` one descriptor | `todo/add!` its attribute descriptor |
+/// | `todo/add` one descriptor | `todo/add` its attribute descriptor |
 /// | a line described by the comment above it | `it_gives_a_concepts_optional_keyed_and_described_lines_as_data` |
 /// | a line with no cardinality written reads `many` | a line's cardinality is its claim's: a starred claim reads `many`, same test, the positional line |
 #[dialog_common::test]

@@ -310,7 +310,7 @@ fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Refused(said))
-                if said.contains(":onclick posts todo/finish, which is no command declared"))
+                if said.contains(":onclick posts todo/finish, which is no claim in the channel"))
                 && refusal.path == [Segment::Item(at), Segment::Item(2), Segment::Item(1),
                                     Segment::Item(1), Segment::Value(0)]),
         "{refused:?}"

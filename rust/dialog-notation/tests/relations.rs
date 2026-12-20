@@ -498,11 +498,11 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (60, "accepted"),  // query :todo/open
             (64, "accepted"),  // query :list/entry
             (69, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (85, "accepted"),  // claim :todo/create!, its subject derived
+            (85, "accepted"),  // claim :todo/create, its subject derived
             (92, "accepted"),  // assert* :todo/add, under the invocation
-            (101, "accepted"), // claim :todo/complete!
+            (101, "accepted"), // claim :todo/complete
             (105, "accepted"), // assert :todo/mark-done, the invocation left out
-            (111, "accepted"), // claim :todo/rename!
+            (111, "accepted"), // claim :todo/rename
             (115, "accepted"), // assert* :todo/retitle
             (130, "accepted"), // claim :list/page
             (133, "accepted"), // view :list/page: ... #{X} repeats markup

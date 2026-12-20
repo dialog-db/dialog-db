@@ -1,7 +1,7 @@
 //! Claims: what a short name refers to. A `claim` declares a qualified
 //! relation: the short name a document uses, its value's type, its
 //! layer, and the attribute its facts are kept under (`:the`). Its head
-//! is the short name applied to the type, the shape of a `command`'s,
+//! is the short name applied to the type, the shape of a command's,
 //! and may end with the layer; the attribute follows it bare, or in a
 //! map with the layer:
 //!
@@ -567,7 +567,7 @@ impl Claim {
     }
 
     /// Read a `(claim …)` a document declares, written or expanded from
-    /// a `command` or a rule about syntax: its head `(:grocery/done
+    /// a rule about syntax: its head `(:grocery/done
     /// boolean)`.
     ///
     /// A relation named in full in its head, `(:demo.grocery/done
@@ -1063,7 +1063,8 @@ pub struct Relations {
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
     /// from [`claims`](Self::claims) whenever it changes; a claim
-    /// declared under the `!` name itself, a `command`'s, comes first.
+    /// declared under the `!` name itself, `(claim (:x/y! … :in :channel))`,
+    /// comes first.
     channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold

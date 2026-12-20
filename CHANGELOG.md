@@ -35,6 +35,15 @@ What this changes for you:
   written into any layer by its bare name, `(?i :mail/relay {…} :in
   :memory)`. A `!` fact naming a layer is refused, `Error::Sent`; a send
   into a named channel is written without `!`, `:in channel:outbox`.
+- A rule that read a command declared without `!` by its bare name,
+  `(_ :grocery/toggle {…})`, now reads that claim in the layer its read
+  names, not the channel, so ported as written it never hears a send.
+  Nothing refuses it: rewrite its reads as `(_ :grocery/toggle! {…})`. A
+  page's handler posting the bare name is refused at the check.
+- `check`'s declarations report a command as the claim it now is:
+  `todo/add`, in no layer, where they reported `todo/add!` in the
+  channel. Code reading `Declaration::Claim` names or layers sees the
+  bare name.
 - `command` is no rule name of the prelude: a document may name a rule
   `:command`.
 
