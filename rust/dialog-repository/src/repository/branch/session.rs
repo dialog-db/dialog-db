@@ -32,6 +32,7 @@ use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -3774,9 +3775,12 @@ impl<'a> QueryEnv<'a> {
                 });
             };
             // The rules deriving the relation the field reads, found by
-            // the `derives` index, whatever type or cardinality this
-            // read declares over the relation: the key is the relation's
-            // `on:` entity.
+            // the `derives` index, whatever cardinality this read
+            // declares over the relation: the key is the relation's
+            // `on:` entity. Of their heads, those the read's type reads
+            // are installed ([`DeductiveRule::concludes_for`]): two rules
+            // concluding the relation under two types answer two
+            // attributes, and a read declaring no type reads both.
             let single = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
                 field.descriptor().clone().plain(),
             ));
@@ -3801,8 +3805,12 @@ impl<'a> QueryEnv<'a> {
                 let collected = derivations
                     .as_ref()
                     .filter(|derivations| derivations.contains(COLLECTED));
+                let kind = field.content_type();
                 for (rule, installed) in rules {
                     for head in self.head_for(&rule, &on)?.iter() {
+                        if !head.concludes_for(kind) {
+                            continue;
+                        }
                         let read = match collected {
                             Some(derivations) => head
                                 .reading_collections(&|the: &The| derives(derivations, the))
@@ -3854,13 +3862,32 @@ impl<'a> QueryEnv<'a> {
             let entity = relation_concept(field);
             let builtins = builtin_deriving(&entity);
             let mut rules = builtins.clone();
+            // Only the rules with a head the field's type reads derive
+            // it: a rule concluding the relation under another type
+            // concludes another attribute.
             for on in derives_keys(&attribute) {
-                rules.extend(
-                    self.resolve_rules(Index::Deriving, &on, skipped)
-                        .await?
-                        .into_iter()
-                        .map(|(rule, _)| rule),
-                );
+                let resolved = self.resolve_rules(Index::Deriving, &on, skipped).await?;
+                let kind = field.content_type();
+                rules.reserve(resolved.len());
+                for (rule, _) in resolved {
+                    // The rule's own conclusion answers first, which
+                    // re-heads nothing; its heads, where it writes the
+                    // relation otherwise than it concludes it.
+                    let concludes = || {
+                        rule.conclusion().with().iter().any(|(_, head)| {
+                            head.the() == field.the() && reads_concluded(kind, head.content_type())
+                        })
+                    };
+                    if kind.is_none()
+                        || concludes()
+                        || self
+                            .head_for(&rule, &on)?
+                            .iter()
+                            .any(|head| head.concludes_for(kind))
+                    {
+                        rules.push(rule);
+                    }
+                }
             }
             if !rules.is_empty() {
                 derived.insert(entity.clone());

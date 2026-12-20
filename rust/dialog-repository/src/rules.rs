@@ -10,7 +10,13 @@
 //! the attribute, every head of one rule sharing a single evaluation of
 //! its body. A rule written against one concept is therefore seen by
 //! every concept selecting any attribute it derives, a plain
-//! one-attribute read included. The union of those heads, plus the
+//! one-attribute read included. Of those heads a read keeps the ones
+//! whose type its own type reads (`DeductiveRule::concludes_for`, read
+//! from each rule's own head, every number type reading every other):
+//! two rules concluding one relation under two types answer two
+//! attributes, and a read declaring no type sees both, as it sees
+//! stored facts of every type. The `derives` index stays keyed by the
+//! relation alone. The union of those heads, plus the
 //! implicit read of each attribute's stored facts, is what the query
 //! engine plans.
 //!

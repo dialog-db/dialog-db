@@ -25,7 +25,6 @@ use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Quarantine, QuarantineReason};
-use dialog_query::types::Type;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
@@ -123,22 +122,6 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
-    /// The rule compiles, and types a relation another rule the branch
-    /// holds derives otherwise than that rule, which stands before it:
-    /// the program analysis sets it aside, and the rule standing first
-    /// types the relation on every replica holding both.
-    Unlike {
-        /// The concept the rule concludes.
-        concept: Entity,
-        /// The relation the two rules type differently.
-        relation: String,
-        /// The rule standing first, which types the relation.
-        kept: Entity,
-        /// The type the kept rule gives the relation.
-        expected: Type,
-        /// The type this rule gives it.
-        found: Type,
-    },
 }
 
 impl RuleError {
@@ -156,22 +139,17 @@ impl RuleError {
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
-            RuleError::Unlike { .. } => "unlike",
         }
     }
 
     /// Whether the error depends on which other rules the branch holds:
     /// a cycle does, and lifts once a rule of it is retracted; so does a
-    /// relation typed otherwise, once the rule standing before it is, and
-    /// a relation needed, once a rule derives it. Every other kind is the
+    /// relation needed, once a rule derives it. Every other kind is the
     /// rule's own, fixed for its bytes under this release.
     pub fn depends_on_other_rules(&self) -> bool {
         matches!(
             self,
-            RuleError::Cycle { .. }
-                | RuleError::ReadsItself { .. }
-                | RuleError::Unlike { .. }
-                | RuleError::Needs { .. }
+            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } | RuleError::Needs { .. }
         )
     }
 
@@ -179,11 +157,9 @@ impl RuleError {
     /// analysis did not see, is set aside.
     pub(crate) fn reads_itself(quarantine: &Quarantine) -> Self {
         // What a read sets aside is a cycle's
-        // (`ProgramAnalysis::set_aside_over`); a typing is no cycle.
-        let cycle = match &quarantine.reason {
-            QuarantineReason::Cycle { cycle, .. } => cycle.clone(),
-            QuarantineReason::Unlike { .. } => Vec::new(),
-        };
+        // (`ProgramAnalysis::set_aside_over`).
+        let QuarantineReason::Cycle { cycle, .. } = &quarantine.reason;
+        let cycle = cycle.clone();
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
             cycle,
@@ -192,16 +168,15 @@ impl RuleError {
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
     /// spelled as that relation always spelled it: a body that does not
-    /// compile reads as undecodable there. `None` for a cycle, a
-    /// relation typed otherwise and a relation needed, which depend on
-    /// the other rules and which that relation does not list.
+    /// compile reads as undecodable there. `None` for a cycle and a
+    /// relation needed, which depend on the other rules and which that
+    /// relation does not list.
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. }
-            | RuleError::ReadsItself { .. }
-            | RuleError::Unlike { .. }
-            | RuleError::Needs { .. } => None,
+            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } | RuleError::Needs { .. } => {
+                None
+            }
             own => Some(own.to_string()),
         }
     }
@@ -209,23 +184,10 @@ impl RuleError {
 
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
-        match &quarantine.reason {
-            QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
-                concept: quarantine.concept.clone(),
-                cycle: cycle.clone(),
-            },
-            QuarantineReason::Unlike {
-                relation,
-                kept,
-                expected,
-                found,
-            } => RuleError::Unlike {
-                concept: quarantine.concept.clone(),
-                relation: relation.clone(),
-                kept: kept.clone(),
-                expected: *expected,
-                found: *found,
-            },
+        let QuarantineReason::Cycle { cycle, .. } = &quarantine.reason;
+        RuleError::Cycle {
+            concept: quarantine.concept.clone(),
+            cycle: cycle.clone(),
         }
     }
 }
@@ -282,17 +244,6 @@ impl Display for RuleError {
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
                 )
             }
-            RuleError::Unlike {
-                concept,
-                relation,
-                kept,
-                expected,
-                found,
-            } => write!(
-                f,
-                "concluding {concept}, the rule types {relation} as {found:?}, and {kept}, which \
-                 stands before it, types it as {expected:?}, so the rule is set aside"
-            ),
         }
     }
 }

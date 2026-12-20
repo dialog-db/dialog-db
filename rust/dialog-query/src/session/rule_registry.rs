@@ -186,8 +186,9 @@ impl RuleRegistry {
             // An attribute concept, under whatever field name the
             // caller spelled it: the bundle is built over the canonical
             // spelling every rule deriving it concludes, and the rules
-            // are those deriving the field's relation, whatever type
-            // or cardinality the field reads it under.
+            // are those deriving the field's relation under a type the
+            // field reads ([`DeductiveRule::concludes_for`]), whatever
+            // cardinality it reads it under.
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut bundle = ConceptRules::new(&canonical);
             // A rule's body reads a relation some rule derives through
@@ -196,7 +197,8 @@ impl RuleRegistry {
             let derived = self.derived()?;
             let index = self.heads.read().map_err(poisoned)?;
             if let Some(rules) = index.get(&relation_key(field)) {
-                for rule in rules {
+                let read = field.content_type();
+                for rule in rules.iter().filter(|rule| rule.concludes_for(read)) {
                     bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
                 }
             }
@@ -239,14 +241,18 @@ impl RuleRegistry {
         let mut attributes = Vec::new();
         for (_, field) in predicate.with().iter() {
             let key = relation_key(field);
+            let read = field.content_type();
             let Some(heads) = index.get(&key) else {
                 continue;
             };
+            if !heads.iter().any(|head| head.concludes_for(read)) {
+                continue;
+            }
             let Some(attribute) = field.the().attribute() else {
                 return Ok(None);
             };
             attributes.push(attribute);
-            for head in heads {
+            for head in heads.iter().filter(|head| head.concludes_for(read)) {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
