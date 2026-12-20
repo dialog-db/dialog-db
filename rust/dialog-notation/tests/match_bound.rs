@@ -575,10 +575,10 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
 }
 
 /// Checked form by form, each form is judged under fuel of its own: five
-/// uses that burn more than their grants are taken beside twenty forms
-/// refused for their fuel, as they are alone, and the twenty are refused.
-/// Under fuel the forms shared, the twenty spent it, and all five uses
-/// were refused.
+/// uses of a pattern that names its member last, against sixty-one
+/// members, are taken beside twenty forms refused for their fuel, as
+/// they are alone, and the twenty are refused. Under fuel the forms
+/// shared, the twenty spent it, and all five uses were refused.
 #[dialog_common::test]
 fn it_judges_each_form_apart_when_checked_form_by_form() -> Result<()> {
     let slow = (0..20)
@@ -593,7 +593,7 @@ fn it_judges_each_form_apart_when_checked_form_by_form() -> Result<()> {
             .filter_map(|diagnostic| diagnostic.refusal.clone())
             .collect())
     };
-    let good = named_last(5, 30);
+    let good = named_last(5, 60);
     assert!(forms(&good)?.is_empty());
     let refused = forms(&format!("{SLOW}\n{good}\n{slow}"))?;
     assert!(!refuses_a_use(&refused), "{refused:?}");
@@ -604,5 +604,31 @@ fn it_judges_each_form_apart_when_checked_form_by_form() -> Result<()> {
         ),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// The refusals `check_forms` gives of `text`, each the error it is.
+fn form_refusals(text: &str) -> Result<Vec<Error>> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check_forms(&mut analyzer, text);
+    Ok(checked
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect())
+}
+
+/// A lone form gets the same verdict checked whole or form by form: each
+/// form checked form by form is given the fuel a document of that form
+/// alone is. A use of a pattern that names its member last, against
+/// sixty-one members, burns more than its walks' grants and is taken
+/// both ways. Given an eighth of a document's fuel, it was refused form
+/// by form and taken whole.
+#[dialog_common::test]
+fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()> {
+    let text = named_last(1, 60);
+    let whole = refusals(&text)?;
+    let forms = form_refusals(&text)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(forms.is_empty(), "{forms:?}");
     Ok(())
 }

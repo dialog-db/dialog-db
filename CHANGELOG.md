@@ -37,9 +37,10 @@ of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
 and 48 more for each part of the form, a leaf one part however long its
 name or constant. Checked form by form, each form instead burns fuel of
-its own: 524,288 and the same grants for each of its walks, afresh in
-each pass, so a form refused for its fuel leaves the others theirs. The
-prelude's own rules burn none.
+its own, what a document of that form alone is given and the same grants
+for each of its walks, afresh in each pass: a lone form gets one verdict
+either way, and a form refused for its fuel leaves the others theirs.
+The prelude's own rules burn none.
 A form that runs out is refused as `Error::Endless`, naming the rule,
 with the advice to name a set's wanted members first; a form refused
 because the document's fuel ran out says so.
@@ -55,9 +56,10 @@ seconds more than its document takes to check without the rule: two
 thousand uses of a rule padded with a hundred thousand parts in 0.78 to
 0.87 seconds, a single form in at most 0.79, four hundred costly uses
 beside a string of four million bytes in 0.26, and a `syntax/bound`
-whose output would be quadratic in its input in 0.28. A thousand distinct
-costly uses take 2.2 seconds checked form by form, against 0.1 for the
-same forms no rule expands.
+whose output would be quadratic in its input in 0.28. A thousand distinct costly uses take 74
+seconds checked form by form, against 0.1 for the same forms no rule
+expands and 0.6 checked whole: each costs what a document of it alone
+does.
 
 What this changes for you:
 
@@ -80,9 +82,9 @@ What this changes for you:
   finds `[:id …]` at its first try, and a document may use it a thousand
   times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
   walk: a document that uses it fifteen times is taken, and of one that
-  uses it twenty times three uses are refused. Checked form by form, a
-  use must fit its own fuel: the same pattern is taken against thirty
-  members and refused against forty or more.
+  uses it twenty times three uses are refused. Checked form by form,
+  each use has fuel of its own, so all twenty are taken, as one alone is
+  either way.
 - A rule whose work grows with the form it walks is taken however often
   a document uses it, within 48 fuel for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a

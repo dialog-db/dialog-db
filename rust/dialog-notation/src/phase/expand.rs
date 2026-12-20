@@ -167,17 +167,17 @@ pub(crate) const WALKS: usize = 8;
 pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 
 /// The fuel each form may burn before its walks' grants ([`grant`]) where
-/// a document is checked form by form (`Analyzer::analyze_forms`): each
-/// form is judged under fuel of its own, afresh in each pass, so a form
-/// refused for its fuel leaves the others theirs, wherever they stand
-/// ([`crate::pattern::apart`]). Its size bounds what an attacker's forms
-/// cost: measured 2026-12-20 in the dev profile, a thousand distinct
-/// uses of a set pattern of seven members against twelve take 2.2
-/// seconds to check form by form, against 0.1 for the same forms no rule
-/// expands. A use must then fit this and its grants over its walks: the
-/// pattern of [`WALK_GRANT`] with `[:id ?i]` last is taken against
-/// thirty members, and refused against forty or more.
-pub(crate) const FORM_WORK: usize = WORK / 8;
+/// a document is checked form by form (`Analyzer::analyze_forms`): what a
+/// document of that form alone is given, so a lone form gets one verdict
+/// checked whole or form by form. Each form is judged under fuel of its
+/// own, afresh in each pass, so a form refused for its fuel leaves the
+/// others theirs, wherever they stand ([`crate::pattern::apart`]). Each
+/// form refused for its fuel costs a check form by form what it costs a
+/// document of it alone: measured 2026-12-20 in the dev profile, a
+/// thousand distinct uses of a set pattern of seven members against
+/// twelve take 74 seconds checked form by form, against
+/// 0.1 for the same forms no rule expands, and 0.6 checked whole.
+pub(crate) const FORM_WORK: usize = DOCUMENT_WORK;
 
 /// How much fuel each walk of a form grants the document, beyond
 /// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
