@@ -14,6 +14,70 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule is found by the identifier and the type it concludes, and no rule is set aside for typing a relation otherwise
+
+#TBD (milestone 1.2, C5-2; R54 in `design/notation-requirements.md`;
+decision D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
+
+A rule was found by the relation it concludes alone
+(`dialog.rule/derives` is `on:<domain>/<name>`), so two rules that
+conclude one identifier under two types, a `{:v integer}` head and a
+`{:v text}` head, were read as one attribute, and the later of them was
+set aside as `unlike` to keep them apart. They are two attributes. A read
+now keeps, of the rules the `derives` index finds for the relation, only
+those whose head type its own type reads, from each rule's own head (no
+declaration is read, so a rule installed before C5-1 is found the same
+way): a read under `integer` finds the integer rule, a read under `text`
+the text rule, and both answer. A read declaring no type finds every
+rule of the relation, as it reads stored facts of every type. Numbers
+are one band, as a number read already sees them: a read under any
+number type (`integer`, `natural`, `float` or a sized one) finds a rule
+under any other, and reads its values through its own type. A head
+declaring no type is found by every read, as before.
+
+What this changes for you:
+
+- `QuarantineReason::Unlike` and `RuleError::Unlike` are gone, with
+  the `unlike: …` diagnostic under `dialog.rule/error`. A rule is no
+  longer listed under `dialog.rule/quarantined` for typing a relation
+  otherwise than another; `QuarantineReason` has one variant, `Cycle`.
+- Two rules concluding one relation under two types, from peers or
+  laid over a query, both answer, each to the reads of its type. A
+  select, a subscription and a pull of such rules carry both.
+- A read under one type no longer evaluates the rules of another type
+  of its relation, nor reaches what they read when the program analysis
+  walks from it, so a rule of another type set aside (for a cycle, say)
+  leaves it answering. Where a peer's rule of another type was set aside
+  as `unlike`, the rule of the read's own type now answers it.
+- A cardinality-one read declaring no type elects one value among the
+  rules of every type, as it elects one among stored facts of every
+  type (until C5-3 makes the cell per type).
+- New: `dialog_query::type_system::reads_concluded(read, concluded)`
+  and `DeductiveRule::concludes_for(read)`, the test a lookup applies.
+- `RuleRegistry` (the in-memory registry) finds rules the same way.
+
+Why: under R54 an attribute is an identifier and a type, and two types
+under one identifier are two attributes. Setting one rule aside made a
+replica answer only one of two attributes its peers wrote, and chose
+between them by when each arrived.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten: the `derives`
+  index, rule bodies and rule identities stay as they are (D6). The type
+  is read from each rule's own head.
+- `dialog.rule/quarantined` and `dialog.rule/error` were never stored,
+  only answered from the rules a branch holds, so no replica holds an
+  `unlike` report to read: a replica holding two such rules answers both
+  once it opens under this release. `Unlike` was added after the last
+  release and never shipped.
+- An older release reading what this one writes finds rules by
+  relation alone, as it always did: it mixes two typed rules of one
+  relation in one read, a typed read dropping the values its type does
+  not read.
+- Embedders: nothing to run for this change. Match no longer on
+  `QuarantineReason::Unlike` or `RuleError::Unlike`.
+
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 
 [#1150](https://github.com/dialog-db/dialog-db/pull/1150) (milestone 1.2,
@@ -1246,6 +1310,8 @@ Why: keeping a select standing is a kept capability, and `Selection` goes with `
 ### A synced rule typing a relation otherwise than the rule standing before it is set aside
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).
+
+Superseded before release by "a rule is found by the identifier and the type it concludes" above: no rule is set aside for this, and `QuarantineReason::Unlike` and `RuleError::Unlike` are gone.
 
 Two rules deriving one relation and typing it differently (a `{:v integer}` head and a `{:v text}` head, say) could both reach a replica from peers, where the notation's check, which refuses a local author with `Error::Unlike`, never ran. Both were installed and a read of the relation met values of two types. The program analysis now keeps the rule standing first, by when it was installed (lower edition, then lower version hash) and then by rule id, and sets aside each later one that types the relation otherwise. Every replica holding both keeps the same one.
 

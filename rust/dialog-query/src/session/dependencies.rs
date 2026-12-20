@@ -75,7 +75,7 @@ use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
-use crate::types::{Any, Type};
+use crate::types::Any;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
 
@@ -212,21 +212,6 @@ pub enum QuarantineReason {
         /// aside over: which rule tests what, and how.
         tested: Option<Tested>,
     },
-    /// The rule derives a relation another rule derives too, and types
-    /// it otherwise: of the rules deriving one relation, the one that
-    /// stands first, by when it was installed and then by identity,
-    /// types it, and a later one typing it otherwise is set aside. Every
-    /// replica holding both rules sets aside the same one.
-    Unlike {
-        /// The relation the two rules type differently.
-        relation: String,
-        /// The rule that stands first and types it.
-        kept: Entity,
-        /// The type the kept rule gives it.
-        expected: Type,
-        /// The type this rule gives it.
-        found: Type,
-    },
 }
 
 impl Quarantine {
@@ -235,84 +220,8 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::Unlike { .. } => None,
         }
     }
-}
-
-/// The rules of `bundles` set aside for typing a relation otherwise than
-/// the rule deriving it that stands before them
-/// ([`QuarantineReason::Unlike`]). Of the installed rules a bundle holds,
-/// a built-in excepted, taken in the order they stand, least
-/// ([`Installed`], identity) first, the first to type a relation types
-/// it, and each later one typing it otherwise is set aside. A rule that
-/// gives a relation no type (any) agrees with every type. Nothing is
-/// compared for a bundle with fewer than two such rules: one relation
-/// one rule derives costs nothing here.
-fn unlike(bundles: &[(&Entity, &ConceptRules)]) -> Vec<Quarantine> {
-    let mut quarantined: Vec<Quarantine> = Vec::new();
-    for &(concept, bundle) in bundles {
-        let mut standing: Vec<(&Installed, Entity, &DeductiveRule)> = bundle
-            .installed()
-            .iter()
-            .zip(bundle.installs())
-            .filter(|(_, installed)| **installed != Installed::Builtin)
-            .filter_map(|(rule, installed)| Some((installed, rule.compiled_identity()?, rule)))
-            .collect();
-        if standing.len() < 2 {
-            continue;
-        }
-        standing.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        // Each relation typed so far, with its type and the rule typing
-        // it.
-        let mut typed: Vec<(&The, Type, &Entity)> = Vec::new();
-        let mut set_aside: Vec<&Entity> = Vec::new();
-        for (_, rule, body) in &standing {
-            if set_aside.contains(&rule) {
-                continue;
-            }
-            let fields = || {
-                body.conclusion()
-                    .with()
-                    .iter()
-                    .filter_map(|(_, field)| Some((field.the(), field.content_type()?)))
-            };
-            let clash = fields().find_map(|(the, found)| {
-                typed
-                    .iter()
-                    .find(|(known, expected, by)| {
-                        *known == the && *expected != found && *by != rule
-                    })
-                    .map(|(_, expected, by)| (the, *expected, found, (*by).clone()))
-            });
-            match clash {
-                Some((the, expected, found, kept)) => {
-                    set_aside.push(rule);
-                    let quarantine = Quarantine {
-                        rule: rule.clone(),
-                        concept: concept.clone(),
-                        reason: QuarantineReason::Unlike {
-                            relation: the.to_string(),
-                            kept,
-                            expected,
-                            found,
-                        },
-                    };
-                    if !quarantined.contains(&quarantine) {
-                        quarantined.push(quarantine);
-                    }
-                }
-                None => {
-                    for (the, found) in fields() {
-                        if !typed.iter().any(|(known, ..)| *known == the) {
-                            typed.push((the, found, rule));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    quarantined
 }
 
 /// An absence test inside a dependency cycle: some rule concluding
@@ -1304,11 +1213,8 @@ impl ProgramAnalysis {
             selecting.insert(node, out);
         }
 
-        // First the rules that type a relation otherwise than the rule
-        // deriving it that stands before them: they are left out of the
-        // graph as every rule set aside is.
-        let mut quarantined: Vec<Quarantine> = unlike(bundles);
-        // Then, one rule at a time, until no cycle reads a set it is still
+        let mut quarantined: Vec<Quarantine> = Vec::new();
+        // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
         let graph = loop {
             let graph = Graph::of(&rules, &selecting, &quarantined, &concluded);
@@ -2411,13 +2317,36 @@ mod tests {
         descriptor.compile().expect("the rule compiles")
     }
 
-    /// A `{:v integer}` head and a `{:v text}` head of one relation
-    /// compare unequal by their field's content type, and of two rules
-    /// deriving `x/v` so, the one registered first types it and the
-    /// other is set aside as `Unlike`, whichever was registered first.
-    /// Two rules typing it alike are both kept.
+    /// The attribute concept of `x/v` read under `as_`, or under no type.
+    fn read_of(as_: Option<&str>) -> ConceptDescriptor {
+        let mut field = serde_json::json!({ "the": "x/v" });
+        if let Some(as_) = as_ {
+            field["as"] = serde_json::json!(as_);
+        }
+        serde_json::from_value(serde_json::json!({ "with": { "value": field } }))
+            .expect("a concept descriptor")
+    }
+
+    /// The identities of the rules `registry` gives a read of `x/v` under
+    /// `as_`, sorted.
+    fn found(registry: &RuleRegistry, as_: Option<&str>) -> Vec<Entity> {
+        let bundle = registry.acquire(&read_of(as_)).expect("the read acquires");
+        let mut found: Vec<Entity> = bundle
+            .installed()
+            .iter()
+            .filter_map(DeductiveRule::compiled_identity)
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A `{:v integer}` head and a `{:v text}` head of one relation are
+    /// two attributes: whichever was registered first, neither is set
+    /// aside, a read under each type finds its own rule alone, a read
+    /// under no type finds both, and a read under another number type
+    /// finds the integer rule, numbers being one band.
     #[dialog_common::test]
-    fn it_quarantines_the_later_rule_typing_a_relation_otherwise() {
+    fn it_finds_each_rule_typing_a_relation_by_the_type_read() {
         let (integer, text) = (typed("n", "integer:"), typed("s", "text:"));
         let field = |rule: &DeductiveRule| {
             rule.conclusion()
@@ -2428,33 +2357,24 @@ mod tests {
         };
         assert_eq!(field(&integer), vec![Some(Type::SignedInt)]);
         assert_eq!(field(&text), vec![Some(Type::String)]);
-        assert_ne!(field(&integer), field(&text));
 
         for (first, second) in [(&integer, &text), (&text, &integer)] {
             let mut registry = RuleRegistry::new();
             registry.register(first.clone()).unwrap();
             registry.register(second.clone()).unwrap();
             let analysis = registry.analysis().unwrap();
-            let [set_aside] = analysis.quarantined() else {
-                panic!("one rule is set aside: {:?}", analysis.quarantined());
-            };
-            assert_eq!(set_aside.rule, second.this());
             assert!(
-                matches!(
-                    &set_aside.reason,
-                    QuarantineReason::Unlike { relation, kept, expected, found }
-                        if relation == "x/v"
-                            && *kept == first.this()
-                            && Some(*expected) == field(first)[0]
-                            && Some(*found) == field(second)[0]
-                ),
-                "{set_aside:?}"
+                analysis.quarantined().is_empty(),
+                "{:?}",
+                analysis.quarantined()
             );
+            assert_eq!(found(&registry, Some("integer:")), vec![integer.this()]);
+            assert_eq!(found(&registry, Some("text:")), vec![text.this()]);
+            assert_eq!(found(&registry, Some("float:")), vec![integer.this()]);
+            assert_eq!(found(&registry, Some("boolean:")), Vec::<Entity>::new());
+            let mut both = vec![integer.this(), text.this()];
+            both.sort();
+            assert_eq!(found(&registry, None), both);
         }
-
-        let mut alike = RuleRegistry::new();
-        alike.register(integer.clone()).unwrap();
-        alike.register(typed("m", "integer:")).unwrap();
-        assert!(alike.analysis().unwrap().quarantined().is_empty());
     }
 }

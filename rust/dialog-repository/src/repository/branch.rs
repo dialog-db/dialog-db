@@ -222,9 +222,9 @@ mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
-mod undecodable_tests;
+mod typed_rules_tests;
 #[cfg(test)]
-mod unlike_tests;
+mod undecodable_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
 
