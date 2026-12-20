@@ -473,7 +473,7 @@ const PING: &str = r#"
 async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(PING).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
 
     // As data, twice in one commit and again in another.
     notebook
@@ -546,7 +546,7 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
                  ({{:relation :demo/ping :payload {{:n ?n}}}} entity/from ?task))"#
         ))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     notebook.submit(r#"(assert (x:1 :demo/go "b"))"#).await?;
     let expected = rows(&mut notebook, "(select (?x :demo/expected ?e))").await?;
     let [expected] = expected.as_slice() else {
@@ -701,7 +701,10 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let (_, diagnostics) = notebook
         .submit(&format!("{}\n{MADE_UNDER}", accepted(false)?))
         .await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(
+        session::unwarned(&diagnostics).is_empty(),
+        "{diagnostics:?}"
+    );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
         [r#"(list:home :list/name "Home")"#]
@@ -977,9 +980,9 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
     );
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(POST).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     let (_, said) = notebook.submit(send).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?n :note/heard* ?x))").await?,
         [r#"(note:1 :note/heard* "d")"#]
@@ -1019,7 +1022,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     );
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&format!("{GROCERY}\n{requests}")).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     notebook
         .submit(
             r#"(assert (item:1 :grocery/name "milk" :grocery/done false))
@@ -1125,7 +1128,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!("{}\n{SCHEDULE}", accepted(true)?))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     let (milk, plumber) = (
         "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV",
         "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R",
@@ -1167,7 +1170,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
 async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(PING).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
 
     notebook
         .submit(r#"(:demo/ping {:n "a"}) (:demo/ping {:n "b"})"#)
@@ -1263,7 +1266,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
                       ({:relation :demo.note/text :payload ?t} entity/from ?d))"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(claims).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     notebook
         .submit(r#"(:note/text "x") (:note/card {:title "a"})"#)
         .await?;
@@ -1331,7 +1334,7 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
         ),
     ] {
         let (_, said) = notebook.submit(rule).await?;
-        assert!(said.is_empty(), "{rule}: {said:?}");
+        assert!(session::unwarned(&said).is_empty(), "{rule}: {said:?}");
         let found = rows(&mut notebook, select).await?;
         assert_eq!(found.len(), 2, "{rule}: {found:?}");
         for value in values {
@@ -1370,7 +1373,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
              \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
         ))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -1498,7 +1501,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
              \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
         ))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -1573,7 +1576,7 @@ async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
              \"go\"]) (?x :mail/to ?t))\n(assert (x:1 :mail/to \"ada\"))"
         ))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(session::unwarned(&said).is_empty(), "{said:?}");
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());

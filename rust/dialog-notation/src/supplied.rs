@@ -358,6 +358,8 @@ fn word(error: &Error) -> &'static str {
         Error::Untriggered(_) => "untriggered",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
+        Error::Ambiguous(..) => "ambiguous",
+        Error::Unruled(..) => "unruled",
     }
 }
 

@@ -84,9 +84,14 @@
 ; relation the trigger, `:on`, which the check resolves to the attribute
 ; its claim keeps; `:name` follows the head, then any other attribute;
 ; what it writes is each `(assert FACT)` and `(retract FACT)` among its
-; premises (`syntax/effect`). Its name and trigger are part of what the
-; rule is, and it is revoked by them, `(retract (effect :todo/toggle!
-; :name :app.todo/flip))`, every effect on the trigger by `:name _`.
+; premises (`syntax/effect`), one fact each, its layer inside the fact,
+; `(assert (?todo :todo/status ?next :in :session))`. What must not hold
+; is written among its premises too, `(unless (?todo :todo/done true))`,
+; and goes under the `induce`'s `:unless` (the `unless` rule below). Its
+; name and trigger are part of what the rule is, and it is revoked by
+; them, `(retract (effect :todo/toggle! :name :app.todo/flip))`, every
+; effect on the trigger by `:name _`. A premised `assert` or `retract`
+; written with `:on` and `:name` is an effect as well.
 (deduce {:when   #{(expand (effect ?head :name ?name ... {?key ?value} ... ?body))
                    (:fact ?head) (:keyword ?name)
                    ({:head ?head :body [... ?body]} syntax/effect

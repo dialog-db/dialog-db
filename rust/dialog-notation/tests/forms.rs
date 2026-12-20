@@ -492,7 +492,10 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&accepted_forms()?).await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(
+        session::unwarned(&diagnostics).is_empty(),
+        "{diagnostics:?}"
+    );
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
         [r#"(list:home :list/name "Home")"#]

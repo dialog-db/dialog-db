@@ -1182,7 +1182,10 @@ pub(crate) const EFFECT: &str = "effect";
 /// a dotted domain and a name, no claim declares as a short name is that
 /// attribute. A trigger no claim declares is refused as a read of it is,
 /// [`Relations::undeclared`]; one of several claims keeping their facts
-/// under several attributes is refused, as which is meant is not said.
+/// under several attributes is refused, [`Error::Ambiguous`], as which is
+/// meant is not said: a revoke resolves the trigger by its name alone,
+/// where an effect's head is told among claims of one name by its value,
+/// so such a trigger is revoked by the attribute written in full.
 fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
     let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
                  :todo/toggle! :name :app.todo/flip))`, or every effect on a trigger by `:name _`";
@@ -1219,15 +1222,13 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
         several => {
             return Err((
                 vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{trigger} names the claims of {}: an effect fires on one attribute, so \
-                     revoke it by the one, written in full",
+                Error::Ambiguous(
+                    trigger.to_string(),
                     several
                         .iter()
                         .map(|attribute| format!(":{attribute}"))
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                )),
+                        .collect(),
+                ),
             ));
         }
     };

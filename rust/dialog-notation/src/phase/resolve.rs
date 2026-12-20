@@ -360,8 +360,9 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
 /// premise reads by any name. `None` where `core` names no trigger.
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
-/// is no relation is [`Error::Unnamed`], and one no premise reads,
-/// [`Error::Untriggered`].
+/// is no relation is [`Error::Unnamed`], one no premise reads,
+/// [`Error::Untriggered`], and a short name its premises read as two
+/// attributes, [`Error::Ambiguous`].
 fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     let Some(on) = core.key("on") else {
         return Ok(None);
@@ -390,15 +391,13 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
         several => Err((
             Vec::new(),
-            Error::Refused(format!(
-                "{on} triggers the effect, and its premises read it as {}: an effect fires on \
-                 one attribute, so write the one it fires on in full",
+            Error::Ambiguous(
+                on.to_string(),
                 several
                     .iter()
                     .map(|attribute| format!(":{attribute}"))
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            )),
+                    .collect(),
+            ),
         )),
     }
 }

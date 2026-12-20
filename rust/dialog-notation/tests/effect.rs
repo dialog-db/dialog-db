@@ -26,8 +26,8 @@
 
 use anyhow::Result;
 use dialog_corpus::{Entity, Update as _, Value};
-use dialog_notation::apply::Installation;
 use dialog_notation::apply::Writer;
+use dialog_notation::apply::{Installation, Stray};
 use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
@@ -125,6 +125,11 @@ fn refusal(text: &str) -> Result<Error> {
         .refusal
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{text} is refused with no error: {}", refused.message))
+}
+
+/// The symbol `name`, a relation's name.
+fn symbol(name: &str) -> Value {
+    Value::Symbol(name.parse().expect("a relation's name"))
 }
 
 /// The label `name` and `trigger` say.
@@ -428,21 +433,27 @@ where
     }
 }
 
-/// The rules a report says a form uninstalled.
-fn uninstalled(did: &[Did]) -> Vec<Entity> {
-    did.iter()
+/// The rules a report says a revoke took: its one `Did::Revoked`, which
+/// is there whether it took any or none.
+fn revoked(did: &[Did]) -> Vec<Entity> {
+    let revokes: Vec<&Vec<Entity>> = did
+        .iter()
         .filter_map(|did| match did {
-            Did::Uninstalled(rule) => Some(rule.clone()),
+            Did::Revoked { rules, .. } => Some(rules),
             _ => None,
         })
-        .collect()
+        .collect();
+    match revokes.as_slice() {
+        [rules] => (*rules).clone(),
+        _ => panic!("one revoke: {did:?}"),
+    }
 }
 
-/// The stray names a report says a revoke found.
-fn strayed(did: &[Did]) -> Vec<(Entity, String)> {
+/// What a report says a revoke found set aside.
+fn strayed(did: &[Did]) -> Vec<(Entity, Stray)> {
     did.iter()
         .filter_map(|did| match did {
-            Did::Strayed(rule, name) => Some((rule.clone(), name.clone())),
+            Did::Strayed(rule, stray) => Some((rule.clone(), stray.clone())),
             _ => None,
         })
         .collect()
@@ -493,7 +504,13 @@ where
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name :app.todo/flip))")
         .await?;
-    assert_eq!(uninstalled(&did), vec![flip.clone()]);
+    assert_eq!(revoked(&did), vec![flip.clone()]);
+    assert!(
+        did.iter()
+            .any(|did| matches!(did, Did::Revoked { trigger, name, .. }
+            if trigger == "app.todo/toggle" && name.as_deref() == Some("app.todo/flip"))),
+        "{did:?}"
+    );
     assert!(desk.stored(&flip, "source").await?.is_empty());
     assert!(desk.stored(&flip, "name").await?.is_empty());
     assert!(desk.stored(&flip, "trigger").await?.is_empty());
@@ -520,13 +537,19 @@ where
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name :app.todo/flip))")
         .await?;
-    assert!(uninstalled(&did).is_empty(), "{did:?}");
+    assert!(revoked(&did).is_empty(), "{did:?}");
 
     // Every effect left on the toggle, whatever its name.
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name _))")
         .await?;
-    assert_eq!(uninstalled(&did), vec![seen.clone()]);
+    assert_eq!(revoked(&did), vec![seen.clone()]);
+    assert!(
+        did.iter()
+            .any(|did| matches!(did, Did::Revoked { trigger, name: None, .. }
+            if trigger == "app.todo/toggle")),
+        "{did:?}"
+    );
     assert!(desk.stored(&seen, "source").await?.is_empty());
     assert_eq!(desk.stored(&rename, "source").await?.len(), 1);
     desk.apply("(assert (todo:3 :todo/status false))").await?;
@@ -558,7 +581,7 @@ where
             "{FLIP}\n(retract (effect :todo/toggle! :name :app.todo/flip))"
         ))
         .await?;
-    assert_eq!(uninstalled(&did), vec![flip.clone()]);
+    assert_eq!(revoked(&did), vec![flip.clone()]);
     assert!(desk.stored(&flip, "source").await?.is_empty());
     Ok(())
 }
@@ -583,7 +606,7 @@ where
     changes.record(
         "dialog.rule/name".parse()?,
         flip.clone(),
-        Value::Symbol("app.todo/seen".parse()?),
+        symbol("app.todo/seen"),
         dialog_corpus::Cardinality::Many,
     );
     dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
@@ -593,10 +616,10 @@ where
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name :app.todo/seen))")
         .await?;
-    assert!(uninstalled(&did).is_empty(), "{did:?}");
+    assert!(revoked(&did).is_empty(), "{did:?}");
     assert_eq!(
         strayed(&did),
-        vec![(flip.clone(), "app.todo/seen".to_string())]
+        vec![(flip.clone(), Stray::Name(symbol("app.todo/seen")))]
     );
     desk.apply("(assert (todo:1 :todo/status false))").await?;
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
@@ -609,10 +632,10 @@ where
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! :name :app.todo/flip))")
         .await?;
-    assert_eq!(uninstalled(&did), vec![flip.clone()]);
+    assert_eq!(revoked(&did), vec![flip.clone()]);
     assert_eq!(
         strayed(&did),
-        vec![(flip.clone(), "app.todo/seen".to_string())]
+        vec![(flip.clone(), Stray::Name(symbol("app.todo/seen")))]
     );
     assert!(desk.stored(&flip, "name").await?.is_empty());
     assert!(desk.stored(&flip, "source").await?.is_empty());
@@ -683,4 +706,259 @@ async fn a_peers_stray_name_takes_no_rule_on_a_filesystem_branch() -> Result<()>
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     a_stray_name_takes_no_rule(operator, branch).await
+}
+
+/// Claims of one short name kept under two attributes, `:todo/x` told
+/// apart by its record.
+const TWO_X: &str = r#"(claim (:todo/x {:a text}) :app.x/a)
+(claim (:todo/x {:b text}) :app.x/b)"#;
+
+/// A trigger of a short name that names two attributes is refused at the
+/// check, `Error::Ambiguous`, naming both: an `induce`'s `:on` its
+/// premises read as two claims, and a revoke's trigger, which is resolved
+/// by its name alone.
+#[dialog_common::test]
+fn an_ambiguous_trigger_is_refused_at_the_check() -> Result<()> {
+    for text in [
+        "(induce {:when #{(?t :todo/x {:a ?v}) (?t :todo/x {:b ?w})}
+                  :assert #{(?t :todo/seen true)} :on :todo/x})",
+        "(retract (effect :todo/x :name _))",
+    ] {
+        let refused = refusal(&format!("{TWO_X}\n{text}"))?;
+        assert!(
+            matches!(&refused, Error::Ambiguous(on, attributes)
+                if on == ":todo/x" && *attributes == [":app.x/a", ":app.x/b"]),
+            "{text}: {refused:?}"
+        );
+    }
+    // Written in full, the attribute is revoked.
+    assert!(
+        refusal(&format!("{TWO_X}\n(retract (effect :app.x/a :name _))")).is_err(),
+        "accepted"
+    );
+    Ok(())
+}
+
+/// An effect's body that writes one fact a write, its layer inside the
+/// fact: anything else is refused, saying how it is written.
+#[dialog_common::test]
+fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
+    for (write, says) in [
+        (
+            "(assert (?todo :todo/seen true) (?todo :todo/status true))",
+            "is no one fact",
+        ),
+        (
+            "(assert (?todo :todo/seen true) :in :session)",
+            "`:in` goes inside the fact",
+        ),
+        (
+            "(assert* [(?todo :todo/seen true)])",
+            "is no write of an effect",
+        ),
+        (
+            "(retract* [(?todo :todo/seen _)])",
+            "is no write of an effect",
+        ),
+    ] {
+        let refused = refusal(&format!(
+            "(effect (?c :todo/toggle! {{:item ?todo}}) :name :app.todo/flip
+               (?todo :todo/status ?s)
+               {write})"
+        ))?;
+        assert!(
+            matches!(&refused, Error::Refused(why) if why.contains(says)),
+            "{write}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What must not hold is written `(unless …)` among an effect's premises,
+/// and the effect fires only while it does not; and a premised `assert`
+/// with `:on` and `:name` is an effect too, labeled as `effect` labels.
+#[dialog_common::test]
+async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(effect (?c :todo/toggle! {:item ?todo}) :name :app.todo/flip
+               (?todo :todo/status ?s)
+               (unless (?todo :todo/seen true))
+               (?s boolean/not ?next)
+               (assert (?todo :todo/status ?next)))",
+        )
+        .await?;
+    notebook
+        .submit("(assert (todo:1 :todo/status false)) (assert (todo:2 :todo/status false)) (assert (todo:2 :todo/seen true))")
+        .await?;
+    notebook
+        .submit("(:todo/toggle! {:item todo:1}) (:todo/toggle! {:item todo:2})")
+        .await?;
+    let (rows, _) = notebook.submit("(select (?t :todo/status ?s))").await?;
+    assert_eq!(
+        rows,
+        vec!["(todo:1 :todo/status true)", "(todo:2 :todo/status false)"]
+    );
+    let premised = one_induced(
+        "(assert (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
+           (?c :todo/toggle! {:item ?todo}))",
+    )?;
+    assert_eq!(premised.label(), &label("app.todo/x", "app.todo/toggle"));
+    Ok(())
+}
+
+/// A premised `assert` written with `:name` and no `:on`, as the fixtures
+/// write one, is taken, with a warning that names it and says how to
+/// make it revocable; a revoke by its name takes nothing, and says so, a
+/// `Did::Revoked` of no rule, and the rule fires on.
+#[dialog_common::test]
+async fn a_name_without_a_trigger_is_warned_and_its_revoke_reports_nothing_taken() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let checked = check(
+        &mut desk.analyzer.clone(),
+        "(assert (?todo :todo/seen true) :name :app.todo/x (?c :todo/toggle! {:item ?todo}))",
+    );
+    assert!(checked.refusals().next().is_none());
+    let warnings: Vec<&str> = checked
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.refusal.is_none())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(
+        warnings.iter().any(|message| message
+            .contains("the rule `:name :app.todo/x` is written with no `:on`")
+            && message.contains("its name is not stored")
+            && message.contains("add `:on <trigger>`")
+            && message.contains("or write it as an `effect`")),
+        "{warnings:?}"
+    );
+    desk.install(
+        "(assert (?todo :todo/seen true) :name :app.todo/x (?c :todo/toggle! {:item ?todo}))",
+    )
+    .await?;
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! :name :app.todo/x))")
+        .await?;
+    assert!(
+        did.iter()
+            .any(|did| matches!(did, Did::Revoked { trigger, name, rules }
+            if trigger == "app.todo/toggle"
+                && name.as_deref() == Some("app.todo/x")
+                && rules.is_empty())),
+        "{did:?}"
+    );
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert!(desk.seen("todo:1").await?, "the rule fires on");
+    Ok(())
+}
+
+/// A rule retracted by its entity after a revoke in the same document
+/// took it is refused at the check, `Error::Unruled`, naming the revoke,
+/// and the document writes nothing: applied, it would find no rule.
+#[dialog_common::test]
+async fn a_rule_retracted_after_its_revoke_is_refused_at_the_check() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let before = desk.branch.revision();
+    let text = format!(
+        "(assert (todo:1 :todo/status false))
+         (retract (effect :todo/toggle! :name :app.todo/flip))
+         (retract {flip})"
+    );
+    let checked = check(&mut desk.analyzer.clone(), &text);
+    let refused = checked
+        .refusals()
+        .next()
+        .and_then(|refused| refused.refusal.clone());
+    assert!(
+        matches!(&refused, Some(Error::Unruled(rule, by))
+            if *rule == flip.to_string() && by.contains("retract (effect")),
+        "{refused:?}"
+    );
+    assert!(desk.apply(&text).await.is_err());
+    assert_eq!(desk.branch.revision(), before, "nothing is written");
+    // Defined again between the two, the rule is there to retract.
+    desk.apply(&format!(
+        "(retract (effect :todo/toggle! :name :app.todo/flip)) {FLIP} (retract {flip})"
+    ))
+    .await?;
+    Ok(())
+}
+
+/// What a revoke finds under the trigger index that the bodies do not
+/// bear out, each written as a peer's data arrives: a rule whose body
+/// does not decode, a rule whose body fires on another trigger, and a
+/// name that is no symbol. Each is reported, `Did::Strayed`, and none is
+/// taken: the effect on the trigger is.
+async fn reports_what_is_set_aside<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let rename = desk.install(RENAME).await?;
+    let forged: Entity = "rule:forged".parse()?;
+    let mut changes = dialog_corpus::Changes::new();
+    for (the, of, is) in [
+        ("dialog.rule/source", &forged, Value::Bytes(vec![1, 2, 3])),
+        ("dialog.rule/trigger", &forged, symbol("app.todo/toggle")),
+        ("dialog.rule/trigger", &rename, symbol("app.todo/toggle")),
+        ("dialog.rule/name", &flip, Value::String("flip".into())),
+    ] {
+        changes.record(
+            the.parse()?,
+            of.clone(),
+            is,
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
+    desk.branch.refresh(&desk.operator).await?;
+
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! :name :app.todo/flip))")
+        .await?;
+    assert_eq!(revoked(&did), vec![flip.clone()]);
+    let mut found = strayed(&did);
+    found.sort_by_key(|(rule, _)| rule.to_string());
+    let mut expected = vec![
+        (forged.clone(), Stray::Undecodable),
+        (
+            rename.clone(),
+            Stray::Trigger(Some("app.todo/rename".into())),
+        ),
+        (flip.clone(), Stray::Name(Value::String("flip".into()))),
+    ];
+    expected.sort_by_key(|(rule, _)| rule.to_string());
+    assert_eq!(found, expected);
+    assert_eq!(desk.stored(&rename, "source").await?.len(), 1, "kept");
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn a_revoke_reports_what_is_set_aside_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    reports_what_is_set_aside(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn a_revoke_reports_what_is_set_aside_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    reports_what_is_set_aside(operator, branch).await
 }
