@@ -127,24 +127,46 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     Ok(())
 }
 
-/// A claim declared under the `!` name itself, `(claim (:demo/go! …)
-/// …)`, is the one a `!` names: the shorthand reads only a `!` name
-/// nothing declares, so that claim takes a named channel where the
-/// derived one is refused, `Error::Sent`. (It said `:in :channel` until
-/// a claim came to say no layer, decision A' of 2026-12-20.)
+/// A claim is declared by its plain name: one declared under a `!`
+/// name, `(claim (:demo/go! …) …)`, is refused at the check,
+/// `Error::BangClaim`, naming the plain name to declare and the `!` send,
+/// and nothing of the document is written (taken by agents 2026-12-20, to
+/// confirm). It was accepted, as the claim a `!` names, kept in the
+/// channel by `:in :channel`; with claims saying no layer it would keep
+/// its facts in the primary, committed and synced. A `!` read naming
+/// another channel of a claim declared plainly is still `Error::Sent`.
 #[dialog_common::test]
-fn it_reads_bang_only_where_nothing_declares_it() -> Result<()> {
-    let checked = check(
-        &mut Analyzer::new()?,
-        "(claim (:demo/go! {:n text}) :demo.go/go)
-         (claim (:demo/go {:n text}) :demo.go/plain)
+async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
+    let document = "(claim (:demo/go! {:n text}) :demo.go/go)
          (claim (:demo/seen* text) :demo.seen/seen)
-         (assert (?t :demo/seen* ?n) (?t :demo/go! {:n ?n} :in channel:outbox))",
-    );
-    let refused: Vec<String> = checked.refusals().map(|r| r.message.clone()).collect();
+         (assert (x:1 :demo/seen* \"beside\"))";
+    let checked = check(&mut Analyzer::new()?, document);
+    let errors: Vec<Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
     assert!(
-        refused.is_empty(),
-        "the claim declared under the `!` name takes a named channel: {refused:?}"
+        matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
+            if name == ":demo/go!" && plain == ":demo/go"),
+        "{errors:?}"
+    );
+    let mut notebook = Notebook::open().await?;
+    let refused = notebook
+        .submit(document)
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(refused, Err(Ok(Error::BangClaim(..)))),
+        "{refused:?}"
+    );
+    assert!(
+        rows(
+            &mut notebook,
+            "(claim (:demo/seen* text) :demo.seen/seen) (select (?t :demo/seen* ?n :in _))"
+        )
+        .await?
+        .is_empty(),
+        "nothing is written"
     );
     let checked = check(
         &mut Analyzer::new()?,

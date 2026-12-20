@@ -52,8 +52,18 @@ What this changes for you:
   every layer as a bare read did.
 - A definition read in another's body reads in the layer the outer read
   names, to any depth; a member naming a layer keeps it at every depth.
-  A member written `:in _` inside a definition is still stored as a
-  blank, and so is read in the outer read's layer.
+- A member written `:in _` inside a definition is still stored as a
+  blank, and so is read in the layer the definition is read in (#1139,
+  kept for v0.6). With a read naming no layer reading the primary, such a
+  member no longer elects across every layer on the default read path: a
+  concept `(?t :todo/title ?x :in _)` selected naming no layer answers
+  the primary's title. Read the definition itself `:in _` for the
+  election across every layer.
+- A fold read directly, `(count …)` or `(distinct …)` in a select or in
+  a rule's premise, naming no layer folds what the primary holds, as the
+  read does; the fold's relation, named by a hash of what it reads,
+  includes the layer, so its name changes. A fold in a definition's body
+  folds where the definition is read, as before.
 - A concept, view or `deduce` whose every member names its own layer,
   `(concept (?t :todo/pinned {:title ?x}) (?t :todo/title ?x :in
   :session))`, read in a named layer (`:in :memory`, the default of an
@@ -64,7 +74,11 @@ What this changes for you:
   no stack orders no longer fails such a read with
   `EvaluationError::UnorderedLayers` (read `:in ?layer` with the layer
   free, or `:in _`, it still does). This is a change to `dialog-query`
-  (`DeductiveRule::within_layer`).
+  (`DeductiveRule::within_layer`). The named-layer and the free-layer
+  reads disagree: `:todo/pinned`, whose one member reads `:in :memory`,
+  read `:in :session` answers the primary's title in the session, while
+  read `:in ?l` with the layer free it is not evaluated within a layer
+  and answers the title in the primary alone, not once a layer.
 - An attribute read of a relation derived on a cycle of rules naming its
   layer by a constant, which every unmarked read now does, answers what a
   read naming none answered, the fixpoint's rows, as a recursive concept
@@ -76,17 +90,26 @@ What this changes for you:
   naming no layer, and a select naming no layer reads the shape's body
   in the primary. A call naming a layer was refused,
   `ShapeError::Called`; a select of a shape naming a layer was refused
-  too, as a read of a shape's value other than by a select.
+  too, as a read of a shape's value other than by a select. A shape read
+  in a layer a variable names, by a select or a call, is refused,
+  `ShapeError::LayerVariable`, a new variant naming the remedies (a
+  constant layer, or `:in _`).
 - `(claim (:x/y text :in :session) …)` and `(claim (:x/y text) {:the
   :app.x/y :in :session})` are refused at the check,
   `Error::ClaimLayer`, a new variant naming the layer and the remedy,
   `:in :session` written on the facts; nothing of the document is
-  written. `Error::Layered`, a claim saying two layers, is no longer
-  raised. `Claim::layer` is `None` for every claim a document declares;
+  written. `Error::Layered`, a claim saying two layers, is removed.
+  `Claim::layer` is `None` for every claim a document declares;
   the claim a `!` name derives keeps `channel`, so `(:x/y! …)` reads and
   writes the channel as before. A claim declared in the channel, which a
   page's handler could post and a write of which went to the channel, is
   now written `:in :channel` on the fact, or sent by its `!` name.
+- A claim declared under a `!` name, `(claim (:demo/go! …) …)`, is
+  refused at the check, `Error::BangClaim`, a new variant naming the
+  remedy: declare `:demo/go` and send `(:demo/go! …)`. It was the claim
+  the `!` name read, kept in the channel by its `:in :channel`; saying no
+  layer, it would have kept its facts in the primary. A concept may still
+  be named `:x/y!`: it derives and is never written.
 - The notation's fixtures and tests are ported: the layered todo's
   `:layer/hidden`, `:sidebar/destination`, `:sidebar/dragging`,
   `:sidebar/over` and `:list/dragging`, the chat's page channel and
@@ -113,11 +136,24 @@ R48 agreed claims lose `:in`).
 - A rule stored by an earlier release, its premise blank, is not
   rewritten: it loads and answers under its identity as stored, electing
   across every layer (pinned by `default_layer.rs`
-  `it_answers_a_rule_stored_with_a_blank_premise_as_stored`). Written now
-  with `:in _` on the premise, the same rule compiles to that identity.
-  A document submitted again after upgrading can store the new rule
-  beside the old one; retract the old one by its entity, `(retract
-  rule:…)`, where both would fire.
+  `it_answers_a_rule_stored_with_a_blank_premise_as_stored`, the
+  grocery toggle `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL`
+  arriving through a pull). Written now with `:in _` on the premise, the
+  same rule compiles to that identity.
+- Every document submitted again after upgrading stores a second
+  inductive rule beside each old one whose premise named no layer: the
+  old rule keeps electing across every layer, the new one reads the
+  primary, and both fire on the same trigger. Where the session holds a
+  value the primary does not, the two read different values in one
+  firing, and an unstarred head can be written twice with two values.
+  Retract the old rules before submitting again: list what a branch
+  stores, `(claim (:rule/source any) :dialog.rule/source) (select (?r
+  :rule/source _ :in _))` (or keep the entities a submission reports as
+  installed, `Did::Installed`), and retract each old inductive rule of
+  the document by its entity, `(retract rule:…)`. `Branch::upgrade_rules`
+  does not do it: a blank premise is a rule an author may still mean, and
+  nothing stored says which document wrote it. A helper that retracts the
+  rules a document replaces is open.
 - An older release reads what this one writes: nothing new is stored but
   a layer constant on a premise, which it already reads. It answers a
   read of a definition pinned to its own layers `:in` a layer as it did,

@@ -762,6 +762,15 @@ impl Claim {
                 ),
             )
         })?;
+        // A claim is declared by its plain name and sent by its `!` name,
+        // which is the channel's (R46): a claim declared under a `!` name
+        // would keep its facts where a write naming no layer goes.
+        if let Some(plain) = name.strip_suffix('!') {
+            return Err((
+                name_at,
+                Error::BangClaim(written.to_string(), format!(":{name}"), format!(":{plain}")),
+            ));
+        }
         let value = Type::read(&value).map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],

@@ -306,6 +306,20 @@ pub enum ShapeError {
         /// The relation.
         relation: String,
     },
+    /// A select or a call of a rule kept as a shape that reads it in a
+    /// layer a variable names: a shape's body is read in one layer the
+    /// read names by a constant, or across every layer, and a variable
+    /// would read it in one layer nothing says.
+    #[error(
+        "{relation} is kept as a shape, and is read `:in {layer}`: a shape is read in a layer a \
+         constant names, `:in :session`, or across every layer, `:in _`"
+    )]
+    LayerVariable {
+        /// The shaped rule's relation.
+        relation: String,
+        /// The layer variable, as written.
+        layer: String,
+    },
 }
 
 impl ShapeError {
@@ -342,7 +356,8 @@ impl ShapeError {
             | ShapeError::Undetermined(_)
             | ShapeError::Unrooted(_)
             | ShapeError::Stored { .. }
-            | ShapeError::Redefined { .. }) => other,
+            | ShapeError::Redefined { .. }
+            | ShapeError::LayerVariable { .. }) => other,
         }
     }
 }
@@ -1687,7 +1702,18 @@ pub(crate) fn filled(tree: &Syntax, bound: &BTreeMap<String, Syntax>) -> Syntax 
 impl Subscription {
     /// `tree`, where it is a select whose one read is of a relation of
     /// `shapes`, as the analyzer writes one: `(rule (report READ) READ)`.
-    pub(crate) fn of(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Self> {
+    ///
+    /// A select naming its layer by a variable is refused,
+    /// [`ShapeError::LayerVariable`].
+    pub(crate) fn of(
+        tree: &Syntax,
+        shapes: &BTreeMap<String, Shaped>,
+    ) -> Result<Option<Self>, ShapeError> {
+        Self::read(tree, shapes).transpose()
+    }
+
+    /// [`Self::of`], `None` where `tree` is no such select.
+    fn read(tree: &Syntax, shapes: &BTreeMap<String, Shaped>) -> Option<Result<Self, ShapeError>> {
         if tree.applies() != Some("rule") {
             return None;
         }
@@ -1701,18 +1727,24 @@ impl Subscription {
         }
         let (relation, subject, value, layer) = read_of(read)?;
         let shaped = shapes.get(&relation)?;
+        if let Some(Syntax::Variable(name)) = layer {
+            return Some(Err(ShapeError::LayerVariable {
+                relation,
+                layer: format!("?{name}"),
+            }));
+        }
         // A select names its layer, `:in :memory` where it names none:
         // the shape's body is read within it.
         let shaped = match layer {
             Some(layer) => shaped.within(layer),
             None => shaped.clone(),
         };
-        Some(Self {
+        Some(Ok(Self {
             shaped,
             subject: subject.clone(),
             value: value.clone(),
             said: None,
-        })
+        }))
     }
 
     /// The subject it asks of, where it asks of one.
@@ -1888,6 +1920,12 @@ pub(crate) fn called(
             kept.push(premise.clone());
             continue;
         };
+        if let Some(Syntax::Variable(name)) = layer {
+            return Err(ShapeError::LayerVariable {
+                relation: callee.name.clone(),
+                layer: format!("?{name}"),
+            });
+        }
         calls += 1;
         let refused = || ShapeError::Called {
             premise: premise.to_string(),

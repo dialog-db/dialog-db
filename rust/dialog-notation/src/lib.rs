@@ -378,8 +378,8 @@ impl Error {
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
-            Error::Layered(a, b, c) => Error::Layered(a, b, c),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
+            Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
@@ -823,11 +823,6 @@ pub enum Error {
     /// variant of its own, `:in (max ?layer)`.
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
-    /// A claim that says its layer twice, in its head and after it, as
-    /// two layers: the claim, and the two. No longer raised: a claim says
-    /// no layer ([`Error::ClaimLayer`]).
-    #[error("{0} says `:in {1}` in its head and `:in {2}` after it: say its layer once")]
-    Layered(String, String, String),
     /// A claim that says a layer, `(claim (:x/y text :in :session) …)`
     /// or `{:the … :in :session}`: a claim says no layer (R46–R48;
     /// decision A', taken by agents 2026-12-20, to confirm). The claim
@@ -839,6 +834,15 @@ pub enum Error {
          the primary, a concept's or a view's member in the layer it is read in"
     )]
     ClaimLayer(String, String, String),
+    /// A claim declared under a `!` name, `(claim (:demo/go! …) …)`: a
+    /// claim is declared by its plain name, and `!` is the channel it is
+    /// sent in (R46; taken by agents 2026-12-20, to confirm). The claim as
+    /// written, the name, and the plain name to declare instead.
+    #[error(
+        "{0} declares {1}: a claim is declared by its plain name, `{2}`, and sent in the \
+         channel by its `!` name, `({1} …)`"
+    )]
+    BangClaim(String, String, String),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.

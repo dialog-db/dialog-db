@@ -705,7 +705,7 @@ fn compiled_under(
     analyzer: &mut Analyzer,
     prior: &std::collections::BTreeMap<String, crate::view::shape::Shaped>,
 ) -> Result<Vec<Step>, Error> {
-    if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes()) {
+    if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
     let mut steps = crate::compile::compiled_with(tree, analyzer.shapes(), &analyzer.functional())?;
@@ -1374,8 +1374,8 @@ mod tests {
             Error::CollectionAttribute(..) => "collection-attribute",
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
-            Error::Layered(..) => "layered",
             Error::ClaimLayer(..) => "claim-layer",
+            Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
             Error::Shape(_) => "shape",

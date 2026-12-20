@@ -1457,19 +1457,18 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
-/// concept `:todo/placed*` fail whenever they run, with the engine's
-/// `EvaluationError::UnorderedLayers`: they read `:in ?l`, the layer
-/// free, a deduction each of whose premises names its own layer, the two
-/// unordered (the concept read `:in ?layer`, the layer free, too: read in
-/// a named layer, it is evaluated within it, and its member reads the
-/// deduction within that layer). (They read it `:in ?l` with `?l` bound before, which
-/// answers within that layer since decision A' of 2026-12-20,
-/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`.)
-/// Beside them, in one document, a view of other markup over the same
-/// facts, `:todo/plain`, is subscribed alone. Commits that would make
-/// the tripwires fail land, the subscription's polls answer and fold to
-/// what a select answers, and nothing of either tripwire surfaces, while
-/// selecting each of them fails as it should.
+/// concept `:todo/placed*` read `:todo/card`, a deduction whose premises
+/// each name their own layer, the two unordered, in a layer `?l` that
+/// nothing binds, and so fail whenever they run, with the engine's
+/// `EvaluationError::UnorderedLayers`. The concept is selected `:in
+/// ?layer` for the tripwire: read in a named layer it would be evaluated
+/// within that layer, and answer (decision A' of 2026-12-20, as
+/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`
+/// pins). Beside them, in one document, a view of other markup over the
+/// same facts, `:todo/plain`, is subscribed alone. Commits that would
+/// make the tripwires fail land, the subscription's polls answer and fold
+/// to what a select answers, and nothing of either tripwire surfaces,
+/// while selecting each of them fails as it should.
 #[dialog_common::test]
 async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<()> {
     let mut replica = Replica::open(

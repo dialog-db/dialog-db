@@ -341,6 +341,14 @@ pub(crate) fn lift(
     let Some((at, written)) = written_premises(tree, display) else {
         return Ok(None);
     };
+    // A fold a read evaluated directly folds, a `select`'s or a rule's
+    // premise, reads the primary where the read names no layer, as the
+    // read does (decision A', taken by agents 2026-12-20, to confirm);
+    // one in a definition's body reads where the definition is read.
+    let direct = matches!(
+        tree.applies(),
+        Some("select" | "induce" | "assert" | "retract")
+    );
     let operand = tree.operand().cloned().unwrap_or_default();
     let base = Path::new();
     let from = match at {
@@ -384,8 +392,15 @@ pub(crate) fn lift(
                     kept.push(member.clone());
                     continue;
                 }
-                let folding = folding(member, &others, relations, &mut lifted, &mut binding)
-                    .map_err(refuse)?;
+                let folding = folding(
+                    member,
+                    &others,
+                    relations,
+                    &mut lifted,
+                    &mut binding,
+                    direct,
+                )
+                .map_err(refuse)?;
                 if !folding.grouped {
                     kept.push(folding.read(&folding.out).map_err(refuse)?);
                     continue;
@@ -413,8 +428,15 @@ pub(crate) fn lift(
             premises.push(premise.clone());
             continue;
         }
-        let folding =
-            folding(premise, &others, relations, &mut lifted, &mut binding).map_err(refuse)?;
+        let folding = folding(
+            premise,
+            &others,
+            relations,
+            &mut lifted,
+            &mut binding,
+            direct,
+        )
+        .map_err(refuse)?;
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.
@@ -526,13 +548,15 @@ fn unless_folding(premise: &Syntax) -> Option<&[Syntax]> {
 
 /// The fold `premise` reads, checked against the premises `others` beside
 /// it, its claim and rule added to `lifted` once, and the variable it
-/// binds to `binding`.
+/// binds to `binding`. A fold `direct`ly read, a `select`'s or a rule
+/// premise's, naming no layer reads `:in :memory`.
 fn folding(
     premise: &Syntax,
     others: &[&Syntax],
     relations: &Relations,
     lifted: &mut Lifted,
     binding: &mut Vec<(String, Syntax)>,
+    direct: bool,
 ) -> Result<Folding, Error> {
     let Some((Some(subject), relation_name, value)) = fact_parts(premise) else {
         return Err(Error::Refused(format!(
@@ -599,7 +623,9 @@ fn folding(
         Some(Syntax::Variable(_)) | Some(Syntax::Blank) => Some(Syntax::Blank),
         other => other,
     };
-    let layer = applied_layer(premise).cloned();
+    let layer = applied_layer(premise)
+        .cloned()
+        .or_else(|| direct.then(|| super::keyword(crate::primitive::MEMORY)));
     if let Some(Syntax::Variable(name)) = &layer {
         return Err(Error::Unsupported(format!(
             "{premise} folds what it reads in the layer ?{name}: a fold reads in a layer \

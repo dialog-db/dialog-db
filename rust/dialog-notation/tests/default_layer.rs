@@ -371,49 +371,313 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
     Ok(())
 }
 
-/// A rule stored before this release, its premise naming no layer and so
-/// stored with a blank layer, which elects across every layer, keeps the
-/// identity it was stored under and answers as stored: written now, such
-/// a premise says `:in _`, which compiles to the rule the previous release
-/// stored, while a premise naming no layer now compiles to `:in :memory`,
-/// another rule.
+/// A rule stored by the release before decision A', grocery's toggle,
+/// whose premise reading `:grocery/item` named no layer and so was stored
+/// with a blank one, arrives through a pull as a peer's data does and is
+/// held under the identity `rule_identities.rs` recorded for it on
+/// `feat/m1.2`, `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL`. It
+/// answers exactly as before: its premise elects across every layer, so
+/// an item whose `:grocery/done` the session alone holds is read, and the
+/// toggle writes its flip into the primary. Written now, the premise says
+/// `:in _` to compile to that rule; naming no layer it is another rule,
+/// which reads the primary and would not fire here.
 #[dialog_common::test]
 async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()> {
-    let rules = |text: &str| -> Result<Vec<String>> {
-        let checked = check(&mut Analyzer::new()?, text);
-        Ok(checked
+    const STORED: &str = "rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL";
+    const CLAIMS: &str = r#"(claim (:grocery/name text)
+          {:the :demo.grocery/name :cardinality :one})
+        (claim (:grocery/done boolean)
+          {:the :demo.grocery/done :cardinality :one})
+        (claim (:grocery/toggle {:item entity})
+          {:the :demo.grocery/toggle})
+        (claim (:grocery/item {:name text :done boolean})
+          {:the :demo.grocery/item})
+        (concept (?item :grocery/item {:name ?name :done ?done})
+          (?item :grocery/name ?name :grocery/done ?done))"#;
+    let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
+        let checked = check(
+            &mut Analyzer::new()?,
+            &format!(
+                "{CLAIMS}
+                 (assert (?item :grocery/done ?flipped)
+                   :name :grocery/flip
+                   (_ :grocery/toggle! {{:item ?item}})
+                   {premise}
+                   (?done boolean/not ?flipped))"
+            ),
+        );
+        checked
             .steps()
             .iter()
-            .filter_map(|step| match step {
-                Step::Induce(rule) => Some(rule.this().to_string()),
+            .find_map(|step| match step {
+                Step::Induce(rule) => Some(rule.clone()),
                 _ => None,
             })
-            .collect())
+            .ok_or_else(|| anyhow::anyhow!("{:?}", checked.diagnostics()))
     };
-    let stored = r#"(claim (:todo/title text) :app.todo/title)
-        (claim (:todo/copy text) :app.todo/copy)
-        (claim (:todo/poke {:item entity}) :app.todo/poke)
-        (assert (?t :todo/copy ?x) (_ :todo/poke! {:item ?t}) (?t :todo/title ?x :in _))"#;
-    let unmarked = stored.replace(" :in _))", "))");
-    let elected = rules(stored)?;
-    assert_eq!(elected.len(), 1, "{elected:?}");
+    let stored = rule("(?item :grocery/item {:done ?done} :in _)")?;
+    assert_eq!(stored.this().to_string(), STORED);
     assert_ne!(
-        elected,
-        rules(&unmarked)?,
+        rule("(?item :grocery/item {:done ?done})")?
+            .this()
+            .to_string(),
+        STORED,
         "naming no layer is another rule now"
     );
-    let mut notebook = titled().await?;
-    notebook.submit(stored).await?;
-    notebook
-        .submit(
-            r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
-               (:todo/poke! {:item todo:2})"#,
-        )
+    let (mut local, remote) = Notebook::open_two().await?;
+    local
+        .submit(&format!(
+            r#"{CLAIMS}
+               (assert (item:1 :grocery/name "milk"))
+               (assert (item:1 :grocery/done true :in :session))"#
+        ))
         .await?;
-    let rows = notebook
-        .submit("(claim (:todo/copy text) :app.todo/copy) (select (?t :todo/copy ?x))")
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        (&*stored).assert(&mut changes);
+    }
+    dialog_repository::arrive(&remote.branch, &remote.operator, changes).await?;
+    local
+        .branch
+        .set_upstream(&remote.branch)
+        .perform(&local.operator)
+        .await?;
+    local
+        .branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&local.operator)
+        .await?;
+    local
+        .submit(&format!("{CLAIMS} (:grocery/toggle! {{:item item:1}})"))
+        .await?;
+    let rows = local
+        .submit(&format!(
+            "{CLAIMS} (select (item:1 :grocery/done ?d :in :memory))"
+        ))
         .await?
         .0;
-    assert_eq!(rows, [r#"(todo:2 :todo/copy "only-session")"#]);
+    assert_eq!(
+        rows,
+        ["(item:1 :grocery/done false)"],
+        "the stored rule elected the session's `true` and wrote its flip"
+    );
+    Ok(())
+}
+
+/// A fold a read evaluated directly folds, `(count …)` or `(distinct …)`
+/// in a select or in a rule's premise, naming no layer, folds what the
+/// primary holds, as the read does: the session's tag is not counted.
+#[dialog_common::test]
+async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() -> Result<()> {
+    let tags = r#"(claim (:todo/tag* text) :app.todo/tag)
+        (claim (:todo/poke {:item entity}) :app.todo/poke)
+        (claim (:todo/counted natural) :app.todo/counted)
+        (claim (:todo/tagged any) :app.todo/tagged)
+        (assert (?t :todo/counted ?n) (_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n)))
+        (assert (?t :todo/tagged ?s) (_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s)))"#;
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{tags}
+               (assert (todo:1 :todo/tag* "mtag"))
+               (assert (todo:1 :todo/tag* "stag" :in :session))"#
+        ))
+        .await?;
+    for (select, expected) in [
+        (
+            "(select (?t :todo/tag* (distinct ?g)))",
+            r#"(todo:1 :todo/tag* #{"mtag"})"#,
+        ),
+        (
+            "(select (?t :todo/tag* (count ?n)))",
+            "(todo:1 :todo/tag* 1)",
+        ),
+    ] {
+        let rows = notebook.submit(&format!("{tags} {select}")).await?.0;
+        assert_eq!(rows, [expected], "{select}");
+    }
+    notebook
+        .submit(&format!("{tags} (:todo/poke! {{:item todo:1}})"))
+        .await?;
+    for (select, expected) in [
+        (
+            "(select (todo:1 :todo/counted ?n))",
+            "(todo:1 :todo/counted 1)",
+        ),
+        (
+            "(select (todo:1 :todo/tagged ?s))",
+            r#"(todo:1 :todo/tagged #{"mtag"})"#,
+        ),
+    ] {
+        let rows = notebook.submit(&format!("{tags} {select}")).await?.0;
+        assert_eq!(rows, [expected], "{select}");
+    }
+    Ok(())
+}
+
+/// A view read in a layer a variable names, by a select or by a call
+/// from another view, is refused at the check,
+/// `ShapeError::LayerVariable`, naming the remedies, a constant layer or
+/// `:in _`, and nothing of the document is written: a shape's body is
+/// read in one layer the read names, and a variable would read it in one
+/// layer nothing says.
+#[dialog_common::test]
+async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
+    use dialog_notation::view::shape::ShapeError;
+    for read in [
+        "(select (todo:1 :todo/item {:html ?h} :in ?l))",
+        "(claim (:todo/card {:html any}) :app.todo/card)
+         (view/html (?t :todo/card ?html)
+           (?t :todo/item {:html ?item} :in ?l)
+           (?html = [:div ?item]))",
+    ] {
+        let document = format!(
+            r#"{DECLARED} (claim (:todo/note text) :app.todo/note)
+               (assert (todo:9 :todo/note "beside"))
+               {read}"#
+        );
+        let checked = check(
+            &mut Analyzer::new()?.with_policies(session::renderers()),
+            &document,
+        );
+        assert!(
+            checked.refusals().any(|refused| matches!(
+                &refused.refusal,
+                Some(Error::Shape(ShapeError::LayerVariable { layer, .. })) if layer == "?l"
+            )),
+            "{read}: {:?}",
+            checked.diagnostics()
+        );
+        let mut notebook = titled().await?;
+        let refused = notebook
+            .submit(&document)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(
+                refused,
+                Err(Ok(Error::Shape(ShapeError::LayerVariable { .. })))
+            ),
+            "{read}: {refused:?}"
+        );
+        let held = notebook
+            .submit("(claim (:todo/note text) :app.todo/note) (select (?t :todo/note ?x :in _))")
+            .await?
+            .0;
+        assert!(held.is_empty(), "{read}: nothing is written: {held:?}");
+    }
+    Ok(())
+}
+
+/// A relation derived on a cycle of rules read in a layer a constant
+/// names reads its fixpoint as a read naming none does, which keeps no
+/// layer: `:in :memory` and `:in :session` both answer every node reached
+/// through either layer, as a recursive concept read `:in` a layer does
+/// (#1148, confirmed by the coordinator; evaluating a cycle within a
+/// layer is open).
+#[dialog_common::test]
+async fn it_reads_a_relation_on_a_cycle_in_a_named_layer_as_a_bare_read() -> Result<()> {
+    let graph = r#"(claim (:g/edge* entity) :xyz.g/edge)
+        (claim (:g/reach* entity) :xyz.g/reach)
+        (deduce (?x :g/reach* ?y) (?x :g/edge* ?y))
+        (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))"#;
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{graph}
+               (assert (node:a :g/edge* node:b))
+               (assert (node:b :g/edge* node:c :in :session))"#
+        ))
+        .await?;
+    for layer in [" :in :memory", " :in :session", " :in _", ""] {
+        let mut reached = notebook
+            .submit(&format!("{graph} (select (node:a :g/reach* ?y{layer}))"))
+            .await?
+            .0;
+        reached.sort();
+        assert_eq!(
+            reached,
+            ["(node:a :g/reach* node:b)", "(node:a :g/reach* node:c)"],
+            "{layer}"
+        );
+    }
+    Ok(())
+}
+
+/// A concept whose one member names its layer, `:todo/pinned` reading
+/// the title `:in :memory`, read in a named layer is evaluated within it,
+/// each member in the layer it names: read `:in :session` it answers the
+/// primary's title. Read `:in ?l`, the layer free, it is not evaluated
+/// within a layer, and answers the primary's title once, in the primary
+/// alone. The two disagree on whether the session holds the row; both
+/// are pinned as they stand (the named-layer answer confirmed by the
+/// coordinator).
+#[dialog_common::test]
+async fn it_reads_a_pinned_concept_in_a_named_layer_and_in_a_free_one() -> Result<()> {
+    assert_eq!(
+        answered("(select (?t :todo/pinned {:title ?x} :in :session))").await?,
+        [r#"(todo:1 :todo/pinned {:title "memory"})"#]
+    );
+    let placed = r#"(concept (?t :todo/pinned-in* {:title ?x :layer ?l})
+          (?t :todo/pinned {:title ?x} :in ?l))"#;
+    assert_eq!(
+        answered(&format!(
+            "{placed} (select (?t :todo/pinned-in* {{:title ?x :layer ?l}} :in _))"
+        ))
+        .await?,
+        [r#"(todo:1 :todo/pinned-in* {:layer :memory :title "memory"})"#]
+    );
+    Ok(())
+}
+
+/// A member written `:in _` in a definition is stored as one naming no
+/// layer, and so is read in the layer the definition is read in (#1139,
+/// kept for v0.6): read naming no layer, the primary, it no longer elects
+/// across every layer; read `:in _`, it does.
+#[dialog_common::test]
+async fn it_reads_a_member_written_in_any_layer_in_the_definitions_layer() -> Result<()> {
+    let any = "(concept (?t :todo/any {:title ?x}) (?t :todo/title ?x :in _))";
+    assert_eq!(
+        answered(&format!("{any} (select (?t :todo/any {{:title ?x}}))")).await?,
+        [r#"(todo:1 :todo/any {:title "memory"})"#]
+    );
+    let mut elected = answered(&format!(
+        "{any} (select (?t :todo/any {{:title ?x}} :in _))"
+    ))
+    .await?;
+    elected.sort();
+    assert_eq!(
+        elected,
+        [
+            r#"(todo:1 :todo/any {:title "session"})"#,
+            r#"(todo:2 :todo/any {:title "only-session"})"#
+        ]
+    );
+    Ok(())
+}
+
+/// Open: a concept read in a named layer whose member reads a deduced
+/// relation in a layer a variable names that nothing else binds. Read
+/// naming no layer, the primary, the concept is evaluated within the
+/// primary, and its member, naming `?l`, keeps it: it answers a row a
+/// layer of `:todo/one`, `?l` bound to each, the session's included,
+/// though the concept was read in the primary. Pinned as it answers
+/// today; whether the outer layer should bound such a member is open.
+#[dialog_common::test]
+async fn it_reads_a_free_layer_member_of_a_definition_read_in_a_named_layer() -> Result<()> {
+    let via = r#"(concept (?t :todo/via* {:title ?x :layer ?l})
+          (?t :todo/one {:title ?x} :in ?l))"#;
+    assert_eq!(
+        answered(&format!(
+            "{via} (select (?t :todo/via* {{:title ?x :layer ?l}}))"
+        ))
+        .await?,
+        [
+            r#"(todo:1 :todo/via* {:layer :memory :title "memory"})"#,
+            r#"(todo:1 :todo/via* {:layer :session :title "session"})"#,
+            r#"(todo:2 :todo/via* {:layer :session :title "only-session"})"#
+        ]
+    );
     Ok(())
 }
