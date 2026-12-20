@@ -256,6 +256,49 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
     Ok(())
 }
 
+/// A relation derived on a cycle of rules is read by its fixpoint, which
+/// keeps no layer: a select of it, or a rule's premise, naming no layer,
+/// which reads `:in :memory`, answers what it answered before, every
+/// node reached through either layer, as a recursive concept read `:in`
+/// a layer does, and what the check accepts runs.
+#[dialog_common::test]
+async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()> {
+    let graph = r#"(claim (:g/edge* entity) :xyz.g/edge)
+        (claim (:g/reach* entity) :xyz.g/reach)
+        (deduce (?x :g/reach* ?y) (?x :g/edge* ?y))
+        (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
+        (claim (:g/poke {:node entity}) :xyz.g/poke)
+        (claim (:g/seen* entity) :xyz.g/seen)
+        (assert (?x :g/seen* ?y) (_ :g/poke! {:node ?x}) (?x :g/reach* ?y))"#;
+    let mut notebook = titled().await?;
+    notebook
+        .submit(&format!(
+            r#"{graph}
+               (assert (node:a :g/edge* node:b))
+               (assert (node:b :g/edge* node:c :in :session))"#
+        ))
+        .await?;
+    let mut reached = notebook
+        .submit(&format!("{graph} (select (node:a :g/reach* ?y))"))
+        .await?
+        .0;
+    reached.sort();
+    assert_eq!(
+        reached,
+        ["(node:a :g/reach* node:b)", "(node:a :g/reach* node:c)"]
+    );
+    notebook
+        .submit(&format!("{graph} (:g/poke! {{:node node:a}})"))
+        .await?;
+    let mut seen = notebook
+        .submit(&format!("{graph} (select (node:a :g/seen* ?y))"))
+        .await?
+        .0;
+    seen.sort();
+    assert_eq!(seen, ["(node:a :g/seen* node:b)", "(node:a :g/seen* node:c)"]);
+    Ok(())
+}
+
 /// A claim says no layer: one saying `:in` in its head or in its map is
 /// refused at the check with `Error::ClaimLayer`, and nothing of the
 /// document is written when it is submitted.
@@ -299,26 +342,26 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
     Ok(())
 }
 
-/// The `!` name of a claim still reads and writes the channel: a handler
-/// rule reads a send there, and a select of the bare name naming no layer
-/// does not see it.
+/// The `!` name of a claim still reads and writes the channel: a rule
+/// reading the send by its `!` name hears it, and a select of the bare
+/// name naming no layer, the primary, holds nothing of it.
 #[dialog_common::test]
 async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
+    let ping = r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
+        (claim (:todo/poked* entity) :app.todo/poked)
+        (assert (cfg:main :todo/poked* ?t) (_ :todo/poke! {:item ?t}))"#;
     let mut notebook = titled().await?;
-    let rows = notebook
-        .submit(
-            r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
-               (:todo/poke! {:item todo:1})
-               (select (:todo/poke! {:item ?t}))"#,
-        )
+    notebook.submit(ping).await?;
+    notebook
+        .submit(&format!("{ping} (:todo/poke! {{:item todo:1}})"))
+        .await?;
+    let heard = notebook
+        .submit(&format!("{ping} (select (cfg:main :todo/poked* ?t))"))
         .await?
         .0;
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(heard, ["(cfg:main :todo/poked* todo:1)"]);
     let bare = notebook
-        .submit(
-            r#"(claim (:todo/poke {:item entity}) :app.todo/poke)
-               (select (_ :todo/poke {:item ?t}))"#,
-        )
+        .submit(&format!("{ping} (select (?i :todo/poke {{:item ?t}}))"))
         .await?
         .0;
     assert!(bare.is_empty(), "the primary holds no send: {bare:?}");

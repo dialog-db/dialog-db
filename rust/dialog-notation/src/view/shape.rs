@@ -1439,6 +1439,14 @@ pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
     let ([_], 1) = (operand.items.as_slice(), operand.terms.len()) else {
         return premise.clone();
     };
+    // A formula is written as a read is, `(<= ?lo "": ?k)`: only a read
+    // names a layer.
+    if !matches!(
+        crate::primitive::premise(premise),
+        Ok(crate::primitive::Premise::Read(_))
+    ) {
+        return premise.clone();
+    }
     let mut operand = operand.clone();
     for term in operand.terms.values_mut() {
         *term = layered_term(term, layer);

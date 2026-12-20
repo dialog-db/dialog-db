@@ -310,14 +310,16 @@ async fn it_lays_no_rule_on_the_overlay_to_keep_a_view() -> Result<()> {
     Ok(())
 }
 
-/// A fact written to the branch's overlay is seen in the next frame, as
-/// a commit is.
+/// A fact written to the branch's overlay, the session's, is seen in the
+/// next frame, as a commit is, by a view read across every layer, `:in _`
+/// (read naming no layer, a view reads the primary since decision A' of
+/// 2026-12-20, where the overlay's fact is not).
 #[dialog_common::test]
 async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
     let notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}}))"),
+        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}} :in _))"),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;

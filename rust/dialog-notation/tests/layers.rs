@@ -16,14 +16,14 @@ use dialog_repository::{Branch, Stack};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-/// Notes, in the layer a write names, drafts, kept in the session, and
-/// the layer a row was seen in, of the layers `:seen/layer*` lists. A
-/// draft read in another layer than the session is read through a claim
-/// of the same attribute that names no layer, `:draft/any`.
+/// Notes, in the layer a write names, drafts, and the layer a row was
+/// seen in, of the layers `:seen/layer*` lists. A draft is kept in the
+/// session: each fact of one says `:in :session`, as a claim says no
+/// layer (decision A', 2026-12-20; the claim said `:in :session`, and a
+/// second claim of the attribute, `:draft/any`, read it in other layers).
 const CONCEPTS: &str = r#"
     (claim (:note/text text) :xyz.note/text)
-    (claim (:draft/text text :in :session) :xyz.draft/text)
-    (claim (:draft/any text) :xyz.draft/text)
+    (claim (:draft/text text) :xyz.draft/text)
     (claim (:seen/layer* entity) :xyz.seen/layer)
     (claim (:seen/in entity) :xyz.seen/in)"#;
 
@@ -85,7 +85,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         operator,
         r#"(assert (x:1 :note/text "kept"))
            (assert (x:2 :note/text "for now" :in :session))
-           (assert (x:3 :draft/text "a draft"))"#,
+           (assert (x:3 :draft/text "a draft" :in :session))"#,
     )
     .await?;
 
@@ -109,7 +109,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         )
         .await?,
         Vec::<String>::new(),
-        "a claim kept in the session writes nothing into the primary"
+        "a draft written into the session writes nothing into the primary"
     );
 
     // What each row was read from, recorded in the primary, where the
@@ -122,7 +122,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         "(assert (cfg:seen :seen/layer* :memory))
          (assert (cfg:seen :seen/layer* :session))
          (assert (?t :seen/in ?l) (cfg:seen :seen/layer* ?l) (?t :note/text ?x :in ?l))
-         (assert (?t :seen/in ?l) (cfg:seen :seen/layer* ?l) (?t :draft/any ?x :in ?l))",
+         (assert (?t :seen/in ?l) (cfg:seen :seen/layer* ?l) (?t :draft/text ?x :in ?l))",
     )
     .await?;
     assert_eq!(
@@ -165,7 +165,7 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
 const DRAFT_VIEW: &str = r#"
     (claim (:draft/line {:html any}) :xyz.draft/line)
     (view/html (?d :draft/line ?line)
-      (?d :draft/text ?x)
+      (?d :draft/text ?x :in :session)
       (?line = [:p ?x]))"#;
 
 /// A write into the session through a bare branch, with no stack, lands in
@@ -186,7 +186,7 @@ where
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (draft:1 :draft/text "hi"))"#,
+        r#"(assert (draft:1 :draft/text "hi" :in :session))"#,
     )
     .await?;
     assert!(
@@ -199,7 +199,7 @@ where
             &mut analyzer,
             branch,
             operator,
-            "(select (?d :draft/any ?x :in :memory))",
+            "(select (?d :draft/text ?x :in :memory))",
         )
         .await?,
         Vec::<String>::new(),

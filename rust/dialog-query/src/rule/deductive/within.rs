@@ -28,7 +28,11 @@
 //! optional or a negated member binds no layer, and runs once a positive
 //! member has bound it; in a body whose every positive member names its
 //! own layer, nothing binds a layer for a read binding each, and the rule
-//! is not rewritten for it.
+//! is not rewritten for it. A read naming one layer evaluates such a body
+//! within it all the same, each member in the layer it names, so the
+//! deduction lies in the layer read (decision A', taken by agents
+//! 2026-12-20, to confirm: a read naming no layer reads the primary, so a
+//! definition pinned to its own layers must answer a read in one).
 //!
 //! A member reading a relation or a concept derived on a cycle of rules
 //! is not rewritten: a cycle is evaluated by its fixpoint, whose rows keep
@@ -87,8 +91,11 @@ impl DeductiveRule {
     /// This rule with every member of its body that names no layer read
     /// in the layer `within` says, but the premises at the indices in
     /// `cyclic`, which read what a cycle of rules derives and are kept as
-    /// they are (see the module). `None` where nothing changes, where
-    /// nothing would bind the layer, or where the rule folds.
+    /// they are (see the module). `None` where nothing would bind the
+    /// layer, where the rule folds, or, for a read binding each layer or
+    /// a body reading a cycle, where no member changes. A read naming one
+    /// layer of a body whose every member names its own is the body with
+    /// [`LAYER`] bound to it, so its deduction lies in that layer.
     ///
     /// The rule rewritten is planned under `plan_key` where one is given:
     /// it has no identity of its own to be planned under.
@@ -128,7 +135,14 @@ impl DeductiveRule {
             premises.push(rewritten.unwrap_or_else(|| premise.clone()));
         }
         match within {
-            _ if !changed => return Ok(None),
+            // A read naming one layer evaluates within it a body whose
+            // every member names its own layer too, as SPARQL's
+            // `GRAPH <g> { GRAPH <h> { … } }` answers the inner pattern:
+            // the deduction lies in the layer read (decision A', taken by
+            // agents 2026-12-20, to confirm). A body reading a cycle of
+            // rules keeps the placement it had.
+            Within::Layer(_) if !changed && !cyclic.is_empty() => return Ok(None),
+            Within::Each if !changed => return Ok(None),
             Within::Each if !binds => return Ok(None),
             Within::Each => {}
             // The layer named is bound before any member runs, so every

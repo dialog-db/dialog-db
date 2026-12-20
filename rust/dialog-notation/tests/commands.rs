@@ -244,7 +244,7 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
             r#"(induce
                  {:when   #{(:channel claim/one
                               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-                            (_ claim/one
+                            (:memory claim/one
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
                   :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
@@ -316,7 +316,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     // In a head: the rule that sends it derives its entity when it runs.
     let head = "(assert (:todo/complete! {:todo ?todo}) (?todo :todo/tag* \"done\"))";
     let primitive = r#"(induce
-         {:when   #{(_ claim/many {:the :app.todo/tag :of ?todo :is "done"})
+         {:when   #{(:memory claim/many {:the :app.todo/tag :of ?todo :is "done"})
                     ({:relation :app.todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
           :assert #{(:channel claim/one
                       {:the :app.todo/complete :of ?invocation :is {:todo ?todo}})}})"#;
@@ -336,7 +336,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
         )
         .map_err(|(_, e)| e)?
         .to_string(),
-        "(induce {:when #{(_ claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
+        "(induce {:when #{(:memory claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
          ({:relation :app.todo/complete :payload {:todo ?invocation}} entity/from \
          ?invocation[0])} :assert #{(:channel claim/one {:the :app.todo/complete :of \
          ?invocation[0] :is {:todo ?invocation}})}})"
@@ -1004,7 +1004,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(_ claim/many {:the :demo.grocery/request :of ?request :is ?payload})
+                 {:when   #{(:memory claim/many {:the :demo.grocery/request :of ?request :is ?payload})
                             ({:relation :demo.grocery/toggle :payload ?payload}
                              entity/from ?invocation)}
                   :assert #{(:channel claim/one
@@ -1106,7 +1106,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
             r#"(induce
                  {:when   #{(:channel claim/one
                               {:the :app.todo/plan :of _ :is {:todo (entity ?todo) ... _}})
-                            (_ claim/one {:the :app.todo/due :of ?todo :is (option (text ?due))})
+                            (:memory claim/one {:the :app.todo/due :of ?todo :is (option (text ?due))})
                             ({:relation :app.todo/schedule
                               :payload  {:due (option (text ?due)) :todo ?todo}}
                              entity/from ?invocation)}
@@ -1202,16 +1202,14 @@ async fn it_receives_each_send_of_a_turn_under_its_own_invocation() -> Result<()
 }
 
 /// A view's handler posts only a claim in the channel, by its `!` name:
-/// a bare post, `(:demo/save {…})`, is no command a page sends, whether
-/// the claim is kept in no layer (a command declared without `!` was
-/// posted so before C1, the port trap) or `:in :memory`. It is refused at
-/// the check, naming the `!` send, and nothing of the document is kept.
+/// a bare post, `(:demo/save {…})`, is no command a page sends (a command
+/// declared without `!` was posted so before C1, the port trap). It is
+/// refused at the check, naming the `!` send, and nothing of the document
+/// is kept. A claim said no layer (it was also tried `:in :memory`, which
+/// a claim no longer says, decision A' of 2026-12-20).
 #[dialog_common::test]
 async fn it_refuses_a_handler_posting_a_command_kept_outside_the_channel() -> Result<()> {
-    for save in [
-        "(claim (:demo/save {:n text}) :demo.test/save)",
-        "(claim (:demo/save {:n text} :in :memory) :demo.test/save)",
-    ] {
+    for save in ["(claim (:demo/save {:n text}) :demo.test/save)"] {
         let claims = format!(
             r#"{save}
                (claim (:demo/go text) :demo.test/go)
@@ -1286,9 +1284,9 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
 /// `(:note/text ?t)` reads it of any subject, `(_ :note/text ?t)`.
 #[dialog_common::test]
 async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
-    let claims = r#"(claim (:note/text text :in :memory) :demo.note/text)
-                    (claim (:note/card {:title text} :in :memory) :demo.note/card)
-                    (claim (:note/seen* text :in :memory) :demo.note/seen)
+    let claims = r#"(claim (:note/text text) :demo.note/text)
+                    (claim (:note/card {:title text}) :demo.note/card)
+                    (claim (:note/seen* text) :demo.note/seen)
                     (concept (?e :note/derived ?d)
                       (?e :note/text ?t)
                       ({:relation :demo.note/text :payload ?t} entity/from ?d))"#;

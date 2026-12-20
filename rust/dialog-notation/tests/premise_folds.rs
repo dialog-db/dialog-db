@@ -116,8 +116,8 @@ impl<E: Writer + Pulls> Replica<E> {
 const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r :rule/error* ?v))";
 
 /// The rules a commit set aside, each with why, kept in the session.
-const ASIDE: &str = "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
-     (select (?r :rule/aside* ?v))";
+const ASIDE: &str = "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
+     (select (?r :rule/aside* ?v :in :session))";
 
 /// The counts each board's tally answers, as `b:N n` text.
 const TALLIES: [&str; 3] = [

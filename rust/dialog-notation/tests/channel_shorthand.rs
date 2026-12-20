@@ -127,15 +127,16 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     Ok(())
 }
 
-/// A claim declared under the `!` name itself, `(claim (:demo/go! …
-/// :in :channel) …)`, is the one a `!` names: the shorthand reads only a
-/// `!` name nothing declares, so that claim, a channel's, takes a named
-/// channel where the derived one is refused, `Error::Sent`.
+/// A claim declared under the `!` name itself, `(claim (:demo/go! …)
+/// …)`, is the one a `!` names: the shorthand reads only a `!` name
+/// nothing declares, so that claim takes a named channel where the
+/// derived one is refused, `Error::Sent`. (It said `:in :channel` until
+/// a claim came to say no layer, decision A' of 2026-12-20.)
 #[dialog_common::test]
 fn it_reads_bang_only_where_nothing_declares_it() -> Result<()> {
     let checked = check(
         &mut Analyzer::new()?,
-        "(claim (:demo/go! {:n text} :in :channel) :demo.go/go)
+        "(claim (:demo/go! {:n text}) :demo.go/go)
          (claim (:demo/go {:n text}) :demo.go/plain)
          (claim (:demo/seen* text) :demo.seen/seen)
          (assert (?t :demo/seen* ?n) (?t :demo/go! {:n ?n} :in channel:outbox))",
