@@ -73,3 +73,21 @@ M1.1 session 2026-12-19, to confirm".
   that must hold) stays `Unsupported`, as before #1071.
 - Without a tied number, a hole read under `unless` is not narrowed, by
   #1073's design; recorded in #1085 for the maintainer, not changed.
+
+## 2026-12-20
+
+- **#1114 (#1078):** reviews 6 and 7 came back NOT READY, and their findings are fixed.
+  - Whether a read may be missing now comes from the same code that types the read (`typed_reads`, `may_be_missing`), not from matching spellings.
+  - Two facts that may both be missing, across number types, are newly refused.
+  - A value read as integer and float, concluded into a float claim, is `Unsupported` until widening.
+  - Review 8 follows the full run.
+- **#1120:** review 4 found that a rule identity merges `1` and `1.0` while the engine matches a constant through its own type (#1145). Decided by the coordinator, to confirm: compare a numeric constant in a read by exact value, on `feat/m1.2`, after #1114 lands and `feat/m1.1` is merged into `feat/m1.2`. Option 2 (an identity that distinguishes number types) and option 3 (keying caches on the body) are rejected.
+- **Filed from the reviews**, all already on `feat/m1.1`:
+  - #1134: under `unless`;
+  - #1135: `claim/one`;
+  - #1136: set aside a peer rule whose optional reads cross number types (C3);
+  - #1142: float32 with integer, and an optional float beside `any`;
+  - #1143: the `of:`/`is:` spelling;
+  - #1144: a head from an optional read;
+  - #1145: identity.
+- **Next after #1120**, in this order: #1144, #1143, #1142.
