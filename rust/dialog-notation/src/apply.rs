@@ -233,6 +233,13 @@ pub enum Did {
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
+    /// A `dialog.rule/name` stored beside an effect a revoke found, the
+    /// rule and the name, that its body does not hold: a peer's, or one
+    /// a release wrote that this one does not. The revoke tells the
+    /// effect by the name its body holds and left this one out of what
+    /// it matched; the commit that settles the rule's entity withdraws
+    /// it. Said so that what is set aside is seen.
+    Strayed(Entity, String),
 }
 
 /// What a form installed.
@@ -407,6 +414,19 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Uninstalled(rule.clone()));
                 transaction
             }
+            // Read through the transaction, so an effect installed by a
+            // form before it in the document is found too.
+            Step::Revoke { trigger, name } => {
+                let (staged, revoked, strayed) =
+                    revoke(transaction, trigger, name.as_deref(), env).await?;
+                did.extend(
+                    strayed
+                        .into_iter()
+                        .map(|(rule, name)| Did::Strayed(rule, name)),
+                );
+                did.extend(revoked.into_iter().map(Did::Uninstalled));
+                staged
+            }
         };
         if let Some(report) = forms.get_mut(*at) {
             report.did.extend(did);
@@ -423,6 +443,91 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
 
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
+
+/// The effects stored firing on `trigger` that a revoke of `name` takes,
+/// every one on it where `name` is `None`, retracted in `transaction` as
+/// a rule's retraction retracts one: every `dialog.rule/*` fact stored
+/// under each, as stored. Given back with the effects it took, and each
+/// `dialog.rule/name` fact stored beside an effect it found that the
+/// effect's body does not hold.
+///
+/// The candidates are the rules the `dialog.rule/trigger` index holds
+/// under `trigger`; each is told by the label its body holds, decoded,
+/// never by an index fact, which a peer may have written beside a rule
+/// whose body says otherwise. A body that does not decode here is a rule
+/// set aside (`dialog.rule/invalid`), and taken by no revoke. Finding none
+/// is no error: a revoke takes what is there.
+async fn revoke<T: Stage + Read<E>, E: Reader>(
+    mut transaction: T,
+    trigger: &str,
+    name: Option<&str>,
+    env: &E,
+) -> Result<(T, Vec<Entity>, Vec<(Entity, String)>), ApplyError> {
+    use dialog_corpus::Value;
+    use dialog_query::Term;
+    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
+    let symbol = trigger
+        .parse::<dialog_corpus::Relation>()
+        .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
+    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::Relation::from(trigger_attr())),
+        Term::var("rule"),
+        Term::Constant(Value::Symbol(symbol)),
+        Term::var("cause"),
+    );
+    let mut candidates: Vec<Entity> = Vec::new();
+    for claim in transaction.read(index, &[], env).await?.rows {
+        if !candidates.contains(&claim.of) {
+            candidates.push(claim.of.clone());
+        }
+    }
+    let source = dialog_query::Relation::from(source_attr());
+    let named = dialog_query::Relation::from(name_attr());
+    let mut revoked = Vec::new();
+    let mut strayed = Vec::new();
+    for rule in candidates {
+        let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+        let facts: Vec<_> = stored
+            .rows
+            .into_iter()
+            .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
+            .collect();
+        let label = facts.iter().find_map(|claim| match &claim.is {
+            Value::Bytes(body) if *claim.the() == source => {
+                dialog_query::InductiveRule::decode(body)
+                    .ok()
+                    .map(|rule| rule.label().clone())
+            }
+            _ => None,
+        });
+        let Some(label) = label else {
+            continue;
+        };
+        for claim in &facts {
+            if *claim.the() == named
+                && let Value::Symbol(said) = &claim.is
+                && label.name.as_deref() != Some(said.as_str())
+            {
+                strayed.push((rule.clone(), said.to_string()));
+            }
+        }
+        let takes = label.trigger.as_deref() == Some(trigger)
+            && name.is_none_or(|name| label.name.as_deref() == Some(name));
+        if !takes {
+            continue;
+        }
+        for claim in facts {
+            // The rule's storage, withdrawn as the engine's own.
+            transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                the: claim.the.clone().into(),
+                of: claim.of.clone(),
+                is: claim.is.clone(),
+            });
+        }
+        revoked.push(rule);
+    }
+    Ok((transaction, revoked, strayed))
+}
 
 /// Every fact stored under `rule`, whatever its attribute.
 fn rule_facts(rule: &Entity) -> dialog_query::attribute::query::all::AttributeQueryAll {

@@ -1080,6 +1080,27 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             );
             continue;
         }
+        // `(retract (effect :todo/toggle! :name :app.todo/flip))`: the
+        // effects stored on the trigger under the name are revoked where
+        // the document is applied, the trigger resolved here.
+        if tree.applies() == Some("retract")
+            && let Some(operand) = tree.operand()
+            && operand.terms.is_empty()
+            && let [effect] = operand.items.as_slice()
+            && effect.applies() == Some(EFFECT)
+        {
+            match revoked(effect, relations) {
+                Ok(revoke) => {
+                    phased.primitive.insert(at, vec![revoke]);
+                }
+                Err((inside, error)) => {
+                    let mut path = vec![Segment::Item(0)];
+                    path.extend(inside);
+                    phased.refuse(at, tree, (path, error));
+                }
+            }
+            continue;
+        }
         // The rules its folding reads derive by, each its primitive form.
         if let Some(lifted) = folds.get(&at) {
             let resolved = lifted
@@ -1144,4 +1165,88 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
     }
     phased
+}
+
+/// The word of an effect: `(effect head :name … premise… (assert …))`
+/// defines one (`prelude.clj`), and `(retract (effect trigger :name …))`
+/// revokes the effects stored on a trigger under a name.
+pub(crate) const EFFECT: &str = "effect";
+
+/// The primitive form of `(retract (effect :todo/toggle! :name
+/// :app.todo/flip))`, `effect` its operand: the revoke of every effect
+/// stored firing on the trigger whose body calls it the name, or, of
+/// `:name _`, of every effect on the trigger
+/// ([`Step::Revoke`](crate::Step::Revoke)). The trigger is written as an
+/// effect's head writes it and resolved through the claims of `relations`
+/// to the attribute an effect is stored firing on; one written in full,
+/// a dotted domain and a name, no claim declares as a short name is that
+/// attribute. A trigger no claim declares is refused as a read of it is,
+/// [`Relations::undeclared`]; one of several claims keeping their facts
+/// under several attributes is refused, as which is meant is not said.
+fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
+    let shape = "an effect is revoked by its trigger and its name, `(retract (effect \
+                 :todo/toggle! :name :app.todo/flip))`, or every effect on a trigger by `:name _`";
+    let operand = effect.operand().filter(|operand| operand.terms.is_empty());
+    let Some([trigger, key, name]) = operand.map(|operand| operand.items.as_slice()) else {
+        return Err((
+            Vec::new(),
+            Error::Refused(format!("{effect} revokes no effect: {shape}")),
+        ));
+    };
+    if key.as_label() != Some("name") {
+        return Err((
+            vec![Segment::Item(1)],
+            Error::Refused(format!("{effect} revokes no effect: {shape}")),
+        ));
+    }
+    let Some(written) = trigger.as_label() else {
+        return Err((
+            vec![Segment::Item(0)],
+            Error::Refused(format!("{trigger} is no trigger: {shape}")),
+        ));
+    };
+    let claims = relations.claims(written);
+    let mut attributes: Vec<&str> = Vec::new();
+    for claim in claims {
+        if !attributes.contains(&claim.the.as_str()) {
+            attributes.push(&claim.the);
+        }
+    }
+    let attribute = match attributes.as_slice() {
+        [one] => one.to_string(),
+        [] if super::claim::attribute_shape(written) => written.to_string(),
+        [] => return Err((vec![Segment::Item(0)], relations.undeclared(written))),
+        several => {
+            return Err((
+                vec![Segment::Item(0)],
+                Error::Refused(format!(
+                    "{trigger} names the claims of {}: an effect fires on one attribute, so \
+                     revoke it by the one, written in full",
+                    several
+                        .iter()
+                        .map(|attribute| format!(":{attribute}"))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                )),
+            ));
+        }
+    };
+    let name = match name {
+        Syntax::Blank => Syntax::Blank,
+        named => match named.as_label() {
+            Some(label) if label.parse::<dialog_query::attribute::Relation>().is_ok() => {
+                super::keyword(label)
+            }
+            _ => {
+                return Err((
+                    vec![Segment::Item(2)],
+                    Error::Unnamed("name".into(), named.to_string()),
+                ));
+            }
+        },
+    };
+    Ok(super::apply(
+        crate::compile::REVOKED,
+        vec![super::keyword(&attribute), name],
+    ))
 }

@@ -12,6 +12,7 @@
 //! | `syntax/bound` | a concept whose head's field is a variable an `=` among its premises binds to a list written out, as the concept whose head holds the list, put wherever the variable is written ([`bound`]) |
 //! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
 //! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
+//! | `syntax/effect` | an effect's head and body as the parts of the `induce` it is: the relation it fires on, its premises, and what it asserts and retracts ([`effect`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
 //! is. Which field of a head record elects, and which premise binds a
@@ -25,7 +26,7 @@ use crate::syntax::Syntax;
 use super::super::{apply_parts, fact_parts, formula_parts, member};
 
 /// The formulas a rule about syntax may name.
-pub(crate) const FORMULAS: [&str; 3] = [BOUND, MAX_FIELD, MIN_FIELD];
+pub(crate) const FORMULAS: [&str; 4] = [BOUND, MAX_FIELD, MIN_FIELD, EFFECT];
 
 /// The formula that puts the list a concept's premise binds a field of
 /// its head to in the head, and wherever else the field's variable is
@@ -40,6 +41,10 @@ const MAX_FIELD: &str = "syntax/max-field";
 /// (`prelude.clj`, `:min-field`).
 const MIN_FIELD: &str = "syntax/min-field";
 
+/// The formula that splits an effect's body into its premises and its
+/// writes (`prelude.clj`, `:effect`).
+const EFFECT: &str = "syntax/effect";
+
 /// The formula `name` worked out over `input`: what it gives, `None`
 /// where it gives nothing.
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
@@ -47,6 +52,7 @@ pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Err
         BOUND => bound(input),
         MAX_FIELD => max_field(input),
         MIN_FIELD => min_field(input),
+        EFFECT => effect(input),
         other => Err(Error::Refused(format!(
             "{other} is no formula over syntax: the formulas are {}",
             FORMULAS
@@ -161,6 +167,64 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
     Ok(Some(Syntax::Map(vec![
         (named("head"), head),
         (named("body"), Syntax::Tuple(body)),
+    ])))
+}
+
+/// `syntax/effect`: an effect's head, a fact, and its body, as the parts
+/// of the `induce` it is: the relation the head is of, `:on`, which the
+/// effect fires on; each `(assert FACT)` of the body under `:assert` and
+/// each `(retract FACT)` under `:retract`, as written; and every other
+/// part of the body, its premises, under `:when`. The head is a premise
+/// too, and the template puts it there.
+///
+/// ```clj
+/// ({:head (?todo :todo/toggle! {})
+///   :body [(?todo :todo/status ?s) (?s boolean/not ?next)
+///          (assert (?todo :todo/status ?next))]}
+///  syntax/effect
+///  {:on :todo/toggle!
+///   :when [(?todo :todo/status ?s) (?s boolean/not ?next)]
+///   :assert [(?todo :todo/status ?next)]
+///   :retract []})
+/// ```
+///
+/// A head that is no fact of a relation, or a body that writes nothing,
+/// gives nothing: the prelude's rules after it refuse the effect.
+fn effect(input: &Syntax) -> Result<Option<Syntax>, Error> {
+    let (Some(head), Some(Syntax::Tuple(body))) = (part(input, "head"), part(input, "body")) else {
+        return Ok(None);
+    };
+    let Some(on) = fact_parts(head)
+        .map(|(_, relation, _)| relation)
+        .filter(|relation| relation.as_label().is_some())
+    else {
+        return Ok(None);
+    };
+    let mut when = Vec::new();
+    let mut assert = Vec::new();
+    let mut retract = Vec::new();
+    for form in body {
+        let written = form
+            .operand()
+            .and_then(|operand| match operand.items.as_slice() {
+                [fact] if operand.terms.is_empty() => Some(fact.clone()),
+                _ => None,
+            });
+        match (form.applies(), written) {
+            (Some("assert"), Some(fact)) => assert.push(fact),
+            (Some("retract"), Some(fact)) => retract.push(fact),
+            _ => when.push(form.clone()),
+        }
+    }
+    if assert.is_empty() && retract.is_empty() {
+        return Ok(None);
+    }
+    let named = |name: &str| Syntax::Reference(name.to_string());
+    Ok(Some(Syntax::Map(vec![
+        (named("on"), on.clone()),
+        (named("when"), Syntax::Tuple(when)),
+        (named("assert"), Syntax::Tuple(assert)),
+        (named("retract"), Syntax::Tuple(retract)),
     ])))
 }
 

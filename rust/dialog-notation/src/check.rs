@@ -296,18 +296,20 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         stored.sort_by_key(|(origin, _, _)| *origin);
         let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
-            let Step::Unrule(rule) = step else {
+            if !matches!(step, Step::Unrule(_) | Step::Revoke { .. }) {
                 continue;
-            };
+            }
             while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
                 trial.keep_stored(at, &tree, rules);
             }
-            // A rule the document defines again after retracting it
-            // stands, and so do the clauses it kept.
-            if pending.clone().any(|(_, _, rules)| rules.contains(rule)) {
-                continue;
+            for rule in trial.retracting(step) {
+                // A rule the document defines again after retracting it
+                // stands, and so do the clauses it kept.
+                if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
+                    continue;
+                }
+                trial.unrule(&rule);
             }
-            trial.unrule(rule);
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
@@ -777,12 +779,13 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
         for step in steps.iter() {
-            if let Step::Unrule(rule) = step
-                && !kept[at + 1..]
+            for rule in analyzer.retracting(step) {
+                if !kept[at + 1..]
                     .iter()
-                    .any(|(_, _, _, later)| later.contains(rule))
-            {
-                analyzer.unrule(rule);
+                    .any(|(_, _, _, later)| later.contains(&rule))
+                {
+                    analyzer.unrule(&rule);
+                }
             }
         }
     }
@@ -1289,6 +1292,9 @@ mod tests {
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
+            Error::Untriggered(_) => "untriggered",
+            Error::Unnamed(..) => "unnamed",
+            Error::Untriggerable(_) => "untriggerable",
         }
     }
 

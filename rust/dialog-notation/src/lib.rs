@@ -333,6 +333,10 @@ impl Error {
                 Error::Circular(name, through.iter().map(|part| say(part)).collect())
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
+            // The trigger and the name are shown as written.
+            Error::Untriggered(on) => Error::Untriggered(on),
+            Error::Unnamed(key, value) => Error::Unnamed(key, value),
+            Error::Untriggerable(on) => Error::Untriggerable(on),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::StarredView(relation) => Error::StarredView(relation),
@@ -864,6 +868,30 @@ pub enum Error {
         through = .1.join(" and ")
     )]
     Circular(String, Vec<String>),
+    /// An effect's trigger, its `:on` as written, that no premise under
+    /// its `:when` reads: an effect fires when a fact of its trigger
+    /// comes to hold, so it reads it there.
+    #[error(
+        "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
+         relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
+    )]
+    Untriggered(String),
+    /// An effect's `:on` or `:name` that names no relation: the key and
+    /// the value, as written. An effect fires on a relation and is called
+    /// by a relation's name, `domain/name`.
+    #[error(
+        "`:{0} {1}` names no relation: an effect fires on a relation and is called by a \
+         relation's name, `:app.todo/flip`"
+    )]
+    Unnamed(String, String),
+    /// A `deduce` written with `:on`, the value given as written: a
+    /// deduction holds while its premises hold and fires on nothing. An
+    /// effect, an `induce`, fires on a relation.
+    #[error(
+        "`:on {0}` is written on a `deduce`, which holds while its premises hold and fires on \
+         nothing: an effect, `(effect …)` or `induce`, fires on a relation"
+    )]
+    Untriggerable(String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

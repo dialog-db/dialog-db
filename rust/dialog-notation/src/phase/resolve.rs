@@ -227,6 +227,13 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             into.push(premise);
         }
     }
+    if let Some(on) = trigger(core, &primitive.when)? {
+        for (key, value) in &mut primitive.keys {
+            if key == "on" {
+                *value = on.clone();
+            }
+        }
+    }
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
@@ -342,6 +349,58 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The trigger `core` is written with, `:on :todo/toggle!`, as the
+/// attribute the premise of `when` reading it reads, `:app.todo/toggle`:
+/// resolved through the claims as that premise's relation is, so an
+/// effect is stored with the attribute it fires on, whatever short name
+/// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
+/// premise a member. A trigger written in full, the attribute, is one a
+/// premise reads by any name. `None` where `core` names no trigger.
+///
+/// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
+/// is no relation is [`Error::Unnamed`], and one no premise reads,
+/// [`Error::Untriggered`].
+fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
+    let Some(on) = core.key("on") else {
+        return Ok(None);
+    };
+    if core.kind == Kind::Deduce {
+        return Err((Vec::new(), Error::Untriggerable(on.to_string())));
+    }
+    let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
+        return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
+    };
+    let mut read: Vec<&str> = Vec::new();
+    for (member, premise) in core.when.iter().zip(when) {
+        let Premise::Fact(fact) = premise else {
+            continue;
+        };
+        let The::Attribute(attribute) = &fact.the else {
+            continue;
+        };
+        let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
+        if (written == Some(name) || attribute == name) && !read.contains(&attribute.as_str()) {
+            read.push(attribute);
+        }
+    }
+    match read.as_slice() {
+        [one] => Ok(Some(keyword(one))),
+        [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
+        several => Err((
+            Vec::new(),
+            Error::Refused(format!(
+                "{on} triggers the effect, and its premises read it as {}: an effect fires on \
+                 one attribute, so write the one it fires on in full",
+                several
+                    .iter()
+                    .map(|attribute| format!(":{attribute}"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            )),
+        )),
+    }
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;

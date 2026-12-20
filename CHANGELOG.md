@@ -14,6 +14,75 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
+
+Pull request to come (target notation C4, notation side; R58 to R61, OQ7,
+and the coordinator's Q7 and Q8 readings of 2026-12-19, to confirm). It
+writes what [#1125](https://github.com/dialog-db/dialog-db/pull/1125)
+lets the engine store.
+
+`(effect (?c :todo/toggle! {:item ?todo}) :name :app.todo/flip premise…
+(assert FACT) (retract FACT))` is a prelude word. It expands to the core
+`induce` with its head among the premises, its writes under `:assert`
+and `:retract`, and two keys: `:on`, the head's relation, and `:name`.
+The core `induce` takes both as written by hand too. The check resolves
+`:on` through the claims to the attribute the premise reading it reads,
+`:todo/toggle!` to `:app.todo/toggle`, and the rule is labeled with that
+attribute and the name (`InductiveRule::labeled`), so it is stored with
+`dialog.rule/trigger` and `dialog.rule/name` beside its body.
+`(retract (effect :todo/toggle! :name :app.todo/flip))` revokes every
+effect stored firing on the trigger whose body holds that name, and
+`:name _` every effect on the trigger. The trigger is written as the
+head writes it and resolved the same way. Effects are found by the
+`dialog.rule/trigger` index and told by the label their body holds,
+never by a `dialog.rule/name` fact.
+
+What this changes for you:
+
+- `effect` is a new un-namespaced core word (R40, OQ6). A document that
+  defined its own rule about syntax for `(effect …)` now meets the
+  prelude's first, and a malformed `effect` is refused at the check as
+  `Error::Refused`: one with no head, no `:name` after the head, a name
+  that is no keyword, or a body with no `(assert …)` or `(retract …)`.
+- An `induce` with `:on` is refused at the check when no `:when` premise
+  reads the trigger, `Error::Untriggered`; when `:on` or its `:name` is
+  no relation's name, `Error::Unnamed`; a `deduce` with `:on` is
+  `Error::Untriggerable`. These three `Error` variants are new.
+- An `induce` with `:on` is a different rule from the same body without
+  it: its name and trigger are part of its identity.
+- An `induce` with no `:on` compiles to the rule it compiled to before,
+  with the same identity. That includes one with `:name` alone, such as
+  a premised `(assert … :name :grocery/flip …)`: there the name is still
+  a fact about the form, and nothing stores it. A `deduce`'s `:name`,
+  a concept's relation, is taken as before.
+- `Step::Revoke { trigger, name }` is new. It is what a revoke compiles
+  to, and `apply` stages it.
+- `Did::Strayed(rule, name)` is new. A revoke reports each
+  `dialog.rule/name` stored beside an effect it found that the effect's
+  body does not hold, such as one a peer wrote. Such a name takes no
+  part in which effects are revoked.
+- Revoking nothing is no error: the form reports no `Did::Uninstalled`.
+  `(retract rule:…)` still refuses an entity that holds no rule,
+  `ApplyError::NotARule`.
+
+Why: an effect is declared apart from its cause and revoked by its
+trigger and its name (R57, R60, R61). Several effects on one relation
+act as a union (R59), and a name may hold several of them (Q8), so a
+revoke takes every effect that matches. A peer can leave a stray name
+fact beside a rule, so the body decides what a rule is called, and the
+stray is reported rather than trusted or silently skipped (design
+principles, "Data never breaks a working system").
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. Every rule a replica holds keeps its body
+  and identity, and every document without `:on` or `effect` compiles
+  to the rules it compiled to before.
+- An effect is stored as a labeled inductive rule, which #1125
+  describes. v0.5.0, and a build of this line from before #1125, cannot
+  read its body. They set it aside as `dialog.rule/invalid`, and every
+  other rule and fact answers as before. Nothing need be run.
+
 ### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
 [#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the

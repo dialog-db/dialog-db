@@ -90,6 +90,21 @@ pub enum Step {
     /// when the document is applied, so one stored in an earlier body
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
+    /// The stored effects to revoke, `(retract (effect :todo/toggle!
+    /// :name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, whose body calls it `name`, or every one
+    /// firing on it where `name` is `None`, `:name _`. Each is retracted
+    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
+    /// the document is applied, by the `dialog.rule/trigger` index, and
+    /// told by the name the body holds, never by a `dialog.rule/name`
+    /// fact: a peer may have written one the body does not hold. None is
+    /// no error.
+    Revoke {
+        /// The attribute the effects fire on.
+        trigger: String,
+        /// The name the effects are called by, or `None` for every one.
+        name: Option<String>,
+    },
 }
 
 /// A write at the top level with premises: what its premises match, and
@@ -1319,6 +1334,12 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// `(retract rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
+/// The primitive head a stored effect's revoke expands to, `(dialog.n.revoke
+/// :app.todo/toggle :app.todo/flip)`, or `_` for every name: a word of an
+/// expansion under the notation's namespace, as [`UNRULED`] is, no
+/// relation.
+pub(crate) const REVOKED: &str = "dialog.n.revoke";
+
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(
         form,
@@ -1364,6 +1385,24 @@ fn compiled_under(
             }
             _ => Err(Error::Refused(format!(
                 "{form}: a stored rule is retracted by its entity, `(retract rule:…)`"
+            ))),
+        };
+    }
+    if form.applies() == Some(REVOKED) {
+        let revoke = match form.operand().map(|operand| operand.items.as_slice()) {
+            Some([trigger, name]) => trigger.as_label().and_then(|trigger| match name {
+                Syntax::Blank => Some((trigger.to_string(), None)),
+                named => named
+                    .as_label()
+                    .map(|name| (trigger.to_string(), Some(name.to_string()))),
+            }),
+            _ => None,
+        };
+        return match revoke {
+            Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
+            None => Err(Error::Refused(format!(
+                "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
+                 :todo/toggle! :name :app.todo/flip))`"
             ))),
         };
     }
@@ -1499,9 +1538,14 @@ pub(crate) struct Written {
 /// A record, in a fact's value, in what `entity/from` is given or in a
 /// value written, is the pattern in the cell it was written in, and
 /// each fact, formula, constraint and write is one member of the rule.
+///
+/// An `induce` written as an effect is labeled with what it is called and
+/// the attribute it fires on, `label`, which is part of what it is; a
+/// rule written with neither is given the default, and is the rule it was.
 pub(crate) fn rule_of(
     kind: Kind,
     description: Option<&str>,
+    label: dialog_query::rule::canonical::Label,
     when: Vec<Premise>,
     unless: Vec<Premise>,
     heads: Vec<Written>,
@@ -1721,6 +1765,7 @@ pub(crate) fn rule_of(
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
             descriptor.induce.needs = needs;
+            descriptor.induce.label = label;
             Step::Induce(Box::new(
                 descriptor
                     .compile()

@@ -355,6 +355,9 @@ fn word(error: &Error) -> &'static str {
         Error::Unsubstituted(..) => "unsubstituted",
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
+        Error::Untriggered(_) => "untriggered",
+        Error::Unnamed(..) => "unnamed",
+        Error::Untriggerable(_) => "untriggerable",
     }
 }
 
