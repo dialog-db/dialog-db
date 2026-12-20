@@ -434,6 +434,9 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let Some(unfit) = super::view::unfit(&declared, bound) else {
                 continue;
             };
+            if let Some(error) = met_into(&member.form, name, &declared, &unfit, when, relations) {
+                return Some((member.written(&[]), error));
+            }
             return Some((
                 member.written(&[]),
                 Error::Mistyped(Box::new(crate::Mistyped {
@@ -446,6 +449,59 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         }
     }
     None
+}
+
+/// The refusal of `write`, which concludes `?name` into a `float` claim,
+/// where the premises read `?name`, or a variable `=` ties to it, as
+/// `float` and as a whole-number type, so that it holds the whole
+/// numbers both hold, `bound` (#1078). Such a value is
+/// read from a claim of the type it is written into, so telling the
+/// author to bind it from one says nothing; a whole number concluded
+/// into a `float` claim waits for widening (R78), so it is
+/// [`Error::Unsupported`]. None where no read of `?name` is of
+/// `declared`.
+fn met_into(
+    write: &Syntax,
+    name: &str,
+    declared: &Type,
+    bound: &str,
+    when: &[Member],
+    relations: &Relations,
+) -> Option<Error> {
+    let word = declared.word()?;
+    let whole = |word: &str| matches!(word, "natural" | "integer");
+    if word != "float" || !whole(bound) {
+        return None;
+    }
+    let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
+    let mut class: std::collections::BTreeSet<String> = [name.to_string()].into();
+    loop {
+        let before = class.len();
+        for (this, is) in premises.iter().filter_map(tied_variables) {
+            if class.contains(this) || class.contains(is) {
+                class.insert(this.to_string());
+                class.insert(is.to_string());
+            }
+        }
+        if class.len() == before {
+            break;
+        }
+    }
+    let reads = typed_reads(when, relations);
+    let read_as = |wanted: &dyn Fn(&str) -> bool| {
+        reads
+            .iter()
+            .find(|(variable, read, _)| class.contains(variable) && wanted(read))
+            .map(|(variable, read, _)| (variable.clone(), read.clone()))
+    };
+    let (through, _) = read_as(&|read| read == word)?;
+    let (other, narrower) = read_as(&|read| whole(read))?;
+    Some(Error::Unsupported(format!(
+        "{write} writes ?{name}, which is read as {word} (?{through}) and as {narrower} \
+         (?{other}), so it holds the numbers both hold, {bound}: a value of {bound} concluded \
+         into a claim of {word} is not widened yet; read ?{name} through the claim of {word} \
+         alone, or write it into a claim of {bound}"
+    )))
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a

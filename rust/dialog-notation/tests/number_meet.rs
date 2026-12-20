@@ -580,3 +580,45 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A value read as `float` and as `integer` holds the whole numbers both
+/// hold, so concluding it into a `float` claim is refused as
+/// `Unsupported`, naming both reads, until widening (R78), in a `rule`
+/// and a `deduce`, joined or tied by `=`: it is read from a float claim,
+/// so the refusal does not tell the author to bind it from one. The same
+/// value concluded into an `integer` claim is accepted and concludes the
+/// numbers both reads hold.
+#[dialog_common::test]
+async fn it_refuses_a_met_number_concluded_into_one_of_its_types_until_widening() -> Result<()> {
+    let mut notebook = notebook(&facts()).await?;
+    let (_, said) = notebook
+        .submit("(claim (:h/f float) :xyz.h/f) (claim (:h/i integer) :xyz.h/i)")
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let mut wrong = Vec::new();
+    for document in [
+        "(rule (?p :h/f ?x) (?p :a/i ?x) (?p :a/f ?x))",
+        "(rule (?p :h/f ?x) (?p :a/f ?x) (?p :a/i ?x))",
+        "(deduce (?p :h/f ?x) (?p :a/i ?x) (?p :a/f ?x))",
+        "(rule (?p :h/f ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))",
+    ] {
+        let refused = notebook.submit(document).await;
+        let fits = matches!(
+            refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+            Err(Some(dialog_notation::Error::Unsupported(why)))
+                if why.contains("holds the numbers both hold") && !why.contains("bind ?")
+        );
+        if !fits {
+            wrong.push(format!("{document}: {:?}", refused.map(|(rows, _)| rows)));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    notebook
+        .submit("(rule (?p :h/i ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))")
+        .await?;
+    assert_eq!(
+        answered(&mut notebook, "(select (?p :h/i ?v))").await?,
+        set(&["x:1", "x:2", "x:3"])
+    );
+    Ok(())
+}
