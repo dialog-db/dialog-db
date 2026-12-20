@@ -2533,7 +2533,6 @@ ranks in the head, so it cannot express this.
   the greatest rank. Read a notebook that uses `max` with this release or
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
-
 ### A push refuses to publish a head above content no store holds
 
 Pull request to come (branch `fix/push-closure-sole-remote`).
@@ -9674,7 +9673,6 @@ Why: whether a block is held changes with no commit, so a query step
 that reported it would answer the same query differently from one
 moment to the next. As a command's answer captured by a rule, it enters
 a query as a fact of a layer the query has pinned.
-
 ### A provider claims the commands whose rows satisfy its concept, and a command sees the rows of its tick
 
 [#823](https://github.com/dialog-db/dialog-db/pull/823). Refs
@@ -11830,7 +11828,6 @@ compare-and-swap, and the writes it loses are reported as successes, so
 nothing downstream can notice or repair them. The lock stays a file
 rather than an OS lock (`flock`), which errors or is not enforced on
 network and FUSE filesystems that stores live on.
-
 ### An environment bounds every cache it holds, and spilled values share one budget
 
 [#742](https://github.com/dialog-db/dialog-db/pull/742)
