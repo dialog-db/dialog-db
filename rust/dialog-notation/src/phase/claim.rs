@@ -1,14 +1,21 @@
 //! Claims: what a short name refers to. A `claim` declares a qualified
-//! relation: the short name a document uses, its value's type, its
-//! layer, and the attribute its facts are kept under (`:the`). Its head
-//! is the short name applied to the type, the shape of a command's,
-//! and may end with the layer; the attribute follows it bare, or in a
-//! map with the layer:
+//! relation: the short name a document uses, its value's type, and the
+//! attribute its facts are kept under (`:the`). Its head is the short
+//! name applied to the type, the shape of a command's; the attribute
+//! follows it bare, or in a map:
 //!
 //! ```clj
-//! (claim (:grocery/done boolean :in :memory) :demo.grocery/done)
-//! (claim (:grocery/done boolean) {:the :demo.grocery/done :in :memory})
+//! (claim (:grocery/done boolean) :demo.grocery/done)
+//! (claim (:grocery/done boolean) {:the :demo.grocery/done})
 //! ```
+//!
+//! A claim says no layer (R46–R48; decision A', taken by agents
+//! 2026-12-20, to confirm): one ending its head with `:in :layer`, or
+//! saying `:in` in its map, is refused, [`Error::ClaimLayer`]. Where a
+//! fact is kept is said on the fact, `(?t :grocery/done ?d :in
+//! :session)`; a write naming none is written into the primary, and a
+//! read naming none reads where it is evaluated
+//! ([`super::resolve::Unmarked`]).
 //!
 //! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
 //! subject, and any other one: an `assert` of it adds a value, and of
@@ -508,7 +515,9 @@ pub struct Claim {
     pub the: String,
     /// One or many.
     pub cardinality: Cardinality,
-    /// The layer its facts are kept in, `channel`, where it says one.
+    /// The layer its facts are kept in: `channel` for the claim a `!`
+    /// name derives ([`Relations::sent`]), and `None` for every claim a
+    /// document declares, which says no layer ([`Error::ClaimLayer`]).
     pub layer: Option<String>,
     /// The form that declared it, for what a refusal says, and what its
     /// reference is taken of: as written, its head the short name applied
@@ -606,12 +615,11 @@ impl Claim {
     ///
     /// After its head a claim says its attribute, `:the`, as a bare
     /// keyword, `(claim (:todo/title text) :app.todo/title)`, or a map of
-    /// what it says, `{:the :app.todo/title :in :memory}`. Its layer may
-    /// end its head, `(:todo/title text :in :memory)`, in either
-    /// spelling of the head; said there and in the map as two layers, it
-    /// is refused ([`Error::Layered`]). Whatever it was written in, its
-    /// form is the claim with the head of the short name and the map:
-    /// one claim, of one reference, in every spelling.
+    /// what it says, `{:the :app.todo/title}`. A layer, ending its head,
+    /// `(:todo/title text :in :memory)`, or said in the map, is refused
+    /// ([`Error::ClaimLayer`]): a claim says no layer. Whatever it was
+    /// written in, its form is the claim with the head of the short name
+    /// and the map: one claim, of one reference, in every spelling.
     ///
     /// A name that ends in `*` holds many values a subject, and any other
     /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
@@ -623,10 +631,9 @@ impl Claim {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
             format!(
-                "{tree} is no claim: a claim is `(claim (:name type :in :layer) \
-                 :domain.name/name)`, its short name applied to its value's type, its layer and \
-                 the attribute its facts are kept under; a command is a claim, sent as \
-                 `(:name! {{…}})`"
+                "{tree} is no claim: a claim is `(claim (:name type) :domain.name/name)`, its \
+                 short name applied to its value's type and the attribute its facts are kept \
+                 under; a command is a claim, sent as `(:name! {{…}})`"
             )
         };
         let operand = tree
@@ -718,7 +725,7 @@ impl Claim {
         };
         // What follows the head: a bare keyword is the attribute, `:the`.
         let bare = !matches!(map, Syntax::Map(_));
-        let mut said: Vec<(Syntax, Syntax)> = match map {
+        let said: Vec<(Syntax, Syntax)> = match map {
             Syntax::Map(entries) => entries.clone(),
             the if the.as_label().is_some() => {
                 vec![(Syntax::Reference("the".into()), (*the).clone())]
@@ -755,6 +762,25 @@ impl Claim {
                 ),
             )
         })?;
+        // A claim is declared by its plain name and sent by its `!` name,
+        // which is the channel's (R46): a claim declared under a `!` name
+        // would keep its facts where a write naming no layer goes.
+        let unstarred = name.strip_suffix('*').unwrap_or(name);
+        if let Some(plain) = unstarred.strip_suffix('!') {
+            let star = if unstarred.len() < name.len() {
+                "*"
+            } else {
+                ""
+            };
+            return Err((
+                name_at,
+                Error::BangClaim(
+                    written.to_string(),
+                    format!(":{name}"),
+                    format!(":{plain}{star}"),
+                ),
+            ));
+        }
         let value = Type::read(&value).map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],
@@ -872,22 +898,19 @@ impl Claim {
                 }
             }
         }
-        let layer = match (head_layer, layer) {
-            (Some(head), Some((after, at))) if head != after => {
-                let tree = shown(value.form(), &said);
-                return Err((
-                    at,
-                    Error::Layered(tree.to_string(), format!(":{head}"), format!(":{after}")),
-                ));
-            }
-            (Some(head), _) => Some(head),
-            (None, after) => after.map(|(layer, _)| layer),
-        };
-        // Shown with its layer said once, after its head.
-        if let Some(layer) = &layer
-            && !said.iter().any(|(key, _)| member(key) == Some("in"))
+        // A claim says no layer (R46–R48, decision A' of 2026-12-20,
+        // taken by agents, to confirm): where its facts are kept is
+        // said on each fact, `(?t :x/y ?v :in :session)`, read or
+        // written, and a fact naming none is written into the primary
+        // and read where it is evaluated.
+        if let Some((layer, at)) = head_layer
+            .map(|layer| (layer, at(&[Segment::Item(2)])))
+            .or(layer)
         {
-            said.push((Syntax::Reference("in".into()), super::keyword(layer)));
+            return Err((
+                at,
+                Error::ClaimLayer(tree.to_string(), format!(":{layer}"), format!(":{name}")),
+            ));
         }
         let tree = &shown(value.form(), &said);
         let the = the.ok_or_else(|| {
@@ -930,7 +953,7 @@ impl Claim {
             value,
             the,
             cardinality,
-            layer,
+            layer: None,
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
@@ -1063,8 +1086,8 @@ pub struct Relations {
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
     /// from [`claims`](Self::claims) whenever it changes; a claim
-    /// declared under the `!` name itself, `(claim (:x/y! … :in :channel))`,
-    /// comes first.
+    /// declared under the `!` name itself, `(claim (:x/y! …) …)`, comes
+    /// first.
     channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold

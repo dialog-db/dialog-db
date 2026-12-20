@@ -736,7 +736,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
                  {:when   #{(:channel claim/one
                               {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
-                            (_ claim/one
+                            (:memory claim/one
                               {:the :demo.grocery/item :of ?item
                                :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
@@ -837,7 +837,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
              {:when   #{(:channel claim/one
                           {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
-                        (_ claim/one
+                        (:memory claim/one
                           {:the :demo.grocery/item :of ?item
                            :is {:done (boolean ?done) ... _}})
                         (?done boolean/not ?flipped)}
@@ -956,7 +956,7 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
         )
         .map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:when #{(_ claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
+            r#"(induce {:when #{(:memory claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
                         :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
         )
     );

@@ -17,17 +17,19 @@
 ; never concluded by a rule. It is the renderer's state, so it lives in
 ; `session:`: written through a stack, in the stack's session layer;
 ; written through a branch alone, in the branch's own overlay. Neither
-; is committed or synced.
-(claim (:window/list entity :in :session) :xyz.window/list)
-(claim (:window/from any :in :session) :xyz.window/from)
-(claim (:window/to any :in :session) :xyz.window/to)
+; is committed or synced. Every fact of a window says `:in :session`.
+(claim (:window/list entity) :xyz.window/list)
+(claim (:window/from any) :xyz.window/from)
+(claim (:window/to any) :xyz.window/to)
 
 ; The window's page: a place for each member of its list whose key is
 ; in the window, in key order, which says the member and the view that
 ; draws it. The renderer fills it.
 (claim (:list/page {:html any}) :xyz.list/page)
 (view/html (?w :list/page ?page)
-  (?w :window/list ?l :window/from ?lo :window/to ?hi)
+  (?w :window/list ?l :in :session)
+  (?w :window/from ?lo :in :session)
+  (?w :window/to ?hi :in :session)
   (?l :list/view ?v)
   (?l :list/item* {?k ?r})
   (?lo <= ?k)

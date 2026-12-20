@@ -534,7 +534,9 @@ fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relat
             let when: Vec<_> = core
                 .when
                 .iter()
-                .filter_map(|member| resolve::premise(member, relations).ok())
+                .filter_map(|member| {
+                    resolve::premise(member, relations, resolve::Unmarked::Within).ok()
+                })
                 .map(|(premise, _)| premise)
                 .collect();
             let Some(head) = core.assert.first() else {
@@ -579,7 +581,7 @@ fn declare_concept(
     let when: Vec<_> = core
         .when
         .iter()
-        .filter_map(|member| resolve::premise(member, relations).ok())
+        .filter_map(|member| resolve::premise(member, relations, resolve::Unmarked::Within).ok())
         .map(|(premise, _)| premise)
         .collect();
     let Some(head) = core.assert.first() else {

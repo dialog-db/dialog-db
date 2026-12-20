@@ -6,9 +6,12 @@
 //! body naming its own layer keeps it, a concept read in the body is read
 //! in the layer too, and a member under `unless` is tested within it. A
 //! member written `:in _` is filled by the outer layer, as one naming none
-//! is. A bare read and `:in _` elect across every layer as before. A
-//! member reading a concept derived on a cycle of rules reads every layer,
-//! as a recursive concept read `:in` a layer does, as before.
+//! is. `:in _` elects across every layer as before; a read naming no
+//! layer, which elected so too, reads `:in :memory` since decision A'
+//! (taken by agents 2026-12-20, to confirm), so the tests that read bare
+//! for the election say `:in _`. A member reading a concept derived on a
+//! cycle of rules reads every layer, as a recursive concept read `:in` a
+//! layer does, as before.
 
 #![allow(deprecated)]
 
@@ -120,20 +123,19 @@ async fn it_reads_a_concept_in_the_layer_it_names() -> Result<()> {
     Ok(())
 }
 
-/// A bare read and `:in _` elect one title across every layer, the
-/// newest write, as before.
+/// `:in _` elects one title across every layer, the newest write, as
+/// before; a read naming no layer, which elected so too, reads the
+/// primary now (decision A'), as `:in :memory` does.
 #[dialog_common::test]
 async fn it_elects_across_every_layer_where_no_layer_is_named() -> Result<()> {
-    for text in [
-        "(select (?t :todo/one {:title ?x}))",
-        "(select (?t :todo/one {:title ?x} :in _))",
-    ] {
-        assert_eq!(
-            answered(text).await?,
-            [r#"(todo:1 :todo/one {:title "session"})"#],
-            "{text}"
-        );
-    }
+    assert_eq!(
+        answered("(select (?t :todo/one {:title ?x} :in _))").await?,
+        [r#"(todo:1 :todo/one {:title "session"})"#]
+    );
+    assert_eq!(
+        answered("(select (?t :todo/one {:title ?x}))").await?,
+        [r#"(todo:1 :todo/one {:title "memory"})"#]
+    );
     Ok(())
 }
 
@@ -272,8 +274,9 @@ async fn it_reads_an_optional_member_written_first_in_the_layer() -> Result<()> 
 /// Read `:in` a named layer, the layer is bound before any member runs,
 /// and the optional and the negated members are read in it: `:in :memory`
 /// answers the primary's title, as the primary holds no flag, and `:in
-/// :session` nothing, as the session's flag hides it. A bare read tests
-/// every layer, and the session's flag hides the title.
+/// :session` nothing, as the session's flag hides it. `:in _` tests every
+/// layer, and the session's flag hides the title. A read naming no layer
+/// reads the primary, as `:in :memory` does (decision A').
 ///
 /// Read `:in ?layer`, the layer free, no positive member binds it, so
 /// the rule is not evaluated within a layer and answers as it did before
@@ -294,11 +297,14 @@ async fn it_reads_an_optional_member_beside_a_named_one_in_the_layer_named() -> 
     let read = |layer: &str| {
         format!("{named} (select (?t :todo/mn* {{:title ?x :flag (option ?f)}}{layer}))")
     };
-    assert_eq!(
-        answered_on(&mut notebook, &read(" :in :memory")).await?,
-        [r#"(todo:1 :todo/mn* {:title "memory"})"#]
-    );
-    for layer in [" :in :session", "", " :in ?layer"] {
+    for layer in [" :in :memory", ""] {
+        assert_eq!(
+            answered_on(&mut notebook, &read(layer)).await?,
+            [r#"(todo:1 :todo/mn* {:title "memory"})"#],
+            "{layer}"
+        );
+    }
+    for layer in [" :in :session", " :in _", " :in ?layer"] {
         assert_eq!(
             answered_on(&mut notebook, &read(layer)).await?,
             Vec::<String>::new(),
@@ -312,9 +318,9 @@ async fn it_reads_an_optional_member_beside_a_named_one_in_the_layer_named() -> 
 /// names, as `FILTER NOT EXISTS` inside a `GRAPH`: with the flag in the
 /// session alone, the concept of an unflagged title answers the primary's
 /// title read `:in :memory` and nothing `:in :session`, and read in a free
-/// layer, the primary's row alone. A bare read tests every layer, and the
-/// session's flag hides the title, as before. A negated member naming its
-/// own layer keeps it.
+/// layer, the primary's row alone. `:in _` tests every layer, and the
+/// session's flag hides the title, as a bare read did before decision A'.
+/// A negated member naming its own layer keeps it.
 #[dialog_common::test]
 async fn it_tests_a_negated_member_within_the_layer() -> Result<()> {
     let mut notebook = titled().await?;
@@ -353,9 +359,13 @@ async fn it_tests_a_negated_member_within_the_layer() -> Result<()> {
         [r#"(todo:1 :todo/unflagged* {:title "memory"})"#]
     );
     assert_eq!(
-        read(&mut notebook, "(select (?t :todo/unflagged* {:title ?x}))").await?,
+        read(
+            &mut notebook,
+            "(select (?t :todo/unflagged* {:title ?x} :in _))"
+        )
+        .await?,
         Vec::<String>::new(),
-        "a bare read tests every layer"
+        "`:in _` tests every layer"
     );
     let named = "(concept (?t :todo/session-unflagged* {:title ?x})
                    (?t :todo/title ?x) (unless (?t :todo/flag _ :in :session)))";
@@ -373,8 +383,9 @@ async fn it_tests_a_negated_member_within_the_layer() -> Result<()> {
 
 /// A member written `:in _` is stored as one naming no layer, a blank,
 /// and cannot be told from it: read in a layer, the layer the read names
-/// fills it, as it fills a member naming none. Read bare, it elects
-/// across every layer as before.
+/// fills it, as it fills a member naming none. Read `:in _`, it elects
+/// across every layer as before (and as a bare read did before decision
+/// A'; read naming no layer now, the primary fills it).
 #[dialog_common::test]
 async fn it_reads_a_member_written_in_any_layer_in_the_outer_layer() -> Result<()> {
     let any = "(concept (?t :todo/any* {:title ?x}) (?t :todo/title ?x :in _))";
@@ -396,16 +407,24 @@ async fn it_reads_a_member_written_in_any_layer_in_the_outer_layer() -> Result<(
         ]
     );
     assert_eq!(
-        answered(&format!("{any} (select (?t :todo/any* {{:title ?x}}))")).await?,
+        answered(&format!(
+            "{any} (select (?t :todo/any* {{:title ?x}} :in _))"
+        ))
+        .await?,
         [r#"(todo:1 :todo/any* {:title "session"})"#]
+    );
+    assert_eq!(
+        answered(&format!("{any} (select (?t :todo/any* {{:title ?x}}))")).await?,
+        [r#"(todo:1 :todo/any* {:title "memory"})"#]
     );
     Ok(())
 }
 
 /// A concept read in the body of a concept is read in the outer layer
 /// too, to any depth: a concept of `:todo/one`, and a concept of that,
-/// read `:in ?layer` answer a row a layer, and `:in :memory` the
-/// primary's.
+/// read `:in ?layer` answer a row a layer, `:in :memory` the primary's,
+/// as a read naming no layer does, and `:in _` the title elected across
+/// every layer.
 #[dialog_common::test]
 async fn it_reads_a_nested_concept_in_the_outer_layer() -> Result<()> {
     let nested = "(concept (?t :todo/outer {:title ?x}) (?t :todo/one {:title ?x}))
@@ -430,6 +449,13 @@ async fn it_reads_a_nested_concept_in_the_outer_layer() -> Result<()> {
         );
         assert_eq!(
             answered(&format!("{nested} (select (?t {concept} {{:title ?x}}))")).await?,
+            [format!(r#"(todo:1 {concept} {{:title "memory"}})"#)]
+        );
+        assert_eq!(
+            answered(&format!(
+                "{nested} (select (?t {concept} {{:title ?x}} :in _))"
+            ))
+            .await?,
             [format!(r#"(todo:1 {concept} {{:title "session"}})"#)]
         );
     }
@@ -467,10 +493,11 @@ async fn graphed() -> Result<Notebook> {
 /// keeps no layer: a member of a body reading it is not read in the
 /// layer the outer read names, and reads every layer, as it did before
 /// reads `:in` a layer evaluated the body within it. The body's other
-/// members are read in the layer. So `:g/named*` read `:in :memory`
-/// answers every node `node:a` reaches through either layer beside the
-/// primary's name, `:in :session` beside the session's, and `:in ?layer`
-/// both; nothing the check accepts fails when it runs.
+/// members are read in the layer. So `:g/named*` read `:in :memory`, or
+/// naming no layer, answers every node `node:a` reaches through either
+/// layer beside the primary's name, `:in :session` and `:in _` beside the
+/// session's, and `:in ?layer` both; nothing the check accepts fails when
+/// it runs.
 #[dialog_common::test]
 async fn it_reads_a_recursive_member_across_layers() -> Result<()> {
     let mut notebook = graphed().await?;
@@ -480,7 +507,11 @@ async fn it_reads_a_recursive_member_across_layers() -> Result<()> {
             .to_vec()
     };
     let read = |layer: &str| format!("{GRAPH} (select (?x :g/named* {{:to ?y :name ?n}}{layer}))");
-    assert_eq!(answered_on(&mut notebook, &read("")).await?, rows("A2"));
+    assert_eq!(
+        answered_on(&mut notebook, &read(" :in _")).await?,
+        rows("A2")
+    );
+    assert_eq!(answered_on(&mut notebook, &read("")).await?, rows("A"));
     assert_eq!(
         answered_on(&mut notebook, &read(" :in :memory")).await?,
         rows("A")

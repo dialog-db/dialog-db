@@ -33,8 +33,7 @@ pub const DERIVED_READ: &str = "dialog.n.c/";
 pub const FOLDED: &str = "dialog.n.f";
 
 /// The namespace of the relations a select's report derives, each named
-/// by the reference of its site, `dialog.n.report.q<site>`: laid over its
-/// query.
+/// by a hash of its site, `dialog.n.report.q<site>`: laid over its query.
 pub const REPORTED: &str = "dialog.n.report.q";
 
 /// The relation a select's row is reported in (a select of several
