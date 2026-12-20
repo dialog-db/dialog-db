@@ -1347,8 +1347,6 @@ fn spread_forms(tree: &Syntax) -> Vec<Form> {
 /// name, so that it reads back as no value.
 const UNWRITTEN: &str = "…";
 
-/// Whether `value` has no written form: bytes, or a map or a list that
-/// holds them.
 /// The float that is the same number as the decimal `value`, the one a
 /// number literal written for it reads back as, if there is one.
 pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
@@ -1359,6 +1357,8 @@ pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
     Value::Float(float).same_number(value).then_some(float)
 }
 
+/// Whether `value` has no written form: bytes, a decimal no float is, or
+/// a map or a list that holds one of them.
 fn unwritable(value: &Value) -> bool {
     match value {
         Value::Bytes(_) | Value::Record(_) => true,
@@ -1373,8 +1373,9 @@ fn unwritable(value: &Value) -> bool {
 
 impl Syntax {
     /// The text that says this and reads back as it, or `Unsupported`
-    /// where it holds a value the notation has no written form for,
-    /// bytes. A map or a list reads back as the tree it is answered as.
+    /// where it holds a value the notation has no written form for, bytes
+    /// or a decimal no float is. A map or a list reads back as the tree it
+    /// is answered as.
     pub fn printed(&self) -> Result<String, Error> {
         fn check(tree: &Syntax) -> Result<(), Error> {
             match tree {
@@ -1505,6 +1506,18 @@ fn from_value(value: &Value) -> Result<Syntax, Error> {
                             .into(),
                     ));
                 }
+                // The notation has no decimal spelling: a decimal reads as
+                // the float that is the same number, the constant its
+                // printed text reads back as, and one no float is is
+                // refused as bytes are.
+                Value::Decimal(_) => match written_decimal(part("value")?) {
+                    Some(float) => Syntax::Constant(Value::Float(float)),
+                    None => {
+                        return Err(Error::Unsupported(
+                            "a decimal constant no float is: the notation writes none".into(),
+                        ));
+                    }
+                },
                 value => Syntax::Constant(value.clone()),
             },
             "reference" => {

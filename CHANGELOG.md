@@ -3085,6 +3085,10 @@ What this changes for you:
   and a decimal formula whose arithmetic passes the work limit gives that
   row no result. A fact a rule derives is not checked: a rule copying a
   peer's such number commits it, and reads omit it as they omit a peer's.
+- The notation has no decimal spelling. A decimal it shows or prints is
+  the float that is the same number, which reads back as that number. One
+  no float is (more digits than a float holds) is shown as `…`, and
+  `Syntax::printed` refuses it, as it refuses bytes.
 - Handle the new decimal variants in exhaustive Rust matches. Use
   `ValueDataType::byte()` in place of an enum cast. Type names now return
   `Cow<str>` to accommodate a declared scale.
@@ -3097,6 +3101,11 @@ Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
   is required. Upgrade readers before sharing decimal literals, declarations
   or rules. Older readers do not know these forms and may approximate a
   high-precision numeric key as a float.
+- `number:` names every number, decimals among them, and is stored as
+  that set. A rule stored before with `number:` holds the set without
+  decimals: it reads back as it was, keeps its identity and reads no
+  decimal. The same rule written now is a new identity. Nothing is
+  rewritten.
 - A number with more than 271,291 places after the point that a replica
   already holds stays stored and still decodes, and the replica reads
   everything else as before. A decimal or integer read omits it (#1159

@@ -799,8 +799,10 @@ fn unordered(primitive: Primitive, bound: &Value) -> Option<String> {
     if !Primitive::COMPARABLE.contains(value_type) {
         return Some(format!("a {} orders no value", value_type.uri()));
     }
-    let ordered = if Primitive::NUMERIC.contains(value_type) {
-        Primitive::NUMERIC
+    // Every number orders against every other, decimals among them, as
+    // `Type::with_interval` admits them.
+    let ordered = if Primitive::NUMBERS.contains(value_type) {
+        Primitive::NUMBERS
     } else {
         Primitive::singleton(value_type)
     };
@@ -1212,6 +1214,31 @@ mod tests {
         assert_eq!(roundtrip(&kind), kind);
     }
 
+    /// A decimal orders against every number, as any number does: a
+    /// `decimal:` type bounded by a whole number, and a natural bounded by
+    /// a decimal, are read back from a stored body as they were written.
+    /// An infinite bound at its own end bounds nothing and keeps the
+    /// decimals a `decimal:` type holds.
+    #[dialog_common::test]
+    fn it_reads_back_a_decimal_bound_against_any_number() {
+        let decimal = Value::Decimal("0.5".parse().expect("a decimal"));
+        for kind in [
+            Type::from(ValueType::Decimal).with_interval(&Value::UnsignedInt(0), true, true),
+            Type::from(ValueType::UnsignedInt).with_interval(&decimal, true, true),
+        ] {
+            let kind = kind.expect("a number bounds any number");
+            let json = encode(&kind);
+            assert_eq!(
+                read(&json).unwrap_or_else(|error| panic!("{json}: {error}")),
+                kind
+            );
+        }
+        let unbounded = Type::from(ValueType::Decimal)
+            .with_interval(&Value::Float(f64::INFINITY), true, false)
+            .expect("every decimal is below infinity");
+        assert!(unbounded.primitive_part().contains(ValueType::Decimal));
+    }
+
     /// The cliff the `domain` slot exists to remove: a name shape
     /// narrows a scan to the shape's contiguous byte class ONLY when
     /// the prefix ends at the name boundary. One byte short and the
@@ -1425,10 +1452,12 @@ mod tests {
         let pairs = [
             (
                 Type::from(ValueType::Number),
+                // `number:` is every number, decimals among them (#1050).
                 Type::from(
                     Primitive::from(ValueType::Float)
                         .union(Primitive::from(ValueType::SignedInt))
-                        .union(Primitive::from(ValueType::UnsignedInt)),
+                        .union(Primitive::from(ValueType::UnsignedInt))
+                        .union(Primitive::from(ValueType::Decimal)),
                 ),
             ),
             (

@@ -1099,7 +1099,12 @@ impl Type {
     pub(crate) fn sized_view(&self) -> Option<ValueType> {
         match self {
             Type::Primitive(_) => None,
-            Type::Refined(_, refinement) => refinement.views.iter().find(|view| view.is_view()),
+            // A sized number type only: `decimal:N` is checked by the
+            // decimal precision rules, which require explicit rounding.
+            Type::Refined(_, refinement) => refinement
+                .views
+                .iter()
+                .find(|view| view.is_view() && !matches!(view, ValueType::DecimalPlaces(_))),
         }
     }
 
@@ -1280,7 +1285,7 @@ impl Type {
         if unbounding(bound, lower) {
             let membership = self
                 .primitive_part()
-                .intersect(Primitive::NUMERIC.union(Primitive::NOTHING))?;
+                .intersect(Primitive::NUMBERS.union(Primitive::NOTHING))?;
             if membership.required().is_empty() {
                 return None;
             }

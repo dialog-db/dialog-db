@@ -531,7 +531,7 @@ fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
 ///    rule for that case.
 pub fn analyze_with(
     conclusion: ConceptDescriptor,
-    mut premises: Vec<Premise>,
+    premises: Vec<Premise>,
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {

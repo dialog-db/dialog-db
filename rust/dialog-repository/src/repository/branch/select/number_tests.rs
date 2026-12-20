@@ -1123,7 +1123,8 @@ async fn it_refuses_a_commit_that_would_write_nan() -> Result<()> {
 /// A decimal with more than [`dialog_corpus::MAX_DECIMAL_PLACES`] places,
 /// which a decimal or integer read omits, is refused at the commit with
 /// [`CommitError::Fact`] (`InvalidValue`, naming the limit), through a
-/// branch and through a snapshot, and nothing lands. One at the limit
+/// branch, through a snapshot and placed in the `session:` layer, and
+/// nothing lands. One at the limit
 /// lands and reads back with every digit.
 #[dialog_common::test]
 async fn it_refuses_a_commit_that_would_write_a_decimal_past_the_place_limit() -> Result<()> {
@@ -1204,6 +1205,36 @@ async fn it_refuses_a_commit_that_would_write_a_decimal_past_the_place_limit() -
         "{refusal:?}"
     );
     assert_eq!(snapshot.revision(), base, "the snapshot did not advance");
+
+    // A write placed in the `session:` layer is refused the same way, and
+    // the branch's head does not move.
+    use crate::placement::session_layer;
+    use dialog_corpus::Update as _;
+    let head = branch.revision();
+    let mut placed = dialog_corpus::Changes::new();
+    placed.associate(
+        "item/size".parse()?,
+        Entity::new()?,
+        decimal(limit + 1)?,
+        dialog_corpus::Cardinality::Many,
+    );
+    let refusal = branch
+        .transaction()
+        .assert(placed.into_layer(session_layer()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await
+        .err();
+    assert!(
+        matches!(
+            &refusal,
+            Some(CommitError::Fact(DialogCorpusError::InvalidValue(reason)))
+                if *reason == expected
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(branch.revision(), head, "nothing landed");
     Ok(())
 }
 

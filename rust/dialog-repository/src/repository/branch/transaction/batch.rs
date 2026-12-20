@@ -1484,7 +1484,15 @@ where
         + ConditionalSync
         + 'static,
 {
-    refuse_unwritable(changes.log().iter().map(|(_, _, change)| change))?;
+    // The commit's own writes, into the primary and into each layer.
+    refuse_unwritable(changes.log().iter().map(|(_, _, change)| change).chain(
+        changes.shares().iter().flat_map(|(_, share)| {
+            share
+                .iter()
+                .map(|(_, _, change)| change)
+                .chain(share.iter_in().map(|(_, _, _, change)| change))
+        }),
+    ))?;
     // A discovery record written through a stack into its own layer is
     // no declaration: it opens the layer it names (see
     // [`refuse_layered_declarations`]).
