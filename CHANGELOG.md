@@ -42,8 +42,8 @@ What this changes for you:
   other type, another description) is withdrawn, which repairs a
   declaration set aside for it; a declaration with no description keeps
   the description held. Declaring one held exactly writes nothing, and a
-  transaction left with nothing else to write mints no revision. An identifier under `dialog.` is refused
-  there, `DeclarationError::Reserved`. `Transaction::undeclare` withdraws
+  transaction left with nothing else to write mints no revision. An
+  identifier under `dialog.` is refused there, `DeclarationError::Reserved`. `Transaction::undeclare` withdraws
   every `dialog.attribute/*` fact held on the attribute's entity,
   whoever wrote it, so the attribute is then neither listed nor set
   aside. Of a `declare` and an `undeclare` of one attribute in a
