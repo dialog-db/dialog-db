@@ -16,6 +16,7 @@
 /// Serializable inductive-rule descriptor, of one concept's head.
 pub mod descriptor;
 
+use crate::attribute::Relation;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
 use crate::error::TypeError;
@@ -161,11 +162,10 @@ impl InductiveRule {
         // Each is a relation's name first: a trigger that is none is
         // refused as one, not as one the rule does not read.
         for name in label.name.iter().chain(label.trigger.iter()) {
-            name.parse::<crate::attribute::Relation>().map_err(|_| {
-                TypeError::InvalidAttributeSyntax {
+            name.parse::<Relation>()
+                .map_err(|_| TypeError::InvalidAttributeSyntax {
                     actual: name.clone(),
-                }
-            })?;
+                })?;
         }
         if let Some(trigger) = &label.trigger {
             let read = trigger
