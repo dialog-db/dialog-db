@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### An inductive rule may be called by a name and fire on a trigger, both part of what it is
+### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
 [#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the
 `effect` form that writes it follows).
@@ -26,10 +26,11 @@ name, `domain/name`. They are part of the rule's body and so of its
 identity: the same body under another name is another rule. The rule is
 stored with them beside its body, as `dialog.rule/name` and
 `dialog.rule/trigger`, each a symbol, which a branch derives from the body
-as it does `dialog.rule/on`: an application cannot write them, and one a
-peer wrote that the body does not hold is withdrawn by the next commit
-touching the rule. A rule written without them is encoded, and so
-identified, as before.
+as it does `dialog.rule/on` and the engine writes as its own. One a peer
+wrote that the body does not hold is withdrawn by the next commit that
+settles the rule's entity, such as one retracting the rule; what finds
+an effect by its name reads the name its body holds. A rule written
+without them is encoded, and so identified, as before.
 
 What this changes for you:
 
@@ -39,8 +40,12 @@ What this changes for you:
   where it must hold, and a name or trigger that is no relation's name,
   as `TypeError::TypeInference` and `TypeError::InvalidAttributeSyntax`.
 - `dialog_corpus::tree::RULE_STORAGE` holds `dialog.rule/name` and
-  `dialog.rule/trigger`; a commit writing either as an application's
-  fact is refused, `DialogCorpusError::ReservedRelation`.
+  `dialog.rule/trigger`, so the engine writes them as its own; an
+  application's write of either is refused as any write under `dialog.`
+  is (R39), `DialogCorpusError::ReservedRelation`.
+- A trigger or a name that is no relation's name is refused as
+  `TypeError::InvalidAttributeSyntax` before the trigger is checked as
+  one the rule reads.
 
 Why: revoking an effect by its trigger and name (`(retract (effect
 :app.todo/toggle :name :app/flip))`, decided 2026-12-16, OQ7) needs both
@@ -51,10 +56,14 @@ name a rule what it is not.
 
 - Nothing stored is rewritten: every rule a replica holds is written
   without a name or a trigger and keeps its body, bytes and identity.
-- A release before this one cannot read the body of a rule written with
-  a name or a trigger (its body has keys that release does not know): it
-  sets the rule aside as `dialog.rule/invalid`, and every other rule and
-  fact answers as before. Nothing need be run.
+- v0.5.0 reads no body of this release's format, labeled or not, as
+  before. A build of this unreleased line from before this change cannot
+  read the body of a rule written with a name or a trigger (its body has
+  keys that build does not know): it sets the rule aside as
+  `dialog.rule/invalid`, and every other rule and fact answers as
+  before. So does this release a body a peer wrote whose label no rule
+  it labels holds, such as a trigger the rule does not read. Nothing
+  need be run.
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 

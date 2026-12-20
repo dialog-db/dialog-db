@@ -158,6 +158,15 @@ impl InductiveRule {
     /// `domain/name`, and the trigger is an attribute the rule reads
     /// where it must hold, `when`.
     pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
+        // Each is a relation's name first: a trigger that is none is
+        // refused as one, not as one the rule does not read.
+        for name in label.name.iter().chain(label.trigger.iter()) {
+            name.parse::<crate::attribute::Relation>().map_err(|_| {
+                TypeError::InvalidAttributeSyntax {
+                    actual: name.clone(),
+                }
+            })?;
+        }
         if let Some(trigger) = &label.trigger {
             let read = trigger
                 .parse::<dialog_corpus::Relation>()

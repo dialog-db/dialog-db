@@ -101,6 +101,11 @@ fn an_effect_firing_on_what_it_does_not_read_is_refused() -> Result<()> {
         matches!(&unnamed, Err(TypeError::InvalidAttributeSyntax { actual }) if actual == "flip"),
         "{unnamed:?}"
     );
+    let untriggered = tagger().labeled(label("app/flip", "flip"));
+    assert!(
+        matches!(&untriggered, Err(TypeError::InvalidAttributeSyntax { actual }) if actual == "flip"),
+        "{untriggered:?}"
+    );
     Ok(())
 }
 
@@ -223,6 +228,136 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         );
     }
     Ok(())
+}
+
+/// `body` with its `trigger` set to `trigger`: what a peer, or a replica
+/// running another build, may store, which no rule this release labels
+/// holds.
+fn retriggered(body: &[u8], trigger: &str) -> Result<Vec<u8>> {
+    use ipld_core::ipld::Ipld;
+    fn set(ipld: &mut Ipld, trigger: &str) -> bool {
+        match ipld {
+            Ipld::Map(entries) => match entries.get_mut("trigger") {
+                Some(held) => {
+                    *held = Ipld::String(trigger.into());
+                    true
+                }
+                None => entries.values_mut().any(|value| set(value, trigger)),
+            },
+            Ipld::List(items) => items.iter_mut().any(|item| set(item, trigger)),
+            _ => false,
+        }
+    }
+    let mut ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    assert!(set(&mut ipld, trigger), "the body holds a trigger");
+    Ok(serde_ipld_dagcbor::to_vec(&ipld)?)
+}
+
+/// The rules `branch` holds and does not read, as `dialog.rule/invalid`
+/// answers them.
+async fn invalid<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<Entity>> {
+    use dialog_query::concept::query::ConceptQuery;
+    use dialog_query::query::Output as _;
+    use dialog_query::{Parameters, Term};
+    branch.refresh(session).await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("reason".into(), Term::var("reason"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "reason": { "the": "dialog.rule/invalid", "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows.iter().map(|row| row.entity().clone()).collect())
+}
+
+/// A body a peer stored whose trigger the rule does not read, which no
+/// rule this release labels holds, arrives as a peer's data does: the
+/// branch still commits, a rule it holds beside it still fires, the rule
+/// is reported as invalid, and an upgrade lists it as undecodable and
+/// leaves it.
+async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(tagger())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let flip = tagger().labeled(label("app/flip", "doc/title"))?;
+    let forged = flip.this();
+    let body = retriggered(&flip.encode(), "doc/body")?;
+    assert!(
+        InductiveRule::decode(&body).is_err(),
+        "no rule this release labels holds the body"
+    );
+    let mut changes = Changes::new();
+    changes.record(
+        "dialog.rule/source".parse()?,
+        forged.clone(),
+        Value::Bytes(body),
+        dialog_corpus::Cardinality::Many,
+    );
+    arrive(&branch, session, changes).await?;
+
+    let doc: Entity = "doc:1".parse()?;
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(doc.clone())
+                .is("hello".to_string()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        values(&branch, session, "derived/tag", &doc).await?,
+        vec![Value::String("hello".into())],
+        "the rule beside it fires"
+    );
+    assert!(
+        invalid(&branch, session).await?.contains(&forged),
+        "the rule is reported as invalid"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert!(
+        upgraded.undecodable.contains(&forged),
+        "{:?}",
+        upgraded.undecodable
+    );
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn a_peers_effect_of_a_trigger_it_does_not_read_is_set_aside_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    peer_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `an_effect_is_stored_with_its_name_and_trigger_on_a_filesystem_branch`
+/// says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn a_peers_effect_of_a_trigger_it_does_not_read_is_set_aside_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    peer_scenario(&session, &peer).await
 }
 
 /// On the volatile provider.

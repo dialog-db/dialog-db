@@ -345,16 +345,24 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
 /// each a symbol.
 fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
     let label = rule.label();
-    let symbol = |name: &String| name.parse::<CorpusRelation>().ok().map(Value::Symbol);
+    // Each was checked as a relation's name when the rule was labeled or
+    // its body decoded (`InductiveRule::labeled`), by a parse stricter
+    // than this one.
+    let symbol = |name: &String| {
+        Value::Symbol(
+            name.parse::<CorpusRelation>()
+                .expect("a label is a relation's name, checked when it is set"),
+        )
+    };
     label
         .name
         .iter()
-        .filter_map(|name| Some((name_attr(), symbol(name)?)))
+        .map(|name| (name_attr(), symbol(name)))
         .chain(
             label
                 .trigger
                 .iter()
-                .filter_map(|trigger| Some((trigger_attr(), symbol(trigger)?))),
+                .map(|trigger| (trigger_attr(), symbol(trigger))),
         )
         .collect()
 }
