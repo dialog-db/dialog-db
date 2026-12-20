@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### `(retract (s :a _))` retracts every fact it matches
+
+[#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
+migration step 5).
+
+A retraction at the top level with no premise may hold `_` as its entity
+or as a value: it retracts every stored fact the pattern matches. `(retract
+(todo:1 :todo/tag _))` retracts every tag of `todo:1`, `(retract (_
+:todo/tag "a"))` the tag `"a"` from every entity, and `(retract (_ :todo/tag
+_))` every tag there is. Each field of the fact is retracted on its own, so
+an entity holding one field and not another has the one it holds
+retracted, and every claim of a field is retracted, not the one a read of
+one value elects, as a retract with premises already does.
+
+What this changes for you:
+
+- A top-level `retract` with `_` and no premise is taken; it was refused,
+  "a write with no premise needs a value" or "needs its entity".
+- The core form takes it the same way: an `induce` with no premise whose
+  `:retract` holds `_` retracts by pattern.
+- Refused at the check, `Error::Refused`, each until it is decided: a `_`
+  inside a value (`{:x 1 :y _}`); `_` as the entity with more than one
+  field, which would retract each field of every entity rather than the
+  fields of the entities holding all of them; a concept, which holds no
+  stored fact to take (a relation another rule deduces into is not yet
+  told apart and is taken as a no-op, as a retract of one value of it
+  already was, #1137); and a retract by pattern
+  beside another write in one `induce`, which would read what that write
+  stages. Taking any of them later is additive.
+- A variable in a `retract` with no premise is still refused: `_` is the
+  pattern.
+- `_` as a layer, `:in _`, is still refused, `Error::Unplaced`.
+- An entry of a collection with its key or value left out, `{"N1" _}`,
+  is still refused: what it retracts is not decided.
+
+Why: cleaning up after a gesture, such as a drag, retracted each value by
+a rule of its own, where a pattern retracts them in one write (the
+migration measured nine such rules in `layered-todo.clj` that five would
+replace). It is also the shape revoking an effect by its trigger and name
+is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
+later change builds.
+
 ### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
 [#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the
