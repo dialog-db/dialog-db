@@ -174,6 +174,10 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
             "names more than one field",
         ),
         (
+            r#"(induce {:retract #{(_ :todo/tag* "a") (todo:1 :todo/title "t")}})"#,
+            "names more than one field",
+        ),
+        (
             "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
             "is derived",
         ),

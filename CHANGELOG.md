@@ -37,8 +37,10 @@ What this changes for you:
 - Refused at the check, `Error::Refused`, each until it is decided: a `_`
   inside a value (`{:x 1 :y _}`); `_` as the entity with more than one
   field, which would retract each field of every entity rather than the
-  fields of the entities holding all of them; a concept or a derived
-  relation, which holds no stored fact to take; and a retract by pattern
+  fields of the entities holding all of them; a concept, which holds no
+  stored fact to take (a relation another rule deduces into is not yet
+  told apart and is taken as a no-op, as a retract of one value of it
+  already was, #1137); and a retract by pattern
   beside another write in one `induce`, which would read what that write
   stages. Taking any of them later is additive.
 - A variable in a `retract` with no premise is still refused: `_` is the
