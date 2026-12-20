@@ -235,9 +235,9 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
             r#"{DECLARED}
                (claim (:todo/poke {{:item entity}}) :app.todo/poke)
                (claim (:todo/copied text) :app.todo/copied)
-               (assert (?t :todo/copied ?x)
-                 (_ :todo/poke! {{:item ?t}})
-                 (?t :todo/title ?x))"#
+               (effect (_ :todo/poke! {{:item ?t}}) :name :app.todo/copy
+                 (?t :todo/title ?x)
+                 (assert (?t :todo/copied ?x)))"#
         ))
         .await?;
     notebook
@@ -269,7 +269,9 @@ async fn it_reads_a_relation_on_a_cycle_naming_no_layer_as_before() -> Result<()
         (deduce (?x :g/reach* ?z) (?x :g/reach* ?y) (?y :g/edge* ?z))
         (claim (:g/poke {:node entity}) :xyz.g/poke)
         (claim (:g/seen* entity) :xyz.g/seen)
-        (assert (?x :g/seen* ?y) (_ :g/poke! {:node ?x}) (?x :g/reach* ?y))"#;
+        (effect (_ :g/poke! {:node ?x}) :name :xyz.g/see
+          (?x :g/reach* ?y)
+          (assert (?x :g/seen* ?y)))"#;
     let mut notebook = titled().await?;
     notebook
         .submit(&format!(
@@ -378,9 +380,10 @@ async fn it_keeps_the_channel_of_a_bang_name() -> Result<()> {
 /// `feat/m1.2`, `rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL`. It
 /// answers exactly as before: its premise elects across every layer, so
 /// an item whose `:grocery/done` the session alone holds is read, and the
-/// toggle writes its flip into the primary. Written now, the premise says
-/// `:in _` to compile to that rule; naming no layer it is another rule,
-/// which reads the primary and would not fire here.
+/// toggle writes its flip into the primary. Written now, as the core
+/// `induce` the retired premised `assert` expanded to (#1154), the
+/// premise says `:in _` to compile to that rule; naming no layer it is
+/// another rule, which reads the primary and would not fire here.
 #[dialog_common::test]
 async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()> {
     const STORED: &str = "rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL";
@@ -399,11 +402,10 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
             &mut Analyzer::new()?,
             &format!(
                 "{CLAIMS}
-                 (assert (?item :grocery/done ?flipped)
-                   :name :grocery/flip
-                   (_ :grocery/toggle! {{:item ?item}})
-                   {premise}
-                   (?done boolean/not ?flipped))"
+                 (induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
+                                     {premise}
+                                     (?done boolean/not ?flipped)}}
+                          :assert #{{(?item :grocery/done ?flipped)}}}})"
             ),
         );
         checked
@@ -474,8 +476,10 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         (claim (:todo/poke {:item entity}) :app.todo/poke)
         (claim (:todo/counted natural) :app.todo/counted)
         (claim (:todo/tagged any) :app.todo/tagged)
-        (assert (?t :todo/counted ?n) (_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n)))
-        (assert (?t :todo/tagged ?s) (_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s)))"#;
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (count ?n))}
+                 :assert #{(?t :todo/counted ?n)}})
+        (induce {:when   #{(_ :todo/poke! {:item ?t}) (?t :todo/tag* (distinct ?s))}
+                 :assert #{(?t :todo/tagged ?s)}})"#;
     let mut notebook = titled().await?;
     notebook
         .submit(&format!(

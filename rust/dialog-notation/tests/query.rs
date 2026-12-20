@@ -125,8 +125,10 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     for text in [
         "(select (?e :s/v #{?a 5}))",
         "(select (?e :s/v #{5 ?a}))",
-        "(assert (?e :s/w ?a) (?e :s/v #{?a 5}))",
-        "(assert (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
+        "(induce {:when   #{(?e :s/v #{?a 5})}
+                  :assert #{(?e :s/w ?a)}})",
+        "(induce {:when   #{(?e :s/v [?a 5])}
+                  :assert #{(?e :s/w #{?a 5})}})",
         "(deduce (?e :s/w #{?a 5}) (?e :s/v [?a 5]))",
     ] {
         assert!(
@@ -496,8 +498,8 @@ async fn it_refuses_a_write_of_the_whole_of_a_field() -> Result<()> {
     );
     let in_head = refused(
         &mut notebook,
-        "(assert (?t :todo/tag* (distinct ?tags))
-           (?t :todo/title \"Buy milk\"))",
+        "(induce {:when   #{(?t :todo/title \"Buy milk\")}
+                  :assert #{(?t :todo/tag* (distinct ?tags))}})",
     )
     .await;
     assert!(

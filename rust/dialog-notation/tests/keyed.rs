@@ -349,7 +349,9 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
     );
     for rule in [
         "(deduce (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
-        "(assert (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
+        "(induce {:when   #{(?l :list/at ?at)
+                            (?l :list/member ?i)}
+                  :assert #{(?l :list/item {?at ?i})}})",
     ] {
         let error = refused(&mut notebook, rule).await;
         assert!(

@@ -916,7 +916,10 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
 (concept (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
 (concept (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
 (concept (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
-(assert (?b :p/flag \"big\") (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))",
+(induce {:when   #{(?b :board/name _)
+                   (?b :board/score* (count ?n))
+                   (?n > 1)}
+         :assert #{(?b :p/flag \"big\")}})",
         )
         .await?;
     let cases: [(&str, &[&str]); 9] = [
@@ -1078,7 +1081,10 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     let flag = "(claim (:p/flag text) :app.p/flag)
-(assert (?b :p/flag \"empty\") (?b :board/name _) (?b :board/score* (count ?n)) (?n = 0))";
+(induce {:when   #{(?b :board/name _)
+                   (?b :board/score* (count ?n))
+                   (?n = 0)}
+         :assert #{(?b :p/flag \"empty\")}})";
     let flags = "(select (?b :p/flag ?v))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;

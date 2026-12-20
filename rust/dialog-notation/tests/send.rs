@@ -33,7 +33,8 @@ const DOCUMENT: &str = r#"
     (claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/seen boolean) :xyz.todo/seen)
     (assert (todo:1 :todo/title "Buy milk"))
-    (assert (?t :todo/seen true) (?t :todo/title ?title))
+    (induce {:when   #{(?t :todo/title ?title)}
+             :assert #{(?t :todo/seen true)}})
     (select (?t :todo/seen ?s))
 "#;
 

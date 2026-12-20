@@ -1,15 +1,16 @@
 //! Reading: text to forms, the notation's own data. The comment above a
 //! form is sugar for its `:description`, so reading puts it in the form,
 //! as a pair right after the head (`guide/src/definitions.md`,
-//! "Reading"): F2 of the chapter reads as
+//! "Reading"), or after an effect's `:name`, which follows its head: F2
+//! of the chapter reads as
 //!
 //! ```clj
-//! (assert (?item :grocery/done ?flipped)
-//!   :description "Toggling an item flips whether it is done."
+//! (effect (_ :grocery/toggle! {:item ?item})
 //!   :name :grocery/flip
-//!   (:grocery/toggle {:item ?item})
+//!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
-//!   (?done boolean/not ?flipped))
+//!   (?done boolean/not ?flipped)
+//!   (assert (?item :grocery/done ?flipped)))
 //! ```
 //!
 //! A core form, `(induce {…})` or `(deduce {…})`, takes it as a key of
@@ -218,7 +219,13 @@ pub(crate) fn described(mut tree: Syntax, said: String) -> Syntax {
     if says || operand.items.is_empty() || fact {
         return tree;
     }
-    operand.items.insert(1, keyword("description"));
-    operand.items.insert(2, text);
+    // An effect's `:name` follows its head (`prelude.clj`, `:effect`),
+    // so the description goes after the name.
+    let at = match operand.items.get(1).and_then(Syntax::as_label) {
+        Some("name") if operand.items.len() > 2 => 3,
+        _ => 1,
+    };
+    operand.items.insert(at, keyword("description"));
+    operand.items.insert(at + 1, text);
     tree
 }

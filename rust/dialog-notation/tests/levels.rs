@@ -398,9 +398,9 @@ const ORDER: &str = r#"
     (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
     (claim (:notebook/insert {:notebook entity :block entity :after text :before text})
       :xyz.example.notebook/insert)
-    (assert (?n :notebook/blocks* {?at ?b})
-      (_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
-      ({:member ?b :after ?lo :before ?hi} dialog/position ?at))
+    (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
+                       ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+             :assert #{(?n :notebook/blocks* {?at ?b})}})
     (claim (:notebook/order {:html any}) :xyz.example.notebook/order)
     (view/html (?n :notebook/order ?h)
       (?n :notebook/name _)

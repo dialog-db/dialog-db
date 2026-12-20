@@ -121,8 +121,12 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         operator,
         "(assert (cfg:seen :seen/layer* :memory))
          (assert (cfg:seen :seen/layer* :session))
-         (assert (?t :seen/in ?l) (cfg:seen :seen/layer* ?l) (?t :note/text ?x :in ?l))
-         (assert (?t :seen/in ?l) (cfg:seen :seen/layer* ?l) (?t :draft/text ?x :in ?l))",
+         (induce {:when   #{(cfg:seen :seen/layer* ?l)
+                            (?t :note/text ?x :in ?l)}
+                  :assert #{(?t :seen/in ?l)}})
+         (induce {:when   #{(cfg:seen :seen/layer* ?l)
+                            (?t :draft/text ?x :in ?l)}
+                  :assert #{(?t :seen/in ?l)}})",
     )
     .await?;
     assert_eq!(
@@ -374,7 +378,7 @@ mod filesystem;
 #[path = "layers/end_to_end.rs"]
 mod end_to_end;
 
-/// Claims in short names, none naming a layer, and a short-form rule
+/// Claims in short names, none naming a layer, and a rule in short names
 /// whose head names none either and whose premise reads a title in any
 /// layer: each title is echoed. A second rule, of the generic form,
 /// pins its head to the primary, `:memory`.
@@ -383,7 +387,8 @@ const NOTES: &str = r#"
 (claim (:note/title text) {:the :xyz.note/title :cardinality :one})
 (claim (:note/echo text) {:the :xyz.note/echo :cardinality :one})
 (claim (:note/kept text) {:the :xyz.note/kept :cardinality :one})
-(assert (?n :note/echo ?t) (?n :note/title ?t))
+(induce {:when   #{(?n :note/title ?t)}
+         :assert #{(?n :note/echo ?t)}})
 (induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
          :assert #{(:memory claim/one {:the :xyz.note/kept :of ?n :is ?t})}})"#;
 
@@ -439,7 +444,7 @@ async fn in_primary<E: Writer>(
 /// A short-form write names no layer, and lands in the primary,
 /// `:memory`, where the engine puts a write that names no layer: a plain
 /// asserted fact, `(assert (n:1 :note/draft "primary"))`, and the head of a
-/// short-form rule each land there. There is no selected layer to land
+/// rule in short names each land there. There is no selected layer to land
 /// in. A write naming a session layer, `session:notes`, lands there and
 /// creates it, and not in the primary.
 async fn lands_a_short_form_write_in_the_primary<E: Writer>(
@@ -647,7 +652,8 @@ async fn it_refuses_a_write_into_a_layer_nothing_binds() -> Result<()> {
     answers(&mut analyzer, &branch, &operator, CONCEPTS).await?;
     for text in [
         r#"(assert (x:1 :note/text "x" :in ?l))"#,
-        r#"(assert (?t :note/text ?x :in ?l) (?t :draft/text ?x))"#,
+        r#"(induce {:when   #{(?t :draft/text ?x)}
+                    :assert #{(?t :note/text ?x :in ?l)}})"#,
     ] {
         let checked = check(&mut analyzer, text);
         let refused: Vec<_> = checked.refusals().collect();

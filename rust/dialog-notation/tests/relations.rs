@@ -67,10 +67,10 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (item:1 :grocery/card {:title "Milk"}))
 
 ; Picking an item marks it done.
-(assert (?item :grocery/done true)
+(effect (_ :grocery/pick! {:item ?item})
   :name :grocery/mark-picked
 
-  (_ :grocery/pick! {:item ?item}))
+  (assert (?item :grocery/done true)))
 "#,
         )
         .await?;
@@ -125,8 +125,9 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// A rule written in the agreed spelling, its head and its premises,
 /// compiles to the engine rule its primitive form does: the same entity.
-/// Written with `(assert fact premise…)`, with and without a `:name`,
-/// and as a derived `(deduce fact premise…)`. (The older spelling's compiler ties a
+/// Written as an `induce` of short names, and as a derived `(deduce fact
+/// premise…)`; written as an effect, it is the rule labeled with its name
+/// and trigger, another entity. (The older spelling's compiler ties a
 /// constant in a head with an equality among the premises, a body of
 /// its own; a write here holds the constant.)
 #[dialog_common::test]
@@ -135,18 +136,22 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
          {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (:memory claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
           :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
-    let agreed_rule = "(assert (?item :grocery/done true)
-       (_ :grocery/pick! {:item ?item})
-       (?item :grocery/name ?name))";
-    let agreed_assert = "(assert (?item :grocery/done true)
+    let agreed_rule = "(induce {:when   #{(_ :grocery/pick! {:item ?item})
+                                          (?item :grocery/name ?name)}
+                                :assert #{(?item :grocery/done true)}})";
+    let agreed_effect = "(effect (_ :grocery/pick! {:item ?item})
        :name :grocery/mark-picked
-       (_ :grocery/pick! {:item ?item})
-       (?item :grocery/name ?name))";
+       (?item :grocery/name ?name)
+       (assert (?item :grocery/done true)))";
     let older = rules(CLAIMS, older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("induce rule:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_rule)?, older);
-    assert_eq!(rules(CLAIMS, agreed_assert)?, older);
+    let labeled = rules(CLAIMS, agreed_effect)?;
+    assert!(
+        matches!(labeled.as_slice(), [rule] if rule.starts_with("induce rule:") && *rule != older[0]),
+        "{labeled:?}"
+    );
 
     let older_deduce = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
@@ -223,21 +228,30 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // command's reads as `(_ :grocery/pick! {:item item:1})`
     // (`tests/star.rs`).
     assert!(
-        refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?.is_empty()
+        refusals(
+            "(induce {:when   #{(:grocery/card {:title \"x\"})}
+                           :assert #{(item:1 :grocery/done true)}})"
+        )?
+        .is_empty()
     );
     assert_eq!(
         rules(
             CLAIMS,
-            "(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))"
+            "(induce {:when   #{(:grocery/card {:title \"x\"})}
+                      :assert #{(item:1 :grocery/done true)}})"
         )?,
         rules(
             CLAIMS,
-            "(assert (item:1 :grocery/done true) (_ :grocery/card {:title \"x\"}))"
+            "(induce {:when   #{(_ :grocery/card {:title \"x\"})}
+                      :assert #{(item:1 :grocery/done true)}})"
         )?
     );
     assert!(
-        refusals("(assert (item:1 :grocery/done true) (:grocery/pick! {:item item:1}))")?
-            .is_empty()
+        refusals(
+            "(induce {:when   #{(:grocery/pick! {:item item:1})}
+                           :assert #{(item:1 :grocery/done true)}})"
+        )?
+        .is_empty()
     );
     let refused = refusals("(assert (item:1 :grocery/card {:note \"x\"}))")?;
     assert!(

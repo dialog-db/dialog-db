@@ -46,6 +46,15 @@
 //! for the rules over the commands, two `concept`s for a block and a
 //! route read whole, and the routes written once as `assert` with a
 //! premise.
+//! The grocery and haiku todo fixtures' rules over their commands that
+//! were written as a named top-level `assert` or `assert*` with premises
+//! were recorded again when that form was retired and they were written
+//! as effects (C4, R58): an effect's label, its name and the attribute it
+//! fires on, is part of its identity. The grocery list's flip, and the
+//! haiku todo list's add, mark-done and retitle, move; each is the rule it
+//! was but for its label ([`UNLABELED`]). The other fixtures' unnamed
+//! top-level writes with premises were written as the core `induce` they
+//! expanded to, and keep their identities.
 //! Every fixture's were recorded again when a read naming no layer came
 //! to read where it is evaluated (decision A', taken by agents
 //! 2026-12-20, to confirm): an inductive rule's premise naming no layer
@@ -157,7 +166,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:66odBM27BfJFSXffWmLA4Y4Urf4qW9Q1zAkTaWQefjyj",
+            "induce rule:F5kHQWoA4PJr3Ti21ssBDodNDK6g1s7fjoUuhsf4kBWd",
         ],
     ),
     (
@@ -165,9 +174,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
-            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
-            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
+            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
+            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
+            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
         ],
     ),
     (
@@ -175,9 +184,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
-            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
-            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
+            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
+            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
+            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
             "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
         ],
@@ -273,5 +282,59 @@ fn it_keeps_the_identities_of_the_rules_of_forms_that_do_not_repeat() -> Result<
         .map(|(name, rules)| (*name, rules.iter().map(ToString::to_string).collect()))
         .collect();
     assert_eq!(now, before, "now:\n{printed}");
+    Ok(())
+}
+
+/// The rules the port to `effect` moved, as they were recorded before it:
+/// the grocery list's flip, `:grocery/flip`, and the haiku todo list's
+/// add, mark-done and retitle, `:todo/add`, `:todo/mark-done` and
+/// `:todo/retitle`, each written as a named top-level `assert` or
+/// `assert*` with premises, whose name was stored nowhere.
+const UNLABELED: &[(&str, &[&str])] = &[
+    (
+        "grocery",
+        &["induce rule:Be38Z7rhqWNHacS5c9TxC1EmFpNwuVzwVmkkSGZ7ThLL"],
+    ),
+    (
+        "haiku-todo",
+        &[
+            "induce rule:9yhyuf1eEniJjNso1xkKngUSnWNpwBGBjbd2HQNdYzEp",
+            "induce rule:Fhko5SJWn8jXDGkMJ49MBwFogiiCBUWXfNhMYbzkXnUE",
+            "induce rule:CJ3yE9CuLcVcYGWV2nndwAi5zXFZdFFJbzScXr4k8nu8",
+        ],
+    ),
+];
+
+/// Each fixture rule written as an effect is the rule it was before but
+/// for its label: with its label taken off, it is the entity recorded
+/// for it before the port, so nothing but its name and trigger moved it.
+#[dialog_common::test]
+fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()> {
+    let fixtures = documents();
+    for (name, before) in UNLABELED {
+        let (_, text) = fixtures
+            .iter()
+            .find(|(fixture, _)| fixture == name)
+            .ok_or_else(|| anyhow::anyhow!("no fixture {name}"))?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&mut analyzer, text);
+        anyhow::ensure!(
+            checked.refusals().next().is_none(),
+            "{name}: {:?}",
+            checked.refusals().next()
+        );
+        let mut unlabeled = Vec::new();
+        for step in checked.steps() {
+            if let Step::Induce(rule) = step
+                && !rule.label().is_empty()
+            {
+                let bare = (**rule)
+                    .clone()
+                    .labeled(dialog_query::rule::canonical::Label::default())?;
+                unlabeled.push(format!("induce {}", bare.this()));
+            }
+        }
+        assert_eq!(unlabeled, before.to_vec(), "{name}");
+    }
     Ok(())
 }

@@ -292,8 +292,9 @@ async fn it_refuses_id() -> Result<()> {
 }
 
 /// L14: a write with premises that runs once. The older `rule` is
-/// unknown, and `once: true` on an `assert` is a named part nothing
-/// takes, refused as `foo: 2` on a `deduce` is.
+/// unknown; an `assert` with premises is refused, `Error::PremisedWrite`;
+/// and `once: true` on an `assert` is a named part nothing takes,
+/// refused as `foo: 2` on a `deduce` is.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) once: true)"#;
@@ -302,11 +303,12 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
         matches!(&refusal, Error::Unknown(form) if form == case),
         "{refusal:?}"
     );
+    // With a premise, it is a top-level write with premises, retired
+    // (R58) whatever else it says.
+    let case = r#"(assert (?t :todo/title "x") once: true (?t :todo/list _))"#;
+    let refusal = refused(case, TITLES).await?;
+    assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
     for (case, label) in [
-        (
-            r#"(assert (?t :todo/title "x") once: true (?t :todo/list _))"#,
-            "once: true",
-        ),
         (
             r#"(assert (todo:1 :todo/title "x") once: true)"#,
             "once: true",

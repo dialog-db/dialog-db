@@ -19,7 +19,8 @@ const CLAIMS: &str = r#"
     (claim (:n/v integer) :xyz.n/v)
     (claim (:m/tag* text) {:the :xyz.m/tag :cardinality :many})
     (claim (:k/bump {:subject entity}) :xyz.k/bump)
-    (assert (?t :k/lvl "high") (_ :k/bump! {:subject ?t}))"#;
+    (induce {:when   #{(_ :k/bump! {:subject ?t})}
+             :assert #{(?t :k/lvl "high")}})"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
 /// applies.
@@ -125,7 +126,8 @@ async fn it_applies_nothing_of_a_refused_document() -> Result<()> {
 #[dialog_common::test]
 async fn it_installs_a_rule_written_twice_once() -> Result<()> {
     let mut document = Document::open().await?;
-    let rule = r#"(assert (?t :m/tag* "seen") (?t :n/v 3))"#;
+    let rule = r#"(induce {:when   #{(?t :n/v 3)}
+                           :assert #{(?t :m/tag* "seen")}})"#;
     let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
@@ -136,7 +138,7 @@ async fn it_installs_a_rule_written_twice_once() -> Result<()> {
 /// leave the claim, a retract and an assert leave it, an assert and a
 /// retract leave nothing, and so do an assert, a retract, the assert
 /// and the retract again; written across documents they run the same.
-/// A write with premises is a rule: written twice, it is installed
+/// An `induce` with premises is a rule: written twice, it is installed
 /// once, as installing it again would change nothing.
 #[dialog_common::test]
 async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
@@ -178,7 +180,8 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
         assert_eq!(&document.answers(select).await?, after, "{writes:?}");
     }
 
-    let rule = r#"(assert (?t :m/tag* "seen") (?t :n/v 1))"#;
+    let rule = r#"(induce {:when   #{(?t :n/v 1)}
+                           :assert #{(?t :m/tag* "seen")}})"#;
     let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
@@ -196,8 +199,10 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
         r#"(claim (:q/v* integer) :xyz.q/v)
            (assert (x:1 :n/v 1))
            (select (?t :m/tag* ?g))
-           (assert (?t :m/tag* "ruled") (?t :n/v 2))
-           (assert (?t :m/tag* "ruled") (?t :n/v 2))"#,
+           (induce {:when   #{(?t :n/v 2)}
+                    :assert #{(?t :m/tag* "ruled")}})
+           (induce {:when   #{(?t :n/v 2)}
+                    :assert #{(?t :m/tag* "ruled")}})"#,
     );
     let transaction = document.branch.transaction();
     let (transaction, report) = stage(transaction, &checked, &document.operator).await?;
@@ -300,7 +305,8 @@ async fn it_stages_a_document_into_a_stacks_transaction() -> Result<()> {
     let checked = check(
         &mut document.analyzer,
         r#"(assert (x:7 :n/v 1))
-           (assert (?t :m/tag* "stacked") (?t :n/v 1))"#,
+           (induce {:when   #{(?t :n/v 1)}
+                    :assert #{(?t :m/tag* "stacked")}})"#,
     );
     let (transaction, report) = stage(stack.transaction(), &checked, &document.operator).await?;
     assert!(

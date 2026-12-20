@@ -19,7 +19,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A ping, a claim in no layer, and a rule hearing it through `!`.
 const PING: &str = r#"(claim (:demo/ping {:n text}) :demo.ping/ping)
 (claim (:demo/heard* text) :demo.heard/heard)
-(assert (?task :demo/heard* ?n) (?task :demo/ping! {:n ?n}))"#;
+(induce {:when   #{(?task :demo/ping! {:n ?n})}
+         :assert #{(?task :demo/heard* ?n)}})"#;
 
 /// The rows `select` answers.
 async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
@@ -58,7 +59,8 @@ async fn it_reads_bang_as_the_channel() -> Result<()> {
     notebook
         .submit(
             "(claim (:demo/go text) :demo.go/go)
-             (assert (?i :demo/ping {:n ?n} :in :channel) (?i :demo/go ?n))",
+             (induce {:when   #{(?i :demo/go ?n)}
+                      :assert #{(?i :demo/ping {:n ?n} :in :channel)}})",
         )
         .await?;
     notebook.submit(r#"(assert (x:1 :demo/go "b"))"#).await?;
@@ -76,9 +78,12 @@ async fn it_reads_bang_as_the_channel() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_bang_fact_naming_a_layer() -> Result<()> {
     for text in [
-        r#"(assert (?t :demo/ping! {:n ?n} :in :memory) (?t :demo/heard* ?n))"#,
-        r#"(assert (?t :demo/ping! {:n ?n} :in channel:outbox) (?t :demo/heard* ?n))"#,
-        r#"(assert (?t :demo/heard* ?n) (?t :demo/ping! {:n ?n} :in :channel))"#,
+        r#"(induce {:when   #{(?t :demo/heard* ?n)}
+                    :assert #{(?t :demo/ping! {:n ?n} :in :memory)}})"#,
+        r#"(induce {:when   #{(?t :demo/heard* ?n)}
+                    :assert #{(?t :demo/ping! {:n ?n} :in channel:outbox)}})"#,
+        r#"(induce {:when   #{(?t :demo/ping! {:n ?n} :in :channel)}
+                    :assert #{(?t :demo/heard* ?n)}})"#,
     ] {
         let mut analyzer = Analyzer::new()?;
         let checked = check(&mut analyzer, &format!("{PING}\n{text}"));
@@ -119,7 +124,8 @@ async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
     let checked = check(
         &mut analyzer,
         &format!(
-            "{PING}\n(assert (?t :demo/ping {{:n ?n}} :in channel:outbox) (?t :demo/heard* ?n))"
+            "{PING}\n(induce {{:when #{{(?t :demo/heard* ?n)}} \
+             :assert #{{(?t :demo/ping {{:n ?n}} :in channel:outbox)}}}})"
         ),
     );
     let refused: Vec<String> = checked.refusals().map(|r| r.message.clone()).collect();
@@ -172,7 +178,8 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
         &mut Analyzer::new()?,
         "(claim (:demo/go {:n text}) :demo.go/plain)
          (claim (:demo/seen* text) :demo.seen/seen)
-         (assert (?t :demo/seen* ?n) (?t :demo/go! {:n ?n} :in channel:outbox))",
+         (induce {:when   #{(?t :demo/go! {:n ?n} :in channel:outbox)}
+                  :assert #{(?t :demo/seen* ?n)}})",
     );
     let errors: Vec<Error> = checked
         .refusals()
@@ -190,7 +197,8 @@ fn it_reads_no_bang_of_a_concept() -> Result<()> {
         "(claim (:demo/n text) :demo.n/n)
          (concept (?t :demo/named {:n ?n}) (?t :demo/n ?n))
          (claim (:demo/seen* text) :demo.seen/seen)
-         (assert (?t :demo/seen* ?n) (?t :demo/named! {:n ?n}))",
+         (induce {:when   #{(?t :demo/named! {:n ?n})}
+                  :assert #{(?t :demo/seen* ?n)}})",
     );
     let errors: Vec<Error> = checked
         .refusals()
@@ -273,7 +281,8 @@ async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "{tags} (assert (?t :demo/seen* ?n) (?t :demo/tag*! ?n))"
+            "{tags} (induce {{:when   #{{(?t :demo/tag*! ?n)}}
+                              :assert #{{(?t :demo/seen* ?n)}}}})"
         ))
         .await?;
     notebook.submit(r#"(:demo/tag*! "a")"#).await?;
@@ -284,7 +293,10 @@ async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
     );
     let checked = check(
         &mut Analyzer::new()?,
-        &format!("{tags} (assert (?t :demo/seen* ?n) (?t :demo/tag!* ?n))"),
+        &format!(
+            "{tags} (induce {{:when   #{{(?t :demo/tag!* ?n)}}
+                              :assert #{{(?t :demo/seen* ?n)}}}})"
+        ),
     );
     let errors: Vec<Error> = checked
         .refusals()

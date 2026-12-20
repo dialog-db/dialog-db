@@ -286,10 +286,10 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
              (claim (:todo/tag* text) :app.todo/tag)
              (claim (:todo/retitle {:todo entity :title text}) :app.todo/retitle)
              (claim (:todo/label {:todo entity :tag text}) :app.todo/label)
-             (assert (?todo :todo/title ?title)
-               (_ :todo/retitle! {:todo ?todo :title ?title}))
-             (assert (?todo :todo/tag* ?tag)
-               (_ :todo/label! {:todo ?todo :tag ?tag}))",
+             (induce {:when   #{(_ :todo/retitle! {:todo ?todo :title ?title})}
+                      :assert #{(?todo :todo/title ?title)}})
+             (induce {:when   #{(_ :todo/label! {:todo ?todo :tag ?tag})}
+                      :assert #{(?todo :todo/tag* ?tag)}})",
         )
         .await?;
     assert!(said.is_empty(), "{said:?}");
@@ -365,8 +365,10 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let claims = "(claim (:todo/status [:todo :done]) :app.todo/status)
                   (claim (:todo/done {:todo entity}) :app.todo/done)";
-    let bare = "(assert (?todo :todo/status :done) (:todo/done! {:todo ?todo}))";
-    let blank = "(assert (?todo :todo/status :done) (_ :todo/done! {:todo ?todo}))";
+    let bare = "(induce {:when   #{(:todo/done! {:todo ?todo})}
+                         :assert #{(?todo :todo/status :done)}})";
+    let blank = "(induce {:when   #{(_ :todo/done! {:todo ?todo})}
+                          :assert #{(?todo :todo/status :done)}})";
     let relations = {
         let mut relations = Relations::new();
         let refused = phase::declare(&phase::read(claims)?, &mut relations);
@@ -402,12 +404,14 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let refused = refusals(&format!(
         "{claims}
          (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
-         (assert (?todo :todo/status :done) (:todo/pick {{:todo ?todo}}))"
+         (induce {{:when   #{{(:todo/pick {{:todo ?todo}})}}
+                  :assert #{{(?todo :todo/status :done)}}}})"
     ))?;
     assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!(
         "{claims}
-         (assert (?todo :todo/status :done) (:todo/undone {{:todo ?todo}}))"
+         (induce {{:when   #{{(:todo/undone {{:todo ?todo}})}}
+                  :assert #{{(?todo :todo/status :done)}}}})"
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":todo/undone"),

@@ -163,6 +163,15 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
     }
 }
 
+/// `body` written as a rule of `kind`, concluding or writing `head`: a
+/// `deduce` in short, or the core `induce` that asserts or retracts it.
+fn written(kind: &str, head: &str, body: &str) -> String {
+    match kind {
+        "deduce" => format!("(deduce {head} {body})"),
+        write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
+    }
+}
+
 /// Class 1. What arithmetic makes, tied by `=` (either direction, a
 /// chain, a tie written before the formula) to a variable written into
 /// a field of another number type, or sent into a command's field of
@@ -210,7 +219,7 @@ fn it_refuses_a_result_tied_into_another_number_type() {
         ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
-            let document = format!("({kind} {head} {body})");
+            let document = written(kind, head, body);
             let refused = refusals(&document);
             if !refused_at_check(&refused) {
                 wrong.push(format!("{document}: {refused:?}"));
@@ -384,12 +393,16 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, reads, expected) in [
         (
-            "(assert (?p :c/i16 ?r) (?p :a/i16 ?x) ({:of ?x :with 10000} math/sum ?r))",
+            "(induce {:when   #{(?p :a/i16 ?x)
+                                ({:of ?x :with 10000} math/sum ?r)}
+                      :assert #{(?p :c/i16 ?r)}})",
             vec!["(select (?p :c/i16 ?v))", "(select (?p :any/i16 ?v))"],
             "10006",
         ),
         (
-            "(assert (?p :c/rec {:v ?r}) (?p :a/n8 ?x) ({:of ?x :times 2} math/product ?r))",
+            "(induce {:when   #{(?p :a/n8 ?x)
+                                ({:of ?x :times 2} math/product ?r)}
+                      :assert #{(?p :c/rec {:v ?r})}})",
             vec!["(select (?p :c/rec ?v))"],
             "12",
         ),
@@ -399,7 +412,10 @@ async fn it_writes_nothing_past_a_sized_range_by_any_path() -> Result<()> {
             "106",
         ),
         (
-            "(assert (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?s) (?s = ?r))",
+            "(induce {:when   #{(?p :a/n8 ?x)
+                                ({:of ?x :with 100} math/sum ?s)
+                                (?s = ?r)}
+                      :assert #{(?p :c/n8 ?r)}})",
             vec!["(select (?p :c/n8 ?v))", "(select (?p :c/n8-any ?v))"],
             "106",
         ),

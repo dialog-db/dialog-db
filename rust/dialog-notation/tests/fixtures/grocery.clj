@@ -34,12 +34,12 @@
   (?item :grocery/name ?name :grocery/done ?done))
 
 ; Toggling an item flips whether it is done.
-(assert (?item :grocery/done ?flipped)
+(effect (_ :grocery/toggle! {:item ?item})
   :name :grocery/flip
 
-  (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})
-  (?done boolean/not ?flipped))
+  (?done boolean/not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
 
 ; An item as a line of the list.
 (view/html (?item :grocery/row ?view)

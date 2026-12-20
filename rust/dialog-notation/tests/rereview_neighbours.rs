@@ -137,12 +137,15 @@ async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_h
             data,
         ],
         vec![
-            "(assert (?p :dst/f32 16777217) (?p :src/n 1))",
-            "(assert (?p :dst/f32 0.1) (?p :src/n 2))",
+            "(induce {:when   #{(?p :src/n 1)}
+                      :assert #{(?p :dst/f32 16777217)}})",
+            "(induce {:when   #{(?p :src/n 2)}
+                      :assert #{(?p :dst/f32 0.1)}})",
             data,
         ],
         vec![
-            "(assert (?i :dst/f32 ?n) (?i :app/f32! {:n ?n}))",
+            "(induce {:when   #{(?i :app/f32! {:n ?n})}
+                      :assert #{(?i :dst/f32 ?n)}})",
             "(:app/f32! {:n 16777217})",
             "(:app/f32! {:n 0.1})",
         ],
@@ -188,7 +191,8 @@ async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<
         ),
     ] {
         let mut notebook = notebook(&[
-            "(assert (?i :dst/f32 ?n) (?i :app/f32! {:n ?n}))",
+            "(induce {:when   #{(?i :app/f32! {:n ?n})}
+                      :assert #{(?i :dst/f32 ?n)}})",
             &format!(
                 "(view/html (?p :app/page [:button {{:onclick (:app/f32! {{:n {literal}}})}} \
                  \"go\"]) (?p :app/title ?t))"
@@ -265,7 +269,10 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
         assert_eq!(rows, ["(e:1 :dst/n 1)"], "{rule}");
     }
     let mut notebook = notebook(&[
-        "(assert (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
+        "(induce {:when   #{(?p :src/f32 ?v)
+                            (?p :src/n ?x)
+                            (?v <= 0.1)}
+                  :assert #{(?p :dst/n ?x)}})",
         data,
     ])
     .await?;
@@ -334,7 +341,11 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     for premises in natural {
         for document in [
             format!("(deduce (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
-            format!("(assert (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
+            format!(
+                "(induce {{:when   #{{(?p :src/n ?x)
+                                          {premises}}}
+                              :assert #{{(?p :dst/any ?r)}}}})"
+            ),
             format!("(concept (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
             format!("(select (?p :src/n ?x) {premises})"),
             format!("(view/html (?p :app/page [:h1 ?r]) (?p :src/n ?x) {premises})"),

@@ -570,11 +570,10 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
 }
 
 /// A warning on a rule of `tree`, a primitive form `steps` compile, that
-/// is an `induce` written with `:name` and no `:on`, the form of a
-/// premised `(assert … :name … premise…)`: its name is a fact about the
-/// form, stored nowhere, so no revoke finds it. It is taken, as it was
-/// before an effect could be written; the warning names the rule and
-/// says how to make it one a revoke takes.
+/// is an `induce` written with `:name` and no `:on`: its name is a fact
+/// about the form, stored nowhere, so no revoke finds it. It is taken,
+/// as it was before an effect could be written; the warning names the
+/// rule and says how to make it one a revoke takes.
 fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> Option<Diagnostic> {
     use crate::phase::Kind;
     use crate::phase::primitive::Definition;
@@ -1400,6 +1399,7 @@ mod tests {
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
             Error::Unruled(..) => "unruled",
+            Error::PremisedWrite(_) => "premised-write",
         }
     }
 
@@ -1544,8 +1544,8 @@ mod tests {
 
 ; Adding a to-do
 ; opens it.
-(assert (?t :todo/text ?x :todo/done false)
-  (_ :todo/add! {:todo ?t :text ?x})) ; and that is all
+(effect (_ :todo/add! {:todo ?t :text ?x}) :name :todo/open
+  (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
 (deduce (?t :todo/pending ?x)
@@ -1962,8 +1962,8 @@ mod tests {
             (
                 r#"(claim (:m/tag text) :xyz.m/tag)
                    (claim (:n/v natural) :xyz.n/v)
-                   (assert (?t :m/tag "seen") (?t :n/v 3))
-                   (assert (?t :m/tag "seen") (?t :n/v 3))"#,
+                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))
+                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))"#,
                 1,
             ),
         ] {

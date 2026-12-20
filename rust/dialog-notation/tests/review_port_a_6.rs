@@ -140,7 +140,8 @@ async fn every_further_spelling_of_a_rules_body_write_is_refused_at_the_check() 
         format!("(assert (rule:1 :rule/source {quoted}))"),
         // A stored rule's body, bytes, copied from it.
         "(deduce (?t :t/copy ?n) (?t :t/n ?n))
-         (assert (rule:2 :rule/source ?b) (?r :rule/source ?b))"
+         (induce {:when   #{(?r :rule/source ?b)}
+                  :assert #{(rule:2 :rule/source ?b)}})"
             .to_string(),
         // A retraction of every value.
         "(retract (rule:1 :rule/source _))".to_string(),

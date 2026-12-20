@@ -258,6 +258,89 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### Breaking: a top-level `assert` or `retract` with premises is refused; write an `effect`
+
+[#1154](https://github.com/dialog-db/dialog-db/pull/1154) (target notation C4, R58, OQ8; the port of the
+fixtures after [#1140](https://github.com/dialog-db/dialog-db/pull/1140)).
+
+A top-level `assert`, `retract`, `assert*` or `retract*` with premises
+after its head and attributes, `(assert (?item :grocery/done ?flipped)
+:name :grocery/flip (_ :grocery/toggle! {:item ?item}) …)`, is refused at
+the check, `Error::PremisedWrite`. The message says to write an effect
+instead. A top-level `assert` or `retract` with no premise writes once,
+as before. What is written whenever a fact comes to hold is an effect,
+`(effect (_ :grocery/toggle! {:item ?item}) :name :grocery/flip …
+(assert (?item :grocery/done ?flipped)))`, or the core `induce` it
+expands to. The refusal is raised before any rule about syntax takes
+the form, so a document's own rule that writes one is refused too.
+
+What this changes for you:
+
+- Write each named premised `assert`, `retract`, `assert*` and
+  `retract*` as an `effect`. Its head is the premise it fires on, a fact
+  of a stored claim, usually the command; `:name` follows the head; the
+  other premises follow; and each head the old form wrote becomes an
+  `(assert FACT)` or `(retract FACT)` in the body. The fixtures do this
+  for their named rules: the chat's five, the grocery list's flip, and
+  the haiku todo list's add, mark-done and retitle.
+- A premised write with no name may be written as the core `induce` it
+  expanded to, `(induce {:when #{premise…} :assert #{head}})`, which is
+  the same rule under the same identity, or as an effect, which names it
+  and makes it revocable. The layered todo, notebook, table and todo
+  fixtures, and the tests, write their unnamed ones as the core
+  `induce`.
+- `Error::PremisedWrite` is a new variant. A form that was refused
+  another way while premised, such as `(assert* (fact) premise…)` with a
+  head not in a list, is now refused as `Error::PremisedWrite`; the
+  prelude's refusals of a malformed `assert*` or `retract*` now speak of
+  a write made once.
+- The warning on an `induce` written with `:name` and no `:on`
+  (`dialog_notation::UNREVOCABLE`) no longer arises from a premised
+  `assert`, which is refused; it arises only from a core `induce`
+  written so.
+- An effect read through `phase::read` with a comment above it takes
+  the comment as its `:description` after its `:name`, where the prelude
+  looks for the name, rather than right after the head.
+- The check now refuses a list that would hold itself in an effect's
+  premises, `Error::Circular` or `Error::BoundTwice`, as it does in a
+  `deduce`, an `induce` and a concept.
+
+Why: once `effect` landed, the premised top-level write was retired
+(R58: "assert / retract meant to be prelude macros and I do think we
+could retire them", OQ8). A top-level write writes once. A rule that
+writes whenever a fact holds is an effect, which says what it fires on
+and is called by a name a revoke takes. Kept, the premised form made a
+rule whose name was stored nowhere, so no revoke could reach it. It is
+refused at the check, where its author can act on it (design
+principles, "What is accepted runs"), never later.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule a replica holds that was written
+  as a premised `assert` or `retract` is an unlabeled inductive rule,
+  and it keeps its body and identity, loads, and fires as before, from
+  its own replica or from a peer. Only writing the form is refused.
+- A named premised rule rewritten as an effect is another rule, with
+  another identity: an effect's name and trigger are part of what it is.
+  Submitting the effect beside the old rule leaves both installed, and
+  both fire. To migrate, retract the old rule by its entity and submit
+  the effect in its place, in one document: `(retract rule:…)
+  (effect …)`. A revoke by the effect's name, `(retract (effect
+  :grocery/toggle! :name :grocery/flip))`, does not take the old rule,
+  whose name was never stored; it reports that it took nothing. The
+  fixtures' moved rules are the grocery list's flip (from
+  `rule:Be38Z7rh…`), and the haiku todo list's add (from
+  `rule:9yhyuf1e…`), mark-done (from `rule:Fhko5SJW…`) and retitle (from
+  `rule:CJ3yE9Cu…`), and the chat's five named rules (`:chat/message`,
+  `:chat/entry`, `:chat/create`, `:chat/open` and `:chat/scroll`), whose
+  identities no test pins.
+- An unnamed premised rule rewritten as the core `induce` it expanded to
+  is the same rule, and needs nothing run.
+- An effect is a labeled inductive rule, as #1125 and #1140 store it.
+  v0.5.0, and a build of this line from before #1125, cannot read its
+  body; they set it aside as `dialog.rule/invalid`, and every other rule
+  and fact answers as before.
+
 ### Breaking: a document that writes a concept's relation is refused at the check
 
 [#1130](https://github.com/dialog-db/dialog-db/pull/1130) (milestone 1.2;
@@ -279,7 +362,7 @@ What this changes for you:
   never written; write the relations it reads instead, `:todo/name`,
   `:todo/where`"), however the document names it:
   - an asserted or retracted fact;
-  - an `assert` or `retract` rule's head, with or without `:in` (but
+  - a write of an `effect` or an `induce`, with or without `:in` (but
     into the channel, below);
   - a primitive fact asserting the attribute in full;
   - a second claim declared over the attribute;
@@ -543,8 +626,9 @@ Each write is one fact, with its layer inside the fact, `(assert
 (?todo :todo/status ?next :in :session))`. What must not hold is written
 among the premises, `(unless (?todo :todo/done true))`, and goes under
 the `induce`'s `:unless`. The core `induce` takes `:on` and `:name`
-written by hand too, and so does a premised `(assert head :on :todo/toggle!
-:name :app.todo/flip premise…)`: that also makes a stored effect.
+written by hand too, and that also makes a stored effect. (A premised
+top-level `assert` took them as well until it was retired, in the entry
+above.)
 
 The check resolves `:on` through the claims to the attribute that the
 premise reading it reads, `:todo/toggle!` to `:app.todo/toggle`. The
@@ -587,9 +671,8 @@ What this changes for you:
 - An `induce` with `:on` is a different rule from the same body without
   it: its name and trigger are part of its identity.
 - An `induce` with no `:on` compiles to the rule it compiled to before,
-  with the same identity. That includes one with `:name` alone, such as
-  a premised `(assert … :name :grocery/flip …)`: there the name is still
-  a fact about the form, and nothing stores it. Such a rule is now
+  with the same identity. That includes one with `:name` alone: there
+  the name is still a fact about the form, and nothing stores it. Such a rule is now
   warned of at the check, a warning that names the rule and says how to
   make it revocable: add `:on <trigger>`, or write it as an `effect`
   (`dialog_notation::UNREVOCABLE` is the text it holds). A `deduce`'s
