@@ -4365,6 +4365,12 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(select (?t :c/v* (max ?v)) (0 < ?v))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
         ),
+        // The head's relation is a premise's too: the rows fold, so every
+        // named subject answers the value the equality ties, held or not.
+        (
+            "(select (?t :c/v* (max ?v)) (?t :c/name _) (?v = 3))",
+            vec!["(c:1 :c/v* 3)"],
+        ),
         // A value a formula makes is a value a premise binds.
         (
             "(select (?t :out/m (max ?n)) (?t :c/v* ?x) ({:of ?x :with 1} math/sum ?n))",
@@ -4432,7 +4438,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         )
         .await?;
     type Matched = fn(&Error) -> bool;
-    let cases: [(&str, Matched); 12] = [
+    let cases: [(&str, Matched); 13] = [
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = 1) (?v = 2))",
             |error| matches!(error, Error::Refused(_)),
@@ -4444,6 +4450,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(select (_ :out/m (max ?v)) (?t :c/v* ?v))",
             |error| matches!(error, Error::Refused(why) if why.contains("no subject")),
+        ),
+        (
+            "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v) (unless (c:9 :c/name _)))",
+            |error| matches!(error, Error::Refused(why) if why.contains("no premise reads")),
         ),
         (
             "(select (c:9 :out/m (max ?v)) (?x :c/v* ?v))",
@@ -4493,6 +4503,21 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         );
         assert_eq!(notebook.branch.revision(), before, "{select}");
     }
+    // A select asking a supplied formula is answered on a path of its own
+    // and reads its head as before: the check does not refuse it.
+    let asked = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?,
+        "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:c/name text) :xyz.c/name)
+         (claim (:out/m integer) :xyz.out/m)
+         (select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s)
+           ({:text ?s} syntax/read {:at ?k :tree ?t}))",
+    );
+    assert!(
+        asked.refusals().next().is_none(),
+        "{:?}",
+        asked.diagnostics()
+    );
     // A fold whose subject is the head's variable binds no value the head
     // elects: it is not refused as a fold of a fold (what else meets it
     // is as before).

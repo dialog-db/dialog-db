@@ -361,7 +361,14 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
             Some(Syntax::Variable(out)) => Some((*word, out.clone())),
             _ => None,
         })?;
-    head_binds(&out, rest).then_some((head, word, out, rest))
+    // A select asking a supplied formula, `syntax/read`, is answered on a
+    // path of its own a laid rule cannot take: it reads its head as
+    // before.
+    let supplied = rest.iter().any(|premise| {
+        super::formula_parts(premise)
+            .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
+    });
+    (!supplied && head_binds(&out, rest)).then_some((head, word, out, rest))
 }
 
 /// Whether a premise among `premises` binds `variable` for a head fold: a
@@ -477,7 +484,7 @@ fn elects_a_fold(tree: &Syntax) -> Option<Refusal> {
 }
 
 /// The constraints that test their sides and make nothing.
-const COMPARISONS: [&str; 5] = ["<", "<=", ">", ">=", "starts-with"];
+const COMPARISONS: [&str; 6] = ["<", "<=", ">", ">=", "!=", "starts-with"];
 
 /// Whether `variable` is the output of a formula among `others`, `(?x
 /// math/floor ?n)`, which binds it. A comparison, `(?w > ?v)`, tests its
@@ -556,7 +563,12 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     }
     let unbound = match subject {
         Syntax::Variable(name) => !head_binds(name, rest),
-        constant => !rest.iter().any(|premise| mentions(premise, constant)),
+        constant => !rest.iter().any(|premise| {
+            premise.applies() != Some("unless")
+                && super::formula_parts(premise).is_none()
+                && fact_parts(premise).is_some_and(|(_, relation, _)| relation.as_label().is_some())
+                && mentions(premise, constant)
+        }),
     };
     if unbound {
         return Err(refuse(Error::Refused(format!(

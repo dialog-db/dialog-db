@@ -1169,6 +1169,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
             continue;
         }
+        // A select is lowered first, so a fault in its premises is refused
+        // as the select's, in its words, before the rule a fold of it lays
+        // over the same premises is resolved.
+        let asked = match ask::lower(tree, relations) {
+            Ok(asked) => asked,
+            Err(refusal) => {
+                phased.refuse(at, tree, refusal);
+                continue;
+            }
+        };
         // The rules its folding reads derive by, each its primitive form.
         if let Some(lifted) = folds.get(&at) {
             let resolved = lifted
@@ -1197,16 +1207,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 }
             }
         }
-        match ask::lower(tree, relations) {
-            Ok(Some(lowered)) => {
-                phased.primitive.insert(at, vec![lowered]);
-                continue;
-            }
-            Ok(None) => {}
-            Err(refusal) => {
-                phased.refuse(at, tree, refusal);
-                continue;
-            }
+        if let Some(lowered) = asked {
+            phased.primitive.insert(at, vec![lowered]);
+            continue;
         }
         // A form may stand for several rules, each its primitive form,
         // and each said to be the form's.

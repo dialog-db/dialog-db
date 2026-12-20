@@ -41,17 +41,21 @@ What this changes for you:
 - The head's relation is not read once a premise binds `?v`: where it
   held values, their election is no longer joined in, and a head
   naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
-  (?t :c/name _) (?v = 3))`, answers the fold of the rows, not the
-  subjects whose greatest value is 3.
+  (?t :c/name _) (?v = 3))`, answers the fold of the rows: `3` for every
+  named subject, whether or not it holds a `:c/v*`, not the subjects
+  whose greatest value is 3.
 - A head that elects what only it reads, `(select (?t :c/v* (max
   ?v)))`, answers as before, and so does one whose value a comparison
   only tests, `(0 < ?v)`. A comparison binds nothing; an equality binds
-  through one tie to a value or to a read.
+  through one tie to a value or to a read. A select asking a supplied
+  formula, `syntax/read`, reads its head as before too: it is answered
+  on a path of its own.
 - Refused at the check, each where the old reading was accepted:
   - a head fold of no subject, `(_ :rel (max ?v))`, `Error::Refused`.
     The old reading elected across every subject (to confirm: a fold
     across every row instead);
-  - a subject no premise reads, a variable or a constant,
+  - a subject no premise reads, a variable or a constant (a constant
+    named only under `unless` or in a formula is not read),
     `Error::Refused`;
   - a head electing a value only a premise's fold binds,
     `(?t :c/v* (count ?n))`, `Error::Unsupported`;
