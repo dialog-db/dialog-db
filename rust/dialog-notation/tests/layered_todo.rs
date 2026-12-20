@@ -729,8 +729,8 @@ struct Table {
     bread: String,
 }
 
-/// Rows 1 to 5 of the table, reordering and milestone 2's row 6, on the
-/// session's branch,
+/// Rows 1 to 5 of the table, reordering and milestone 2's row 6, on
+/// the session's branch,
 /// each step's ops checked to touch what it changed and nothing else.
 async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> {
     ensure!(at.todos()?.is_empty(), "the notebook starts empty");
@@ -1011,14 +1011,23 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     assert_eq!((shown_t.title.as_str(), shown_t.done), ("Oat milk", false));
     at.on_layer("memory:review", "visible").await?;
 
-    // Row 6 (milestone 2, criterion 2). Hide draft, a layer below review
-    // that holds a title of T, and rename T in review, where edits go, to
-    // "Juice"; show draft again. The list shows the top shown layer's
-    // title, review's "Juice", and draft still holds "Oat milk": showing a
-    // lower layer again does not put its value on top. The criterion
-    // hides Base; T is listed in Base alone (the list lives in the layer
-    // edits go to), so hiding Base takes T off the page, and draft stands
-    // in as the lower layer.
+    // Row 6 (milestone 2, criterion 2). Draft, a layer below review that
+    // holds a title of T, is given a newer one, "Kale", while review is
+    // shown: the list keeps review's "Tea". Then, with draft hidden, T is
+    // renamed in review to "Juice", which never saw "Kale", and draft is
+    // shown again. The list shows the top shown layer's "Juice", and
+    // draft still holds "Kale": showing a lower layer does not put its
+    // value on top, however recent. The criterion hides Base; T is listed
+    // in Base alone (the list lives in the layer edits go to), so hiding
+    // Base takes T off the page, and draft stands in as the lower layer.
+    at.on_layer("memory:draft", "edit").await?;
+    at.rename(&t, "Kale").await?;
+    assert_eq!(
+        at.titles()?,
+        by([(&t, pair("Tea", "review")), (&u, pair("Bread", "draft"))]),
+        "draft's newer title stays under review's"
+    );
+    at.on_layer("memory:review", "edit").await?;
     at.on_layer("memory:draft", "visible").await?;
     at.rename(&t, "Juice").await?;
     assert_eq!(
@@ -1036,10 +1045,10 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
         at.titles_in_each(&t).await?,
         [
             titled(&t, "Coffee"),
-            titled(&t, "Oat milk"),
+            titled(&t, "Kale"),
             titled(&t, "Juice")
         ],
-        "the rename wrote review alone; Base and draft hold theirs"
+        "each rename wrote the layer edits went to alone"
     );
     Ok(Table { milk: t, bread: u })
 }
@@ -1890,28 +1899,39 @@ async fn it_removes_a_todo_one_replica_moves_while_another_removes_it() -> Resul
     Ok(())
 }
 
-/// Milestone 2's criteria 1 and 2 across two replicas. `here` holds T,
-/// "Milk" in Base, and the layer review above it, and `there` pulls them.
-/// Then, at once, `here` renames T in Base to "Coffee", and `there`, with
-/// edits going to review, renames it in review to "Juice". They sync, `there` pulling first where
-/// `there_first` says, so each receives the other's write in the other
-/// order. Both show T once with review's "Juice", the top shown layer's,
-/// and each layer read alone holds its own write. The titles shown, and
+/// Milestone 2's criterion 1 across two replicas, delivered in both
+/// orders (criterion 3). `here` holds T, "Milk" in Base, and the layer
+/// review above it, where T is "Tea"; `there` pulls them. Then, at once,
+/// `there` renames T in review to "Juice", and `here`, after it, renames
+/// T in Base to "Coffee" and still shows "Tea". They sync, `there`
+/// pulling first where `there_first` says, so each receives the other's
+/// write in the other order. Both show T once with review's "Juice", the
+/// top shown layer's, though Base's write is the later one, and each
+/// layer read alone holds its own write. Which layers are hidden is a
+/// replica's own (`session:`), never synced, so criterion 2's list on a
+/// second replica rests on these writes alone. T, the titles shown, and
 /// T's title in Base and in review.
 async fn top_layer_at_once<E: Replicates>(
     here: &mut Session<'_, E>,
     there: &mut Session<'_, E>,
     there_first: bool,
-) -> Result<(Vec<(String, String)>, Vec<Vec<String>>)> {
+) -> Result<TopLayer> {
     let t = here.add("Milk", 1.0).await?;
     here.create("review", 2.0).await?;
+    here.on_layer("memory:review", "edit").await?;
+    here.rename(&t, "Tea").await?;
+    here.on_layer("memory", "edit").await?;
     E::pull_from(there, here).await?;
-    assert_eq!(there.titles()?, [pair("Milk", "Base")]);
-    here.rename(&t, "Coffee").await?;
-    assert_eq!(here.titles()?, [pair("Coffee", "Base")]);
+    assert_eq!(there.titles()?, [pair("Tea", "review")]);
     there.on_layer("memory:review", "edit").await?;
     there.rename(&t, "Juice").await?;
     assert_eq!(there.titles()?, [pair("Juice", "review")]);
+    here.rename(&t, "Coffee").await?;
+    assert_eq!(
+        here.titles()?,
+        [pair("Tea", "review")],
+        "an edit of Base under review changes nothing shown"
+    );
     match there_first {
         true => {
             E::pull_from(there, here).await?;
@@ -1925,38 +1945,59 @@ async fn top_layer_at_once<E: Replicates>(
     let shown = here.titles()?;
     assert_eq!(shown, [pair("Juice", "review")], "the top shown layer's");
     assert_eq!(there.titles()?, shown, "one title on both");
-    let mut held = Vec::new();
-    for layer in [":memory", "memory:review"] {
-        let read = here.title_in(layer, &t).await?;
-        assert_eq!(there.title_in(layer, &t).await?, read, "{layer} on both");
-        held.push(read);
-    }
+    let held = held_in_each(here, &t).await?;
+    assert_eq!(held_in_each(there, &t).await?, held, "each layer on both");
     assert_eq!(
         held,
         [titled(&t, "Coffee"), titled(&t, "Juice")],
         "each layer holds its own write"
     );
-    Ok((shown, held))
+    Ok(TopLayer {
+        item: t,
+        shown,
+        held,
+    })
+}
+
+/// What [`top_layer_at_once`] leaves: T, the titles shown, and T's
+/// title in Base and in review.
+#[derive(Debug, PartialEq)]
+struct TopLayer {
+    item: String,
+    shown: Vec<(String, String)>,
+    held: Vec<Vec<String>>,
+}
+
+/// `item`'s title in Base and in review, each read alone.
+async fn held_in_each<E: Writer>(at: &mut Session<'_, E>, item: &str) -> Result<Vec<Vec<String>>> {
+    let mut held = Vec::new();
+    for layer in [":memory", "memory:review"] {
+        held.push(at.title_in(layer, item).await?);
+    }
+    Ok(held)
 }
 
 /// [`top_layer_at_once`] on the volatile provider, in both delivery
-/// orders, and each branch opened anew, cold, shows the same title.
+/// orders; each branch opened anew, cold, shows the same title, and each
+/// layer holds its own write.
 #[dialog_common::test]
 async fn it_shows_the_top_shown_layers_title_whichever_write_arrives_first() -> Result<()> {
-    let mut seen = Vec::new();
     for there_first in [false, true] {
         let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
         let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
         let (mut here, mut there) = replicas(&repo, &env).await?;
-        let (shown, held) = top_layer_at_once(&mut here, &mut there, there_first).await?;
+        let top = top_layer_at_once(&mut here, &mut there, there_first).await?;
         for name in ["here", "there"] {
             let branch = repo.branch(name).open().perform(&env).await?;
-            let reopened = Session::open(branch, false, &env).await?;
-            assert_eq!(reopened.titles()?, shown, "{name} opened again");
+            let mut reopened = Session::open(branch, false, &env).await?;
+            assert_eq!(reopened.titles()?, top.shown, "{name} opened again");
+            assert_eq!(
+                held_in_each(&mut reopened, &top.item).await?,
+                top.held,
+                "{name} opened again: each layer's own"
+            );
         }
-        seen.push((shown, held));
     }
-    assert_eq!(seen[0], seen[1], "the delivery's order in neither");
     Ok(())
 }
 
@@ -1969,7 +2010,6 @@ async fn it_shows_the_top_shown_layers_title_whichever_write_arrives_first() -> 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_shows_the_top_shown_layers_title_on_a_filesystem_stack() -> Result<()> {
-    let mut seen = Vec::new();
     for there_first in [false, true] {
         let root = tempfile::tempdir()?;
         let (env, repo) = store::repository(root.path()).await?;
@@ -1977,28 +2017,21 @@ async fn it_shows_the_top_shown_layers_title_on_a_filesystem_stack() -> Result<(
         let there = repo.branch("there").open().perform(&env).await?;
         let mut here = Session::open(here, true, &env).await?;
         let mut there = Session::open(there, true, &env).await?;
-        let (shown, held) = top_layer_at_once(&mut here, &mut there, there_first).await?;
+        let top = top_layer_at_once(&mut here, &mut there, there_first).await?;
         drop((here, there, repo));
         drop(env);
         let (env, repo) = store::repository(root.path()).await?;
         for name in ["here", "there"] {
             let branch = repo.branch(name).open().perform(&env).await?;
             let mut reopened = Session::open(branch, false, &env).await?;
-            assert_eq!(reopened.titles()?, shown, "{name} opened again");
-            let item = reopened
-                .todos()?
-                .first()
-                .map(|todo| todo.item.clone())
-                .context("T")?;
-            let mut read = Vec::new();
-            for layer in [":memory", "memory:review"] {
-                read.push(reopened.title_in(layer, &item).await?);
-            }
-            assert_eq!(read, held, "{name} opened again: each layer's own");
+            assert_eq!(reopened.titles()?, top.shown, "{name} opened again");
+            assert_eq!(
+                held_in_each(&mut reopened, &top.item).await?,
+                top.held,
+                "{name} opened again: each layer's own"
+            );
         }
-        seen.push((shown, held));
     }
-    assert_eq!(seen[0], seen[1], "the delivery's order in neither");
     Ok(())
 }
 
