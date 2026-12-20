@@ -1748,7 +1748,10 @@ where
     // The attributes the link declares and withdraws are the engine's own
     // writes, machinery past the refusal of a `dialog.` relation the
     // link's own writes meet: no statement can write them.
-    machinery.extend(attributes.instructions(&view.to_source(), env).await?);
+    // A link that declares nothing builds no source for it.
+    if !attributes.is_empty() {
+        machinery.extend(Box::pin(attributes.instructions(&view.to_source(), env)).await?);
+    }
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
     // `Update::record`) is machinery; the rest is the application's, and

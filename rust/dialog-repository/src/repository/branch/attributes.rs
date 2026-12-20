@@ -275,27 +275,41 @@ fn read(declarations: BTreeMap<Entity, Vec<(Relation, Value)>>) -> Declared {
 /// `dialog.attribute/*`: an application's write of it, plain or recorded
 /// (`Update::record`), is refused.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Declarations {
+pub(crate) struct Declarations(Option<Box<Pending>>);
+
+/// What [`Declarations`] holds once a transaction declares or withdraws
+/// anything: boxed, so a transaction that declares nothing, nearly every
+/// one, carries a pointer and nothing more.
+#[derive(Clone, Debug, Default)]
+struct Pending {
     declared: Vec<Declaration>,
     withdrawn: Vec<Declaration>,
 }
 
 impl Declarations {
+    /// Whether the transaction declares and withdraws nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn pending(&mut self) -> &mut Pending {
+        self.0.get_or_insert_with(Box::default)
+    }
+
     /// What the commit writes of these declarations over `source`, the
     /// line it builds on: each withdrawn declaration's facts and every
     /// description held on its entity, then each declared one's facts.
-    /// Reads nothing, and costs nothing, when there are none.
     pub(crate) async fn instructions(
         self,
         source: &Source,
         env: &Erased,
     ) -> Result<Vec<Instruction>, CommitError> {
-        if self.declared.is_empty() && self.withdrawn.is_empty() {
+        let Some(pending) = self.0 else {
             return Ok(Vec::new());
-        }
+        };
         let mut changes = Changes::new();
         let description = description_attr();
-        for withdrawn in &self.withdrawn {
+        for withdrawn in &pending.withdrawn {
             withdrawn.retract_from(&mut changes);
             let held: Vec<Fact> = select_from_source(
                 source,
@@ -314,7 +328,7 @@ impl Declarations {
                 changes.dissociate(description.clone(), fact.of, fact.is);
             }
         }
-        for declared in &self.declared {
+        for declared in &pending.declared {
             declared.assert_into(&mut changes);
         }
         Ok(changes.into_instructions())
@@ -337,7 +351,10 @@ impl<L: Line> Transaction<L> {
     /// or through `Update::record`, into the primary or a layer, is refused
     /// at the commit with [`DialogCorpusError::ReservedRelation`].
     pub fn declare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
-        self.declarations.declared.push(Declaration::of(attribute)?);
+        self.declarations
+            .pending()
+            .declared
+            .push(Declaration::of(attribute)?);
         Ok(self)
     }
 
@@ -346,6 +363,7 @@ impl<L: Line> Transaction<L> {
     /// The attribute is then neither listed nor set aside.
     pub fn undeclare(mut self, attribute: &AttributeDescriptor) -> Result<Self, DeclarationError> {
         self.declarations
+            .pending()
             .withdrawn
             .push(Declaration::of(attribute)?);
         Ok(self)
