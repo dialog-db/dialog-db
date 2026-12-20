@@ -458,10 +458,10 @@ impl<'a, E: Writer> Session<'a, E> {
     /// under the pointer.
     async fn drag_state(&mut self) -> Result<Vec<String>> {
         let mut held = self
-            .rows("(select (cfg:sidebar :sidebar/dragging ?layer))")
+            .rows("(select (cfg:sidebar :sidebar/dragging ?layer :in :session))")
             .await?;
         held.extend(
-            self.rows("(select (cfg:sidebar :sidebar/over ?layer))")
+            self.rows("(select (cfg:sidebar :sidebar/over ?layer :in :session))")
                 .await?,
         );
         Ok(held)
@@ -695,9 +695,11 @@ impl<'a, E: Writer> Session<'a, E> {
 
     /// What `session:` holds: which layers are hidden, and where edits go.
     async fn session(&mut self) -> Result<Vec<String>> {
-        let mut held = self.rows("(select (?layer :layer/hidden ?hidden))").await?;
+        let mut held = self
+            .rows("(select (?layer :layer/hidden ?hidden :in :session))")
+            .await?;
         held.extend(
-            self.rows("(select (cfg:sidebar :sidebar/destination ?layer))")
+            self.rows("(select (cfg:sidebar :sidebar/destination ?layer :in :session))")
                 .await?,
         );
         Ok(held)
@@ -1717,7 +1719,7 @@ async fn it_moves_a_todo_dropped_on_another_in_one_place() -> Result<()> {
     assert_eq!(at.todo_nodes(&c)?, nodes, "the row it was");
     assert_eq!(at.places().await?.len(), 3, "each todo at one position");
     assert!(
-        at.rows("(select (cfg:sidebar :list/dragging ?todo))")
+        at.rows("(select (cfg:sidebar :list/dragging ?todo :in :session))")
             .await?
             .is_empty(),
         "session: holds no drag"

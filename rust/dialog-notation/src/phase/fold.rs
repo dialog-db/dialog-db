@@ -660,6 +660,9 @@ fn lift_head(
              written out: name the relation the head folds into"
         ))));
     };
+    if matches!(subject, Syntax::Blank) {
+        return Ok(None);
+    }
     // A concept the document defines has no claim yet: its relation is
     // derived by the concept, never folded into.
     if defined.contains(named) {
@@ -673,7 +676,7 @@ fn lift_head(
     let Some(claim) = claims.first() else {
         return Ok(None);
     };
-    if claims.len() > 1 || matches!(subject, Syntax::Blank) {
+    if claims.len() > 1 {
         return Ok(None);
     }
     // Only a head typed by a word whose values are ordered, `integer`,
@@ -764,15 +767,20 @@ fn lift_head(
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
     // A concept's read binds its value as the concept reports it, which
-    // a rule's write is not typed by yet, so the laid rule would be
-    // refused in its own words: a value a concept's read binds, or one
-    // tied to it, is refused here in the head's.
+    // a rule's write is not typed by yet (#1165), so the laid rule would
+    // be refused in its own words: a value a concept's read binds, or one
+    // tied to it, is refused here in the head's. A relation with no claim
+    // yet is one too: a concept or a view the document defines, however
+    // written, a rule about syntax's expansion among them, is declared
+    // only after the fold is lifted.
     let by_a_concept = |variable: &str| {
         rest.iter().any(|premise| {
             fact_parts(premise).is_some_and(|(_, relation, value)| {
                 relation.as_label().is_some_and(|name| {
+                    let claims = relations.claims(name);
                     defined.contains(name)
-                        || relations.claims(name).iter().any(|claim| claim.concept)
+                        || claims.is_empty()
+                        || claims.iter().any(|claim| claim.concept)
                 }) && mentions(&value, &Syntax::Variable(variable.to_string()))
             })
         })
@@ -787,9 +795,10 @@ fn lift_head(
     });
     if by_a_concept(&out) || tied_to_a_concept {
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds ?{out}, which a concept's read binds: a select's head folds a \
-             value a read of a claim binds; select the concept's fold in the concept, \
-             or read the claims the concept reads"
+            "{head} folds ?{out}, which a concept's read binds, or a read of a relation no \
+             claim declares yet, as a concept or a view the document defines: a select's \
+             head folds a value a read of a claim binds; select the concept's fold in the \
+             concept, or read the claims the concept reads"
         ))));
     }
     let types = super::view::bound_types(rest, relations);
@@ -903,6 +912,16 @@ pub(crate) fn lift(
     let Some((at, written)) = written_premises(tree, display) else {
         return Ok(None);
     };
+    // A fold a read evaluated directly folds, a `select`'s or a rule's
+    // premise, reads the primary where the read names no layer, as the
+    // read does (decision A', taken by agents 2026-12-20, to confirm);
+    // one in a definition's body reads where the definition is read. A
+    // fold in an `effect`'s premise is not lifted (it is refused where it
+    // is compiled); named here, it would read the primary once it is.
+    let direct = matches!(
+        tree.applies(),
+        Some("select" | "induce" | super::document::EFFECT)
+    );
     let operand = tree.operand().cloned().unwrap_or_default();
     let base = Path::new();
     let from = match at {
@@ -947,8 +966,15 @@ pub(crate) fn lift(
                     kept.push(member.clone());
                     continue;
                 }
-                let folding = folding(member, &others, relations, &mut lifted, &mut binding)
-                    .map_err(refuse)?;
+                let folding = folding(
+                    member,
+                    &others,
+                    relations,
+                    &mut lifted,
+                    &mut binding,
+                    direct,
+                )
+                .map_err(refuse)?;
                 if !folding.grouped {
                     kept.push(folding.read(&folding.out).map_err(refuse)?);
                     continue;
@@ -976,8 +1002,15 @@ pub(crate) fn lift(
             premises.push(premise.clone());
             continue;
         }
-        let folding =
-            folding(premise, &others, relations, &mut lifted, &mut binding).map_err(refuse)?;
+        let folding = folding(
+            premise,
+            &others,
+            relations,
+            &mut lifted,
+            &mut binding,
+            direct,
+        )
+        .map_err(refuse)?;
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.
@@ -1089,13 +1122,15 @@ fn unless_folding(premise: &Syntax) -> Option<&[Syntax]> {
 
 /// The fold `premise` reads, checked against the premises `others` beside
 /// it, its claim and rule added to `lifted` once, and the variable it
-/// binds to `binding`.
+/// binds to `binding`. A fold `direct`ly read, a `select`'s or a rule
+/// premise's, naming no layer reads `:in :memory`.
 fn folding(
     premise: &Syntax,
     others: &[&Syntax],
     relations: &Relations,
     lifted: &mut Lifted,
     binding: &mut Vec<(String, Syntax)>,
+    direct: bool,
 ) -> Result<Folding, Error> {
     let Some((Some(subject), relation_name, value)) = fact_parts(premise) else {
         return Err(Error::Refused(format!(
@@ -1162,7 +1197,9 @@ fn folding(
         Some(Syntax::Variable(_)) | Some(Syntax::Blank) => Some(Syntax::Blank),
         other => other,
     };
-    let layer = applied_layer(premise).cloned();
+    let layer = applied_layer(premise)
+        .cloned()
+        .or_else(|| direct.then(|| super::keyword(crate::primitive::MEMORY)));
     if let Some(Syntax::Variable(name)) = &layer {
         return Err(Error::Unsupported(format!(
             "{premise} folds what it reads in the layer ?{name}: a fold reads in a layer \

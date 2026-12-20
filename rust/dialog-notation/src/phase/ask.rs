@@ -512,7 +512,11 @@ impl Asking<'_> {
                 read.push(lowered);
             } else if formula_parts(item).is_some() || super::typed(item).is_some() {
                 let member = Member::at(item.clone(), at);
-                let (premise, _) = super::resolve::premise(&member, self.relations)?;
+                let (premise, _) = super::resolve::premise(
+                    &member,
+                    self.relations,
+                    super::resolve::Unmarked::Memory,
+                )?;
                 let lowered = super::compile::engine_premise(&premise)
                     .map_err(|error| (member.written(&[]), error))?;
                 read.push(lowered);
@@ -579,7 +583,11 @@ impl Asking<'_> {
             // A keyed entry's map is its key and value, no record. A
             // pattern is taken apart as the claim reads it, a member that
             // may be missing by the type the claim gives it.
-            let resolved = super::resolve::body(&member(value.clone()), self.relations)?;
+            let resolved = super::resolve::body(
+                &member(value.clone()),
+                self.relations,
+                super::resolve::Unmarked::Memory,
+            )?;
             let entry = matches!(resolved.the, super::primitive::The::Entry { .. });
             // A relation written with a pattern is read whole, into a
             // variable of its own, and the pattern taken apart from that
@@ -624,7 +632,11 @@ impl Asking<'_> {
                 (true, other) => other.clone(),
                 (false, value) => take(value, Some(&resolved.is)),
             };
-            let fact = super::resolve::body(&member(value.clone()), self.relations)?;
+            let fact = super::resolve::body(
+                &member(value.clone()),
+                self.relations,
+                super::resolve::Unmarked::Memory,
+            )?;
             let reported = super::compile::engine_reported(&fact)
                 .map_err(|error| (member(value.clone()).written(&[]), error))?;
             let Some(reported) = reported else {
@@ -657,7 +669,7 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
-        let fact = super::resolve::body(member, self.relations)?;
+        let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)?;
         let fact = self.keys.borrow_mut().apart(&fact);
         super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
     }

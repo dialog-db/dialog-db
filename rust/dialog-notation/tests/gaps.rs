@@ -36,7 +36,7 @@ async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
 /// Items by title, a rule deriving a keyed collection of them keyed by
 /// title, and a rule reading an entry of that collection in its body.
 const DERIVED_KEYED: &str = r#"
-    (claim (:item/title text :in :memory) :app.item/title)
+    (claim (:item/title text) :app.item/title)
     (claim (:list/at {text entity}) {:the :app.list.at :cardinality :one})
     (deduce (list:1 :list/at {?title ?item}) (?item :item/title ?title))
     (concept (?item :item/listed {:key ?key})
@@ -79,8 +79,8 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
 /// record; and a concept of the items whose record says no flag, by
 /// `unless` over a read of that record.
 const UNLESS_RECORD: &str = r#"
-    (claim (:item/title text :in :memory) :app.item/title)
-    (claim (:item/flag boolean :in :memory) :app.item/flag)
+    (claim (:item/title text) :app.item/title)
+    (claim (:item/flag boolean) :app.item/flag)
     (concept (?item :item/flagged {:on ?on})
       (?item :item/flag ?on))
     (concept (?item :item/plain {:title ?title})
@@ -157,8 +157,8 @@ const IMPORTED: &str = r#"
 const EDITED: &str = r#"
     (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
-    (claim (:doc/imported-title text :in :memory) :app.doc/imported-title)
-    (claim (:doc/edited-title text :in :memory) :app.doc/edited-title)"#;
+    (claim (:doc/imported-title text) :app.doc/imported-title)
+    (claim (:doc/edited-title text) :app.doc/edited-title)"#;
 
 /// The card a select answers.
 const CARD: &str = "(select (?d :doc/card {:title ?t}))";

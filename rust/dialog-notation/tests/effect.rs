@@ -953,14 +953,16 @@ async fn a_revoke_reports_what_is_set_aside_on_a_filesystem_branch() -> Result<(
 /// `assert` with premises, in the core `induce` it expanded to: no `:on`
 /// and no `:name` stored, so labeled with nothing.
 const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
-                   (?todo :todo/status ?s)
+                   (?todo :todo/status ?s :in _)
                    (?s boolean/not ?next)}
          :assert #{(?todo :todo/status ?next)}})"#;
 
 /// The entity `OLD_FLIP` is stored under, which the top-level `assert`
 /// with premises it was written as compiled to before it was retired
 /// (`an_unlabeled_induce_keeps_its_identity` pinned the two as one rule
-/// until then).
+/// until then). Its premise named no layer, stored blank, which a rule
+/// premise writes `:in _` since a premise naming no layer reads
+/// `:in :memory` (decision A', 2026-12-20).
 const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
 
 /// A top-level write with premises is retired (R58): each spelling of it,

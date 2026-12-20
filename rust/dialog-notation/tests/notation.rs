@@ -652,7 +652,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
             r#"(claim (:todo/list entity) :xyz.todo/list)
         (claim (:todo/text text) :xyz.todo/text)
         (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
-        (claim (:todo/request {:list entity :text text} :in :channel) :xyz.todo/add)
+        (claim (:todo/request {:list entity :text text}) :xyz.todo/add)
         (claim (:todo/stored {:list entity :text text}) :xyz.todo/add)
         (induce {:when   #{(?c :todo/add! {:list _ :text ?x})}
                  :assert #{(?c :todo/text ?x)}})
@@ -661,12 +661,12 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         .await?;
     for (written, expected) in [
         (
-            r#"(assert (todo:9 :todo/request {:list list:home :text "direct"}))"#,
+            r#"(assert (todo:9 :todo/request {:list list:home :text "direct"} :in :channel))"#,
             "direct",
         ),
         (
             r#"(induce {:when   #{(?t :todo/list ?l)}
-                        :assert #{(?t :todo/request {:list ?l :text "rule"})}})
+                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}})
              (assert (todo:9 :todo/list list:work))"#,
             "rule",
         ),
@@ -691,7 +691,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     );
     let before = notebook.branch.revision();
     let mismatch = notebook
-        .submit("(claim (:todo/request* {:text text} :in :channel) :xyz.todo/add)")
+        .submit("(claim (:todo/request* {:text text}) :xyz.todo/add)")
         .await;
     assert!(
         matches!(
@@ -704,8 +704,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     for written in [
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
-        "(deduce (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
-        "(concept (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(deduce (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
+        "(deduce (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
     ] {
         let result = notebook.submit(written).await;
         assert!(
@@ -741,8 +741,9 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
 
 /// A deduced fact is in no layer: a deduction, `deduce` or a concept, may
 /// not say where its conclusion goes. One that concludes into a channel,
-/// the default `:channel` or a named one, through `:in` or through the
-/// claim it concludes, is refused at the check, `Error::Concluded`; into
+/// the default `:channel` or a named one, through `:in` or through a `!`
+/// name (a claim declared in the channel, until a claim came to say no
+/// layer, decision A' of 2026-12-20), is refused at the check, `Error::Concluded`; into
 /// any other layer, named, the session's, a memory or a variable the body
 /// binds, `Error::Placed`. Nothing is installed. An inductive rule may
 /// say where what it asserts goes: one asserting into `channel:outbox`
@@ -754,10 +755,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         .submit(
             r#"(claim (:doc/title text) :xyz.doc/title)
         (claim (:mail/body text) :xyz.mail/body)
-        (claim (:mail/queued text :in :channel) :xyz.mail/queued)
-        (claim (:mail/note {:text text} :in :channel) :xyz.mail/note)
+        (claim (:mail/queued text) :xyz.mail/queued)
+        (claim (:mail/note {:text text}) :xyz.mail/note)
         (claim (:mail/card {:text text}) :xyz.mail/card)
-        (claim (:mail/kept text :in :session) :xyz.mail/kept)
+        (claim (:mail/kept text) :xyz.mail/kept)
         (claim (:doc/layer entity) :xyz.doc/layer)
         (assert (doc:1 :doc/title "hello"))"#,
         )
@@ -766,8 +767,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     for written in [
         "(deduce (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
         "(deduce (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
-        "(deduce (?d :mail/queued ?t) (?d :doc/title ?t))",
-        "(concept (?d :mail/note {:text ?t}) (?d :doc/title ?t))",
+        "(deduce (?d :mail/queued! ?t) (?d :doc/title ?t))",
+        "(deduce (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
         "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
     ] {
         let result = notebook.submit(written).await;
@@ -804,7 +805,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
             "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
             "?l",
         ),
-        ("(deduce (?d :mail/kept ?t) (?d :doc/title ?t))", ":session"),
+        (
+            "(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
+            ":session",
+        ),
         (
             "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
             "session:draft",
@@ -2091,10 +2095,10 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
     let mut receipts = Notebook::open().await?;
     let (_, said) = receipts
         .submit(
-            "(claim (:job/done text :in :channel) :xyz.job/done)
+            "(claim (:job/done text) :xyz.job/done)
              (claim (:job/run {:job entity}) :xyz.job/run)
              (induce {:when   #{(_ :job/run! {:job ?j})}
-                      :assert #{(?j :job/done \"yes\")}})
+                      :assert #{(?j :job/done! \"yes\")}})
              (:job/run! {:job job:1})",
         )
         .await?;
@@ -4007,9 +4011,9 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         // conclusion goes at all (`Error::Placed`, below), so the write
         // into the session is an induction's.
         (
-            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
+            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
              (induce {:when   #{(?t :t/n ?n)}
-                      :assert #{(?t :rule/aside* ?n)}})",
+                      :assert #{(?t :rule/aside* ?n :in :session)}})",
             "dialog.rule/set-aside",
         ),
     ] {
@@ -4045,8 +4049,8 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     let placed = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
-            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside :in :session}})
-             (deduce (?t :rule/aside* ?n) (?t :t/n ?n))"
+            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
+             (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
         ),
     );
     let refusals: Vec<_> = placed.refusals().collect();
@@ -4137,8 +4141,8 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
                   :assert #{(?t :rule/source ?n)}})",
         "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
         "(deduce (?t :rule/source ?n) (?t :t/n ?n))",
-        r#"(claim (:rule/sent {:text text} :in :channel) :dialog.rule/source)
-           (assert (rule:1 :rule/sent {:text "not a rule"}))"#,
+        r#"(claim (:rule/sent {:text text}) :dialog.rule/source)
+           (assert (rule:1 :rule/sent {:text "not a rule"} :in :channel))"#,
     ] {
         let document = format!("{claims} {text}");
         let checked = dialog_notation::check(
@@ -4753,6 +4757,22 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (select (?t :k/z (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
+        // A concept a rule about syntax expands to, and a view, which
+        // defines one, have no claim yet either.
+        (
+            "(deduce {:when #{(expand (my-kind ?name))}
+                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+                      :name :my-kind})
+             (my-kind :k/q)
+             (select (?t :out/m (max ?v)) (?t :k/q ?v))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(claim (:c/name text) :xyz.c/name)
+             (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
+             (select (?t :out/m (max ?v)) (?t :app/page ?v))",
+            "folds ?v, which a concept's read binds",
+        ),
     ] {
         let checked = dialog_notation::check(
             &mut dialog_notation::Analyzer::new()?,
@@ -4771,6 +4791,45 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             checked.diagnostics()
         );
     }
+    Ok(())
+}
+
+/// A select naming no layer reads the primary, `:in :memory` (C1), and
+/// so does its head fold: the laid rule folds what the select's premises
+/// read, never a value the session alone holds, and a subject the
+/// session alone holds answers nothing, as the select of the premises
+/// alone does. A premise naming a layer is refused beside a head fold.
+#[dialog_common::test]
+async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:out/m integer) :xyz.out/m)
+             (assert (c:1 :c/v* 3))
+             (assert (c:1 :c/v* 100 :in :session))
+             (assert (c:2 :c/v* 9 :in :session))",
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :c/v* ?v))").await?,
+        vec!["(c:1 :c/v* 3)"],
+        "the premises alone read the primary"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :out/m (max ?v)) (?t :c/v* ?v))").await?,
+        vec!["(c:1 :out/m 3)"],
+        "the head fold folds what the premises read"
+    );
+    let refused = notebook
+        .submit("(select (?t :out/m (max ?v)) (?t :c/v* ?v :in :session))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&refused, Err(Ok(Error::Unsupported(why)))
+            if why.contains(":in :session) is none of these")),
+        "{refused:?}"
+    );
     Ok(())
 }
 

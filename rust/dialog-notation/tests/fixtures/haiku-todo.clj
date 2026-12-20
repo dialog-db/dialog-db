@@ -7,7 +7,7 @@
 
 ; How a command ended. Transient.
 (claim (:command/status [:done :failed])
-  {:the :dialog.command/status :cardinality :one :in :channel})
+  {:the :dialog.command/status :cardinality :one})
 
 ; The path a page answers.
 (claim (:route/path text)
@@ -95,7 +95,7 @@
   ({:todo ?task} entity/from ?todo)
   (assert (?todo :todo/title ?title :todo/status :todo))
   (assert (?list :list/item {?position ?todo}))
-  (assert (?task :command/status :done)))
+  (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
 (claim (:todo/complete {:todo entity})   ; The todo.
@@ -116,7 +116,7 @@
   :name :todo/retitle
 
   (assert (?todo :todo/title ?title))
-  (assert (?task :command/status :done)))
+  (assert (?task :command/status! :done)))
 
 
 ; ---- Pages ----
