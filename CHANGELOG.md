@@ -3101,11 +3101,14 @@ Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
   is required. Upgrade readers before sharing decimal literals, declarations
   or rules. Older readers do not know these forms and may approximate a
   high-precision numeric key as a float.
-- `number:` names every number, decimals among them, and is stored as
-  that set. A rule stored before with `number:` holds the set without
-  decimals: it reads back as it was, keeps its identity and reads no
-  decimal. The same rule written now is a new identity. Nothing is
-  rewritten.
+- `number:` names every number, decimals among them, and a rule body
+  stores a type as the set of types it names, so a `number:` rule written
+  now has a new identity. A rule stored before with `number:` holds the
+  set without decimals: it reads back as it was, keeps its identity and
+  reads no decimal. Resubmitting it stores it a second time, and the two
+  run side by side, the old one answering no decimal, until the old one is
+  retracted. `Branch::upgrade_rules` does not merge them: the old body is
+  stored under its own identity. Nothing is rewritten.
 - A number with more than 271,291 places after the point that a replica
   already holds stays stored and still decodes, and the replica reads
   everything else as before. A decimal or integer read omits it (#1159
