@@ -1136,6 +1136,27 @@ impl Shaped {
         })
     }
 
+    /// The same rule read within `layer` ([`within`]): each premise
+    /// naming no layer read in it. Reading it so changes no variable, so
+    /// its parts, levels and chains stand as they are.
+    pub(crate) fn within(&self, layer: &Syntax) -> Self {
+        let mut shaped = self.clone();
+        for premise in &mut shaped.premises {
+            *premise = within(premise, layer);
+        }
+        for part in &mut shaped.parts {
+            for premise in &mut part.premises {
+                *premise = within(premise, layer);
+            }
+        }
+        for level in &mut shaped.layers {
+            for condition in &mut level.conditions {
+                condition.premise = within(&condition.premise, layer);
+            }
+        }
+        shaped
+    }
+
     /// What the queries of its levels are made of.
     pub fn layered(&self) -> Layered<'_> {
         Layered {
@@ -1347,8 +1368,10 @@ pub struct Subscription {
 
 /// The read `(domain subject name: term)` as the analyzer writes one: its
 /// relation, `domain/name`, its subject and its term, the cardinality
-/// and type wrappers around it, `(:one …)`, taken off.
-fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
+/// and type wrappers around it, `(:one …)`, taken off, and the layer it
+/// is read in, `(:in … at: :session)`, taken off and given beside it
+/// where it names one.
+fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
     let Syntax::Application(operator, operand) = tree else {
         return None;
     };
@@ -1363,14 +1386,104 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
         return None;
     };
     let mut term = term;
+    let mut layer = None;
     while let Syntax::Application(wrapper, inner) = term
-        && matches!(&**wrapper, Syntax::Constant(Value::Entity(label)) if label.as_str().ends_with(':'))
+        && let Syntax::Constant(Value::Entity(label)) = &**wrapper
+        && let Some(word) = label.as_str().strip_suffix(':')
         && let [one] = inner.items.as_slice()
-        && inner.terms.is_empty()
     {
+        match (word, inner.terms.get("at")) {
+            (crate::primitive::IN, Some(at)) if inner.terms.len() == 1 && layer.is_none() => {
+                layer = Some(at);
+            }
+            _ if inner.terms.is_empty() => {}
+            _ => break,
+        }
         term = one;
     }
-    Some((format!("{domain}/{name}"), subject, term))
+    Some((format!("{domain}/{name}"), subject, term, layer))
+}
+
+/// `premise`, a premise of a rule kept as a shape as the engine reads
+/// one, read within `layer`: a read naming no layer is read in it, and a
+/// read naming one, `(:in … at: :session)` or the channel, keeps it, at
+/// any depth of `(unless …)` (decision A', taken by agents 2026-12-20, to
+/// confirm: a placed shape read `:in` a layer is its body read within
+/// it, as a concept read so is evaluated within it). A gathered read,
+/// `(distinct ?t)`, names no layer as the engine reads it, and is left
+/// as it is; so is any premise that is no read. A blank layer leaves
+/// `premise` as it is.
+pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
+    if *layer == Syntax::Blank {
+        return premise.clone();
+    }
+    let Syntax::Application(operator, operand) = premise else {
+        return premise.clone();
+    };
+    let Syntax::Reference(word) = &**operator else {
+        return premise.clone();
+    };
+    if word == "unless" {
+        return Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| within(item, layer))
+                    .collect(),
+                terms: operand.terms.clone(),
+            },
+        );
+    }
+    let ([_], 1) = (operand.items.as_slice(), operand.terms.len()) else {
+        return premise.clone();
+    };
+    let mut operand = operand.clone();
+    for term in operand.terms.values_mut() {
+        *term = layered_term(term, layer);
+    }
+    Syntax::Application(operator.clone(), operand)
+}
+
+/// A read's term, as [`within`] reads it in `layer`.
+fn layered_term(term: &Syntax, layer: &Syntax) -> Syntax {
+    let word = match term {
+        Syntax::Application(wrapper, _) => match &**wrapper {
+            Syntax::Constant(Value::Entity(label)) => label.as_str().strip_suffix(':'),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (word, term) {
+        // An entry's key wraps the layer, as the engine reads one.
+        (Some("entry"), Syntax::Application(wrapper, inner)) => Syntax::Application(
+            wrapper.clone(),
+            Parameters {
+                items: inner
+                    .items
+                    .iter()
+                    .map(|item| layered_term(item, layer))
+                    .collect(),
+                terms: inner.terms.clone(),
+            },
+        ),
+        (Some(word), _) if word == crate::primitive::IN || word == crate::primitive::CHANNEL => {
+            term.clone()
+        }
+        (Some("distinct"), _) => term.clone(),
+        _ if crate::phase::wrapped(term, "distinct").is_some() => term.clone(),
+        _ => match crate::syntax::entity(&format!("{}:", crate::primitive::IN)) {
+            Ok(label) => Syntax::Application(
+                Box::new(Syntax::Constant(label)),
+                Parameters {
+                    items: vec![term.clone()],
+                    terms: BTreeMap::from([("at".into(), layer.clone())]),
+                },
+            ),
+            Err(_) => term.clone(),
+        },
+    }
 }
 
 /// The first relation of `shapes` that `tree` reads or writes anywhere:
@@ -1578,10 +1691,16 @@ impl Subscription {
         {
             return None;
         }
-        let (relation, subject, value) = read_of(read)?;
+        let (relation, subject, value, layer) = read_of(read)?;
         let shaped = shapes.get(&relation)?;
+        // A select names its layer, `:in :memory` where it names none:
+        // the shape's body is read within it.
+        let shaped = match layer {
+            Some(layer) => shaped.within(layer),
+            None => shaped.clone(),
+        };
         Some(Self {
-            shaped: shaped.clone(),
+            shaped,
             subject: subject.clone(),
             value: value.clone(),
             said: None,
@@ -1745,7 +1864,7 @@ pub(crate) fn called(
     let mut plain: BTreeMap<String, Syntax> = BTreeMap::new();
     let mut calls = 0;
     for (at, premise) in premises.iter().enumerate() {
-        let call = read_of(premise).and_then(|(relation, subject, term)| {
+        let call = read_of(premise).and_then(|(relation, subject, term, layer)| {
             let callee = shapes.get(&relation)?;
             let placed = names(term);
             // A record asked by constants alone, `{:name "Home"}`, is a
@@ -1755,9 +1874,9 @@ pub(crate) fn called(
                     (shown.contains(name) && !read_elsewhere(at, name))
                         || (read_elsewhere(at, name) && filtered_elsewhere(at, name))
                 });
-            whole.then_some((callee, subject, term))
+            whole.then_some((callee, subject, term, layer))
         });
-        let Some((callee, subject, term)) = call else {
+        let Some((callee, subject, term, layer)) = call else {
             kept.push(premise.clone());
             continue;
         };
@@ -1839,7 +1958,13 @@ pub(crate) fn called(
                 .premises
                 .iter()
                 .filter(|premise| !unasked.contains(premise))
-                .map(|premise| filled(premise, &renamed)),
+                .map(|premise| filled(premise, &renamed))
+                // A call read `:in` a layer places the callee's body
+                // read within it.
+                .map(|premise| match layer {
+                    Some(layer) => within(&premise, layer),
+                    None => premise,
+                }),
         );
     }
     if calls == 0 && !repeats(&value) && !is_view(&value) {

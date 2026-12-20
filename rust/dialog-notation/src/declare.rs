@@ -77,6 +77,7 @@ impl DeclaredClaim {
             &Member::at(read, Vec::new()),
             &relations,
             resolve::Role::Read,
+            resolve::Unmarked::Within,
         )
         .map_err(|(_, error)| error)?;
         let read = crate::primitive::read(&crate::phase::compile::engine_read(&fact)?)?;
@@ -209,7 +210,7 @@ fn fact_concept(
             };
             let member = Member::at(part.clone(), Vec::new());
             let fact =
-                phase::resolve::body(&member, analyzer.relations()).map_err(|(_, err)| err)?;
+                phase::resolve::body(&member, analyzer.relations(), phase::resolve::Unmarked::Within).map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
             // A read of one relation is one field; one that is not is no
             // line of this concept's metadata, and refuses nothing the

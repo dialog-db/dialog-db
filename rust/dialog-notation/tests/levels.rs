@@ -667,7 +667,7 @@ async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
         (assert (todo:b :todo/title "b"))
         (assert (todo:c :todo/title "c"))
         (assert (todo:d :todo/title "d"))
-        (assert (window:1 :window/list list:todos :window/from "b" :window/to "d"))"#,
+        (assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "b" :in :session)) (assert (window:1 :window/to "d" :in :session))"#,
     )
     .await?;
     let subscription = subscription_of(&format!(
@@ -691,7 +691,7 @@ async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
     assert_eq!(shown, ["b", "c"]);
     write(
         &mut notebook,
-        r#"(assert (window:1 :window/list list:todos :window/from "c" :window/to "e"))"#,
+        r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#,
     )
     .await?;
     let shown = step(&mut watched, &notebook).await?;

@@ -255,7 +255,7 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
         resolved(
             "(assert* [(?todo :todo/title ?title :todo/status :todo)
                        (?list :list/item {?position ?todo})
-                       (?task :command/status :done)]
+                       (?task :command/status! :done)]
                (?task :todo/create! {:list ?list :title ?title :position ?position})
                ({:todo ?task} entity/from ?todo))",
             &todo

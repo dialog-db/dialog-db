@@ -1375,6 +1375,7 @@ mod tests {
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::Layered(..) => "layered",
+            Error::ClaimLayer(..) => "claim-layer",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
             Error::Shape(_) => "shape",

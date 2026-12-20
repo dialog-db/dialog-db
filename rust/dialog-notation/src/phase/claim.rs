@@ -718,7 +718,7 @@ impl Claim {
         };
         // What follows the head: a bare keyword is the attribute, `:the`.
         let bare = !matches!(map, Syntax::Map(_));
-        let mut said: Vec<(Syntax, Syntax)> = match map {
+        let said: Vec<(Syntax, Syntax)> = match map {
             Syntax::Map(entries) => entries.clone(),
             the if the.as_label().is_some() => {
                 vec![(Syntax::Reference("the".into()), (*the).clone())]
@@ -872,22 +872,20 @@ impl Claim {
                 }
             }
         }
-        let layer = match (head_layer, layer) {
-            (Some(head), Some((after, at))) if head != after => {
-                let tree = shown(value.form(), &said);
-                return Err((
-                    at,
-                    Error::Layered(tree.to_string(), format!(":{head}"), format!(":{after}")),
-                ));
-            }
-            (Some(head), _) => Some(head),
-            (None, after) => after.map(|(layer, _)| layer),
-        };
-        // Shown with its layer said once, after its head.
-        if let Some(layer) = &layer
-            && !said.iter().any(|(key, _)| member(key) == Some("in"))
+        // A claim says no layer (R46–R48, decision A' of 2026-12-20,
+        // taken by agents, to confirm): where its facts are kept is
+        // said on each fact, `(?t :x/y ?v :in :session)`, read or
+        // written, and a fact naming none is written into the primary
+        // and read where it is evaluated.
+        if let Some((layer, at)) = head_layer
+            .map(|layer| (layer, at(&[Segment::Item(2)])))
+            .or(layer)
         {
-            said.push((Syntax::Reference("in".into()), super::keyword(layer)));
+            let tree = shown(value.form(), &said);
+            return Err((
+                at,
+                Error::ClaimLayer(tree.to_string(), format!(":{layer}"), format!(":{name}")),
+            ));
         }
         let tree = &shown(value.form(), &said);
         let the = the.ok_or_else(|| {
@@ -930,7 +928,7 @@ impl Claim {
             value,
             the,
             cardinality,
-            layer,
+            layer: None,
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),

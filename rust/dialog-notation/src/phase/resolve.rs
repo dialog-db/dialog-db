@@ -169,6 +169,38 @@ pub(crate) enum Role {
     Conclude,
 }
 
+/// Where a read that names no layer reads (decision A', taken by agents
+/// 2026-12-20, to confirm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unmarked {
+    /// A read evaluated directly, a `select`'s or a premise of an
+    /// `induce`: `:in :memory`, the primary, for a stored relation and a
+    /// deduced one alike.
+    Memory,
+    /// A member of a definition's body, a concept's, a view's or a
+    /// `deduce`'s: the layer the definition is read in, a blank the
+    /// engine fills as it evaluates the definition within that layer.
+    Within,
+}
+
+impl Unmarked {
+    /// Where a body of a rule of `kind` reads what names no layer.
+    pub(crate) fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Deduce => Unmarked::Within,
+            Kind::Induce => Unmarked::Memory,
+        }
+    }
+
+    /// The layer a read naming none is given.
+    fn layer(self) -> Syntax {
+        match self {
+            Unmarked::Memory => keyword(crate::primitive::MEMORY),
+            Unmarked::Within => Syntax::Blank,
+        }
+    }
+}
+
 /// Resolve `core` through the claims `relations` declares.
 pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
@@ -181,6 +213,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         keys: core.keys.clone(),
     };
     let demanded = demands(core, relations);
+    let unmarked = Unmarked::of(core.kind);
     // A number written out that a comparison sets against a variable read
     // as a float is spelled as that float type's nearest value, which is
     // what Dialog-DB compares it as (`super::view::compared_nearest`).
@@ -204,7 +237,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 ..member.clone()
             });
             let member = near.as_ref().unwrap_or(member);
-            let (premise, used) = narrowed_premise(member, relations, &demanded)?;
+            let (premise, used) = narrowed_premise(member, relations, &demanded, unmarked)?;
             if let Some(mut used) = used {
                 used.produced = (set.into(), at);
                 uses.push(used);
@@ -350,7 +383,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role)?;
+            let (fact, mut used) = fact(member, relations, role, unmarked)?;
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -792,11 +825,12 @@ fn narrowed_premise(
     member: &Member,
     relations: &Relations,
     demanded: &Demands,
+    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if demanded.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
-        return premise(member, relations);
+        return premise(member, relations, unmarked);
     }
-    let (mut fact, used, claim) = resolved(member, relations, Role::Read)?;
+    let (mut fact, used, claim) = resolved(member, relations, Role::Read, unmarked)?;
     placed(&fact, member)?;
     let kind = match &claim.value {
         Type::Keyed { value, .. } => value.as_ref(),
@@ -1073,7 +1107,7 @@ fn within(
                         // {…})`, the expansion made the fact of its
                         // invocation, so its parts are not where the
                         // fact has them.
-                        let (fact, mut used) = fact(&handler, relations, Role::Write)
+                        let (fact, mut used) = fact(&handler, relations, Role::Write, Unmarked::Within)
                             .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
                         sent.push(used);
@@ -1100,13 +1134,14 @@ fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
 pub(crate) fn premise(
     member: &Member,
     relations: &Relations,
+    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), None));
     }
     if is_fact(&member.form) {
-        let (fact, used) = fact(member, relations, Role::Read)?;
+        let (fact, used) = fact(member, relations, Role::Read, unmarked)?;
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
@@ -1251,8 +1286,9 @@ pub(crate) fn fact(
     member: &Member,
     relations: &Relations,
     role: Role,
+    unmarked: Unmarked,
 ) -> Result<(Fact, Use), Refusal> {
-    resolved(member, relations, role).map(|(fact, used, _)| (fact, used))
+    resolved(member, relations, role, unmarked).map(|(fact, used, _)| (fact, used))
 }
 
 /// [`fact`], and the claim it resolved through.
@@ -1260,6 +1296,7 @@ fn resolved(
     member: &Member,
     relations: &Relations,
     role: Role,
+    unmarked: Unmarked,
 ) -> Result<(Fact, Use, Claim), Refusal> {
     let form = &member.form;
     let Some((subject, relation, value)) = fact_parts(form) else {
@@ -1377,7 +1414,11 @@ fn resolved(
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
             (None, Role::Write | Role::Retract) => keyword(crate::primitive::MEMORY),
-            (None, _) => Syntax::Blank,
+            // A read naming no layer reads where `unmarked` says: the
+            // primary, read directly, or the layer its definition is
+            // read in.
+            (None, Role::Read) => unmarked.layer(),
+            (None, Role::Conclude) => Syntax::Blank,
         }
     };
     // A concept is read and never written: a write of the attribute a
@@ -2369,8 +2410,12 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
 
 /// Resolve the facts of a body that is asked, a `select`'s: each
 /// relation of a fact read.
-pub(crate) fn body(member: &Member, relations: &Relations) -> Result<Fact, Refusal> {
-    let (fact, _) = fact(member, relations, Role::Read)?;
+pub(crate) fn body(
+    member: &Member,
+    relations: &Relations,
+    unmarked: Unmarked,
+) -> Result<Fact, Refusal> {
+    let (fact, _) = fact(member, relations, Role::Read, unmarked)?;
     placed(&fact, member)?;
     Ok(fact)
 }

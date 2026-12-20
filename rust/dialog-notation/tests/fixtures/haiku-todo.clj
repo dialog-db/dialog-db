@@ -7,7 +7,7 @@
 
 ; How a command ended. Transient.
 (claim (:command/status [:done :failed])
-  {:the :dialog.command/status :cardinality :one :in :channel})
+  {:the :dialog.command/status :cardinality :one})
 
 ; The path a page answers.
 (claim (:route/path text)
@@ -91,7 +91,7 @@
 ; invocation, so sending the same command again makes the same todo.
 (assert* [(?todo :todo/title ?title :todo/status :todo)
           (?list :list/item {?position ?todo})
-          (?task :command/status :done)]
+          (?task :command/status! :done)]
   :name :todo/add
 
   (?task :todo/create! {:list ?list :title ?title :position ?position})
@@ -113,7 +113,7 @@
   {:the :app.todo/rename})
 
 (assert* [(?todo :todo/title ?title)
-          (?task :command/status :done)]
+          (?task :command/status! :done)]
   :name :todo/retitle
 
   (?task :todo/rename! {:todo ?todo :title ?title}))

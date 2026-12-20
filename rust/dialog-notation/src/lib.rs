@@ -379,6 +379,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
+            Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
@@ -823,9 +824,21 @@ pub enum Error {
     #[error("{0} is {1}, which is not built")]
     Unbuilt(String, String),
     /// A claim that says its layer twice, in its head and after it, as
-    /// two layers: the claim, and the two.
+    /// two layers: the claim, and the two. No longer raised: a claim says
+    /// no layer ([`Error::ClaimLayer`]).
     #[error("{0} says `:in {1}` in its head and `:in {2}` after it: say its layer once")]
     Layered(String, String, String),
+    /// A claim that says a layer, `(claim (:x/y text :in :session) …)`
+    /// or `{:the … :in :session}`: a claim says no layer (R46–R48;
+    /// decision A', taken by agents 2026-12-20, to confirm). The claim
+    /// as written, the layer, and the claim's name.
+    #[error(
+        "{0} says `:in {1}`: a claim says no layer. Write `:in {1}` on the facts of {2} that \
+         read and write it there, `(?e {2} ?v :in {1})`; a fact naming no layer is written \
+         into the primary and read where it is evaluated, a `select` and a rule's premise in \
+         the primary, a concept's or a view's member in the layer it is read in"
+    )]
+    ClaimLayer(String, String, String),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.
