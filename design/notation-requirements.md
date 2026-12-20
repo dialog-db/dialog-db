@@ -391,7 +391,8 @@ decimals requires the rounding to be said, and where decimals sit in
 R41's number types, was open decision 25; R78 settles it. What the agent designed and he
 did not state is under "Taken by agents, to confirm".
 A read through a decimal type rounds down: a read of 4.369 through
-`decimal:2` gives 4.36, and only infinity is filtered. Source:
+`decimal:2` gives 4.36. Only two numbers are filtered: infinity, and a
+number past the place limit (below). Source:
 2026-12-19, his answer typed in the coordinator's session, "round down",
 to the choice between rounding down and filtering the value out. That
 answer supersedes "Reads could just filter out" (2026-12-15) and closes
@@ -405,8 +406,18 @@ section states for the whole-number lenses ("A fraction is always rounded
 down, so `-4.3` is observed as `-5`"). So `decimal:2` reads -4.369 as
 -4.37. `float:` is the exception: it reads the nearest float. Pinned on
 #1050's branch by `a_decimal_read_rounds_a_negative_value_down`, ad4b3e4d.
-A decimal of any length is read, not dropped (`it_rounds_a_number_of_any_length`);
-refusing a huge number at write time is R78(7).
+A number with more than `MAX_DECIMAL_PLACES` (271,291) places after the
+point is omitted from every decimal and integer read, not rounded: the
+row is set aside, the same number on every peer, and belongs in the
+set-aside report once that exists (issue #1159). The
+commit refuses such a number with the same named limit, so a read omits
+exactly what a local write could not produce. R78(7)'s refusal of a
+number too large for a key is a separate size limit. Source: 2026-12-20, his
+call on #1050, relayed by the coordinator, which reversed the agent's
+"read a decimal of any length by its leading digits". Pinned on #1050's
+branch by `it_rounds_up_to_the_place_limit_and_refuses_past_it`,
+`a_decimal_past_the_place_limit_decodes_and_reads_as_omitted` and
+`it_refuses_a_commit_that_would_write_a_decimal_past_the_place_limit`.
 The guide gets `decimal:` rows in its type table, in PR #1050 itself:
 "Decimals are in the pr that has not merged yet and we should add them to
 the guide also" (2026-12-19).
