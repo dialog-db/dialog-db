@@ -1598,7 +1598,10 @@ pub(crate) fn concept_members(
     written: &[Member],
     relations: &Relations,
 ) -> Vec<(String, Field)> {
-    let written: Vec<Member> = written.iter().map(unelected).collect();
+    let written: Vec<Member> = written
+        .iter()
+        .map(|member| unelected(member, relations))
+        .collect();
     let mut members = typed_members(head, when, claimed(&written, relations));
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
@@ -1607,11 +1610,14 @@ pub(crate) fn concept_members(
 /// `member`, a fact whose value elects, `(?a :account/status* (min ?s))`,
 /// with the variable in the election's place: a read that elects binds
 /// one of the claims the relation holds, so what it binds is of the
-/// claim's type, as a bare read's is. Only the value itself elects
-/// ([`super::elected_variable`]), as the read does; any other member as
-/// it is.
-fn unelected(member: &Member) -> Member {
-    let (Some((Some(_), _, value)), Syntax::Application(subject, operand)) =
+/// claim's type, as a bare read's is, a listed type or `keyword` where it
+/// was taken for `entity`. Only the value itself elects
+/// ([`super::elected_variable`]), as the read does. A claim of a record
+/// is left as it is, its elected member typed `any` as before: typing it
+/// as the record would refuse documents the check accepts. Any other
+/// member as it is.
+fn unelected(member: &Member, relations: &Relations) -> Member {
+    let (Some((Some(subject), relation, value)), Syntax::Application(head, operand)) =
         (fact_parts(&member.form), &member.form)
     else {
         return member.clone();
@@ -1619,11 +1625,18 @@ fn unelected(member: &Member) -> Member {
     let Some(inner) = super::elected_variable(&value) else {
         return member.clone();
     };
+    let record = relation
+        .as_label()
+        .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+        .is_some_and(|claim| matches!(claim.value, Type::Record(_)));
+    if record {
+        return member.clone();
+    }
     let mut items = operand.items.clone();
     items[1] = inner.clone();
     Member {
         form: Syntax::Application(
-            subject.clone(),
+            head.clone(),
             crate::syntax::Parameters {
                 items,
                 terms: operand.terms.clone(),

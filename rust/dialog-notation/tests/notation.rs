@@ -1604,6 +1604,48 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
     Ok(())
 }
 
+/// An elector on a premise's value over a `keyword` claim, `(?a
+/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
+/// type does: the member is typed `keyword`, the claim's, where before it
+/// was taken for `entity` and the concept refused, `Error::Mistyped`.
+/// Each account answers once, with the claim the head's elector chooses.
+#[dialog_common::test]
+async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:badge/tag* keyword) :xyz.badge/tag)
+             (concept (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (concept (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for (account, tag) in [
+        ("acct:1", ":gold"),
+        ("acct:1", ":bronze"),
+        ("acct:2", ":silver"),
+    ] {
+        notebook
+            .submit(&format!("(assert ({account} :badge/tag* {tag}))"))
+            .await?;
+    }
+    let first = report(&mut notebook, "(select (?a :badge/first {:tag ?k}))").await?;
+    let least = report(&mut notebook, "(select (?a :badge/least {:tag ?k}))").await?;
+    assert_eq!(first.len(), 2, "one row an account: {first:?}");
+    assert_eq!(
+        first,
+        least
+            .iter()
+            .map(|row| row.replace("badge/least", "badge/first"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        first.contains(&"(acct:2 :badge/first {:tag :silver})".to_string()),
+        "{first:?}"
+    );
+    Ok(())
+}
+
 /// A relation a macro's use declares, by a concept, is declared when
 /// that form is expanded. A rule of the same document that reads it
 /// above the use reads it as one below the use does, so the two orders

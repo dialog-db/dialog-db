@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A concept whose premise elects a claim of a listed type is accepted
+### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
 finding 1 of #1097).
@@ -32,8 +32,9 @@ written in the concept's head does.
 What this changes for you:
 
 - A concept with `(min ?x)` or `(max ?x)` on a premise's value over a
-  listed type is accepted and runs, through a select and a select kept
-  standing.
+  listed type or a `keyword` claim is accepted and runs, through a
+  select and a select kept standing. Its member is typed by the claim.
+- A member elected over a claim of a record is typed as before, `any`.
 - Which case `min` and `max` choose over a listing is unchanged: they
   rank the cases by name, not by the listing, until ranked order (A2)
   is built.
