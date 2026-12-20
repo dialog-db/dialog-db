@@ -382,6 +382,10 @@ impl Error {
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::Derived(derived) => Error::Derived(Box::new(Derived {
+                write: say(&derived.write),
+                ..*derived
+            })),
             Error::InvalidRelation(a) => Error::InvalidRelation(a),
             Error::Unlisted(unlisted) => Error::Unlisted(Box::new(Unlisted {
                 write: say(&unlisted.write),
@@ -431,6 +435,38 @@ impl Mistyped {
             ),
         }
     }
+}
+
+/// A write of a relation a concept derives ([`Error::Derived`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Derived {
+    /// The write, as written.
+    pub write: String,
+    /// The relation written, `:todo/home`: the concept's name.
+    pub relation: String,
+    /// The relations the concept's body reads, each once, in the order
+    /// it reads them: what a document writes instead. Empty where the
+    /// concept's body is not known to this check.
+    pub reads: Vec<String>,
+}
+
+/// What [`Error::Derived`] says.
+fn derived(derived: &Derived) -> String {
+    let instead = match derived.reads.as_slice() {
+        [] => "write the relations its body reads".to_string(),
+        reads => format!(
+            "write the relations it reads instead, {}",
+            reads
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!(
+        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        derived.write, derived.relation
+    )
 }
 
 /// A write of a listed type from a variable its premises read as a
@@ -642,6 +678,15 @@ pub enum Error {
     /// taken.
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
+    /// A write of a relation a concept derives, `(assert (todo:1
+    /// :todo/home {:name "Away"}))`: a concept is read, never written,
+    /// as a relation a Datalog rule derives or a SQL view that is not
+    /// updatable. The write is refused at the check, naming the concept
+    /// by its relation and the relations its body reads, which are what a document
+    /// writes. Writing through a concept may be added later; refusing it
+    /// later would break documents that relied on it.
+    #[error("{}", derived(.0))]
+    Derived(Box<Derived>),
     /// Two sites would derive into one relation, the one named, each
     /// said as its form where it is known. What is shown names the sites,
     /// not the relation, which is the notation's own.

@@ -568,6 +568,57 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
     Ok(())
 }
 
+/// A concept's rule retracted and the concept defined anew in one
+/// document leaves the relation a concept's: a write of it in a later
+/// document is refused, `Error::Derived`, and nothing of that document
+/// is kept. The retract frees the attribute only where nothing defines
+/// it any more (`it_reads_a_retracted_concepts_relation_through_a_branch`).
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concept_retracted_and_defined_anew() -> Result<()> {
+    let mut notebook = notebook(&[]).await?;
+    notebook.submit(PAIR).await?;
+    let rules = identities(PAIR);
+    notebook
+        .submit(&format!(
+            "(retract {})\n(concept (?p :x/pair {{:a ?t :b ?t}}) (?p :app/title ?t))",
+            rules[0]
+        ))
+        .await?;
+    let refused = notebook
+        .submit("(assert (e:9 :app/title \"kept?\"))\n(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":x/pair"
+        ),
+        "{refused:?}"
+    );
+    let (rows, _) = notebook.submit("(select (e:9 :app/title ?t))").await?;
+    assert!(rows.is_empty(), "nothing of the document is kept: {rows:?}");
+    Ok(())
+}
+
+/// A concept defined and its rule retracted in one document leaves no
+/// concept: a write of the relation in a later document is accepted, a
+/// plain claim's.
+#[dialog_common::test]
+async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -> Result<()> {
+    let mut notebook = notebook(&[]).await?;
+    let rules = identities(PAIR);
+    notebook
+        .submit(&format!("{PAIR}\n(retract {})", rules[0]))
+        .await?;
+    notebook
+        .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .await?;
+    let (rows, _) = notebook.submit(CIRCLE).await?;
+    assert_eq!(rows, ["(p:2 :x/pair {:a 5 :b 5})"]);
+    Ok(())
+}
+
 /// Finding 4's class: one variable tied to one number however each tie
 /// writes it, directly, through a chain of variables, in either order,
 /// below zero, and `0` with `-0.0`, is one value, and the select answers

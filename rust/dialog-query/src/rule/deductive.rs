@@ -4,6 +4,8 @@ pub mod descriptor;
 pub mod head;
 /// Renaming a body's variables.
 pub(crate) mod rename;
+/// A rule evaluated within one layer.
+pub(crate) mod within;
 
 pub use head::Head;
 
@@ -688,6 +690,17 @@ impl DeductiveRule {
         Some(self.identity())
     }
 
+    /// What this rule's plans are cached by: its identity and spelling,
+    /// or, for a rule rewritten within a layer, its source's and the
+    /// layer it reads in ([`within_layer`](Self::within_layer)). `None`
+    /// for any other rule with no identity, which is planned each time.
+    pub(crate) fn plan_key(&self) -> Option<(Entity, Vec<u8>)> {
+        match self.compiled_identity() {
+            Some(identity) => Some((identity, self.spelling())),
+            None => self.analysis.plan_key.as_deref().cloned(),
+        }
+    }
+
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
@@ -808,13 +821,16 @@ impl DeductiveRule {
     }
 
     /// Bytes identifying this rule within one process: its content
-    /// address when it has one, else the address of its analysis,
-    /// which every clone shares. A memo keyed by this never confuses
-    /// two rules, and a built-in rule without an encodable body still
-    /// has a key.
+    /// address when it has one; for a rule rewritten to be read within
+    /// a layer, its source's address and what it was rewritten for
+    /// ([`plan_key`](Self::plan_key)); else the address of its
+    /// analysis, which every clone shares. A memo keyed by this never
+    /// confuses two rules, a rewritten rule freed from its cache and
+    /// another allocated in its place among them, and a built-in rule
+    /// without an encodable body still has a key.
     pub fn memo_key(&self) -> Vec<u8> {
-        match self.compiled_identity() {
-            Some(entity) => [entity.to_string().into_bytes(), self.spelling()].concat(),
+        match self.plan_key() {
+            Some((entity, key)) => [entity.to_string().into_bytes(), key].concat(),
             None => (Arc::as_ptr(&self.analysis) as usize)
                 .to_le_bytes()
                 .to_vec(),
