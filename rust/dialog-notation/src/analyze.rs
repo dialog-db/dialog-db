@@ -482,7 +482,21 @@ impl Analyzer {
     /// concept no rule kept installs any more no longer refuses a read
     /// of the concept.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
-        self.stored.retain(|(rules, _)| !rules.contains(rule));
+        let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
+            .into_iter()
+            .partition(|(rules, _)| rules.contains(rule));
+        self.stored = stored;
+        // An attribute no stored deduction derives into any more is no
+        // concept's: a write of it is a write of a plain claim again.
+        for attribute in gone.iter().flat_map(|(_, tree)| deduced(tree)) {
+            if !self
+                .stored
+                .iter()
+                .any(|(_, tree)| deduced(tree).contains(&attribute))
+            {
+                self.state.relations.underive(&attribute);
+            }
+        }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
             .into_iter()
             .partition(|(rules, _, _)| rules.contains(rule));
@@ -627,6 +641,27 @@ impl Analyzer {
             self.state.skipping = skipping.clone();
         }
     }
+}
+
+/// The attributes `tree`, a rule kept on a branch, derives into where it
+/// is a deduction: what a concept's rule derives.
+fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
+    use crate::phase::core::Kind;
+    use crate::phase::primitive::{Definition, The};
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    if definition.kind != Kind::Deduce {
+        return Vec::new();
+    }
+    definition
+        .assert
+        .iter()
+        .filter_map(|fact| match &fact.the {
+            The::Attribute(attribute) => Some(attribute.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

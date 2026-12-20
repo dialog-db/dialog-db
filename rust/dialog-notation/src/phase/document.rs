@@ -444,7 +444,11 @@ fn infer(
         for core in &cores {
             let declared = owned(&claims, core);
             let own = declared.is_none();
-            match declare_concept(tree, core, declared, relations) {
+            let concept = declare_concept(tree, core, declared, relations);
+            if let Ok(found) = &concept {
+                keep_derived(core, found.as_ref(), relations);
+            }
+            match concept {
                 // Every definition of a concept that infers its claim gives
                 // its head the same members.
                 Ok(Some(claim)) if own => {
@@ -507,6 +511,36 @@ fn infer(
     refused
 }
 
+/// Keep in `relations` that the concept `core` defines derives into
+/// its claim's attribute, `found` the claim it infers or `None` for one
+/// a document declares, with the relations its body reads, each once in
+/// the order read: a write of the attribute is refused, naming them
+/// ([`Relations::derived_write`]).
+fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+    let Some(name) = core.key("name").and_then(Syntax::as_label) else {
+        return;
+    };
+    let attribute = match found {
+        Some(claim) => claim.the.clone(),
+        None => match relations.claims(name).first() {
+            Some(claim) => claim.the.clone(),
+            None => return,
+        },
+    };
+    let mut reads: Vec<String> = Vec::new();
+    for member in &core.when {
+        let Some((_, relation, _)) = super::fact_parts(&member.form) else {
+            continue;
+        };
+        if let Some(read) = relation.as_label().map(|name| format!(":{name}"))
+            && !reads.contains(&read)
+        {
+            reads.push(read);
+        }
+    }
+    relations.derive(attribute, name.to_string(), reads);
+}
+
 /// The claim the rule `core`, of the form `tree`, derives into, as
 /// `relations` type its body: the claim it expands to, `declared`, typed
 /// by its body. A concept of a short name derives into the claim a
@@ -533,24 +567,10 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
-    // The relations the body reads, each once in the order read: what a
-    // document writes in place of the concept's own.
-    let mut reads: Vec<String> = Vec::new();
-    for member in &core.when {
-        let Some((_, relation, _)) = super::fact_parts(&member.form) else {
-            continue;
-        };
-        if let Some(read) = relation.as_label().map(|name| format!(":{name}"))
-            && !reads.contains(&read)
-        {
-            reads.push(read);
-        }
-    }
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {
                 claim.read_as = read_as;
-                claim.reads = reads;
                 Some(claim)
             })
             .map_err(|(_, error)| error),
@@ -565,7 +585,6 @@ fn declare_concept(
                 },
             );
             claim.read_as = read_as;
-            claim.reads = reads;
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }

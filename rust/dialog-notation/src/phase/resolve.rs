@@ -315,6 +315,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 if set == "assert" {
                     conclusion_layer(&fact, member, core.kind)?;
                 }
+                // A primitive fact names the attribute it writes in full:
+                // one a concept derives into is refused as a write
+                // through its claim is. Its retract is let through: it is
+                // how a fact an older release stored under the attribute
+                // is taken away.
+                if matches!(role, Role::Write)
+                    && set == "assert"
+                    && let super::primitive::The::Attribute(attribute) = &fact.the
+                    && let Some(error) = relations.derived_write(attribute, &member.form)
+                {
+                    return Err((member.written(&[]), error));
+                }
                 into.push(fact);
                 continue;
             }
@@ -1256,18 +1268,14 @@ fn resolved(
             };
             (member.written(&inside), error)
         })?;
-    // A concept is read and never written: a write of its relation is
-    // refused here, where the author can act on it, naming the relations
-    // the concept reads, which are what is written.
-    if claim.concept && matches!(role, Role::Write | Role::Retract) {
-        return Err((
-            member.written(&relation_at),
-            Error::Derived(Box::new(crate::Derived {
-                write: form.to_string(),
-                relation: format!(":{name}"),
-                reads: claim.reads.clone(),
-            })),
-        ));
+    // A concept is read and never written: a write of the attribute a
+    // concept or a view derives into is refused here, where the author
+    // can act on it, naming the relations it reads, which are what is
+    // written.
+    if matches!(role, Role::Write | Role::Retract)
+        && let Some(error) = relations.derived_write(&claim.the, form)
+    {
+        return Err((member.written(&relation_at), error));
     }
     let at_value = || member.written(&value_at);
     if role != Role::Read {

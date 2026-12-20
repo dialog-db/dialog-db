@@ -528,10 +528,6 @@ pub struct Claim {
     /// it as arithmetic of the variable is
     /// ([`super::view::arithmetic_misfit`]).
     pub(crate) read_as: BTreeMap<String, Vec<Type>>,
-    /// Of a concept, the relations its body reads, `:todo/name`, each
-    /// once in the order read: what a document writes in place of the
-    /// concept's relation ([`crate::Error::Derived`]).
-    pub(crate) reads: Vec<String>,
 }
 
 impl Claim {
@@ -936,7 +932,6 @@ impl Claim {
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
-            reads: Vec::new(),
         };
         Ok((claim, name_at))
     }
@@ -1010,7 +1005,6 @@ impl Claim {
             form,
             concept: true,
             read_as: BTreeMap::new(),
-            reads: Vec::new(),
         }
     }
 }
@@ -1073,6 +1067,11 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
+    /// Each attribute a concept or a view derives into, with the relation
+    /// it is named by and the relations its definitions read, each once:
+    /// a write of it is refused ([`crate::Error::Derived`]), whichever
+    /// claim, or primitive fact, names it.
+    derived: BTreeMap<String, (String, Vec<String>)>,
     /// The head and the equalities of each clause of a concept an
     /// earlier document defined, by the relation it concludes: what a
     /// later read of it is checked through for a list that would hold
@@ -1228,6 +1227,48 @@ impl Relations {
 
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
+    /// Keep that a concept or a view of `name` derives into `attribute`,
+    /// reading `reads`; the reads of each definition are kept, each once.
+    pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
+        let kept = self
+            .derived
+            .entry(attribute)
+            .or_insert_with(|| (name, Vec::new()));
+        for read in reads {
+            if !kept.1.contains(&read) {
+                kept.1.push(read);
+            }
+        }
+    }
+
+    /// Forget that a concept derives into `attribute`: no rule kept
+    /// derives into it any more.
+    pub(crate) fn underive(&mut self, attribute: &str) {
+        self.derived.remove(attribute);
+    }
+
+    /// The refusal of `write`, a write of `attribute`, where a concept or a
+    /// view derives into it ([`derive`](Self::derive)): what it names to
+    /// write instead leaves out a relation that is itself derived.
+    pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
+        let (name, reads) = self.derived.get(attribute)?;
+        let derived = |read: &str| {
+            let short = read.trim_start_matches(':');
+            self.claims(short)
+                .iter()
+                .any(|claim| self.derived.contains_key(&claim.the))
+        };
+        Some(crate::Error::Derived(Box::new(crate::Derived {
+            write: write.to_string(),
+            relation: format!(":{name}"),
+            reads: reads
+                .iter()
+                .filter(|read| !derived(read))
+                .cloned()
+                .collect(),
+        })))
+    }
+
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
         self.folded.insert(fold, (domain, name));
     }

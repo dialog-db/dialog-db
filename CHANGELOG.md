@@ -30,12 +30,19 @@ document writes instead.
 
 What this changes for you:
 
-- `(assert (e :concept/rel …))`, `(retract (e :concept/rel …))`, and an
-  `assert` or `retract` rule whose head writes a concept's relation,
-  with or without `:in`, are refused, `Error::Derived` ("`:todo/home`,
-  a concept: a concept is read and never written; write the relations
-  it reads instead, `:todo/name`, `:todo/where`"). Nothing of the
-  document is kept. Write the relations the concept reads.
+- A write of the attribute a concept or a view derives into is refused,
+  `Error::Derived` ("`:todo/home`, a concept: a concept is read and
+  never written; write the relations it reads instead, `:todo/name`,
+  `:todo/where`"), however the document names it:
+  - an asserted or retracted fact;
+  - an `assert` or `retract` rule's head, with or without `:in`;
+  - a concept or a `view/html` deriving into a claim the document
+    declares;
+  - a primitive fact asserting the attribute in full;
+  - a second claim declared over the attribute.
+  The check applies whether the write comes before or after the
+  definition. Nothing of the document is kept. Write the relations the
+  concept reads.
 - A `deduce` that concludes into a concept's relation is unchanged.
 
 Why: a concept is derived, like a relation a Datalog rule derives or a
@@ -52,9 +59,12 @@ would break documents that rely on it.
   reads answer as before (pinned for a fact a peer wrote). The check
   applies to documents as they are submitted; what is stored is not
   re-checked.
-- Such a fact cannot be retracted by a document either, since a retract
-  of the relation is refused too. Whether a retract should be let
-  through to clean up older facts is open, to confirm.
+- Such a fact can be taken away by a primitive retract naming the
+  attribute in full, `(induce {:retract #{(:memory claim/one {:the
+  :xyz.item/card :of i:2 :is …})}})`, which is let through; a retract
+  through the concept's claim is refused. That a stored fact of a
+  concept's relation is set aside and reported, not answered beside
+  the derivation, is not built (to confirm).
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
