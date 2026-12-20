@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### `(retract (s :a _))` retracts every fact it matches
+
+[the pull request of C4's retraction by pattern] (target notation C4,
+migration step 5).
+
+A retraction at the top level with no premise may hold `_` as its entity
+or as a value: it retracts every stored fact the pattern matches. `(retract
+(todo:1 :todo/tag _))` retracts every tag of `todo:1`, `(retract (_
+:todo/tag "a"))` the tag `"a"` from every entity, and `(retract (_ :todo/tag
+_))` every tag there is. Each field of the fact is retracted on its own, so
+an entity holding one field and not another has the one it holds
+retracted, and every claim of a field is retracted, not the one a read of
+one value elects.
+
+What this changes for you:
+
+- A top-level `retract` with `_` and no premise is taken; it was refused,
+  "a write with no premise needs a value" or "needs its entity".
+- A variable in a `retract` with no premise is still refused: `_` is the
+  pattern.
+- `_` as a layer, `:in _`, is still refused, `Error::Unplaced`.
+- An entry of a collection with its key or value left out, `{"N1" _}`,
+  is still refused: what it retracts is not decided.
+
+Why: cleaning up after a gesture, such as a drag, retracted each value by
+a rule of its own, where a pattern retracts them in one write (the
+migration measured nine such rules in `layered-todo.clj` that five would
+replace). It is also the shape revoking an effect by its trigger and name
+is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
+later change builds.
+
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim

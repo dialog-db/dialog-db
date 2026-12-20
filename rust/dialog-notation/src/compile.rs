@@ -251,6 +251,72 @@ fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
     }
 }
 
+/// A retraction by pattern, `(retract (s :a _))`: a retraction with no
+/// premise whose fact holds `_`, as its entity or a value, retracts every
+/// stored fact it matches. Each field is the write at the top level whose
+/// premise reads that field alone, each `_` a variable of its own that no
+/// document can name: a read of every field would be a join, matching
+/// nothing on an entity that holds one field and not another. The read
+/// takes every claim of the field, not the one a read of one value elects,
+/// so two claims two replicas made are both retracted. `None` for any
+/// other rule. A `_` as a layer is no pattern: a write names one layer.
+/// Nor is a `_` in an entry of a collection, whose retraction with its key
+/// or value left out is not decided.
+fn by_pattern(rule: &Rule) -> Option<Vec<Rule>> {
+    let Head::Retract(read) = &rule.head else {
+        return None;
+    };
+    if !rule.when.is_empty() || !rule.unless.is_empty() {
+        return None;
+    }
+    // An entry of a collection with its key or value left out is not
+    // decided ([`retracted`]): it stays refused.
+    if read.fields.iter().any(|field| field.key.is_some()) {
+        return None;
+    }
+    let mut read = read.clone();
+    let mut named = 0;
+    // A `_` is read as a variable no document can name, or as a blank.
+    let mut name = |term: &mut Term| match term {
+        Term::Blank => {
+            *term = Term::Variable(format!("retract[{named}]"));
+            named += 1;
+        }
+        Term::Variable(variable) if crate::syntax::unwritten(variable) => named += 1,
+        _ => {}
+    };
+    name(&mut read.entity);
+    for field in &mut read.fields {
+        name(&mut field.term);
+    }
+    if named == 0 {
+        return None;
+    }
+    Some(
+        read.fields
+            .iter()
+            .map(|field| {
+                let only = Read {
+                    fields: vec![field.clone()],
+                    ..read.clone()
+                };
+                let mut every = only.clone();
+                for field in &mut every.fields {
+                    field.cardinality = Some("many".into());
+                    field.pick = None;
+                }
+                Rule {
+                    description: rule.description.clone(),
+                    once: true,
+                    head: Head::Retract(only),
+                    when: vec![Premise::Read(every)],
+                    unless: Vec::new(),
+                }
+            })
+            .collect(),
+    )
+}
+
 /// A write at the top level with premises. It runs once: what the premises
 /// matches is a query, and each match makes the write.
 fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
@@ -1382,6 +1448,9 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     if rule.once {
         return Ok(vec![once(&rule, form)?]);
     }
+    if let Some(patterned) = by_pattern(&rule) {
+        return patterned.iter().map(|rule| once(rule, form)).collect();
+    }
     if rule.when.is_empty() {
         if !rule.unless.is_empty() {
             return Err(Error::Refused(match rule.head {
@@ -1529,14 +1598,31 @@ pub(crate) fn rule_of(
         return heads
             .iter()
             .map(|head| match (kind, head.retract) {
-                (Kind::Deduce, _) => ground(&Head::Derive(head.read.clone())),
-                (Kind::Induce, true) => ground(&Head::Retract(head.read.clone())),
-                (Kind::Induce, false) if on_channel(&head.read) => {
-                    ground(&Head::Hold(head.read.clone()))
+                (Kind::Deduce, _) => {
+                    ground(&Head::Derive(head.read.clone())).map(|step| vec![step])
                 }
-                (Kind::Induce, false) => ground(&Head::Assert(head.read.clone())),
+                (Kind::Induce, true) => {
+                    let retract = Rule {
+                        description: description.map(str::to_string),
+                        once: false,
+                        head: Head::Retract(head.read.clone()),
+                        when: Vec::new(),
+                        unless: Vec::new(),
+                    };
+                    match by_pattern(&retract) {
+                        Some(patterned) => patterned.iter().map(|rule| once(rule, form)).collect(),
+                        None => ground(&retract.head).map(|step| vec![step]),
+                    }
+                }
+                (Kind::Induce, false) if on_channel(&head.read) => {
+                    ground(&Head::Hold(head.read.clone())).map(|step| vec![step])
+                }
+                (Kind::Induce, false) => {
+                    ground(&Head::Assert(head.read.clone())).map(|step| vec![step])
+                }
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map(|steps| steps.into_iter().flatten().collect());
     }
     // A retraction of `_` retracts whatever the cell holds: its value is
     // a blank, and the engine reads nothing the author did not write. A
