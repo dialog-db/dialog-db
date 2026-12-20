@@ -71,7 +71,10 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
     ] {
         for rule in [
             format!("(deduce (?p :dst/f ?r) {premises})"),
-            format!("(assert (?p :dst/any ?r) {premises})"),
+            format!(
+                "(induce {{:when   #{{{premises}}}
+                              :assert #{{(?p :dst/any ?r)}}}})"
+            ),
         ] {
             let refused = refusals(&rule);
             assert!(
@@ -95,7 +98,10 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
                 "(select (?p :dst/f ?v))",
             ),
             (
-                format!("(assert (?p :dst/any ?r) {premises})"),
+                format!(
+                    "(induce {{:when   #{{{premises}}}
+                                  :assert #{{(?p :dst/any ?r)}}}})"
+                ),
                 "(select (?p :dst/any ?v))",
             ),
         ] {
@@ -122,7 +128,9 @@ async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()
             "(select (?p :dst/n ?v))",
         ),
         (
-            "(assert (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :by 2} math/quotient ?r))",
+            "(induce {:when   #{(?p :src/i ?x)
+                                ({:of ?x :by 2} math/quotient ?r)}
+                      :assert #{(?p :dst/i ?r)}})",
             "integer",
             "(select (?p :dst/i ?v))",
         ),

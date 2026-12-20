@@ -132,6 +132,15 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>, String
     }
 }
 
+/// `body` written as a rule of `kind`, concluding or writing `head`: a
+/// `deduce` in short, or the core `induce` that asserts or retracts it.
+fn written(kind: &str, head: &str, body: &str) -> String {
+    match kind {
+        "deduce" => format!("(deduce {head} {body})"),
+        write => format!("(induce {{:when #{{{body}}} :{write} #{{{head}}}}})"),
+    }
+}
+
 /// C2. Arithmetic of one number type whose result is concluded, not read,
 /// into a field of another number type (a natural sum into a `float32`,
 /// an `integer` or a `natural8` relation or record field, a quotient into
@@ -181,7 +190,7 @@ fn it_refuses_a_result_concluded_into_another_number_type() {
         ),
     ] {
         for kind in ["deduce", "assert"] {
-            let document = format!("({kind} {head} {body})");
+            let document = written(kind, head, body);
             let refused = refusals(&document);
             if !refused_at_check(&refused) {
                 wrong.push(format!("{document}: {refused:?}"));

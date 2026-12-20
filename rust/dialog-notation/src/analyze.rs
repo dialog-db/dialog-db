@@ -675,8 +675,8 @@ mod tests {
         let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
 (claim (:draft/text text) :xyz.draft/text)
 
-(assert (:todo/add! {:text ?x})
-  (?t :draft/text ?x))
+(effect (?t :draft/text ?x) :name :draft/add
+  (assert (:todo/add! {:text ?x})))
 ";
         let mut analyzer = Analyzer::new()?;
         let checked = check(&mut analyzer, text);
@@ -691,7 +691,7 @@ mod tests {
                 start: Point { line: 3, column: 0 },
                 end: Point {
                     line: 4,
-                    column: 22
+                    column: 35
                 },
             })
         );
@@ -805,8 +805,8 @@ mod tests {
 (claim (:draft/text text) :xyz.draft/text)
 (claim (:seen/text text) :xyz.seen/text)
 
-(assert (?t :todo/text ?x)
-  (?t :draft/text ?x))
+(effect (?t :draft/text ?x) :name :draft/copy
+  (assert (?t :todo/text ?x)))
 
 (select (?t :todo/text ?x))
 

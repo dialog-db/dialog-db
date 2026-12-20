@@ -115,7 +115,9 @@ async fn one(notebook: &mut Notebook, read: &str) -> Result<String> {
 async fn it_keeps_a_formula_result_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
     let mut notebook = notebook(&[
         "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
-        "(assert (?p :dst/g32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
+        "(induce {:when   #{(?p :src/f32 ?x)
+                            ({:of ?x :with 0.1} math/sum ?y)}
+                  :assert #{(?p :dst/g32 ?y)}})",
         "(assert (x:1 :src/f32 0.5))",
     ])
     .await?;
@@ -147,8 +149,8 @@ async fn it_refuses_a_float_read_flowing_into_a_float32_field() -> Result<()> {
     for (read, wider) in [("(?p :src/f ?x)", "float"), ("(?p :src/f64 ?x)", "float64")] {
         for document in [
             format!("(deduce (?p :dst/f32 ?x) {read})"),
-            format!("(assert (?p :dst/g32 ?x) {read})"),
-            format!("(assert (?p :app/f! {{:f ?x}}) {read})"),
+            format!("(induce {{:when #{{{read}}} :assert #{{(?p :dst/g32 ?x)}}}})"),
+            format!("(induce {{:when #{{{read}}} :assert #{{(?p :app/f! {{:f ?x}})}}}})"),
             format!(
                 "(view/html (?p :app/page [:button {{:onclick (:app/f! {{:f ?x}})}} \"go\"]) \
                  {read})"

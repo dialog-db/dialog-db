@@ -61,8 +61,8 @@ const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :card
 const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinality :many})
 (claim (:pair/right* text) {:the :demo.pair/right :cardinality :many})
 (claim (:pair/with* entity) {:the :demo.pair/with :cardinality :many})
-(assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
-  (?a :pair/with* ?b))"#;
+(induce {:when   #{(?a :pair/with* ?b)}
+         :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
@@ -73,7 +73,8 @@ const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :c
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
-(assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
+(induce {:when   #{(?list :list/item {?position ?todo})}
+         :assert #{(?todo :todo/listed* ?position)}})";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
@@ -101,8 +102,10 @@ const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
 (claim (:demo/go text) {:the :demo.test/go})
 (claim (:demo/button {:html any}) {:the :demo.test/button})
-(assert (?task :demo/heard* ?n) (?task :demo/ping! {:n ?n}))
-(assert (:demo/ping! {:n ?n}) (?x :demo/go ?n))
+(induce {:when   #{(?task :demo/ping! {:n ?n})}
+         :assert #{(?task :demo/heard* ?n)}})
+(induce {:when   #{(?x :demo/go ?n)}
+         :assert #{(:demo/ping! {:n ?n})}})
 (view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))"#;
@@ -114,11 +117,11 @@ const SCHEDULE: &str = r#"(claim (:todo/due text) {:the :app.todo/due :cardinali
 (claim (:todo/schedule {:todo entity :due (option text)})
   {:the :app.todo/schedule})
 (claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
-(assert (:todo/schedule! {:todo ?todo :due (option ?due)})
-  (_ :todo/plan! {:todo ?todo})
-  (?todo :todo/due (option ?due)))
-(assert (?todo :todo/scheduled* ?task)
-  (?task :todo/schedule! {:todo ?todo}))"#;
+(induce {:when   #{(_ :todo/plan! {:todo ?todo})
+                   (?todo :todo/due (option ?due))}
+         :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
+(induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
+         :assert #{(?todo :todo/scheduled* ?task)}})"#;
 
 /// What the round trip found of one fixture: for each rule, a line
 /// naming what it holds.
@@ -158,6 +161,23 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     Ok(found)
 }
 
+/// `shown` with the label `rule` is stored under, its name and the
+/// attribute it fires on, as an effect writes them: `:on` and `:name`,
+/// part of what the rule is, which its body holds beside what it reads
+/// and writes.
+fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
+    let label = rule.label();
+    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
+        if let Some(value) = value {
+            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
+                .try_into()
+                .map_err(|_| anyhow!("one keyword"))?;
+            shown.keys.push((key.into(), keyword));
+        }
+    }
+    Ok(shown)
+}
+
 /// The stored body of `rule`, read back and shown as a primitive form,
 /// beside what it reads back as: its premises, and its writes.
 fn stored(rule: &Step) -> Result<Definition> {
@@ -179,13 +199,16 @@ fn stored(rule: &Step) -> Result<Definition> {
         Step::Induce(rule) => {
             let back = InductiveRule::read(&rule.encode())?;
             let induce = back.descriptor().induce;
-            Ok(engine::shown(
-                Kind::Induce,
-                &induce.when,
-                &induce.unless,
-                &induce.assert,
-                &induce.retract,
-            )?)
+            labeled(
+                engine::shown(
+                    Kind::Induce,
+                    &induce.when,
+                    &induce.unless,
+                    &induce.assert,
+                    &induce.retract,
+                )?,
+                &back,
+            )
         }
         other => bail!("{other:?} is no rule"),
     }

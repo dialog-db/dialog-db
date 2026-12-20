@@ -238,7 +238,8 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
     let document = "(claim (:mail/send {:to text}) :xyz.mail/send)
 (claim (:mail/relay {:to text}) :xyz.mail/relay)
-(assert (?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/send! {:to ?t}))";
+(induce {:when   #{(?i :mail/send! {:to ?t})}
+         :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})";
     let refused = refusals(document);
     assert!(refused.is_empty(), "{refused:?}");
 }
@@ -248,20 +249,30 @@ fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
 /// each form.
 #[dialog_common::test]
 fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
-    for head in [
-        "(concept (?p :app/page {:html ?h})",
-        "(view/html (?p :app/page ?h)",
-        "(select",
-        "(deduce (?p :app/page {:html ?h})",
-        "(assert (?p :app/page {:html ?h})",
-        "(retract (?p :app/page {:html ?h})",
+    for (head, close) in [
+        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(view/html (?p :app/page ?h)", ")"),
+        ("(select", ")"),
+        ("(deduce (?p :app/page {:html ?h})", ")"),
+        (
+            "(induce {:assert #{(?p :app/page {:html ?h})} :when #{",
+            "}})",
+        ),
+        (
+            "(induce {:retract #{(?p :app/page {:html ?h})} :when #{",
+            "}})",
+        ),
+        (
+            "(effect (?p :app/title ?t) :name :app/page",
+            " (assert (?p :app/page {:html ?h})))",
+        ),
     ] {
         for premises in [
             "(?h = {:a [:x ?h]})",
             "(?h = [:a ?g]) (?g = {:b ?h})",
             "(?h = [:a ?g]) (?g = ?k) (?k = [:b ?h])",
         ] {
-            let document = format!("{head} (?p :app/title ?t) {premises})");
+            let document = format!("{head} (?p :app/title ?t) {premises}{close}");
             let refused = refusals(&document);
             assert!(
                 matches!(refused.as_slice(), [Error::Circular(..)]),

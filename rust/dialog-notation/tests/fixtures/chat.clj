@@ -1,7 +1,7 @@
 ; A chat: channels, the messages posted to each in the order of its log,
 ; the channel a page shows, and a window of a channel's log. The chat of
 ; `feat/chat-fixture` (edfb5937), which was written after sapling's chat,
-; in the spelling agreed since: claims, commands, short-form rules and
+; in the spelling agreed since: claims, commands, effects and
 ; views (`tests/fixtures/grocery.clj`, `tests/fixtures/haiku-todo.clj`).
 ; `tests/chat.rs` runs it.
 ;
@@ -122,23 +122,23 @@
 
 ; A post makes its message. The page and the nonce keep two posts of one
 ; text apart.
-(assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)
+(effect (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
   :name :chat/message
 
-  (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
-  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))
+  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m)
+  (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)))
 
 ; A post to a channel puts its message in the channel's log at the post's
 ; key, which is then the channel's newest, and counts it.
-(assert* [(?c :channel/log {?k ?m})
-          (?c :channel/last ?k)
-          (?c :channel/head ?next)]
+(effect (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
   :name :chat/entry
 
-  (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
   (?c :channel/head ?head)
   ({:of ?head :with 1} math/sum ?next)
-  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))
+  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m)
+  (assert (?c :channel/log {?k ?m}))
+  (assert (?c :channel/last ?k))
+  (assert (?c :channel/head ?next)))
 
 ; CHANGED: the system message's author and text are not sapling's, which
 ; the old fixture could not read: `chat:system` and "created" stand in, as
@@ -146,31 +146,31 @@
 
 ; Creating a channel that has no count yet names it, counts nothing, and
 ; posts the system's message first in its log.
-(assert* [(?c :channel/name ?name :channel/head 0 :channel/last ?k)
-          (?c :channel/log {?k ?m})
-          (?m :message/channel ?c :message/author chat:system :message/time 0
-              :message/text "created")]
+(effect (_ :chat/create! {:channel ?c :name ?name :position ?k})
   :name :chat/create
 
-  (_ :chat/create! {:channel ?c :name ?name :position ?k})
   (unless (?c :channel/head _))
-  ({:channel ?c :created ?name} entity/from ?m))
+  ({:channel ?c :created ?name} entity/from ?m)
+  (assert (?c :channel/name ?name :channel/head 0 :channel/last ?k))
+  (assert (?c :channel/log {?k ?m}))
+  (assert (?m :message/channel ?c :message/author chat:system :message/time 0
+              :message/text "created")))
 
 ; Opening a channel shows it on the page.
-(assert (?p :page/channel ?c)
+(effect (_ :chat/open! {:page ?p :channel ?c})
   :name :chat/open
 
-  (_ :chat/open! {:page ?p :channel ?c}))
+  (assert (?p :page/channel ?c)))
 
 ; Paging, held as facts: the window is facts on the page, in `session:`,
 ; and a concept and a view read it. A scroll is a command that moves the window, so
 ; it is a write.
 
 ; A scroll moves the window.
-(assert (?p :window/from ?lo :window/to ?hi)
+(effect (_ :chat/scroll! {:page ?p :from ?lo :to ?hi})
   :name :chat/scroll
 
-  (_ :chat/scroll! {:page ?p :from ?lo :to ?hi}))
+  (assert (?p :window/from ?lo :window/to ?hi)))
 
 
 ; ---- Views ----
