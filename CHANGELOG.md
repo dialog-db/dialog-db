@@ -116,7 +116,7 @@ What this changes for you:
   never written; write the relations it reads instead, `:todo/name`,
   `:todo/where`"), however the document names it:
   - an asserted or retracted fact;
-  - an `assert` or `retract` rule's head, with or without `:in` (but
+  - a write of an `effect` or an `induce`, with or without `:in` (but
     into the channel, below);
   - a primitive fact asserting the attribute in full;
   - a second claim declared over the attribute;
