@@ -4428,6 +4428,32 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
     .await?;
     two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
         .await?;
+    // Two definitions of one name in one document, one into each claim:
+    // both claims are derived.
+    let mut both = Notebook::open().await?;
+    both.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:name ?t}) (?i :item/name ?t))
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    for write in [
+        r#"(assert (i:5 :pair/card {:name "x"}))"#,
+        r#"(assert (i:5 :pair/card {:title "x"}))"#,
+    ] {
+        let refused = both.submit(write).await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(_)))
+            ),
+            "{write}: {refused:?}"
+        );
+    }
     let refused = two
         .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
         .await;
@@ -4457,6 +4483,16 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
         ),
         "{refused:?}"
+    );
+    let unkept = fresh.submit("(select (?i :item/name ?n))").await;
+    assert!(
+        matches!(
+            unkept
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Undeclared(_)))
+        ),
+        "nothing of the document is kept, its claim neither: {unkept:?}"
     );
     Ok(())
 }

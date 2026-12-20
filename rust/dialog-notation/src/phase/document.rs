@@ -204,6 +204,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused.extend(defined);
     let (trees, held) = hold(&trees, |_| true);
     refused.extend(held);
+    relations.outside_document();
     refused.extend(declare_with(&trees, relations, &rules, &mut Vec::new()));
     refused
 }
@@ -394,6 +395,7 @@ fn declare_with(
     let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
+        relations.begin_pass();
         said = infer(trees, &deriving, relations, &prior, rules);
         if *relations == before {
             break;

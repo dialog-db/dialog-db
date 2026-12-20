@@ -478,9 +478,12 @@ impl Analyzer {
     }
 
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more, and a clause of a
+    /// retracted: it reads nothing stored any more, a clause of a
     /// concept no rule kept installs any more no longer refuses a read
-    /// of the concept.
+    /// of the concept, and an attribute no kept deduction derives into,
+    /// and no concept of the document defines, is written as a plain
+    /// claim's again. Any kept deduction into it keeps it refused, a
+    /// plain `deduce` as much as a concept's.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
         let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
             .into_iter()
