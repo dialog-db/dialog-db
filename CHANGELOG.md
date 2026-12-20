@@ -78,7 +78,13 @@ What this changes for you:
   - a subject that is neither a variable nor an entity,
     `Error::Refused`; a subject no read binds, a variable (an equality
     or a formula does not bind it) or a constant, `Error::Refused`;
-  - a head fold naming a layer, `Error::Refused`;
+  - a head fold naming a layer, `:in …` or a `!` name, which is the
+    channel's, `Error::Refused`;
+  - a head of several relations, one folding, `(?t :out/m (max ?v)
+    :c/name ?n)`, `Error::Unsupported`;
+  - a value a concept's read binds, or one tied to it,
+    `Error::Unsupported` (to confirm: folding it once a rule's write is
+    typed by a concept's read, #1165);
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
     the head and said as its fold. `Mistyped` has a new field, `folds`,
@@ -108,6 +114,14 @@ the old reading answered nothing for the select an author writes to
 ask for a maximum. A head that folds where it can and elects where it
 cannot would mean two things by the shape of its premises, so what it
 cannot fold is refused, never read another way.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A head
+  fold's rule is laid over its select alone, and its relation is in the
+  laid family `dialog.n.h`. A commit already refused a fact under that
+  name, and a read never answers a stored one. An older release reads
+  what this one writes as before.
 
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 

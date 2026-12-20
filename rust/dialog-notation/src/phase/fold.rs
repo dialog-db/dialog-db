@@ -347,7 +347,37 @@ fn written_premises<'a>(
 /// `unless`. `display` says whether a word is a display macro's, whose
 /// view reads its premises as a concept does.
 pub(crate) fn reads_a_fold(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> bool {
-    written_premises(tree, display).is_some() || head_fold(tree).is_some()
+    written_premises(tree, display).is_some()
+        || head_fold(tree).is_some()
+        || fold_beside(tree).is_some()
+}
+
+/// Of a select whose head writes several relations, `(?t :out/m (max
+/// ?v) :c/name ?n)`, its head and a variable one of them folds that a
+/// premise names where it could bind it ([`named_by_a_premise`]): a fold
+/// [`lift_head`] refuses, never read as an election instead.
+fn fold_beside(tree: &Syntax) -> Option<(&Syntax, String)> {
+    if tree.applies() != Some("select") {
+        return None;
+    }
+    let operand = tree.operand()?;
+    let (head, rest) = operand.items.split_first()?;
+    if fact_parts(head).is_some() {
+        return None;
+    }
+    let Syntax::Application(_, written) = head else {
+        return None;
+    };
+    written.items.iter().find_map(|item| {
+        HEAD_FOLDS
+            .iter()
+            .find_map(|word| match wrapped(item, word) {
+                Some(Syntax::Variable(out)) if named_by_a_premise(out, rest) => {
+                    Some((head, out.clone()))
+                }
+                _ => None,
+            })
+    })
 }
 
 /// The words a select's head folds its rows by, `(max ?v)`: the
@@ -596,6 +626,16 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// gives the fold its type. The relation is named by a hash of the whole
 /// select, so two selects fold two rules. `None` for any other form.
 fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Refusal> {
+    if let Some((head, out)) = fold_beside(tree) {
+        return Err((
+            vec![Segment::Item(0)],
+            Error::Unsupported(format!(
+                "{head} folds ?{out} beside other relations: a select's head folds the \
+                 select's rows into one relation; select the fold alone, `(?s :rel (max \
+                 ?{out}))`, and the other relations in a select of its own"
+            )),
+        ));
+    }
     let Some((head, word, out, rest)) = head_fold(tree) else {
         return Ok(None);
     };
@@ -684,7 +724,8 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
              computes, or a tie to either or to a value written out in full"
         ))));
     }
-    if applied_layer(head).is_some() {
+    // A `!` name is shorthand for the channel, `:in :channel`: a layer.
+    if applied_layer(head).is_some() || named.ends_with('!') {
         return Err(refuse(Error::Refused(format!(
             "{head} folds the select's rows and names a layer: what it answers is in no \
              layer; name the layer on the premises that read"
@@ -707,6 +748,35 @@ fn lift_head(tree: &Syntax, relations: &Relations) -> Result<Option<Lifted>, Ref
     }
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
+    // A concept's read binds its value as the concept reports it, which
+    // a rule's write is not typed by yet, so the laid rule would be
+    // refused in its own words: a value a concept's read binds, or one
+    // tied to it, is refused here in the head's.
+    let by_a_concept = |variable: &str| {
+        rest.iter().any(|premise| {
+            fact_parts(premise).is_some_and(|(_, relation, value)| {
+                relation
+                    .as_label()
+                    .is_some_and(|name| relations.claims(name).iter().any(|claim| claim.concept))
+                    && mentions(&value, &Syntax::Variable(variable.to_string()))
+            })
+        })
+    };
+    let tied_to_a_concept = rest.iter().any(|premise| {
+        let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
+            super::formula_parts(premise)
+        else {
+            return false;
+        };
+        (left == &out && by_a_concept(right)) || (right == &out && by_a_concept(left))
+    });
+    if by_a_concept(&out) || tied_to_a_concept {
+        return Err(refuse(Error::Unsupported(format!(
+            "{head} folds ?{out}, which a concept's read binds: a select's head folds a \
+             value a read of a claim binds; select the concept's fold in the concept, \
+             or read the claims the concept reads"
+        ))));
+    }
     let types = super::view::bound_types(rest, relations);
     if let Some(bound) = types.get(&out)
         && let Some(unfit) = super::view::unfit(&claim.value, bound)

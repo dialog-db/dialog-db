@@ -4425,6 +4425,13 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(select (?t :c/v* (max ?v)))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
         ),
+        // A select written twice in one document is asked once, its fold
+        // laid over it once.
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))
+             (select (?t :out/m (max ?v)) (?t :c/v* ?v))",
+            vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
+        ),
         // A formula reading `?v` binds it not: the head elects what it
         // reads, as before.
         (
@@ -4478,7 +4485,9 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   head as before);
 /// - a subject no read binds, a variable (an equality or a formula does
 ///   not) or a constant, `Error::Refused`;
-/// - a head naming a layer, `Error::Refused`;
+/// - a head naming a layer, `:in` or a `!` name, `Error::Refused`;
+/// - a head of several relations, one folding, `Error::Unsupported`;
+/// - a value a concept's read binds, `Error::Unsupported`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
 /// - a value the head's claim holds none of, `Error::Mistyped`, naming
@@ -4504,6 +4513,9 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/b boolean) :xyz.out/b)
              (claim (:c/ok boolean) :xyz.c/ok)
              (claim (:out/f float) :xyz.out/f)
+             (claim (:out/s symbol) :xyz.out/s)
+             (claim (:out/y bytes) :xyz.out/y)
+             (claim (:out/i8 integer8) :xyz.out/i8)
              (concept (?x :k/w ?v) (?x :c/k ?v))
              (assert (c:1 :c/v* 3))",
         )
@@ -4594,6 +4606,47 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/kw") && why.contains("a claim of keyword"))
         }),
+        // A head of several relations, one folding, is refused, never
+        // read as an election of `:out/m`.
+        (
+            "(select (?t :out/m (max ?v) :c/name ?n) (?t :c/v* ?v))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("folds ?v beside other relations"))
+            },
+        ),
+        // A `!` name is the channel's: a layer.
+        (
+            "(select (?t :out/m! (max ?v)) (?t :c/v* ?v))",
+            |error| matches!(error, Error::Refused(why) if why.contains("names a layer")),
+        ),
+        // `symbol` and `bytes` are words whose values are not ordered.
+        (
+            "(select (?t :out/s (max ?v)) (?t :c/v* ?v))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of symbol")),
+        ),
+        (
+            "(select (?t :out/y (max ?v)) (?t :c/v* ?v))",
+            |error| matches!(error, Error::Unsupported(why) if why.contains("a claim of bytes")),
+        ),
+        // A number of another size is a misfit as for a rule's write.
+        ("(select (?t :out/i8 (max ?v)) (?t :c/v* ?v))", |error| {
+            matches!(error, Error::Mistyped(mistyped)
+                if mistyped.folds && mistyped.declared == "integer8")
+        }),
+        // A value a concept's read binds, or one tied to it, is not yet
+        // one a rule's write is typed by.
+        ("(select (?t :out/m (max ?v)) (?t :k/w ?v))", |error| {
+            matches!(error, Error::Unsupported(why)
+                if why.contains("folds ?v, which a concept's read binds"))
+        }),
+        (
+            "(select (?t :out/m (max ?v)) (?t :k/w ?x) (?v = ?x))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("folds ?v, which a concept's read binds"))
+            },
+        ),
         // A concept's relation is derived by the concept, never folded
         // into.
         ("(select (?t :k/w (max ?v)) (?t :c/v* ?v))", |error| {
