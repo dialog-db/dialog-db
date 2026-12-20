@@ -34,7 +34,8 @@ What this changes for you:
 - A concept with `(min ?x)` or `(max ?x)` on a premise's value over a
   listed type or a `keyword` claim is accepted and runs, through a
   select and a select kept standing. Its member is typed by the claim.
-- A member elected over a claim of a record is typed as before, `any`.
+- A concept accepted before keeps its members as they were, each
+  member's type and whether it is optional.
 - Which case `min` and `max` choose over a listing is unchanged: they
   rank the cases by name, not by the listing, until ranked order (A2)
   is built.

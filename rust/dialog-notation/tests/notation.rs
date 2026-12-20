@@ -1539,8 +1539,8 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 /// over a listing waits for A2 and is pinned by the head's test; this
 /// one holds whichever they choose. A rule writing the elected value
 /// where text stands is still refused, `Error::Mistyped` (a guard: that
-/// write check typed the elected read before this fix too), and leaves
-/// the concepts answering as before.
+/// write check typed the elected read before this fix too), and the
+/// concepts answer after it as they did before it.
 #[dialog_common::test]
 async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1643,6 +1643,27 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
         first.contains(&"(acct:2 :badge/first {:tag :silver})".to_string()),
         "{first:?}"
     );
+    Ok(())
+}
+
+/// A member a read that elects binds and another read binds optionally,
+/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
+/// as before: the member's first read gives it, and the elected read
+/// only types a member nothing else does. A claim declaring it
+/// optional fits, and the concept is accepted and answers.
+#[dialog_common::test]
+async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:pref/tag* text) :xyz.pref/tag)
+             (claim (:pref/note text) :xyz.pref/note)
+             (claim (:pref/first {:s (option text)}) :xyz.pref/first)
+             (concept (?a :pref/first {:s ?s})
+               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }
 
