@@ -672,6 +672,33 @@ mod tests {
         Ok(())
     }
 
+    /// A rewritten rule's memo key is what it was rewritten from and
+    /// for, not where it is held: two rewritings of one source for one
+    /// layer share it, even when neither is the cache's (one freed and
+    /// another allocated in its place keeps its rows), and another layer
+    /// read, or the source itself, has a key of its own.
+    #[dialog_common::test]
+    fn it_keys_a_rewritten_rules_memo_by_what_it_was_rewritten_for() -> anyhow::Result<()> {
+        let memory: Entity = "memory:".parse()?;
+        let session: Entity = "session:".parse()?;
+        let rewrite = |within: Within| -> anyhow::Result<DeductiveRule> {
+            PlanCache::default()
+                .within_layer(&mixed(), &within, &[])?
+                .ok_or_else(|| anyhow::anyhow!("a member names no layer"))
+        };
+        let first = rewrite(Within::Layer(memory.clone()))?;
+        let second = rewrite(Within::Layer(memory))?;
+        assert!(!std::sync::Arc::ptr_eq(&first.analysis, &second.analysis));
+        assert_eq!(first.memo_key(), second.memo_key());
+        assert_ne!(
+            first.memo_key(),
+            rewrite(Within::Layer(session))?.memo_key()
+        );
+        assert_ne!(first.memo_key(), rewrite(Within::Each)?.memo_key());
+        assert_ne!(first.memo_key(), mixed().memo_key());
+        Ok(())
+    }
+
     /// A head split from a rule of several writes keeps its origin
     /// rewritten within the layer: every head of it still shares one
     /// evaluation of its body, now read in the layer, and takes the layer
