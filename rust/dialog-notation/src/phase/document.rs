@@ -541,7 +541,7 @@ fn declare_concept(
             })
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
-        None if relations.claims(name).iter().all(|claim| claim.concept) => {
+        None if relations.declared(name).iter().all(|claim| claim.concept) => {
             let mut claim = Claim::inferred(
                 name,
                 Type::Record(members),

@@ -316,6 +316,7 @@ impl Error {
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
+            Error::Sent(a) => Error::Sent(say(&a)),
             Error::UnknownLayer(a, layer) => Error::UnknownLayer(say(&a), layer),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
@@ -551,6 +552,14 @@ pub enum Error {
          `:memory` or `:session`, or a variable a premise binds, `?layer`"
     )]
     Unplaced(String),
+    /// A fact written with `!` that also names a layer, the fact as
+    /// written. `(:todo/add! {…})` is shorthand for the claim `:todo/add`
+    /// in the channel (R46), so `!` already says the layer.
+    #[error(
+        "{0} names its layer twice: `!` is `:in :channel`; write `(:name! …)` for the channel, \
+         or the name without `!` and `:in`, `(:name … :in channel:outbox)`"
+    )]
+    Sent(String),
     /// A fact read or written in a layer named by a constant whose name
     /// says it is no layer, the fact as written and the name: a layer is
     /// `memory:`, `session:` or `channel:`, or a name under one of them
