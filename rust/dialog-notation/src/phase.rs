@@ -12,17 +12,18 @@
 //!
 //! ```clj
 //! ; written
-//! (assert (?item :grocery/done ?flipped)
+//! (effect (_ :grocery/toggle! {:item ?item})
 //!   :name :grocery/flip
-//!   (:grocery/toggle {:item ?item})
 //!   (?item :grocery/done ?done)
-//!   (?done boolean/not ?flipped))
+//!   (?done boolean/not ?flipped)
+//!   (assert (?item :grocery/done ?flipped)))
 //!
 //! ; expanded: a core form, short names
-//! (induce {:when #{(:grocery/toggle {:item ?item})
+//! (induce {:when #{(_ :grocery/toggle! {:item ?item})
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
+//!          :on :grocery/toggle!
 //!          :name :grocery/flip})
 //!
 //! ; resolved: the primitive form
@@ -32,6 +33,7 @@
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
+//!          :on :demo.grocery/toggle
 //!          :name :grocery/flip})
 //! ```
 //!

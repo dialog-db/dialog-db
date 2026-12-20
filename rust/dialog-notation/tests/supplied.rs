@@ -376,7 +376,9 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         "(claim (:cell/bad* natural) :xyz.cell/bad) \
          (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
-         (assert (x:3 :cell/source ?k) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?k}))",
+         (induce {:when   #{(?c :cell/source ?s)
+                            ({:text ?s} syntax/read {:at ?k})}
+                  :assert #{(x:3 :cell/source ?k)}})",
         "(claim (:cell/bad* any) :xyz.cell/bad) \
          (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax/read {:tree ?t}) ({:tree ?t} syntax/expand {:said ?r}))",
@@ -539,7 +541,7 @@ async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
 /// as it would alone. A value that is no form is said to be one.
 #[dialog_common::test]
 async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
-    let refused = "(assert* (?i :grocery/done true) (?i :grocery/name \"x\"))";
+    let refused = "(assert* (i:1 :grocery/done true))";
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
         matches!(&phase, Err((path, Error::Refused(why)))

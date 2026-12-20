@@ -344,14 +344,19 @@ fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// An `assert` or a `retract` with premises that equate a list to a
-/// variable it holds is refused as a `deduce` is, `Error::BoundTwice`,
-/// and nothing is kept: accepted, it wrote nothing.
+/// An `induce` that asserts or retracts, or an effect, whose premises
+/// equate a list to a variable it holds is refused as a `deduce` is,
+/// `Error::BoundTwice`, and nothing is kept: accepted, it wrote nothing.
 #[dialog_common::test]
-async fn a_premised_assert_or_retract_equating_a_list_to_what_it_holds_is_refused() -> Result<()> {
-    for word in ["assert", "retract"] {
-        let document =
-            format!("({word} (?p :app/cached ?h) (?p :app/title ?t) (?h = [1 ?t]) (?h = ?t))");
+async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Result<()> {
+    let premises = "(?p :app/title ?t) (?h = [1 ?t]) (?h = ?t)";
+    for document in [
+        format!("(induce {{:when #{{{premises}}} :assert #{{(?p :app/cached ?h)}}}})"),
+        format!("(induce {{:when #{{{premises}}} :retract #{{(?p :app/cached ?h)}}}})"),
+        "(effect (?p :app/title ?t) :name :app/cache (?h = [1 ?t]) (?h = ?t)
+           (assert (?p :app/cached ?h)))"
+            .to_string(),
+    ] {
         let refusals = refusals(&document)?;
         assert!(
             matches!(refusals.as_slice(), [Error::BoundTwice(variable, first, second)]
@@ -396,12 +401,16 @@ async fn a_premised_assert_or_retract_equating_a_list_to_what_it_holds_is_refuse
 /// variable bound twice. Each of these was accepted and answered nothing.
 #[dialog_common::test]
 fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
-    for head in [
-        "(concept (?p :app/page {:html ?h})",
-        "(view/html (?p :app/page ?h)",
-        "(select",
-        "(deduce (?p :app/cached ?h)",
-        "(assert (?p :app/cached ?h)",
+    for (head, close) in [
+        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(view/html (?p :app/page ?h)", ")"),
+        ("(select", ")"),
+        ("(deduce (?p :app/cached ?h)", ")"),
+        ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
+        (
+            "(effect (?p :app/title ?t) :name :app/cache",
+            " (assert (?p :app/cached ?h)))",
+        ),
     ] {
         for (premises, expected) in [
             (
@@ -425,7 +434,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
                 Error::BoundTwice("h".into(), "([:h1 ?t] = ?h)".into(), "(?h = 5)".into()),
             ),
         ] {
-            let document = format!("{head} (?p :app/title ?t) {premises})");
+            let document = format!("{head} (?p :app/title ?t) {premises}{close}");
             let refusals = refusals(&document)?;
             assert_eq!(refusals, [expected], "{document}");
         }

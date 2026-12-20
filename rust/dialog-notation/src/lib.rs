@@ -50,9 +50,7 @@
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
-//!        (assert (todo:2 :todo/title "Call mom" :todo/done false))
-//!        (assert (?t :todo/done true)
-//!          (?t :todo/title "Call mom"))
+//!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
@@ -339,6 +337,7 @@ impl Error {
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::Unruled(rule, by) => Error::Unruled(rule, say(&by)),
+            Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::StarredView(relation) => Error::StarredView(relation),
@@ -956,6 +955,18 @@ pub enum Error {
     /// retraction. Applied, it would find no rule to retract.
     #[error("{0} is retracted already, by {1}, earlier in the document: a rule is retracted once")]
     Unruled(String, String),
+    /// A top-level `assert`, `retract`, `assert*` or `retract*` written
+    /// with premises, the form as written: retired once `effect` landed
+    /// (R58). A top-level write writes once, and what is written whenever
+    /// a fact comes to hold is an effect, which names the fact it fires on
+    /// and is called by a name a revoke takes.
+    #[error(
+        "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
+         writes once: write what is written when a fact comes to hold as an effect, \
+         `(effect (?todo :todo/toggle! {{}}) :name :app.todo/flip premise… (assert (?todo \
+         :todo/status ?next)))`"
+    )]
+    PremisedWrite(String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

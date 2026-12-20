@@ -121,8 +121,8 @@ async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> R
     let text = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinality :many})
                   (claim (:pair/right* text) {:the :demo.pair/right :cardinality :many})
                   (claim (:pair/with* entity) {:the :demo.pair/with :cardinality :many})
-                  (assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
-                    (?a :pair/with* ?b))"#;
+                  (induce {:when   #{(?a :pair/with* ?b)}
+                           :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -154,8 +154,8 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
         .submit(&format!(
             r#"{text}
                (claim (:grocery/seen* text) {{:the :demo.grocery/seen :cardinality :many}})
-               (assert (?i :grocery/seen* ?n)
-                 (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n}}))"#
+               (induce {{:when   #{{(_ claim/many {{:the :demo.grocery/label :of ?i :is ?n}})}}
+                        :assert #{{(?i :grocery/seen* ?n)}}}})"#
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
@@ -435,7 +435,8 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
 async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
     let text = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
                 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
-                (assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
+                (induce {:when   #{(?list :list/item {?position ?todo})}
+                         :assert #{(?todo :todo/listed* ?position)}})";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;

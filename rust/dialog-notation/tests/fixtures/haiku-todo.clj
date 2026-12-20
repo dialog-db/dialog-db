@@ -89,34 +89,34 @@
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
-(assert* [(?todo :todo/title ?title :todo/status :todo)
-          (?list :list/item {?position ?todo})
-          (?task :command/status :done)]
+(effect (?task :todo/create! {:list ?list :title ?title :position ?position})
   :name :todo/add
 
-  (?task :todo/create! {:list ?list :title ?title :position ?position})
-  ({:todo ?task} entity/from ?todo))
+  ({:todo ?task} entity/from ?todo)
+  (assert (?todo :todo/title ?title :todo/status :todo))
+  (assert (?list :list/item {?position ?todo}))
+  (assert (?task :command/status :done)))
 
 ; Mark a todo done.
 (claim (:todo/complete {:todo entity})   ; The todo.
   {:the :app.todo/complete})
 
 ; No receipt is wanted, so the rule does not bind the invocation.
-(assert (?todo :todo/status :done)
+(effect (_ :todo/complete! {:todo ?todo})
   :name :todo/mark-done
 
-  (_ :todo/complete! {:todo ?todo}))
+  (assert (?todo :todo/status :done)))
 
 ; Rename a todo.
 (claim (:todo/rename {:todo entity       ; The todo.
                         :title text})      ; Its new title.
   {:the :app.todo/rename})
 
-(assert* [(?todo :todo/title ?title)
-          (?task :command/status :done)]
+(effect (?task :todo/rename! {:todo ?todo :title ?title})
   :name :todo/retitle
 
-  (?task :todo/rename! {:todo ?todo :title ?title}))
+  (assert (?todo :todo/title ?title))
+  (assert (?task :command/status :done)))
 
 
 ; ---- Pages ----

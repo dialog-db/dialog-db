@@ -33,7 +33,8 @@ const CONCEPTS: &str = r#"
     (claim (:todo/seen text) :xyz.todo.seen/title)"#;
 
 const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
-const INDUCE: &str = "(assert (?t :todo/seen ?x) (?t :todo/title ?x))";
+const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
+                               :assert #{(?t :todo/seen ?x)}})";
 
 /// The claim that reads the rule index `attribute`, every value of it.
 fn index_claim(attribute: &str) -> String {

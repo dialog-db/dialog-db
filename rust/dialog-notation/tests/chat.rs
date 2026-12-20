@@ -59,7 +59,7 @@ fn post(text: &str, nonce: &str, author: &str, position: &str) -> String {
 async fn chat() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(CHAT).await?;
-    ensure!(session::unwarned(&said).is_empty(), "{said:?}");
+    ensure!(said.is_empty(), "{said:?}");
     Ok(notebook)
 }
 
@@ -93,6 +93,23 @@ fn rules(definition: &Definition) -> Result<Vec<Step>> {
         .collect())
 }
 
+/// `shown` with the label `rule` is stored under, its name and the
+/// attribute it fires on, as an effect writes them: `:on` and `:name`,
+/// part of what the rule is, which its body holds beside what it reads
+/// and writes.
+fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
+    let label = rule.label();
+    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
+        if let Some(value) = value {
+            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
+                .try_into()
+                .map_err(|_| anyhow!("one keyword"))?;
+            shown.keys.push((key.into(), keyword));
+        }
+    }
+    Ok(shown)
+}
+
 /// The stored body of `rule`, read back and shown as a primitive form.
 fn stored(rule: &Step) -> Result<Definition> {
     match rule {
@@ -111,14 +128,18 @@ fn stored(rule: &Step) -> Result<Definition> {
             )?)
         }
         Step::Induce(rule) => {
-            let induce = InductiveRule::read(&rule.encode())?.descriptor().induce;
-            Ok(engine::shown(
-                Kind::Induce,
-                &induce.when,
-                &induce.unless,
-                &induce.assert,
-                &induce.retract,
-            )?)
+            let back = InductiveRule::read(&rule.encode())?;
+            let induce = back.descriptor().induce;
+            labeled(
+                engine::shown(
+                    Kind::Induce,
+                    &induce.when,
+                    &induce.unless,
+                    &induce.assert,
+                    &induce.retract,
+                )?,
+                &back,
+            )
         }
         other => bail!("{other:?} is no rule"),
     }
@@ -177,7 +198,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
 /// Every form of the chat shows back as a form that reads as itself, as
 /// written, expanded and resolved; every rule it compiles to, stored and
 /// read back as a primitive form, compiles to the same rule, the same
-/// entity. The three concepts and the five short-form rules are the
+/// entity. The three concepts and the five effects are the
 /// eight rules; each view is kept as a shape and stores none.
 #[dialog_common::test]
 fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
@@ -269,7 +290,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         post("mango", "3", "person:cy", "c"),
     ] {
         let (_, said) = notebook.submit(&posted).await?;
-        ensure!(session::unwarned(&said).is_empty(), "{said:?}");
+        ensure!(said.is_empty(), "{said:?}");
     }
     notebook
         .submit(
@@ -591,7 +612,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
         data: Vec::new(),
     })?;
     let (_, said) = notebook.submit(&command.text()?).await?;
-    assert!(session::unwarned(&said).is_empty(), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
         ["(page:1 :page/channel channel:random)"]
@@ -662,7 +683,8 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     notebook
         .submit(
             "(claim (:chat/say {:text text}) {:the :xyz.chat/say})
-             (assert (person:ada :person/name ?text) (_ :chat/say! {:text ?text}))",
+             (induce {:when   #{(_ :chat/say! {:text ?text})}
+                      :assert #{(person:ada :person/name ?text)}})",
         )
         .await?;
     notebook.submit(r#"(:chat/say! {:text "ada"})"#).await?;
@@ -713,10 +735,10 @@ fn named_as(word: &str) -> String {
         r#"(claim (:doc/meta {{:{word} text :title text}})
   {{:the :demo.doc/meta :cardinality :one}})
 (claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
-(assert (?d :doc/meta {{:{word} ?t :title "said"}})
+(effect (_ :doc/say! {{:{word} ?t}})
   :name :doc/said
-  (_ :doc/say! {{:{word} ?t}})
-  ({{:{word} ?t}} entity/from ?d))
+  ({{:{word} ?t}} entity/from ?d)
+  (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
@@ -761,11 +783,11 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         }
         let mut notebook = Notebook::open().await?;
         let (_, said) = notebook.submit(&document).await?;
-        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
+        assert!(said.is_empty(), "{word}: {said:?}");
         let (_, said) = notebook
             .submit(&format!(r#"(:doc/say! {{:{word} "hi"}})"#))
             .await?;
-        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
+        assert!(said.is_empty(), "{word}: {said:?}");
         let [meta] = rows(
             &mut notebook,
             &format!("(select (?d :doc/meta {{:{word} ?t}}))"),
@@ -813,7 +835,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
             .text()?;
         assert!(send.contains(&format!(r#":{word} "hi""#)), "{word}: {send}");
         let (_, said) = notebook.submit(&send).await?;
-        assert!(session::unwarned(&said).is_empty(), "{word}: {said:?}");
+        assert!(said.is_empty(), "{word}: {said:?}");
         assert_eq!(
             rows(
                 &mut notebook,
@@ -928,7 +950,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
                 "(concept ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
-        assert!(session::unwarned(&said).is_empty(), "{premises}: {said:?}");
+        assert!(said.is_empty(), "{premises}: {said:?}");
         assert_eq!(
             keys(
                 rows(
@@ -1014,7 +1036,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
                 "(concept (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
-        assert!(session::unwarned(&said).is_empty(), "{premises}: {said:?}");
+        assert!(said.is_empty(), "{premises}: {said:?}");
         assert_eq!(
             keys(
                 rows(
@@ -1049,7 +1071,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (assert (seat:2 :seat/number 41))",
         )
         .await?;
-    assert!(session::unwarned(&said).is_empty(), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?s :seat/next ?r))").await?,
         ["(seat:1 :seat/next {:n 2})", "(seat:2 :seat/next {:n 42})"]
