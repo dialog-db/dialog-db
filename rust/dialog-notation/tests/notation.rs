@@ -5822,3 +5822,194 @@ async fn it_keeps_claims_of_one_name_and_disjoint_values_each_picked_by_a_typed_
     );
     Ok(())
 }
+
+/// Every order of `forms`.
+fn orders_of(forms: &[&str]) -> Vec<Vec<String>> {
+    if forms.len() <= 1 {
+        return vec![forms.iter().map(|form| form.to_string()).collect()];
+    }
+    let mut all = Vec::new();
+    for (at, first) in forms.iter().enumerate() {
+        let mut rest = forms.to_vec();
+        rest.remove(at);
+        for mut order in orders_of(&rest) {
+            order.insert(0, first.to_string());
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// The claims of one document that conflict, two or three, are refused
+/// alike in every order they are written in: every claim in the
+/// conflicting set is refused, each naming the others, sorted by their
+/// written form (#1187, the coordinator's call (A)). A claim that would
+/// take another's place is refused for that, `Error::Supplants`, before
+/// one whose value overlaps another's, `Error::Overlaps`.
+#[dialog_common::test]
+fn it_refuses_every_claim_of_a_conflicting_set_alike_in_every_order() -> Result<()> {
+    type Said = Vec<(String, &'static str, Vec<String>)>;
+    let refusals = |forms: &[String]| -> Said {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new().unwrap(),
+            &forms.join(" "),
+        );
+        let mut said: Said = checked
+            .refusals()
+            .map(|diagnostic| match &diagnostic.refusal {
+                Some(Error::Supplants(claim, partners, false)) => {
+                    (claim.clone(), "supplants", partners.clone())
+                }
+                Some(Error::Overlaps(claim, partners, false)) => {
+                    (claim.clone(), "overlaps", partners.clone())
+                }
+                other => panic!("{forms:?}: {other:?}"),
+            })
+            .collect();
+        said.sort();
+        said
+    };
+    let natural = "(claim (:k/n natural) :xyz.k/n)";
+    let again = "(claim (:k/n natural) :abc.k/n)";
+    let any = "(claim (:k/n any) :def.k/n)";
+    let text = "(claim (:k/n text) :ghi.k/n)";
+    let cases: [(&[&str], usize); 4] = [
+        (&[natural, again], 2),
+        (&[natural, any], 2),
+        (&[any, natural, text], 3),
+        (&[natural, again, any], 3),
+    ];
+    for (forms, refused) in cases {
+        let all = orders_of(forms);
+        let first = refusals(&all[0]);
+        assert_eq!(first.len(), refused, "{forms:?}: {first:?}");
+        for order in &all[1..] {
+            assert_eq!(refusals(order), first, "{order:?}");
+        }
+    }
+    // What each says: in the three of `any`, `natural` and `text`, `any`
+    // names both, and each of the others names `any` alone.
+    let said = refusals(&[any.to_string(), natural.to_string(), text.to_string()]);
+    let partners = |kind: &str| -> Vec<Vec<String>> {
+        said.iter()
+            .filter(|(claim, _, _)| claim.contains(kind))
+            .map(|(_, _, partners)| partners.clone())
+            .collect()
+    };
+    assert_eq!(partners("any").len(), 1);
+    assert_eq!(partners("any")[0].len(), 2);
+    assert_eq!(partners("natural")[0].len(), 1);
+    assert!(partners("natural")[0][0].contains("any"));
+    // `natural` twice and `any`: each `natural` would take the other's
+    // place, and `any` overlaps both.
+    let said = refusals(&[natural.to_string(), again.to_string(), any.to_string()]);
+    let kinds: Vec<&str> = said.iter().map(|(_, kind, _)| *kind).collect();
+    assert_eq!(kinds.iter().filter(|kind| **kind == "supplants").count(), 2);
+    assert_eq!(kinds.iter().filter(|kind| **kind == "overlaps").count(), 1);
+    Ok(())
+}
+
+/// Claims of one name whose values a typed read tells apart are kept
+/// beside each other, and each typed read is checked against its own:
+/// an enum or a keyword is read as an entity, and a keyed collection by
+/// its entries' values. Claims no typed read tells apart stay refused,
+/// `Error::Overlaps` (#1187).
+#[dialog_common::test]
+fn it_tells_claims_apart_by_the_read_that_types_each() -> Result<()> {
+    let kept: [(&str, &str, &str, &str); 5] = [
+        ("[:a :b]", "text", "(entity ?v)", "(text ?v)"),
+        ("keyword", "text", "(entity ?v)", "(text ?v)"),
+        (
+            "{:x [:a :b]}",
+            "{:x text}",
+            "{:x (entity ?v)}",
+            "{:x (text ?v)}",
+        ),
+        ("{text entity}", "natural", "{?k ?v}", "(natural ?v)"),
+        (
+            "{text entity}",
+            "{text text}",
+            "{?k (entity ?v)}",
+            "{?k (text ?v)}",
+        ),
+    ];
+    for (one, other, picks_one, picks_other) in kept {
+        for read in [picks_one, picks_other] {
+            // A keyed collection's claim names the domain its entries are
+            // kept under.
+            let the = |kind: &str, at: &str| match kind.starts_with("{text") {
+                true => format!(":{at}.k.n"),
+                false => format!(":{at}.k/n"),
+            };
+            let document = format!(
+                "(claim (:k/n {one}) {}) (claim (:k/n {other}) {}) \
+                 (select (?t :k/n {read}))",
+                the(one, "xyz"),
+                the(other, "abc"),
+            );
+            let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &document);
+            let refusals: Vec<_> = checked.refusals().collect();
+            assert!(refusals.is_empty(), "{document}: {refusals:?}");
+        }
+    }
+    let refused = [
+        ("{text natural}", "{keyword natural}"),
+        ("{keyword natural}", "{:x natural}"),
+        ("entity", "keyword"),
+        ("integer", "natural"),
+    ];
+    for (one, other) in refused {
+        let the = |kind: &str, at: &str| match kind.starts_with("{text")
+            || kind.starts_with("{keyword")
+        {
+            true => format!(":{at}.k.n"),
+            false => format!(":{at}.k/n"),
+        };
+        let document = format!(
+            "(claim (:k/n {one}) {}) (claim (:k/n {other}) {})",
+            the(one, "xyz"),
+            the(other, "abc"),
+        );
+        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &document);
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert!(
+            !refusals.is_empty()
+                && refusals
+                    .iter()
+                    .all(|found| matches!(found.refusal, Some(Error::Overlaps(..)))),
+            "{document}: {refusals:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A claim a rule about syntax holds and a claim written in the same
+/// document, of one name and overlapping values, are both refused,
+/// `Error::Overlaps`, in either order: the claims a document writes and
+/// those its rules about syntax hold are checked together (#1187).
+#[dialog_common::test]
+fn it_refuses_a_held_claim_and_a_written_one_that_overlap_in_either_order() -> Result<()> {
+    const RULE: &str = "(deduce {:when #{(expand (cl ?n ?a))}
+                  :assert #{(syntax (claim (?n any) ?a))}
+                  :name :cl})";
+    let (held, written) = ("(cl :k/n :def.k/n)", "(claim (:k/n natural) :xyz.k/n)");
+    let mut said = Vec::new();
+    for (first, second) in [(held, written), (written, held)] {
+        let document = format!("{RULE} {first} {second}");
+        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &document);
+        let mut refused: Vec<String> = checked
+            .refusals()
+            .map(|found| match &found.refusal {
+                Some(Error::Overlaps(claim, partners, false)) => {
+                    format!("{claim} {partners:?}")
+                }
+                other => panic!("{document}: {other:?}"),
+            })
+            .collect();
+        refused.sort();
+        assert_eq!(refused.len(), 2, "{document}: {refused:?}");
+        said.push(refused);
+    }
+    assert_eq!(said[0], said[1]);
+    Ok(())
+}

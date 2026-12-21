@@ -488,9 +488,10 @@ impl Mistyped {
     }
 }
 
-/// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
-/// claim as written, or the relation a concept inferred its claim of.
-fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
+/// What [`Error::Supplants`] says: `claim` would replace `earlier`, each
+/// a claim as written, or the relation a concept inferred its claim of.
+fn supplants(claim: &str, earlier: &[String], concept: bool) -> String {
+    let earlier = listed(earlier);
     match concept {
         true => format!(
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
@@ -506,19 +507,29 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
-/// What [`Error::Overlaps`] says: `claim` would stand beside `earlier`, a
-/// claim as written, or the relation a concept inferred its claim of,
-/// with a value no read could tell from it.
-fn overlaps(claim: &str, earlier: &str, concept: bool) -> String {
+/// What [`Error::Overlaps`] says: `claim` would stand beside `earlier`,
+/// each a claim as written, or the relation a concept inferred its claim
+/// of, with a value no read could tell from it.
+fn overlaps(claim: &str, earlier: &[String], concept: bool) -> String {
+    let earlier = listed(earlier);
     let beside = match concept {
         true => format!("the claim a concept of {earlier} gave it"),
-        false => earlier.to_string(),
+        false => earlier,
     };
     format!(
         "{claim} would stand beside {beside}, and a read typed as either one's value fits \
          both, so no read or write of the name could choose between them; give the claim \
-         another name, or type its value so the two hold no value in common"
+         another name, or type its value so a typed read picks each"
     )
+}
+
+/// `items` said as a list: `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// A write of a relation a concept derives ([`Error::Derived`]).
@@ -942,23 +953,25 @@ pub enum Error {
     )]
     Unlike(String, String, String),
     /// A claim that would take the place of a claim of its name and value
-    /// naming another attribute, declared by an earlier document or
-    /// earlier in this one, or inferred by a concept: the claim as
-    /// written, the claim it would replace (as written, or the
-    /// concept's relation where a concept inferred it), and whether a
-    /// concept did. Replacing it would cut what was read by the name off
+    /// naming another attribute, declared by an earlier document, in this
+    /// one, or inferred by a concept: the claim as written, each claim it
+    /// conflicts with so (as written, or the concept's relation where a
+    /// concept inferred it), sorted, and whether a concept did. Of claims
+    /// of one document that conflict, every one is refused, naming the
+    /// others. Replacing one would cut what was read by the name off
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
-    Supplants(String, String, bool),
+    Supplants(String, Vec<String>, bool),
     /// A claim of a name beside a claim of that name naming another
     /// attribute, of a value that overlaps it: a read typed as either
     /// fits both, so no read or write of the name could choose between
-    /// them. The claim as written, the claim it overlaps (as written, or
-    /// the concept's relation where a concept inferred it), and whether
-    /// a concept did. Claims of disjoint values are kept beside each
-    /// other, a typed read telling them apart.
+    /// them. The claim as written, each claim it overlaps (as written, or
+    /// the concept's relation where a concept inferred it), sorted, and
+    /// whether a concept did. Of claims of one document that overlap,
+    /// every one is refused, naming the others. Claims a typed read tells
+    /// apart are kept beside each other.
     #[error("{}", overlaps(.0, .1, *.2))]
-    Overlaps(String, String, bool),
+    Overlaps(String, Vec<String>, bool),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

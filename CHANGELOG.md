@@ -14,6 +14,55 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim whose value overlaps another claim of its name is refused, and every claim of a conflicting set
+
+[#1187](https://github.com/dialog-db/dialog-db/issues/1187).
+
+Two claims of one name under two attributes are two relations, and a
+read of the name picks one by the type of what it reads. Where no typed
+read can pick one of them, `(claim (:k/n natural) :xyz.k/n)` beside
+`(claim (:k/n any) :abc.k/n)`, no read or write of the name could
+choose between them. Before, such a claim was accepted, and every read
+of the name fitting it was refused afterwards. Now it is refused at the
+check, `Error::Overlaps`, and nothing is written. Claims of one
+document that conflict, by `Error::Overlaps` or `Error::Supplants`, are
+refused together: before, the one written later was refused, naming
+the one written first.
+
+What this changes for you:
+
+- Refused, where it was accepted before: a claim of a name and another
+  attribute whose value a typed read cannot tell from the value of a
+  claim of that name, written earlier, in the same document, or
+  inferred by a concept. `any` overlaps every value, `integer`
+  overlaps `natural`, `entity` overlaps a keyword or an enum, and two
+  keyed collections overlap when their entries' values do.
+- Kept, as before: claims of one name that a typed read tells apart,
+  `natural` beside `text`, an enum or a keyword beside `text` (read as
+  an `entity`), a keyed collection beside a scalar. A typed read picks
+  each, and a bare read, which fits both, is refused listing them.
+- Of claims of one document that conflict, every one is refused, each
+  naming all the others it conflicts with, sorted by written form, so
+  the same document is refused alike in every order of its claims. A
+  claim that would take another's place is refused for that,
+  `Error::Supplants`, before one that overlaps another.
+- The error says what to do instead: give the claim another name, or
+  type its value so a typed read picks each.
+- New: `Error::Overlaps(claim, earlier, by_concept)`, `earlier` each
+  claim it overlaps, sorted, with the word `overlaps` where refusals
+  are named. `Error::Supplants` names its claims the same way.
+
+Why: what a check accepts must run. An overlapping claim was accepted
+and left a claim no read could pick. And the order a document's forms
+are written in must not change which of them is refused, or why.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. Claims
+  are the checking session's, and a peer's facts stay under the
+  attribute they name. A document of the refused kind that an earlier
+  release accepted is refused when it is checked again.
+
 ### Breaking: a claim that would take another claim's place is refused
 
 [#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
@@ -36,9 +85,8 @@ What this changes for you:
   - a claim of the same value over the relation a concept infers its
     claim of, in a later document, whether written or held by a rule
     about syntax. A claim of another value is kept beside the
-    concept's, as claims of one name and two values always are, and a
-    read of the name that fits both is refused as before,
-    `Error::Several`: "fits more than one definition";
+    concept's where a typed read tells the two apart, and refused
+    where it cannot (`Error::Overlaps`, below);
   - a second claim a rule about syntax holds, of a name and value
     another use already holds under another attribute, in one
     document, with or without a concept between them.
@@ -52,8 +100,10 @@ What this changes for you:
   declare it as before; for a concept's relation, give the claim
   another name, or, for a concept written anew, declare the claim
   first and write the concept over it.
-- New: `Error::Supplants(claim, earlier, by_concept)`, with the word
-  `supplants` where refusals are named.
+- New: `Error::Supplants(claim, earlier, by_concept)`, `earlier` each
+  claim it would take the place of, sorted, with the word `supplants`
+  where refusals are named. Of claims of one document that conflict,
+  every one is refused (below).
 
 Why: what a check accepts must run. A claim that re-points a name
 changes what earlier documents answer without a word, and a peer's

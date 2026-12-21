@@ -144,8 +144,11 @@ impl Type {
     /// The read typed as closely as the notation can write it, by which a
     /// read picks a claim of this value from claims of its name of other
     /// values: `(natural ?v)` for `natural`, `{:x (text ?v)}` for a
-    /// record of `:x text`. What a read cannot type, `any`, a listing, a
-    /// keyed collection, is a variable, which fits every claim.
+    /// record of `:x text`, `(entity ?v)` for a keyword or an enum, which a
+    /// read reads as an entity, and `{?k (text ?v)}` for a keyed collection
+    /// of text, its entries' values typed and its key not, which a read
+    /// cannot type (a listing is one, keyed by position). What a read
+    /// cannot type at all, `any`, is a variable, which fits every claim.
     pub(crate) fn pattern(&self) -> Syntax {
         let typed = |word: &str| match crate::primitive::TYPES.contains(&word) {
             true => super::apply(word, vec![Syntax::Variable("v".into())]),
@@ -153,7 +156,7 @@ impl Type {
         };
         match self {
             Type::Word(word) => typed(word),
-            Type::Keyword | Type::Enum(_) => typed("keyword"),
+            Type::Keyword | Type::Enum(_) => typed("entity"),
             Type::Record(members) => match self.form() {
                 Syntax::Map(keys) => Syntax::Map(
                     keys.into_iter()
@@ -170,7 +173,10 @@ impl Type {
                 ),
                 _ => Syntax::Variable("v".into()),
             },
-            Type::Any | Type::Keyed { .. } => Syntax::Variable("v".into()),
+            Type::Keyed { value, .. } => {
+                Syntax::Map(vec![(Syntax::Variable("k".into()), value.pattern())])
+            }
+            Type::Any => Syntax::Variable("v".into()),
         }
     }
 
@@ -1158,68 +1164,56 @@ impl Relations {
         Relations::default()
     }
 
-    /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value naming another attribute, a concept's claim
-    /// among them ([`crate::Error::Supplants`]); a claim of another value
-    /// is kept beside it. Declaring a claim
-    /// as it was declared before replaces nothing.
-    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
-        self.claims.get(&claim.name)?.iter().find(|known| {
-            (known.same_signature(claim) || (claim.concept && known.concept))
-                && known.the != claim.the
-        })
-    }
-
-    /// A claim of `claim`'s name naming another attribute whose value
-    /// overlaps `claim`'s: a read typed as either one's value fits the
-    /// other too, so no read of the name could choose between them
-    /// ([`crate::Error::Overlaps`]). Claims of disjoint values, which a
-    /// typed read tells apart, are kept beside each other. Of several,
-    /// the least by its written form, whatever order they were declared
-    /// in.
-    pub(crate) fn overlapped(&self, claim: &Claim) -> Option<&Claim> {
-        self.claims
-            .get(&claim.name)?
-            .iter()
-            .filter(|known| {
-                known.the != claim.the
-                    && (known.value.misfit(&claim.value.pattern()).is_none()
-                        || claim.value.misfit(&known.value.pattern()).is_none())
-            })
-            .min_by_key(|known| known.form.to_string())
-    }
-
-    /// The refusal of `claim` where it would take the place of a claim
-    /// ([`Self::supplanted`]) or overlap one ([`Self::overlapped`]).
+    /// The refusal of `claim` beside the claims already declared, as
+    /// [`refusals`](Self::refusals) gives it of a document of that claim
+    /// alone.
     pub(crate) fn refusal(&self, claim: &Claim) -> Option<crate::Error> {
-        if let Some(error) = self.supplants(claim) {
-            return Some(error);
-        }
-        let known = self.overlapped(claim)?;
-        let earlier = match known.concept {
-            true => format!(":{}", known.name),
-            false => known.form.to_string(),
-        };
-        Some(crate::Error::Overlaps(
-            claim.form.to_string(),
-            earlier,
-            known.concept,
-        ))
+        self.refusals(&[claim]).pop().flatten()
     }
 
-    /// The refusal of `claim`, written as `form`, where it would take the
-    /// place of a claim ([`Self::supplanted`]).
-    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
-        let known = self.supplanted(claim)?;
-        let earlier = match known.concept {
-            true => format!(":{}", known.name),
-            false => known.form.to_string(),
-        };
-        Some(crate::Error::Supplants(
-            claim.form.to_string(),
-            earlier,
-            known.concept,
-        ))
+    /// The refusal of each of `claims`, the claims one document declares:
+    /// each that conflicts with a claim declared before or with another
+    /// of `claims` ([`conflict`]) is refused, naming every claim it
+    /// conflicts with, sorted, so a document is refused alike whatever
+    /// order its claims are written in. A claim that would take
+    /// another's place is refused for that, [`crate::Error::Supplants`],
+    /// before one whose value overlaps another's,
+    /// [`crate::Error::Overlaps`]. Declaring a claim as it was declared
+    /// before is no conflict.
+    pub(crate) fn refusals(&self, claims: &[&Claim]) -> Vec<Option<crate::Error>> {
+        claims
+            .iter()
+            .enumerate()
+            .map(|(at, claim)| {
+                let known = self.claims.get(&claim.name).into_iter().flatten();
+                let others = claims
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != at)
+                    .map(|(_, other)| *other);
+                let mut found: Vec<(Conflict, &Claim)> = known
+                    .chain(others)
+                    .filter_map(|partner| conflict(claim, partner).map(|kind| (kind, partner)))
+                    .collect();
+                let kind = found.iter().map(|(kind, _)| *kind).min()?;
+                found.retain(|(of, _)| *of == kind);
+                let concept = found.iter().any(|(_, partner)| partner.concept);
+                let mut partners: Vec<String> = found
+                    .iter()
+                    .map(|(_, partner)| match partner.concept {
+                        true => format!(":{}", partner.name),
+                        false => partner.form.to_string(),
+                    })
+                    .collect();
+                partners.sort();
+                partners.dedup();
+                let claim = claim.form.to_string();
+                Some(match kind {
+                    Conflict::Supplants => crate::Error::Supplants(claim, partners, concept),
+                    Conflict::Overlaps => crate::Error::Overlaps(claim, partners, concept),
+                })
+            })
+            .collect()
     }
 
     /// Declare `claim`: kept beside the claims of its name with another
@@ -1755,4 +1749,30 @@ impl<T> std::ops::DerefMut for Uncompared<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
     }
+}
+
+/// How two claims of one name naming two attributes cannot both stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Conflict {
+    /// One would take the other's place: the same value, or both a
+    /// concept's.
+    Supplants,
+    /// Their values overlap: a read typed as either one's value fits the
+    /// other, so no read of the name could pick one. Claims of values a
+    /// typed read tells apart do not conflict.
+    Overlaps,
+}
+
+/// How `one` and `other` conflict, if they do ([`Conflict`]). Symmetric:
+/// which of the two is named first says nothing.
+pub(crate) fn conflict(one: &Claim, other: &Claim) -> Option<Conflict> {
+    if one.name != other.name || one.the == other.the {
+        return None;
+    }
+    if one.same_signature(other) || (one.concept && other.concept) {
+        return Some(Conflict::Supplants);
+    }
+    (one.value.misfit(&other.value.pattern()).is_none()
+        || other.value.misfit(&one.value.pattern()).is_none())
+    .then_some(Conflict::Overlaps)
 }

@@ -398,10 +398,14 @@ fn declare_with(
     declared: &mut Vec<(usize, Claim)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
+    // The claims the document writes, each checked for its cardinality
+    // against those before it as they are declared.
+    let mut written: Vec<(usize, Claim)> = Vec::new();
+    let mut seen = relations.clone();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, rules) {
             match Claim::read(&tree) {
-                Ok(claim) => match relations.uncardinal(&claim) {
+                Ok(claim) => match seen.uncardinal(&claim) {
                     Some(known) => refused.push((
                         at,
                         (
@@ -409,16 +413,45 @@ fn declare_with(
                             Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
                         ),
                     )),
-                    None => match relations.refusal(&claim) {
-                        Some(error) => refused.push((at, (Vec::new(), error))),
-                        None => {
-                            declared.push((at, claim.clone()));
-                            relations.declare(claim);
-                        }
-                    },
+                    None => {
+                        seen.declare(claim.clone());
+                        written.push((at, claim));
+                    }
                 },
                 Err(refusal) => refused.push((at, refusal)),
             }
+        }
+    }
+    let deriving: Vec<usize> = (0..trees.len())
+        .filter(|at| derives(&trees[*at], rules))
+        .collect();
+    // The claims written and those the document's rules about syntax
+    // hold are checked together, beside the claims declared before, so
+    // that of claims that conflict every one is refused, each naming the
+    // others, whatever order they are written in
+    // ([`Relations::refusals`]). A held claim refused here is not
+    // declared when the concepts are inferred.
+    let held = held_claims(trees, &deriving, rules);
+    let all: Vec<&Claim> = written
+        .iter()
+        .chain(&held)
+        .map(|(_, claim)| claim)
+        .collect();
+    let refusals = relations.refusals(&all);
+    let mut barred: BTreeSet<(usize, String)> = BTreeSet::new();
+    for (index, ((at, claim), refusal)) in written.iter().chain(&held).zip(refusals).enumerate() {
+        let is_written = index < written.len();
+        match refusal {
+            Some(error) if is_written => refused.push((*at, (Vec::new(), error))),
+            Some(error) => {
+                barred.insert((*at, claim.form.to_string()));
+                refused.push((*at, (vec![Segment::Item(0)], error)));
+            }
+            None if is_written => {
+                declared.push((*at, claim.clone()));
+                relations.declare(claim.clone());
+            }
+            None => {}
         }
     }
     // What each concept or view declares: the claim it expands to, typed by
@@ -431,9 +464,6 @@ fn declare_with(
     // passes as it is long, so there are at most as many as there are
     // concepts, and one more to see that nothing changed. What is refused
     // is said of the last pass.
-    let deriving: Vec<usize> = (0..trees.len())
-        .filter(|at| derives(&trees[*at], rules))
-        .collect();
     let mut said = Vec::new();
     // The concepts an earlier document inferred the claims of, which a
     // definition of one of them here must give the same record.
@@ -441,13 +471,36 @@ fn declare_with(
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
         relations.begin_pass();
-        said = infer(trees, &deriving, relations, &prior, rules);
+        said = infer(trees, &deriving, relations, &prior, rules, &barred);
         if *relations == before {
             break;
         }
     }
     refused.extend(said);
     refused
+}
+
+/// The claims the forms of `trees` at `deriving` hold by a rule about
+/// syntax, declared as written, each with the form it is of: those
+/// [`infer`] declares before any concept infers one. A form that does
+/// not expand holds none here; [`infer`] says why.
+fn held_claims(trees: &[Syntax], deriving: &[usize], rules: &Rules) -> Vec<(usize, Claim)> {
+    let mut held = Vec::new();
+    for &at in deriving {
+        let Ok(Some(Expanded { cores, claims })) = rules.expanded_all(&trees[at]) else {
+            continue;
+        };
+        for claim in claims.iter().filter(|claim| {
+            !cores
+                .iter()
+                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+        }) {
+            if let Ok(declared) = Relations::own(claim) {
+                held.push((at, declared));
+            }
+        }
+    }
+    held
 }
 
 /// One pass of [`declare_with`] over the forms of `trees` at `deriving`:
@@ -460,6 +513,7 @@ fn infer(
     relations: &mut Relations,
     prior: &Relations,
     rules: &Rules,
+    barred: &BTreeSet<(usize, String)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     let mut inferred = Vec::new();
@@ -487,6 +541,8 @@ fn infer(
                 .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
+                // Refused with the document's other claims, and said there.
+                Ok(declared) if barred.contains(&(*at, declared.form.to_string())) => {}
                 Ok(declared) => match relations.refusal(&declared) {
                     Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
                     None => relations.declare(declared),
