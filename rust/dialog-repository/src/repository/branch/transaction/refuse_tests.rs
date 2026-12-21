@@ -24,6 +24,7 @@ use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -476,7 +477,7 @@ fn too_symmetric() -> Result<Vec<u8>> {
     };
     let mut when = vec![premise("g/root", "n", "this".into(), "n".into())];
     for graph in ["b", "c"] {
-        let mut edges = std::collections::BTreeSet::new();
+        let mut edges = BTreeSet::new();
         let mut drawn = 0;
         while drawn < 3 {
             let mut image: Vec<usize> = (0..40).collect();
