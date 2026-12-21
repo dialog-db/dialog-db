@@ -81,90 +81,47 @@ fn refusals(document: &str) -> Result<Vec<Error>> {
     Ok(refused)
 }
 
-/// A value read as a natural and as an integer, by one variable, by two
-/// a `=` ties in either order, or in a concept's rule, is refused at the
-/// check as not supported in milestone 1, naming both reads and the
-/// milestone that matches them (#1078), never by Dialog-DB's inference
-/// after it.
+/// A value read as two number types, by one variable, by two a `=` ties
+/// in either order, in a fact of several relations, as a record's member
+/// that may be missing, or wrapped in its type, is accepted at the check:
+/// number types meet as the numbers both hold (#1078). What it answers is
+/// pinned in `number_meet.rs`.
 #[dialog_common::test]
-fn it_refuses_one_value_read_as_two_number_types_at_the_check() -> Result<()> {
-    for (document, variable) in [
-        ("(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))", "?y"),
-        ("(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))", "?x"),
-        ("(select (?p :a/n ?x) (?q :a/i ?x))", "?x"),
-        ("(select (?p :a/i ?x) (?q :a/f ?x))", "?x"),
-        (
-            "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
-            "?x",
-        ),
-        // Read in a fact of several relations, first or later.
-        ("(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))", "?x"),
-        ("(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))", "?z"),
-        // A record's member that may be missing is read as its type.
-        (
-            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
-            "?c",
-        ),
-        (
-            "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
-            "?y",
-        ),
-        // A value wrapped in its type is read as that type.
-        ("(select (?p :a/any (natural ?x)) (?q :a/i ?x))", "?x"),
-        ("(select (?p :a/n ?x) (?q :a/any (integer ?x)))", "?x"),
+fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
+    for document in [
+        "(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
+        "(select (?p :a/n ?x) (?q :a/i ?x))",
+        "(select (?p :a/i ?x) (?q :a/f ?x))",
+        "(select (?p :a/n ?x) (?q :a/f ?x))",
+        "(concept (?p :c/w {:v ?x}) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(select (?p :a/n ?x :a/t ?y) (?q :a/i ?x))",
+        "(select (?p :a/t ?y :a/n ?x) (?q :a/i ?z) (?x = ?z))",
+        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?c))",
+        "(select (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/i ?y) (?c = ?y))",
+        "(select (?p :a/any (natural ?x)) (?q :a/i ?x))",
+        "(select (?p :a/n ?x) (?q :a/any (integer ?x)))",
+        "(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))",
+        "(select (?p :a/n ?x :a/i ?x) (?q :a/t ?t))",
     ] {
         let refused = refusals(document)?;
-        assert!(
-            matches!(
-                refused.as_slice(),
-                [Error::Unsupported(why)]
-                    if why.contains(&format!("reads {variable} as"))
-                        && (why.contains("natural") || why.contains("float"))
-                        && why.contains("integer")
-                        && !why.contains("c0")
-            ),
-            "{document}: {refused:?}"
-        );
+        assert!(refused.is_empty(), "{document}: {refused:?}");
     }
-    // A float and an integer, and a natural and an integer, are to be
-    // matched by their exact value in milestone 1.1 (#1078).
-    let refused = refusals("(select (?p :a/i ?x) (?q :a/f ?x))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("planned for milestone 1.1 (#1078)")),
-        "{refused:?}"
-    );
-    let refused = refusals("(select (?p :a/n ?x) (?q :a/i ?x))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("planned for milestone 1.1 (#1078)")),
-        "{refused:?}"
-    );
     Ok(())
 }
 
 /// A value read three times is refused at the read that contradicts, and
-/// the refusal names a read it contradicts, not the first read of it: a
-/// `natural8` read beside a natural one reads naturals, which an integer
-/// read contradicts; a `float32` read beside a natural one reads naturals,
-/// which a float read contradicts.
+/// the refusal names a read it contradicts: a text read beside a
+/// `natural8` and a natural read contradicts both.
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
-    let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/i ?x))")?;
+    let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
     assert!(
         matches!(
             refused.as_slice(),
-            [Error::Unsupported(why)]
-                if why.contains("reads ?x as integer, and another premise reads it as natural:")
-                    && why.contains("planned for milestone 1.1 (#1078)")
-        ),
-        "{refused:?}"
-    );
-    let refused = refusals("(select (?p :a/f32 ?x) (?q :a/n ?x) (?r :a/f ?x))")?;
-    assert!(
-        matches!(
-            refused.as_slice(),
-            [Error::Unsupported(why)]
-                if why.contains("reads ?x as float, and another premise reads it as natural:")
-                    && why.contains("planned for milestone 1.1 (#1078)")
+            [Error::Refused(why)]
+                if why.contains("reads ?x as text, and another premise reads it as natural")
+                    && why.contains("no value is both")
         ),
         "{refused:?}"
     );
@@ -199,11 +156,11 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
 /// is checked, so there each relation is named as its own premise.)
 #[dialog_common::test]
 fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
-    let refused = refusals("(select (?p :a/n ?x :a/i ?x) (?q :a/t ?t))")?;
+    let refused = refusals("(select (?p :a/n ?x :a/t ?x) (?q :a/b ?b))")?;
     assert!(
         matches!(
             refused.as_slice(),
-            [Error::Unsupported(why)] if why.contains("reads ?x as integer and as natural:")
+            [Error::Refused(why)] if why.contains("reads ?x as text and as natural")
         ),
         "{refused:?}"
     );
@@ -213,7 +170,8 @@ fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
 /// What some value is of both reads is accepted and answers: a keyword
 /// read beside an entity, a record's member that may be missing beside
 /// its own type, a value wrapped in a type beside a sized number, and a
-/// fact whose whole value may be missing, which Dialog-DB does not type.
+/// fact whose whole value may be missing beside a sized number. Beside a
+/// read of another number type it is refused (#1078).
 #[dialog_common::test]
 async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -223,7 +181,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "(assert (z:1 :a/opt {:k 1 :c 2}))\n(assert (z:2 :a/n 2))\n\
              (assert (z:3 :a/k :z/one))\n(assert (z:4 :a/e :z/one))\n\
              (assert (z:5 :a/n8 2))\n(assert (z:6 :a/any 2))\n\
-             (assert (z:7 :a/n 3))\n(assert (z:7 :a/i 3))",
+             (assert (z:7 :a/n 3))\n(assert (z:7 :a/i 3))\n(assert (z:7 :a/n64 3))",
         )
         .await?;
     for (document, expected) in [
@@ -233,7 +191,7 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
         ),
         ("(select (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
         ("(select (?p :a/any (natural ?x)) (?q :a/n8 ?x))", "z:6"),
-        ("(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))", "z:7"),
+        ("(select (?p :a/n ?x :a/n64 (option ?y)) (?x = ?y))", "z:7"),
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -243,6 +201,15 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "{document}: {rows:?}"
         );
     }
+    // A fact whose value may be missing, read as another number type than
+    // the value it is tied to, is refused: Dialog-DB would read it through
+    // the natural's type (#1078).
+    let document = "(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))";
+    let refused = refusals(document)?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unsupported(why)] if why.contains("may be missing")),
+        "{document}: {refused:?}"
+    );
     Ok(())
 }
 
@@ -253,14 +220,14 @@ async fn it_keeps_nothing_of_a_document_whose_join_it_refuses() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     let submitted = notebook
-        .submit("(assert (x:9 :a/n 9))\n(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))")
+        .submit("(assert (x:9 :a/n 9))\n(select (?p :a/n ?x) (?q :a/t ?y) (?x = ?y))")
         .await;
     assert!(
         matches!(
             submitted
                 .as_ref()
                 .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Unsupported(_)))
+            Err(Some(Error::Refused(_)))
         ),
         "{submitted:?}"
     );
@@ -270,9 +237,9 @@ async fn it_keeps_nothing_of_a_document_whose_join_it_refuses() -> Result<()> {
 }
 
 /// Every pair of types read through one value, by one variable and by
-/// two a `=` ties, is refused at the check exactly where no value is of
-/// both, by `Unsupported` for two number types and `Refused` otherwise;
-/// every other pair is accepted and its select answers.
+/// two a `=` ties, is refused at the check as `Refused` exactly where no
+/// value is of both, two number types meeting at the numbers both hold
+/// (#1078); every other pair is accepted and its select answers.
 #[dialog_common::test]
 async fn it_answers_or_refuses_at_the_check_every_pair_read_through_one_value() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -281,19 +248,18 @@ async fn it_answers_or_refuses_at_the_check_every_pair_read_through_one_value() 
     let mut wrong = Vec::new();
     for (at, (a, reads_a)) in READS.iter().enumerate() {
         for (b, reads_b) in READS.iter().skip(at + 1) {
-            let disjoint = !reads_a.iter().any(|kind| reads_b.contains(kind));
             let both_numbers = [reads_a, reads_b]
                 .iter()
                 .all(|reads| reads.iter().all(|kind| numbers.contains(kind)));
+            let disjoint = !both_numbers && !reads_a.iter().any(|kind| reads_b.contains(kind));
             for document in [
                 format!("(select (?p {a} ?x) (?q {b} ?x))"),
                 format!("(select (?p {a} ?x) (?q {b} ?y) (?x = ?y))"),
             ] {
                 let refused = refusals(&document)?;
-                let fits = match (disjoint, both_numbers, refused.as_slice()) {
-                    (true, true, [Error::Unsupported(_)]) => true,
-                    (true, false, [Error::Refused(why)]) => why.contains("no value is both"),
-                    (false, _, []) => notebook.submit(&document).await.is_ok(),
+                let fits = match (disjoint, refused.as_slice()) {
+                    (true, [Error::Refused(why)]) => why.contains("no value is both"),
+                    (false, []) => notebook.submit(&document).await.is_ok(),
                     _ => false,
                 };
                 if !fits {
