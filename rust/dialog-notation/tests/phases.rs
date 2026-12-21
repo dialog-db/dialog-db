@@ -1798,39 +1798,42 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
     Ok(())
 }
 
-/// A word defined again, under its name or any other, is refused as a
-/// second definition, each listed, and the first stays the one in force:
-/// a word has one definition, and a second never replaces it silently.
-/// The same definition given again is the one in force, and is taken.
+/// A document's rule about syntax defined again, under its name or any
+/// other, with another pattern, replaces the word's definition whole: the
+/// form expands by the new rule alone, and no clause of the old one is
+/// kept.
 #[dialog_common::test]
-fn it_refuses_a_rule_about_syntax_defined_again() -> Result<()> {
-    let mut rules = phase::Rules::prelude();
-    let first = "(deduce {:when #{(expand (app/mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})";
-    rules.define(&one(first)).map_err(|(_, error)| error)?;
-    let again = rules.define(&one(
-        "(deduce {:when #{(expand (app/mark ?x ... _))} :assert #{(syntax (assert (?x :grocery/done false)))} :name :mark})",
-    ));
-    assert!(
-        matches!(&again, Err((_, Error::Definitions(word, each)))
-            if word == "app/mark" && each.len() == 2),
-        "{again:?}"
-    );
-    rules.define(&one(first)).map_err(|(_, error)| error)?;
-    let steps = rules
-        .steps(&one("(app/mark item:1)"))
-        .map_err(|(_, error)| error)?;
-    assert_eq!(
-        steps.first().map(|step| step.form.to_string()),
-        Some("(assert (item:1 :grocery/done true))".to_string())
-    );
-    assert_eq!(
+fn it_replaces_a_rule_about_syntax_defined_again() -> Result<()> {
+    for name in ["mark", "remark"] {
+        let mut rules = phase::Rules::prelude();
         rules
-            .rules()
-            .iter()
-            .filter(|rule| rule.name == "mark")
-            .count(),
-        1
-    );
+            .define(&one(
+                "(deduce {:when #{(expand (app/mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})",
+            ))
+            .map_err(|(_, error)| error)?;
+        rules
+            .define(&one(&format!(
+                "(deduce {{:when #{{(expand (app/mark ?x ... _))}} :assert #{{(syntax (assert (?x :grocery/done false)))}} :name :{name}}})"
+            )))
+            .map_err(|(_, error)| error)?;
+        let steps = rules
+            .steps(&one("(app/mark item:1)"))
+            .map_err(|(_, error)| error)?;
+        assert_eq!(
+            steps.first().map(|step| step.form.to_string()),
+            Some("(assert (item:1 :grocery/done false))".to_string()),
+            "{name}"
+        );
+        assert_eq!(
+            rules
+                .rules()
+                .iter()
+                .filter(|rule| rule.name == "mark" || rule.name == "remark")
+                .count(),
+            1,
+            "{name}"
+        );
+    }
     Ok(())
 }
 

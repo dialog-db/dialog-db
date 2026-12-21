@@ -19,14 +19,15 @@ says how to cut a release.
 The milestone "Macros as data", plan pull request 3 (decisions D1,
 option C, and D2).
 
-A macro word has one definition: the clauses one document writes for
-it, whatever each is named, tried in the order written, the first that
-applies taking the form. A word with a second definition in force is
-refused at the check, each definition listed so its author can choose:
-a later document's definition of a word an earlier document defined, or
-one document's definitions of a word in both spellings, a rule about
-syntax and a rule of the older spelling `(rule (syntax …) (expand …))`.
-The same definition written again is the one in force, and is taken.
+A macro word has one definition in force: the clauses one document
+writes for it, whatever each is named, tried in the order written, the
+first that applies taking the form. A definition is taken whole or not
+at all, and a later document's definition of the word replaces the
+earlier one whole. A word that would have two definitions in force at
+once is refused at the check, each definition listed so its author can
+choose: one document's definitions of a word in both spellings, a rule
+about syntax and a rule of the older spelling `(rule (syntax …) (expand
+…))`, or a document's rule for a namespaced word a prelude defines.
 And a document's macro word carries a namespace, `app/toggle`: a word
 without one is the dialog core's, the prelude's written forms among
 them, and is refused where the macro is defined.
@@ -40,16 +41,23 @@ What this changes for you:
   variant, since the word is the core's. A bare word the prelude does
   not hold, `(expand (query …))` or `(expand (toggle …))`, was accepted
   and is now refused. Name it under a namespace, `app/query`.
-- New: `Error::Definitions(word, definitions)`, for a word with two or
-  more definitions in force, each definition said by whose it is and
-  its clauses. A `match` on `dialog_notation::Error` that lists every
-  variant needs an arm for each of the two.
-- A later document that defines a word again replaced the earlier
-  definition when it used the same `:name`, and stood beside it,
-  tried after it, when it used another. Both are now refused as
-  `Error::Definitions`, and the earlier definition stays in force.
-  `phase::Rules::define` called twice for one word refuses the second
-  the same way.
+- New: `Error::Definitions(word, definitions)`, for a word that would
+  have two or more definitions in force at once, each definition said
+  by whose it is and its clauses. A `match` on `dialog_notation::Error`
+  that lists every variant needs an arm for each of the two.
+- A later document that defines a word again replaced only the earlier
+  clauses of the same `:name`, and stood beside the others, tried after
+  them. It now replaces the earlier definition whole, every clause
+  whatever its name, as a concept defined again does. So does
+  `phase::Rules::define` called again for a word.
+- A document of which one clause of a word is refused (a refusal code
+  without a namespace, say) kept the word's other clauses when checked
+  form by form, as the whole definition. Every clause of the word is now
+  refused, the sound ones saying a definition is taken whole, and
+  nothing of the word is kept.
+- A document whose check is accepted keeps its definitions in the
+  analyzer whether or not it is applied after, for macros as for
+  concepts; that is not changed here (#1167).
 - A word one document defined both as a rule about syntax and as a rule
   of the older spelling was taken, the rule about syntax silently
   winning. Each form is now refused as `Error::Definitions`.
@@ -68,9 +76,10 @@ Why: once macros are stored and synced, a word without a namespace is a
 name any peer could claim for every replica, which the maintainer keeps
 for the core (R40, D2: "Unnamespaced macros are reserved for the dialog
 core, user space defines namespaced ones"). Two definitions of one word
-would be picked between by the order they arrived in, which differs
-between replicas; refusing the ambiguity and listing the choices is how
-names resolve from the database (D1, option C, to confirm).
+in force at once would be picked between by the order they arrived in,
+which differs between replicas; refusing the ambiguity and listing the
+choices is how names resolve from the database (D1, option C, to
+confirm). One author's later definition is an edit, and replaces.
 
 #### Compatibility and migration
 
@@ -78,10 +87,9 @@ names resolve from the database (D1, option C, to confirm).
   a document's macros live in the analyzer's memory, and what a use
   expands to is compiled and stored as before, without the macro's
   word, so no stored rule identity moves.
-- A document that defined a bare macro word, or defined a word twice
-  across documents, checked before and is now refused at its check.
-  Rename its macro words under a namespace, `app/word`, and keep one
-  definition of each.
+- A document that defined a bare macro word checked before and is now
+  refused at its check. Rename its macro words under a namespace,
+  `app/word`.
 - Data from peers: stored macros do not exist yet. How a replica treats
   a peer's macro that is unnamespaced or a second definition of a word
   comes with stored macros (plan pull request 4), which sets such a

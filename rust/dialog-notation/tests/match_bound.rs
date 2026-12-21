@@ -1363,27 +1363,25 @@ const SEEDS: &[u64] = &[1, 6, 10, 13, 22, 24, 28, 40];
 /// The numbers a check form by form gives its forms and rules are its
 /// own, on whatever thread it runs: an analyzer that checked a document
 /// form by form on one thread, moved to another, checks a document there
-/// that defines another rule of the same shape, under a word of its own
-/// (a word has one definition, so the first word's stays in force), and
-/// the form there expands by the new rule.
+/// that defines the same rule anew, and the rule in force is the new one.
 /// Numbered per thread, each thread's first check was the first, and a
 /// number kept from the first thread's could be taken for another text.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
-    let rule = |word: &str, value: &str| {
+    let rule = |value: &str| {
         format!(
             "(claim (:g/id text) :xyz.g/id)\n\
-             (deduce {{:when #{{(expand ({word} ?e ?t))}} \
+             (deduce {{:when #{{(expand (app/doc ?e ?t))}} \
              :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :doc}})\n\
-             ({word} g:e1 \"orig\")"
+             (app/doc g:e1 \"orig\")"
         )
     };
     let mut analyzer = Analyzer::new()?;
-    let first = check_forms(&mut analyzer, &rule("app/doc", "FIRST"));
+    let first = check_forms(&mut analyzer, &rule("FIRST"));
     assert_eq!(first.refusals().count(), 0);
     let analyzed = std::thread::spawn(move || {
-        let checked = check_forms(&mut analyzer, &rule("app/doc2", "SECOND"));
+        let checked = check_forms(&mut analyzer, &rule("SECOND"));
         (
             checked.refusals().count(),
             checked

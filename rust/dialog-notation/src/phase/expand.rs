@@ -731,6 +731,18 @@ impl Rule {
     }
 }
 
+/// The word a written rule about syntax is for, read from its `(expand
+/// pattern)`, where the rule is refused before it is read whole: what
+/// tells which word's definition a refused clause spoils.
+fn expanded_word(form: &Syntax) -> Option<String> {
+    let core = Core::read(form).ok().flatten()?;
+    core.when
+        .iter()
+        .find(|premise| premise.form.applies() == Some("expand"))
+        .and_then(|expand| expand.form.operand()?.items.first()?.applies())
+        .map(str::to_string)
+}
+
 /// Whether a macro word carries a namespace, `app/toggle`: a word and
 /// a name joined by `/`. A word without one is the dialog core's.
 fn namespaced(word: &str) -> bool {
@@ -770,19 +782,21 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 /// after them those the documents defined; and the built-in macros, each
 /// tried before them for the forms of its word ([`Macro`]).
 ///
-/// A word has one definition: the clauses one document writes for it,
-/// tried in the order written. A word with a second definition in force
-/// is refused at the check, each definition listed ([`Error::Definitions`]),
-/// and a document's word carries a namespace, `app/toggle`: one without
-/// is the dialog core's ([`Error::Unnamespaced`]).
+/// A word has one definition in force: the clauses one document writes
+/// for it, tried in the order written. A later document's definition of
+/// the word replaces it whole. A word that would have two definitions in
+/// force at once, in both spellings or beside a prelude's, is refused at
+/// the check, each definition listed ([`Error::Definitions`]), and a
+/// document's word carries a namespace, `app/toggle`: one without is the
+/// dialog core's ([`Error::Unnamespaced`]).
 #[derive(Clone, Debug)]
 pub struct Rules {
     rules: Vec<Rule>,
     /// How many of them are the prelude's.
     prelude: usize,
-    /// The definition of each word a document defined, by the word: its
-    /// clauses as written, in order. What tells a second definition from
-    /// the same one given again.
+    /// The definition in force of each word a document defined, by the
+    /// word: its clauses as written, in order. What tells a definition
+    /// anew from the same one given again.
     defined: BTreeMap<String, Vec<String>>,
     /// Each word a rule of the older spelling defined, `(rule (syntax …)
     /// (expand (word …)))`, by the word, with the rule as written: a
@@ -1273,13 +1287,11 @@ impl Rules {
 
     /// Keep the rule about syntax `form` is, after the ones kept, as the
     /// one clause of its word's definition: a document of that one rule
-    /// ([`define_all`](Self::define_all)). A word a document defined
-    /// before is refused, [`Error::Definitions`], unless `form` is its
-    /// definition again: a word has one definition, and a second never
-    /// replaces the first silently. So is a word without a namespace,
-    /// the core's, [`Error::Unnamespaced`], the prelude's words among
-    /// them; and a rule whose pattern applies no word, which would be
-    /// tried on every form.
+    /// ([`define_all`](Self::define_all)). A word defined before is
+    /// defined anew, the earlier definition let go whole. A word without
+    /// a namespace is refused, the core's, [`Error::Unnamespaced`], the
+    /// prelude's words among them; so is a rule whose pattern applies no
+    /// word, which would be tried on every form.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
         match self.define_all([(0, form)], &[]).into_iter().next() {
             Some((_, refusal)) => Err(refusal),
@@ -1291,16 +1303,20 @@ impl Rules {
     /// with its place, after the ones kept. The rules of one word are its
     /// one definition, whatever each is named, tried in the order
     /// written: a rule and the refusal beside it, as the prelude writes
-    /// them. `older` is each word the document's rules of the older
-    /// spelling define, with the place and the rule as written.
+    /// them. A word an earlier document defined is defined anew: every
+    /// clause of the earlier definition is let go, as a concept defined
+    /// again is, so one definition of a word is in force at a time.
+    /// `older` is each word the document's rules of the older spelling
+    /// define, with the place and the rule as written.
     ///
-    /// A word with two or more definitions in force is refused, each
-    /// definition listed so its author can choose ([`Error::Definitions`]):
-    /// this document's and one an earlier document kept, unless they are
-    /// the same clauses, or this document's in both spellings. Each
-    /// rule of the word the document writes is refused, in either
-    /// spelling, and none is kept. What is refused is given back, by its
-    /// place.
+    /// A definition is taken whole or not at all: where one clause of a
+    /// word is refused, every clause of the word is, each with its
+    /// reason, and nothing of the word is kept. A word that would have
+    /// two definitions in force at once, a rule about syntax and a rule
+    /// of the older spelling, is refused, each definition listed so its
+    /// author can choose ([`Error::Definitions`]): every rule of the word
+    /// the document writes is refused, in either spelling, and none is
+    /// kept. What is refused is given back, by its place.
     pub(crate) fn define_all<'a>(
         &mut self,
         forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
@@ -1308,8 +1324,10 @@ impl Rules {
     ) -> Vec<(usize, Refusal)> {
         let mut refused = Vec::new();
         // The document's rules by word, each word where it is first
-        // written, its clauses in the order written.
+        // written, its clauses in the order written; and the words a
+        // clause of which is refused.
         let mut words: Vec<(String, Vec<Clause>)> = Vec::new();
+        let mut spoiled = std::collections::BTreeSet::new();
         for (at, form) in forms {
             match self.read(form) {
                 Ok(rule) => {
@@ -1319,7 +1337,10 @@ impl Rules {
                         None => words.push((word, vec![(at, form, rule)])),
                     }
                 }
-                Err(refusal) => refused.push((at, refusal)),
+                Err(refusal) => {
+                    spoiled.extend(expanded_word(form));
+                    refused.push((at, refusal));
+                }
             }
         }
         let written = |clauses: &[Clause]| -> Vec<String> {
@@ -1330,16 +1351,28 @@ impl Rules {
         };
         let mut torn = std::collections::BTreeSet::new();
         for (word, clauses) in words {
+            if spoiled.contains(&word) {
+                for (at, form, _) in &clauses {
+                    refused.push((
+                        *at,
+                        (
+                            Path::new(),
+                            Error::Refused(format!(
+                                "{form} is a clause of `{word}`, and another clause of \
+                                 `{word}` this document writes is refused: a word's definition \
+                                 is taken whole or not at all, so mend that clause"
+                            )),
+                        ),
+                    ));
+                }
+                continue;
+            }
             let mine = written(&clauses);
-            let kept = self.defined.get(&word);
-            if kept == Some(&mine) {
+            if self.defined.get(&word) == Some(&mine) {
                 // The definition in force, given again.
                 continue;
             }
             let mut each = Vec::new();
-            if let Some(kept) = kept {
-                each.push(format!("an earlier document's, {}", kept.join(" ")));
-            }
             if let Some(rule) = self.older.get(&word) {
                 each.push(format!(
                     "an earlier document's in the older spelling, {rule}"
@@ -1361,6 +1394,16 @@ impl Rules {
                 }
                 torn.insert(word);
                 continue;
+            }
+            // An earlier document's definition of the word is let go
+            // whole, whatever its clauses are named.
+            if self.defined.contains_key(&word) {
+                let prelude = self.prelude;
+                let mut at = 0;
+                self.rules.retain(|kept| {
+                    at += 1;
+                    at <= prelude || kept.word() != Some(word.as_str())
+                });
             }
             self.defined.insert(word, mine);
             self.rules

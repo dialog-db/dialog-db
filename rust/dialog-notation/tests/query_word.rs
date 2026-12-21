@@ -4,10 +4,12 @@
 //! macro is named under a namespace, `app/query`: a macro word without
 //! one is the dialog core's (D2), and is refused at the check.
 //!
-//! A macro word has one definition, the clauses one document writes for
-//! it, tried in the order written. A second definition of a word in force
-//! is refused at the check, each definition listed so the author can
-//! choose (D1, option C).
+//! A macro word has one definition in force, the clauses one document
+//! writes for it, tried in the order written, taken whole or not at all.
+//! A later document's definition replaces it whole. Two definitions in
+//! force at once, a word one document defines in both spellings, are
+//! refused at the check, each definition listed so the author can choose
+//! (D1, option C).
 
 #![allow(deprecated)]
 
@@ -15,7 +17,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::{Analyzer, Checked, Error, check, check_forms};
 
 #[path = "support/session.rs"]
 mod session;
@@ -169,41 +171,142 @@ async fn the_clauses_of_a_definition_apply_in_the_order_written() -> Result<()> 
     Ok(())
 }
 
+/// The refusals `checked` holds.
+fn refused_in(checked: &Checked) -> Vec<Error> {
+    checked
+        .refusals()
+        .filter_map(|refused| refused.refusal.clone())
+        .collect()
+}
+
+/// What `checked` expanded its forms to, as text.
+fn analyzed(checked: &Checked) -> String {
+    checked
+        .analyzed()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A later document's definition of a word an earlier document defined
-/// is refused at its check, listing both definitions, and nothing of it
-/// is written: the word keeps the definition in force, and the use
-/// beside the refused definition writes nothing either.
+/// replaces it whole, every clause of it whatever each is named: the use
+/// expands by the new definition alone.
 #[dialog_common::test]
-async fn a_second_definition_of_a_word_is_refused_listing_each() -> Result<()> {
+async fn a_later_document_replaces_a_words_definition_whole() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!(
-            "{CARDS}{}",
-            titling("app/title", "app/title", "one")
+            "{CARDS}{}{}",
+            titling("app/title", "app/first", "one"),
+            titling("app/title", "app/second", "two"),
         ))
         .await?;
-    let error = refused(
-        &mut notebook,
-        &format!("{}(app/title)", titling("app/title", "app/title", "two")),
-    )
-    .await;
-    assert!(
-        matches!(&error, Error::Definitions(word, each)
-            if word == "app/title"
-                && matches!(each.as_slice(), [earlier, this]
-                    if earlier.starts_with("an earlier document's")
-                        && earlier.contains("\"one\"")
-                        && this.starts_with("this document's")
-                        && this.contains("\"two\""))),
-        "{error:?}"
-    );
-    let (report, _) = notebook.submit("(select (card:a :card/title ?t))").await?;
-    assert_eq!(report, Vec::<String>::new(), "nothing was written");
-    let (report, _) = notebook
-        .submit("(app/title)\n(select (card:a :card/title ?t))")
+    let (report, diagnostics) = notebook
+        .submit(&format!(
+            "{}(app/title)\n(select (card:a :card/title ?t))",
+            titling("app/title", "app/title", "three")
+        ))
         .await?;
-    assert_eq!(report, [r#"(card:a :card/title "one")"#]);
+    assert!(
+        diagnostics.iter().all(|said| said.refusal.is_none()),
+        "{diagnostics:?}"
+    );
+    assert_eq!(report, [r#"(card:a :card/title "three")"#]);
     Ok(())
+}
+
+/// An author edits a macro: a document checked with one definition, then
+/// checked again edited, is taken, and a use expands by the edit. So
+/// whether the analyzer checks a document whole or form by form.
+#[dialog_common::test]
+fn an_edited_definition_checked_again_replaces_the_one_checked() {
+    let document = |title: &str| {
+        format!(
+            "{CARDS}{}(app/title)",
+            titling("app/title", "app/title", title)
+        )
+    };
+    for whole in [true, false] {
+        let mut analyzer = Analyzer::new().expect("the prelude");
+        let mut checking = |text: &str| match whole {
+            true => check(&mut analyzer, text),
+            false => check_forms(&mut analyzer, text),
+        };
+        let first = checking(&document("one"));
+        assert_eq!(refused_in(&first), Vec::<Error>::new(), "whole: {whole}");
+        let edited = checking(&document("two"));
+        assert_eq!(refused_in(&edited), Vec::<Error>::new(), "whole: {whole}");
+        let said = analyzed(&edited);
+        assert!(
+            said.contains("\"two\"") && !said.contains("\"one\""),
+            "whole: {whole}: {said}"
+        );
+    }
+}
+
+/// A refused document's definitions are not kept: after it, a use of
+/// the word it defined is a form nothing defines.
+#[dialog_common::test]
+fn a_refused_documents_definitions_are_not_kept() {
+    let mut analyzer = Analyzer::new().expect("the prelude");
+    let refused = check(
+        &mut analyzer,
+        &format!(
+            "{CARDS}{}(frobnicate 1)",
+            titling("app/title", "app/title", "one")
+        ),
+    );
+    assert!(
+        matches!(refused_in(&refused).as_slice(), [Error::Unknown(_)]),
+        "{:?}",
+        refused_in(&refused)
+    );
+    let used = refused_in(&check(&mut analyzer, &format!("{CARDS}(app/title)")));
+    assert!(
+        matches!(used.as_slice(), [Error::Refused(why)] if why.starts_with("(app/title)")),
+        "{used:?}"
+    );
+}
+
+/// A definition is taken whole or not at all: checked form by form, a
+/// word one of whose clauses is refused (its code has no namespace) has
+/// every clause refused, the sound one saying why, and a use of the word
+/// is a form nothing defines. The document mended is then taken on the
+/// same analyzer, and the use expands by it.
+#[dialog_common::test]
+fn a_word_with_a_refused_clause_is_refused_whole() {
+    let refusing = |code: &str| {
+        format!(
+            "(deduce {{:when #{{(expand (app/title ?x))}}\n\
+                      :assert #{{(refusal ?x \"is not taken\" {code})}}\n\
+                      :name :app/title}})\n"
+        )
+    };
+    let document = |code: &str| {
+        format!(
+            "{CARDS}{}{}(app/title)",
+            titling("app/title", "app/title", "one"),
+            refusing(code)
+        )
+    };
+    let mut analyzer = Analyzer::new().expect("the prelude");
+    let checked = check_forms(&mut analyzer, &document(":bare"));
+    let refused = refused_in(&checked);
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(whole), Error::Refused(code), Error::Refused(used)]
+            if whole.contains("taken whole")
+                && code.contains("a code without a namespace")
+                && used.starts_with("(app/title)")),
+        "{refused:?}"
+    );
+    let mended = check_forms(&mut analyzer, &document(":app/untaken"));
+    assert_eq!(refused_in(&mended), Vec::<Error>::new());
+    assert!(
+        analyzed(&mended).contains("\"one\""),
+        "{}",
+        analyzed(&mended)
+    );
 }
 
 /// The definition in force written again by a later document is the
