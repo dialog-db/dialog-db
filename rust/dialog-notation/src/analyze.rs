@@ -136,8 +136,13 @@ impl State {
             let folds = phased.folds.get(&at);
             for rule in rules {
                 let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
+                // A fold's rule is stored beside the form that reads it,
+                // so a repeat of that form keeps its own; a select's head
+                // fold's is laid over that select alone, and a repeat of
+                // the select is a repeat of its rule too.
+                let stored_fold = own_fold && !phased.laid.contains(&at);
                 match primitives.iter().position(|kept| *kept == rule) {
-                    Some(first) if own_fold && self.origin[first] != at => {
+                    Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
                         self.origin.push(at);
                     }
