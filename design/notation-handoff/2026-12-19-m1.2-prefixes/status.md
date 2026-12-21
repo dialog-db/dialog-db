@@ -187,3 +187,33 @@ fix since). Lint Rust, Lints, Perf gate green; native debug running.
   inherits the outer read's layer; a member naming a layer keeps it at
   every depth. Sequenced after #1138. Measured before (A'): unmarked
   claim read = :memory failed 136 tests in 41 files.
+
+## 2026-12-21: merged, and source maps
+
+- Merged into feat/m1.2: #1155 (C1 part 4, as 6dbd198fe) and #1164 (#1146,
+  the remote-fs abandoned-GET test, its hold behind a `helpers` feature).
+  feat/m1.2 then folded into feat/notation-integration (#1172); notation
+  work goes there from now on.
+- R17: already done on feat/m1.2 (C29 ported). The `{:html [...]}` heads
+  left on `deduce`/`concept` are their own accepted form (NI row 612), not
+  ported.
+- Source maps (#1056), boundary agreed with the macros session: macros
+  owns patterns, bindings, `Expansion`, `locate` and any hook in
+  `phase/expand.rs`/`analyze.rs`; this session owns the stored map, its
+  format, reading it back in refusals, and #1055.
+- Source maps, calls (to confirm):
+  - The map is one fact, `dialog.source/names` (dag-cbor bytes, keyed,
+    extensible), on the subject entity itself, not part of the rule's
+    identity; several maps on one rule, the smallest valid wins, the
+    same commit's own at commit time. Subject-neutral, so a stored macro
+    can reuse it.
+  - A laid rule keeps its map in memory, never in the overlay.
+  - The map holds only the names a report can print: today the head layer
+    variable `RuleError::Placed` names. No map when it is the identity.
+    Measured: about 0% on every gated row; a rule carrying a map +9.3%
+    (~148K instructions) in an ad-hoc run. On this release a locally
+    committed rule nearly never writes one; the stored half serves peers
+    on other releases and future refusals (option A, kept over dropping
+    the stored half).
+  - A corrupt or unknown map is reported (`dialog.source/invalid`) and
+    never stops a rule from deriving; an older replica ignores the fact.
