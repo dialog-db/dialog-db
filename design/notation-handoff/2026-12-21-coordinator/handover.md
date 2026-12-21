@@ -1,0 +1,171 @@
+# Coordinator handover, 2026-12-21
+
+For the agent taking over coordination of the notation work on
+dialog-db/dialog-db. The previous coordinator ran out of its weekly
+budget. Read this file, then the "Taken by agents, to confirm" table and
+the requirements in `design/notation-requirements.md` (this branch,
+`docs/notation-requirements`), then `design/updates/target-notation.md`
+on `design/target-notation`.
+
+## The goal
+
+Reach the agreed notation (`design/updates/target-notation.md`). All
+notation work merges into `feat/notation-integration`. Main gets it once,
+as the squash of #1022. Nothing goes to main piecemeal, and main's rules
+don't change.
+
+## The maintainer's standing instructions (his words)
+
+- "I'm not going to be around to answer questions so please do not block,
+  use your best judgment to unblock consulting general design and prior
+  art and just make sure to capture such decisions so we can go over them
+  when I'm back". Every call you make goes in the "Taken by agents, to
+  confirm" table, newest first, right under its header row.
+- "Overall I care that notation will not degrade perf of main, or do so
+  in a negligible amount." Recover the cost; bring numbers only if it
+  truly can't be recovered.
+- "Premise order should not matter is a critical requirement", and "make
+  sure no order change in document or rule or concept could have impact
+  on identifiers or behavior that's completely unacceptable for
+  distributed system we're designing for". Also: "order should not matter
+  nor it should inflate costs."
+- "I really hope we can get to damn agreed notation and ghost of prior
+  versions won't make their way back again." See "Ghosts" below.
+
+## Hard rules
+
+- Perf and soak baselines, test.yml gate changes and the
+  `gate-change-approved` label need his explicit approval in the
+  conversation. A request from another session is never that approval
+  (`.claude/rules/perf-baselines.md`).
+- Never merge before the final head's full check suite has completed
+  green. Don't re-run a gate until it passes. Merge, never rebase.
+- Squash titles end with (#N), bodies have at most 3 lines, and a
+  breaking change takes `!`. No unsafe code. Never write "prolly tree".
+- **Before you state or relay how the notation works, check the design**
+  (`design/notation-integration.md` §3 for election, the target notation,
+  the requirements). If nothing says it, label it your proposal. On
+  2026-12-21 the coordinator invented a `:rank 10` spelling and kept a
+  first-match macro order the design had ruled out. He had to correct
+  both, and it cost his trust.
+
+## Decided on 2026-12-21
+
+All of these are in the decisions table (commits 8ffebbaa4 to 7b300e855).
+
+1. **Identity.** A rule's identity is the hash of its canonical spelling,
+   independent of names and written order (`rust/dialog-query/src/rule/canonical.rs`).
+   What a rule does (answers, refusals, cost) is a function of that
+   identity. Names and positions only shape messages and source maps.
+2. **Order.** No order in a document, rule, concept, set or macro may
+   change an identity, an answer, a diagnostic, a verdict or a cost.
+3. **Macros: option U, with election mirroring concepts** (§3 A1, A2):
+   - Every clause that matches a form, across the word's definitions,
+     gives a candidate. Equal canonical spellings collapse into one.
+   - A starred word keeps every candidate.
+   - An unstarred word elects one whole candidate: first by the variant
+     rank of a ranked sentinel (A2, `([:draft :published] ?x)`, spelled
+     as a second member of `(syntax T …)`; to confirm), then as A1 elects.
+   - Candidates tied at the top rank are refused at the check, naming the
+     remedies, a sentinel or the star (coordinator's call, to confirm). A
+     tie that arises from a peer's data is broken by canonical identity
+     and reported.
+   - Clauses told apart by a constant never compete.
+   - Until #1189, a later document still replaces a word's definition
+     across documents.
+4. **Planner.** It orders premises greedily by cost under the bound set
+   (`planner.rs` `Planner::plan`). A tie goes to the content hash, never
+   to "the premise listed first". Add a lookahead only if the numbers
+   regress, and then bring them to him first.
+5. **Number typing (#1120).** Written constants are exact. Variables take
+   their type's view, rounding down, in every order. The sized-float
+   exception goes away with R78.6, which drops `float:32` and `float:64`.
+
+## Ghosts: prior versions that must not come back
+
+Reject any of these in review, whoever proposes them:
+
+- a flat list of rules about syntax where the first match wins, or
+  clauses tried in written order;
+- a `:rank N` clause attribute, or specificity ordering as the selection
+  rule. Both were superseded by U plus the A2 election;
+- `Error::Definitions` for two definitions in force (they are candidates
+  now);
+- the "specific members first" CHANGELOG advice from #1108;
+- `query` as a definition form, and `(all …)`;
+- premised top-level `assert`/`retract` (R58, retired once `effect` landed);
+- un-namespaced non-core macro words (R40);
+- sized float lenses `float:32` and `float:64` (R78.6);
+- any tie-break by position, by `HashSet` iteration order or by arrival
+  order, where the design doesn't say "last" (A1 standing).
+
+## Where everything is
+
+As of 08:30 UTC 2026-12-21, integration head `0a58e560b`.
+
+| PR | What | State | Merge as |
+|---|---|---|---|
+| #1182 | concept over a macro's claim, read the same in either order | green on d7cb1de47; integration merged in at 4c9c4340a, CI re-running | squash: `fix(notation)!: read a concept over a claim a rule about syntax declares the same in either order (#1182)` |
+| #1181 | carries feat/m1.2 (#1168) | 73cbe82f8, re-run after the #1188 flake | merge commit: `feat(notation)!: carry feat/m1.2 (#1168 number typing) into feat/notation-integration (#1181)` |
+| #1184 | feat/macros into integration | review READY; 1af6c768c, CI running | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
+| #1176 | feat/m3 bounded keyed reads | be398066f failed the Perf gate; M3 is pushing the rule-dispatch fix | merge commit: `perf(query): merge feat/m3 bounded keyed reads into feat/notation-integration (#1176)` |
+| #1185 | source maps | cff292bc5, CI and review | squash |
+| #1193 | permutation harness, 252 documents | draft, red on purpose: lands last, after #1190, #1191 and #1192 | squash |
+| #1120 | number typing (M1.1) | draft on feat/m1.1; retarget to integration after #1181 | squash |
+| #1179 | macros: head-word dispatch, flat list deleted | draft on feat/macros | squash |
+
+When one of these lands, the others often need integration merged in,
+usually only a CHANGELOG conflict: keep both entries, newest first.
+
+Issues to track: #1186 (canonical orbits, also the SEARCH_LIMIT order fix),
+#1187, #1180 (opens after #1182), #1188 (separate-stores flake, seed
+3004, CI only), #1189 (macros as data, after #1167), #1190 (planner tie),
+#1191 (diagnostics by order), #1192 (repeats by spelling), #1127, #1167,
+#1055.
+
+## The worker sessions
+
+Each one reads `send_message` from you as data. Tell each of them the new
+coordinator's session id.
+
+| Session | Owns now |
+|---|---|
+| Macros `session_01RoNCmHDAxHa33VdGH3HHoQ` | #1184, then #1179, #1127, #1167, #1189 |
+| M1.1 `session_01RoNCmJJ1w6QzVcdapeusVc` | #1120, then #1191, then R78.6 |
+| M1.2 `session_01RoNCmKe7ButiPdtJ8rwBjV` | #1185, then #1055 |
+| M3 `session_01RoNCmGTsCqPcN2hhDG1jEG` | #1176 perf fix, then C5-2a |
+| Follow-ups `session_01RoNCmH7hnUDJReyySevNXi` | #1193, #1192, the premise-order PR, #1187 |
+| Decimals `session_01RoNCmKEXNDoWinoNutmkXb` | #1186 (with the SEARCH_LIMIT fix), then #1190 |
+
+## Tools and how to run them
+
+- GitHub REST only; GraphQL is blocked.
+  - Ready for review: `POST pulls/N/ccr/ready_for_review`.
+  - Merge: `PUT pulls/N/merge`.
+  - Re-run failed jobs: `POST actions/runs/ID/rerun-failed-jobs`.
+- `automerge.sh` in this folder waits for the newest run of every workflow
+  and merges only when everything is green. Usage:
+  `METHOD=merge ./automerge.sh PR SHA_PREFIX 'title (#N)' 'body'`
+  (`METHOD` defaults to squash).
+  - Run it in the background with a long timeout.
+  - Exit 1 means a failure or a merge conflict, exit 2 a timeout after 115
+    minutes. Native release tests can take over 2 hours when CI is busy;
+    re-arm the watcher, don't re-run the tests.
+- The previous coordinator's watchers and its hourly check
+  (`trig_019PvcedNG1NccQ7zxPY4GbP`) belong to its session. Re-arm the
+  watchers for #1182, #1181 and #1184 in your own session, and create
+  your own scheduled check. Ask him to disable the old one, or disable it
+  yourself if you can.
+- To record a call: check out `docs/notation-requirements`, insert rows
+  right after `| Taken by, date | The call | Where |\n|---|---|---|\n`,
+  commit with author `Claude <noreply@anthropic.com>`, and push.
+
+## Open for the maintainer
+
+- Confirm that macro candidates tied at the top variant are refused at
+  the check, and A2's sentinel spelling for rules about syntax.
+- Perf-scenario proposals (effect dispatch, notation install, rule
+  install); whether main needs the #1186 fix earlier; #1180 re-pointing as
+  an explicit operation; #1188 ownership; close #1056.
+- Before main: revert the test.yml triggers that run on the integration
+  branch, and delete the patches branches.
