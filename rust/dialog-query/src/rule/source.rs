@@ -18,8 +18,10 @@
 //!
 //! So the rule's identity is what it was, and two documents writing one
 //! rule under different names write one rule holding two values of the
-//! attribute. A rule whose every name is written as it is stored holds
-//! none. A name is a map of its own so that it can carry more later (a
+//! attribute. A map carries the names refusals print, names only, for
+//! now: the variables in a layer position, a placed refusal's among them
+//! ([`printed`]). A rule naming no layer variable, or naming each as it
+//! is stored, holds none. A name is a map of its own so that it can carry more later (a
 //! span in the text it was written in): a reader takes the keys it knows
 //! and passes over the rest. Maps carry names only for now.
 //!
@@ -29,7 +31,13 @@
 
 use std::error::Error;
 
+use crate::concept::descriptor::ConceptDescriptor;
+use crate::negation::Negation;
+use crate::premise::Premise;
+use crate::proposition::Proposition;
+use crate::rule::Writes;
 use crate::rule::canonical::Identity;
+use crate::term::Term;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::{Arc, OnceLock};
@@ -85,10 +93,6 @@ pub enum SourceMapError {
         /// The stored name the body does not hold.
         name: String,
     },
-    /// A rule holds the map in a value no other map of it can be told
-    /// apart from: kept for a reader that finds two maps it cannot
-    /// order. No reader of this release raises it.
-    Ambiguous,
 }
 
 impl Display for SourceMapError {
@@ -101,9 +105,6 @@ impl Display for SourceMapError {
                 f,
                 "unknown: the map names ?{name}, which the body it describes does not hold"
             ),
-            SourceMapError::Ambiguous => {
-                write!(f, "ambiguous: the map cannot be told apart from another")
-            }
         }
     }
 }
@@ -259,6 +260,50 @@ struct DecodedName {
     written: String,
 }
 
+/// The variables, as written, a source map holds: each in a layer
+/// position (`:in ?layer`), in the head or a premise, of either kind of
+/// rule. The one report about a stored rule that prints a variable, a
+/// placed refusal (`RuleError::Placed` in dialog-repository), prints a
+/// deduction's head layer variable; the rest are the layer variables a
+/// report about layers would print, kept so that such a report needs no
+/// new map. No other variable is printed by any report, so a rule naming
+/// no layer variable writes no map, and a report that comes to print
+/// another variable adds it here.
+pub(crate) fn printed(
+    conclusion: &ConceptDescriptor,
+    writes: Option<&Writes>,
+    premises: &[Premise],
+) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut layer = |term: Option<&Term<Entity>>| {
+        if let Some(name) = term.and_then(Term::name) {
+            names.insert(name.to_string());
+        }
+    };
+    for (_, field) in conclusion.with().iter() {
+        layer(field.descriptor().layer());
+    }
+    for (_, write) in writes.iter().flat_map(|writes| writes.iter()) {
+        layer(write.layer());
+    }
+    for premise in premises {
+        let proposition = match premise {
+            Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
+        };
+        match proposition {
+            Proposition::Attribute(query) => layer(Some(query.layer())),
+            Proposition::OptionalAttribute(query) => layer(Some(query.query().layer())),
+            Proposition::Concept(query) => {
+                for (_, field) in query.predicate.with().iter() {
+                    layer(field.descriptor().layer());
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 /// The variables a stored rule's body holds, as its canonical spelling
 /// names them: what a source map of it may name. The rule decoded from
 /// the body runs under a working spelling that may name its locals
@@ -328,8 +373,13 @@ impl PartialEq for Written {
 }
 
 impl Written {
-    /// The map of the labelling `labels`.
-    pub(crate) fn of(labels: Rename) -> Self {
+    /// The map of the labelling `labels`, of the names in `printed`
+    /// alone ([`printed`]).
+    pub(crate) fn of(mut labels: Rename, printed: &BTreeSet<String>) -> Self {
+        labels.retain(|written, _| printed.contains(written));
+        if labels.is_empty() {
+            return Written::default();
+        }
         Written(Some(Arc::new(Labelled {
             labels,
             facts: OnceLock::new(),

@@ -24,14 +24,18 @@ variable but `this` to `~N`, so a refusal read from a stored body said
 now writes its source map beside its body: one fact on the rule's own
 entity, `dialog.source/names`, whose value is bytes (the dag-cbor a
 rule's body is stored in, of a list of maps, each a name as stored,
-`stored`, and as written, `written`). A rule whose every name is written
-as it is stored writes none. The map is no part of the rule's identity:
+`stored`, and as written, `written`). Maps carry the names refusals
+print, names only, for now: the variables a rule names in a layer
+position (`:in ?layer`), a placed refusal's among them. No other report
+about a stored rule prints a variable, so a rule naming no layer
+variable, or naming each as it is stored, writes no map, and its install
+costs what it did. The map is no part of the rule's identity:
 the rule's `rule:` entity and body are what they were, and two documents
 writing one rule under different names write one rule holding two values
-of the attribute. It is read only where a refusal reaches a person. Maps
-carry names only for now: no spans. A name is a map of its own, and a
-reader passes over keys it does not know, so a later release can add a
-span without this one refusing the map.
+of the attribute. It is read only where a refusal reaches a person. A name
+is a map of its own, and a reader passes over keys it does not know, so
+a later release can add a name a new report prints, or a span, without
+this one refusing the map.
 
 What this changes for you:
 
@@ -67,8 +71,8 @@ What this changes for you:
 
 #### Compatibility and migration
 
-- Additive. A rule installed through the API writes one more fact, on
-  its own entity, where its names differ from its stored ones; nothing
+- Additive. A rule installed through the API that names a layer
+  variable writes one more fact, on its own entity; nothing
   stored is rewritten, no key changes and no rule's identity moves.
 - An older replica holds no maps and reads as before, its refusals in
   stored names. Nothing to run.

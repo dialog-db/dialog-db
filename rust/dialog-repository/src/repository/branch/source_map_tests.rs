@@ -10,7 +10,8 @@
 //!   query's overlay, and its refusal is said as written all the same.
 //! - A rule with no map (decoded from its body, as an earlier release or
 //!   a Rust caller holding only the body installs it) is said in its
-//!   stored names, `?~1`.
+//!   stored names, `?~1`. A map holds a rule's layer variables alone: a
+//!   rule naming none writes no map.
 //! - A map that does not decode, or names a variable the body lacks,
 //!   arriving as a peer's data does, leaves the replica opening, the
 //!   rule running and every other read as it was, and is reported under
@@ -88,6 +89,22 @@ fn seen() -> Result<InductiveRule> {
         "when": [{
             "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
             "where": { "this": var("this"), "title": var("seen") }
+        }]
+    }))?)
+}
+
+/// An effect asserting `mail/body` of each titled document into the
+/// layer its `doc/layer` names, written with `layer` for that variable:
+/// a rule a commit installs whose map holds a name, its layer variable.
+fn mark(layer: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": var(layer) } } },
+        "when": [{
+            "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+            "where": { "this": var("this"), "title": var("text") }
+        }, {
+            "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+            "where": { "this": var("this"), "layer": var(layer) }
         }]
     }))?)
 }
@@ -255,13 +272,17 @@ async fn reported<S: PeerSpace>(
 /// as stored, `?~1`.
 async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let branch = seeded(operator, peer).await?;
-    let rule = tag("heading")?;
+    let rule = mark("layer")?;
     let map = rule
         .source_map()
-        .expect("a rule its writer compiles has a map");
-    assert!(
-        map.names().iter().any(|name| name.written == "heading"),
-        "the map holds the title as written: {map:?}"
+        .expect("a rule naming a layer variable has a map");
+    assert_eq!(
+        map.names()
+            .iter()
+            .map(|name| name.written.as_str())
+            .collect::<Vec<_>>(),
+        vec!["layer"],
+        "the map holds the layer variable alone: {map:?}"
     );
     branch
         .transaction()
@@ -346,7 +367,7 @@ async fn two_spellings_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let (one, two) = (tag("heading")?, tag("caption")?);
+    let (one, two) = (mark("layer")?, mark("place")?);
     assert_eq!(one.this(), two.this(), "one rule");
     let branch = seeded(operator, peer).await?;
     branch
@@ -365,11 +386,6 @@ async fn two_spellings_scenario<S: PeerSpace>(
     expected.sort_by(order);
     assert_ne!(expected[0], expected[1], "two maps");
     assert_eq!(maps(&branch, operator, &rule).await?, expected);
-    assert_eq!(
-        answers(&branch, operator, "doc/tag").await?.len(),
-        2,
-        "the rule answers once for each document"
-    );
 
     for written in [["layer", "place"], ["place", "layer"]] {
         let branch = seeded(operator, peer).await?;
@@ -437,9 +453,10 @@ async fn it_keeps_one_rule_and_two_maps_for_two_spellings_on_a_filesystem_branch
 /// corrupt map is said in its stored names.
 async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let (repo, branch) = seeded_in(operator, peer).await?;
-    let rule = tag("heading")?;
+    let (answering, rule) = (tag("heading")?, mark("layer")?);
     branch
         .transaction()
+        .assert(&answering)
         .assert(&rule)
         .commit()
         .publish()
@@ -541,7 +558,7 @@ async fn older_format_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let (rule, effect) = (tag("heading")?, seen()?);
+    let (rule, effect, marking) = (tag("heading")?, seen()?, mark("layer")?);
     let mut found = Vec::new();
     for mapped in [true, false] {
         let branch = seeded(operator, peer).await?;
@@ -549,11 +566,13 @@ async fn older_format_scenario<S: PeerSpace>(
             true => {
                 let mut changes = facts_of(&rule);
                 (&effect).assert(&mut changes);
+                (&marking).assert(&mut changes);
                 changes
             }
             false => {
                 let mut changes = facts_of(&unmapped(&rule)?);
                 (&unmapped_effect(&effect)?).assert(&mut changes);
+                (&unmapped_effect(&marking)?).assert(&mut changes);
                 changes
             }
         };
@@ -561,8 +580,9 @@ async fn older_format_scenario<S: PeerSpace>(
         branch.refresh(operator).await?;
         assert_eq!(
             maps(&branch, operator, &rule.this()).await?.len()
-                + maps(&branch, operator, &effect.this()).await?.len(),
-            if mapped { 2 } else { 0 },
+                + maps(&branch, operator, &effect.this()).await?.len()
+                + maps(&branch, operator, &marking.this()).await?.len(),
+            if mapped { 1 } else { 0 },
             "mapped: {mapped}"
         );
         // A write the effect fires on.
@@ -620,7 +640,7 @@ async fn it_answers_and_dispatches_alike_with_and_without_maps_on_a_filesystem_b
 /// `dialog.source/*` fact an application writes by hand is refused, and
 /// writes nothing.
 async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let rule = tag("heading")?;
+    let rule = mark("layer")?;
     let entity = rule.this();
 
     let branch = seeded(operator, peer).await?;
@@ -647,7 +667,7 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     );
 
     let branch = seeded(operator, peer).await?;
-    let other = tag("caption")?;
+    let other = mark("place")?;
     branch
         .transaction()
         .assert(&rule)
@@ -724,4 +744,53 @@ async fn it_withdraws_a_map_with_its_rule_on_a_filesystem_branch() -> Result<()>
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     retract_scenario(&session, &peer).await
+}
+
+/// A rule naming no layer variable holds no name a report prints: it has
+/// no map, and its install writes no `dialog.source/names` fact, though
+/// its names differ from those it is stored under.
+async fn unprinted_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = tag("heading")?;
+    assert!(rule.source_map().is_none(), "no name a report prints");
+    let mut installed = Changes::new();
+    (&rule).assert(&mut installed);
+    assert!(
+        installed
+            .iter()
+            .all(|(_, the, _)| !the.as_str().starts_with("dialog.source/")),
+        "its install writes no map"
+    );
+    let branch = seeded(operator, peer).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert!(
+        stored(&branch, operator, "dialog.source/names")
+            .await?
+            .is_empty()
+    );
+    assert_eq!(answers(&branch, operator, "doc/tag").await?.len(), 2);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_no_map_for_a_rule_naming_no_layer_variable_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unprinted_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_no_map_for_a_rule_naming_no_layer_variable_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unprinted_scenario(&session, &peer).await
 }
