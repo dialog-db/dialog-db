@@ -50,18 +50,25 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     Ok(Some(block)) => block.len(),
                     _ => 0,
                 };
-                let ledger = digest.to_string();
-                // A test's hold on the block, where one is set: the GET has
-                // read and not answered.
-                simulation::held(&ledger).await;
                 simulation::record_get(
-                    ledger,
+                    digest.to_string(),
                     match &result {
                         Ok(Some(_)) => Some(bytes),
                         _ => None,
                     },
                 );
                 flight.complete(bytes).await;
+                // A test may hold this GET here, read but still in flight.
+                #[cfg(feature = "helpers")]
+                if let Some(park) = simulation::take_get_hold(&digest) {
+                    park.park(
+                        result
+                            .as_ref()
+                            .ok()
+                            .and_then(|block| block.as_ref().map(Vec::len)),
+                    )
+                    .await;
+                }
                 match result {
                     Ok(block) => Ok(block.map(Arc::new)),
                     Err(error) => Err(error.to_string()),

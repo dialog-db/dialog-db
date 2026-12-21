@@ -513,6 +513,32 @@ pub(crate) fn refuse_laid_facts(written: &Staged) -> Result<(), CommitError> {
     Ok(())
 }
 
+/// Refuse a commit writing, into a session layer or a durable layer, a
+/// fact under an attribute an application may not write
+/// ([`is_reserved`]), unless the engine alone wrote its cell
+/// ([`Update::record`](dialog_corpus::Update::record)): a provider's
+/// rows, a rule installed into a layer. A durable layer's tree refuses it
+/// as it mints; a session layer mints nothing, so it is refused here,
+/// before anything of the commit is written (R39). A channel stores
+/// nothing: what is written into one is a dispatch, data for one tick,
+/// and an engine's command an application invokes may be named under
+/// `dialog.` (`dialog.node.probe`), so it is not refused.
+pub(crate) fn refuse_reserved_shares(written: &Staged) -> Result<(), CommitError> {
+    for (layer, share) in written.shares() {
+        if is_channel(layer) {
+            continue;
+        }
+        for (of, the, _) in share.iter() {
+            if is_reserved(the.as_str()) && !share.records(None, the, of) {
+                return Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+                    the.to_string(),
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a commit writing a rule body that is no rule here: every
 /// `dialog.rule/source` the commit's writes `written` assert, bound for
 /// the primary or into a session or durable layer (never a channel, which
@@ -565,17 +591,16 @@ fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Com
 /// Refuse a rule written by this commit whose head writes, asserting or
 /// retracting, an attribute of the reserved `dialog.` namespace
 /// ([`dialog_corpus::tree::is_reserved`], the very test a commit refuses a
-/// write of one by, [`DialogCorpusError::ReservedRelation`]) into the
-/// primary or a durable layer, which mint what they take and refuse it:
-/// every firing would be refused, so the rule is, where its author can
-/// act. Only what the rule alone shows is refused: an attribute it names
-/// (a keyed collection's entry under a key the body binds is judged when
-/// the rule fires), into the primary, a head naming no layer or
-/// `memory:`, or into a constant `memory:<name>`. A head into a session
-/// layer or a channel takes the attribute as a commit's write there does,
-/// and one into a layer the body binds is judged when it fires, the firing
-/// set aside where it lands in the primary or a durable layer
-/// ([`set_aside_cell`]). Only a rule this replica writes is refused here.
+/// write of one by, [`DialogCorpusError::ReservedRelation`]) into a
+/// store: the primary, a durable layer and a session layer each refuses
+/// it (R39), so every firing would be refused, and the rule is, where its
+/// author can act. Only what the rule alone shows is refused: an
+/// attribute it names (a keyed collection's entry under a key the body
+/// binds is judged when the rule fires), into a head naming no layer or a
+/// constant layer that is no channel, which takes it as a dispatch. One
+/// into a layer the body binds is judged when it fires, the firing set
+/// aside ([`set_aside_cell`]). Only a rule this replica writes is refused
+/// here.
 ///
 /// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
 fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
@@ -599,12 +624,12 @@ fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Resul
         if !is_reserved(attribute.as_str()) {
             continue;
         }
+        // Every store refuses it, a session layer as the primary and a
+        // durable layer do (R39); a channel takes it as a dispatch.
         let minted = match write.layer() {
             None => true,
             // A constant that names no layer takes no write.
-            Some(Term::Constant(Value::Entity(layer))) => {
-                is_layer(layer) && !is_session(layer) && !is_channel(layer)
-            }
+            Some(Term::Constant(Value::Entity(layer))) => is_layer(layer) && !is_channel(layer),
             Some(_) => false,
         };
         if minted {
@@ -723,12 +748,12 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
                 Value::String(reason) if reasons.contains(&reason) => {
                     kept.insert(reason);
                 }
-                is => report.dissociate(attribute.clone(), rule.clone(), is),
+                is => report.unrecord(attribute.clone(), rule.clone(), is),
             }
         }
         for reason in reasons {
             if !kept.contains(&reason) {
-                report.associate(
+                report.record(
                     attribute.clone(),
                     rule.clone(),
                     Value::String(reason),
@@ -754,13 +779,6 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
 /// channel is that channel's data for its tick and is not judged here. A
 /// commit would refuse:
 ///
-/// - a rule body under `dialog.rule/source`, into the primary or a layer,
-///   that is no rule here, that declares a layer into a layer
-///   ([`refuse_layered_declaring`]) or whose head writes a reserved
-///   attribute where it is minted ([`refuse_reserved_heads`]): an
-///   inductive rule whose head writes `dialog.rule/source` would otherwise
-///   plant through a transaction staging only innocent facts what that
-///   transaction could not stage itself;
 /// - a `dialog.layer/type` in the primary of a layer no stack can build
 ///   ([`crate::placement::declaration`]), or one in any other layer,
 ///   which no stack reads, but a session layer's or channel's discovery
@@ -769,8 +787,9 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
 ///   or a snapshot opens no layer, and its session store refuses the
 ///   record;
 /// - an attribute of the reserved `dialog.` namespace written into the
-///   primary or a durable layer, which mint what they take and refuse it
-///   ([`dialog_corpus::tree::is_reserved`]);
+///   primary, a durable layer or a session layer, a rule's storage among
+///   them, which no store takes from a rule (R39,
+///   [`dialog_corpus::tree::is_reserved`]);
 /// - a write into a layer `held` does not hold (the primary always
 ///   held). Through a stack a session layer or a channel is created by
 ///   the write, so only a durable layer it does not name is set aside; a
@@ -789,7 +808,6 @@ pub(crate) fn set_aside_cell(
     is: &Value,
     layer: Option<&Entity>,
     held: Option<Held<'_>>,
-    cache: &RuleCache,
 ) -> Option<String> {
     let into = || match layer {
         Some(layer) => layer.to_string(),
@@ -809,14 +827,7 @@ pub(crate) fn set_aside_cell(
              that match was set aside"
         ));
     }
-    let refused = if the == source() {
-        match retract {
-            false => refuse_body(of.clone(), is, cache)
-                .and_then(|()| refuse_heads(of.clone(), is, cache))
-                .err(),
-            true => None,
-        }
-    } else if *the == crate::layer_type_attr() {
+    let refused = if *the == crate::layer_type_attr() {
         match layer {
             None if !retract => declaration(of, is).err(),
             None => None,
@@ -835,9 +846,7 @@ pub(crate) fn set_aside_cell(
                 .err()
             }
         }
-    } else if is_laid_only(the.as_str())
-        || (is_reserved(the.as_str()) && layer.is_none_or(|layer| !is_session(layer)))
-    {
+    } else if is_laid_only(the.as_str()) || is_reserved(the.as_str()) {
         Some(CommitError::Fact(DialogCorpusError::ReservedRelation(
             the.to_string(),
         )))

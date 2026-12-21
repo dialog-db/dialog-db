@@ -344,26 +344,37 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     staged.assert(&rule);
     committed(&repo, "staged", session, &rule, staged).await?;
 
-    // A query layer's changes carry the body, so a copy into a
-    // transaction commits the rule.
+    // A query layer's changes carry the body as data laid over a read,
+    // which nothing kept apart as the engine's: a copy of them committed
+    // is an application's write of a rule's storage, refused, and
+    // nothing is written (R39). A rule is installed as a statement.
     let layer = branch.with(&rule);
-    committed(&repo, "layer", session, &rule, layer.changes().clone()).await?;
-
-    // A copy asserted as a statement commits the same way.
-    let statement = repo.branch("statement").open().perform(session).await?;
-    seed(&statement, session).await?;
+    let refused_on = repo.branch("layer").open().perform(session).await?;
+    seed(&refused_on, session).await?;
+    let before = refused_on.revision();
     #[allow(deprecated)]
-    statement
+    let refused = refused_on
         .transaction()
         .assert(layer.changes().clone())
         .commit()
         .publish()
         .perform(session)
-        .await?;
-    stored(&repo, "statement", session, &rule.this()).await?;
-    assert_eq!(
-        derived(&repo, "statement", session).await?,
-        vec![(milk.clone(), text("Buy milk"))]
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::Fact(
+                dialog_corpus::DialogCorpusError::ReservedRelation(said)
+            )) if said.starts_with("dialog.rule/")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused_on.revision(), before, "nothing is written");
+    assert!(
+        read(&repo, "layer", Selector::new().of(rule.this()), session)
+            .await?
+            .is_empty(),
+        "no fact of the rule is written"
     );
 
     // An inductive rule fires at commit, from its stored body.
@@ -946,6 +957,9 @@ async fn install_as<S: PeerSpace>(
         .collect();
     branch
         .commit(stream::iter(instructions))
+        // Landed as a replica wrote it: no application writes a rule's
+        // storage (R39).
+        .machinery()
         .perform(session)
         .await?;
     Ok(())

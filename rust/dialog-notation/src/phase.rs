@@ -12,17 +12,18 @@
 //!
 //! ```clj
 //! ; written
-//! (assert (?item :grocery/done ?flipped)
+//! (effect (_ :grocery/toggle! {:item ?item})
 //!   :name :grocery/flip
-//!   (:grocery/toggle {:item ?item})
 //!   (?item :grocery/done ?done)
-//!   (?done boolean/not ?flipped))
+//!   (?done boolean/not ?flipped)
+//!   (assert (?item :grocery/done ?flipped)))
 //!
 //! ; expanded: a core form, short names
-//! (induce {:when #{(:grocery/toggle {:item ?item})
+//! (induce {:when #{(_ :grocery/toggle! {:item ?item})
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
+//!          :on :grocery/toggle!
 //!          :name :grocery/flip})
 //!
 //! ; resolved: the primitive form
@@ -32,6 +33,7 @@
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(:memory claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
+//!          :on :demo.grocery/toggle
 //!          :name :grocery/flip})
 //! ```
 //!
@@ -55,6 +57,7 @@ pub mod read;
 pub mod resolve;
 
 pub(crate) mod ask;
+pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod view;
@@ -245,6 +248,17 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         }
         _ => None,
     }
+}
+
+/// The variable a read's value elects by, `?n` of `(max ?n)` or `(min
+/// ?n)`: what a read elects by, one value a subject. Any other value,
+/// `(last ?n)` and an elector of anything but a variable among them,
+/// elects nothing.
+pub(crate) fn elected_variable(value: &Syntax) -> Option<&Syntax> {
+    ["max", "min"]
+        .into_iter()
+        .find_map(|word| wrapped(value, word))
+        .filter(|inner| matches!(inner, Syntax::Variable(_)))
 }
 
 /// What `(word x)` holds.

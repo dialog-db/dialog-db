@@ -34,31 +34,31 @@ pub const LIST: &str = r#"
 (claim (:list/item* {position entity}) :app.list.item)
 (claim (:todo/title text) :app.todo/title)
 (claim (:list/view any) :app.list/view)
-(command (:list/insert! {:list entity :item entity :after text :before text}) :app.list/insert)
-(command (:list/append! {:list entity :item entity}) :app.list/append)
-(command (:list/move! {:list entity :item entity :after text :before text}) :app.list/move)
+(claim (:list/insert {:list entity :item entity :after text :before text}) :app.list/insert)
+(claim (:list/append {:list entity :item entity}) :app.list/append)
+(claim (:list/move {:list entity :item entity :after text :before text}) :app.list/move)
 
 ; The greatest position of a list.
 (concept (?l :list/last {:at (max ?at)})
   (?l :list/item* {?at _}))
 
-(assert (?l :list/item* {?at ?t})
-  (_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
-  ({:member ?t :after ?lo :before ?hi} dialog/position ?at))
-(assert (?l :list/item* {?at ?t})
-  (_ :list/append! {:list ?l :item ?t})
-  (?l :list/last {:at ?lo})
-  ({:member ?t :after ?lo :before ""} dialog/position ?at))
-(assert (?l :list/item* {?at ?t})
-  (_ :list/append! {:list ?l :item ?t})
-  (unless (?l :list/last _))
-  ({:member ?t :after "" :before ""} dialog/position ?at))
-(assert (?l :list/item* {?at ?t})
-  (_ :list/move! {:list ?l :item ?t :after ?lo :before ?hi})
-  ({:member ?t :after ?lo :before ?hi} dialog/position ?at))
-(retract (?l :list/item* {?was ?t})
-  (_ :list/move! {:list ?l :item ?t})
-  (?l :list/item* {?was ?t}))
+(induce {:when   #{(_ :list/insert! {:list ?l :item ?t :after ?lo :before ?hi})
+                   ({:member ?t :after ?lo :before ?hi} dialog/position ?at)}
+         :assert #{(?l :list/item* {?at ?t})}})
+(induce {:when   #{(_ :list/append! {:list ?l :item ?t})
+                   (?l :list/last {:at ?lo})
+                   ({:member ?t :after ?lo :before ""} dialog/position ?at)}
+         :assert #{(?l :list/item* {?at ?t})}})
+(induce {:when   #{(_ :list/append! {:list ?l :item ?t})
+                   (unless (?l :list/last _))
+                   ({:member ?t :after "" :before ""} dialog/position ?at)}
+         :assert #{(?l :list/item* {?at ?t})}})
+(induce {:when   #{(_ :list/move! {:list ?l :item ?t :after ?lo :before ?hi})
+                   ({:member ?t :after ?lo :before ?hi} dialog/position ?at)}
+         :assert #{(?l :list/item* {?at ?t})}})
+(induce {:when    #{(_ :list/move! {:list ?l :item ?t})
+                    (?l :list/item* {?was ?t})}
+         :retract #{(?l :list/item* {?was ?t})}})
 
 (deduce (?l :list/view {:name ?n :items [... {?at {:title ?title}}]})
   (?l :list/name ?n)

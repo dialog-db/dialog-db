@@ -125,7 +125,7 @@ async fn it_compares_a_float32_sum_with_each_rows_own_read() -> Result<()> {
     .await?;
     let premises = "(?p :a/f32 ?x) (?p :r/f32 ?r)";
     for formula in [
-        "(?r = (+ ?x : 2))",
+        "({:of ?x :with 2} math/sum ?r)",
         "({:of ?x :with 2} math/sum ?r)",
         "({:of ?x :with 2.0} math/sum ?r)",
     ] {
@@ -162,8 +162,14 @@ async fn it_rounds_a_float32_sum_alike_under_unless() -> Result<()> {
             "({:of ?x :with ?y} math/sum ?r)",
             "(unless ({:of ?x :with ?y} math/sum ?r))",
         ),
-        ("(?r = (+ ?x : ?y))", "(unless (?r = (+ ?x : ?y)))"),
-        ("(?r = (+ ?x : ?y))", "(?r != (+ ?x : ?y))"),
+        (
+            "({:of ?x :with ?y} math/sum ?r)",
+            "(unless ({:of ?x :with ?y} math/sum ?r))",
+        ),
+        (
+            "({:of ?x :with ?y} math/sum ?r)",
+            "(unless ({:of ?x :with ?y} math/sum ?r))",
+        ),
     ] {
         let found = answered(&mut notebook, &format!("(select {premises} {held})")).await?;
         assert_eq!(found, set(&["x:1"]), "{held}");
@@ -184,10 +190,10 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
     let mut wrong = Vec::new();
     for body in [
         "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (?r = (+ ?x : 2))",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (?r = (+ (+ ?x : 0) : 2))",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (unless (?r = (+ ?x : 2)))",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (?r != (+ ?x : 2))",
+        "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 2} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f32 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
+        "(?p :a/n ?x) (?p :r/f32 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
         "(?p :a/f ?x) (?p :a/f32 ?y) ({:of ?x :with ?y} math/sum ?r)",
         "(?p :a/any ?x) (?p :r/any ?r) ({:of ?x :times 2} math/product ?r)",
         "(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)",
@@ -195,7 +201,7 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :subtract 1} math/difference ?r)",
         "(?p :a/f ?x) (?p :r/f ?r) ({:of ?x} math/floor ?r)",
         "(?p :a/f32 ?x) ({:of ?x :with 1e39} math/sum ?r)",
-        "(?p :a/f32 ?x) (?p :r/f ?r) ({:of ?x :with ?x} math/sum ?s) (?r = (+ ?s : 1))",
+        "(?p :a/f32 ?x) (?p :r/f ?r) ({:of ?x :with ?x} math/sum ?s) ({:of ?s :with 1} math/sum ?r)",
     ] {
         let document = format!("(deduce (?p :dst/any ?p) {body})");
         let refused = refusals(&document);
@@ -216,7 +222,9 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
     ])
     .await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f32 ?r) (?r = (+ ?x : 2)))")
+        .submit(
+            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r))",
+        )
         .await;
     assert!(
         matches!(
@@ -256,11 +264,11 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
     .await?;
     for body in [
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :with 2} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/n ?r) (?r = (+ (+ ?x : 1) : 1))",
+        "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :with 1} math/sum ?_n) ({:of ?_n :with 1} math/sum ?r)",
         "(?p :a/n ?x) ({:of 5 :subtract ?x} math/difference -2)",
         "(?p :a/n ?x) ({:of ?x :subtract 5} math/difference 2)",
         "(?p :a/n ?x) ({:of 5 :subtract ?x} math/difference ?d) (?d = -2)",
-        "(?p :a/n ?x) (?p :r/f ?r) (?r = (/ ?x : 2))",
+        "(?p :a/n ?x) (?p :r/f ?r) ({:of ?x :by 2} math/quotient ?r)",
         "(?p :a/f ?x) (?p :r/i ?r) ({:of ?x} math/floor ?r)",
         "(?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 2} math/product ?r)",
         "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?s) ({:of ?s :with 1} math/sum 9)",
@@ -333,18 +341,6 @@ async fn it_refuses_a_number_tied_to_a_field_read_as_two_number_types() -> Resul
     Ok(())
 }
 
-/// A quotient by a divisor a premise binds refused through `!=` says it
-/// of the `!=`.
-#[dialog_common::test]
-async fn it_speaks_of_the_unequal_that_asks_a_quotient() -> Result<()> {
-    let refused = refusals("(select (?p :a/f ?x) (?p :r/f ?y) (?p :a/f ?r) (?r != (/ ?x : ?y)))");
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(said)] if said.starts_with("`!=`")),
-        "{refused:?}"
-    );
-    Ok(())
-}
-
 /// What a rule concludes or writes into a field of a sized integer type
 /// is read through that type: of each type, `natural8` to `natural64` and
 /// `integer8` to `integer64`, the largest value plus one concludes
@@ -414,21 +410,25 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
         let integer = word.starts_with("integer");
         let mut rules = vec![
             (
-                "(deduce (?p :up/v ?r) (?p :s/v ?x) (?r = (+ ?x : 1)))".to_string(),
+                "(deduce (?p :up/v ?r) (?p :s/v ?x) ({:of ?x :with 1} math/sum ?r))".to_string(),
                 "(select (?p :up/any ?v))",
                 // `most + 1` is past the range; `1 + 1` and `least + 1`
                 // are in it.
                 vec![("x:2", 2), ("x:3", least + 1)],
             ),
             (
-                "(assert (?p :wrote/v ?r) (?p :s/v ?x) (?r = (+ ?x : 1)))".to_string(),
+                "(induce {:when   #{(?p :s/v ?x)
+                                    ({:of ?x :with 1} math/sum ?r)}
+                          :assert #{(?p :wrote/v ?r)}})"
+                    .to_string(),
                 "(select (?p :wrote/any ?v))",
                 vec![("x:2", 2), ("x:3", least + 1)],
             ),
         ];
         if integer {
             rules.push((
-                "(deduce (?p :down/v ?r) (?p :s/v ?x) (?r = (- ?x : 1)))".to_string(),
+                "(deduce (?p :down/v ?r) (?p :s/v ?x) ({:of ?x :subtract 1} math/difference ?r))"
+                    .to_string(),
                 "(select (?p :down/any ?v))",
                 // `least - 1` is past the range.
                 vec![("x:1", most - 1), ("x:2", 0)],
@@ -471,11 +471,11 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
 #[dialog_common::test]
 fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
     for read in [
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?a) (?a = (+ ?x : 1)))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?a) ({:of ?x :with 1} math/sum ?a))",
         "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :b/f32 ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) (?c = (+ ?x : 1)))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?c) (?a = ?b) (?c = ?b) (?a = (+ ?x : 1)))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :b/f32 ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math/sum ?c))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math/sum ?a))",
     ] {
         let refused = refusals(read);
         assert!(
@@ -484,7 +484,8 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
         );
     }
     // Ties of one number type stay accepted.
-    let read = "(select (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) (?c = (+ ?x : 1)))";
+    let read =
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math/sum ?c))";
     assert!(refusals(read).is_empty(), "{read}: {:?}", refusals(read));
 }
 
@@ -500,7 +501,7 @@ async fn it_runs_a_sized_integer_head_an_earlier_build_stored() -> Result<()> {
 (claim (:s/i8 integer8) :xyz.s/i8)
 (claim (:t/i8 integer8) :xyz.t/i8)
 (claim (:t/any any) :xyz.t/i8)"#;
-    let document = "(deduce (?p :t/i8 ?r) (?p :s/i8 ?x) (?r = (- ?x : 1)))";
+    let document = "(deduce (?p :t/i8 ?r) (?p :s/i8 ?x) ({:of ?x :subtract 1} math/difference ?r))";
     let mut relations = phase::Relations::new();
     let refused = phase::declare(&phase::read(SIZED)?, &mut relations);
     anyhow::ensure!(refused.is_empty(), "{refused:?}");

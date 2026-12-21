@@ -108,9 +108,9 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
-            "election table: a root showing a read `:in` a free layer",
+            "election table: a root showing a read `:in` a free layer, one value a layer (R45)",
             r#"(deduce (?p :app/page {:html [:p ?t]}) (?p :app/title ?t :in ?layer))"#,
-            Then::Refused(|error| matches!(error, Error::EveryLayer(..))),
+            Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (
             "election table: a root showing a read of a blank subject",
@@ -294,9 +294,12 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
     let mut notebook = Notebook::open().await?;
     notebook.submit(TYPES).await?;
     for rule in [
-        "(assert (?m :message/t ?n) (?m :message/n ?n))",
+        "(induce {:when   #{(?m :message/n ?n)}
+                  :assert #{(?m :message/t ?n)}})",
         "(deduce (?m :message/t ?n) (?m :message/n ?n))",
-        "(assert (?m :message/at* {?n ?k}) (?m :message/n ?n) (?m :message/k ?k))",
+        "(induce {:when   #{(?m :message/n ?n)
+                            (?m :message/k ?k)}
+                  :assert #{(?m :message/at* {?n ?k})}})",
     ] {
         let (refusal, _) = checked(&format!("{TYPES}\n{rule}"))?;
         assert!(
@@ -328,12 +331,16 @@ async fn it_refuses_a_write_whose_value_cannot_be_its_fields_type() -> Result<()
         .await?;
     assert!(rows.is_empty(), "no rule installed: {rows:?}");
     notebook
-        .submit("(assert (?m :message/any ?n) (?m :message/n ?n))")
+        .submit(
+            "(induce {:when   #{(?m :message/n ?n)}
+                          :assert #{(?m :message/any ?n)}})",
+        )
         .await?;
     // An integer written where a float stands: two annotations that
     // disagree, a compile error (the maintainer, 2026-12-14). Before, it
     // ran and the float lens read `7.0`.
-    let score = "(assert (?m :message/score ?n) (?m :message/n ?n))";
+    let score = "(induce {:when   #{(?m :message/n ?n)}
+                          :assert #{(?m :message/score ?n)}})";
     let (refusal, _) = checked(&format!("{TYPES}\n{score}"))?;
     assert!(
         matches!(&refusal, Some(Error::Mistyped(mistyped))
@@ -435,7 +442,8 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
     }
     let (refusal, _) = checked(
         "(claim (:a/n integer) :x.a/n)\n(claim (:c/t text) :x.c/t)\n\
-         (retract (?x :c/t ?n) (?x :a/n ?n))",
+         (induce {:when    #{(?x :a/n ?n)}
+                  :retract #{(?x :c/t ?n)}})",
     )?;
     assert!(
         matches!(&refusal, Some(Error::Mistyped(mistyped))

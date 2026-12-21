@@ -33,8 +33,7 @@ pub const DERIVED_READ: &str = "dialog.n.c/";
 pub const FOLDED: &str = "dialog.n.f";
 
 /// The namespace of the relations a select's report derives, each named
-/// by the reference of its site, `dialog.n.report.q<site>`: laid over its
-/// query.
+/// by a hash of its site, `dialog.n.report.q<site>`: laid over its query.
 pub const REPORTED: &str = "dialog.n.report.q";
 
 /// The relation a select's row is reported in (a select of several
@@ -68,6 +67,11 @@ pub const LIVE_DERIVES: &str = "dialog.n.live/derives";
 /// The primitive head a stored rule's retraction expands to: a word of an
 /// expansion, no relation.
 pub const UNRULED: &str = "dialog.n.unrule";
+
+/// The primitive head a stored effect's revoke expands to, `(dialog.n.revoke
+/// :app.todo/toggle :app.todo/flip)`, or `_` for every name: a word of an
+/// expansion under the notation's namespace, as [`UNRULED`] is, no relation.
+pub const REVOKED: &str = "dialog.n.revoke";
 
 /// What a step that gave several forms holds them in: a word of an
 /// expansion, no relation.

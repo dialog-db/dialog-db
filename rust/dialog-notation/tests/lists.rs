@@ -97,7 +97,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
                                        [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete todo: ?todo)} "Done"]]}]]})}
+                                                  [:button {:on/click (todo/complete! todo: ?todo)} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -262,7 +262,7 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/create {:list list:home :title "Water the plants" :position "ab"})"#,
+        r#"(:todo/create! {:list list:home :title "Water the plants" :position "ab"})"#,
     )
     .await?;
     page.frame(branch, operator).await?;
@@ -279,7 +279,7 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/move {:list list:home :from "a" :to "c"})"#,
+        r#"(:todo/move! {:list list:home :from "a" :to "c"})"#,
     )
     .await?;
     let edits = page.frame(branch, operator).await?;
@@ -303,7 +303,7 @@ async fn draws_through_a_subscription<E: Writer>(branch: &Branch, operator: &E) 
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/remove {:list list:home :position "b"})"#,
+        r#"(:todo/remove! {:list list:home :position "b"})"#,
     )
     .await?;
     page.frame(branch, operator).await?;
@@ -345,7 +345,7 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/remove {:list list:home :position "b"})"#,
+        r#"(:todo/remove! {:list list:home :position "b"})"#,
     )
     .await?;
     let mut page = Page::open(&mut analyzer, branch, operator, SHOWN).await?;
@@ -356,7 +356,7 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/remove {:list list:home :position "a"})"#,
+        r#"(:todo/remove! {:list list:home :position "a"})"#,
     )
     .await?;
     page.frame(branch, operator).await?;
@@ -370,7 +370,7 @@ async fn draws_an_empty_list<E: Writer>(branch: &Branch, operator: &E) -> Result
         &mut analyzer,
         branch,
         operator,
-        r#"(:todo/create {:list list:home :title "Buy bread" :position "m"})"#,
+        r#"(:todo/create! {:list list:home :title "Buy bread" :position "m"})"#,
     )
     .await?;
     page.frame(branch, operator).await?;
@@ -412,7 +412,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (?todo :todo/title "Buy oat milk") (list:home :list/item {"a" ?todo}))"#,
+        r#"(induce {:when   #{(list:home :list/item {"a" ?todo})}
+                    :assert #{(?todo :todo/title "Buy oat milk")}})"#,
     )
     .await?;
     let edits = page.frame(branch, operator).await?;
@@ -430,7 +431,8 @@ async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (?todo :todo/status :done) (list:home :list/item {"b" ?todo}))"#,
+        r#"(induce {:when   #{(list:home :list/item {"b" ?todo})}
+                    :assert #{(?todo :todo/status :done)}})"#,
     )
     .await?;
     page.frame(branch, operator).await?;

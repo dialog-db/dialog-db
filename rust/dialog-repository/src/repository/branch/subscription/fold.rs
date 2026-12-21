@@ -75,7 +75,7 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::{Changes, Statement};
+use dialog_corpus::{Changes, Overlaid, Statement};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
@@ -313,7 +313,7 @@ where
     /// with different statements laid are different standing queries.
     pub fn with<S: Statement>(self, statement: S) -> Self {
         let mut laid = Changes::new();
-        statement.assert(&mut laid);
+        statement.assert(&mut Overlaid(&mut laid));
         self.laid_over(laid)
     }
 

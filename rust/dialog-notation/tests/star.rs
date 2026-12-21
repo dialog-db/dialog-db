@@ -61,62 +61,66 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(rows)
 }
 
-/// A claim's layer may end its head, in either spelling of the head, and
-/// its attribute may follow the head bare: every spelling is one claim,
-/// of one reference, shown in the spelling with a map.
+/// A claim says no layer (decision A', taken by agents 2026-12-20, to
+/// confirm; R46–R48): a layer ending its head, in either spelling of the
+/// head, or said in its map, is refused, `Error::ClaimLayer`, naming the
+/// layer and the claim's name, and nothing is declared. A claim's
+/// attribute may follow the head bare: both spellings are one claim, of
+/// one reference, shown in the spelling with a map. (It read the claim's
+/// layer before; where its facts are kept is now said on each fact.)
 #[dialog_common::test]
-fn it_reads_a_claims_layer_in_its_head_and_its_attribute_bare() -> Result<()> {
-    let shown = "(claim (:todo/title text) {:the :app.todo/title :in :memory})";
-    let expected = the_claim(shown, "todo/title")?;
-    for written in [
-        // legacy-only: goes with the older pipeline
-        "(claim (entity :todo/title text :in :memory) :app.todo/title)",
-        "(claim (:todo/title text :in :memory) :app.todo/title)",
-        "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
-        "(claim (:todo/title text) {:the :app.todo/title :in :memory})",
-        "(claim (:todo/title text :in :memory) {:the :app.todo/title :in :memory})",
+fn it_refuses_a_claims_layer_in_its_head_and_after_it() -> Result<()> {
+    for (written, layer) in [
+        (
+            "(claim (:todo/title text :in :memory) :app.todo/title)",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text :in :memory) {:the :app.todo/title})",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text) {:the :app.todo/title :in :memory})",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text :in :memory) {:the :app.todo/title :in :session})",
+            ":memory",
+        ),
+        (
+            "(claim (:todo/title text) {:the :app.todo/title :in :session})",
+            ":session",
+        ),
     ] {
-        let claim = the_claim(written, "todo/title")?;
-        assert_eq!(claim, expected, "{written}");
-        assert_eq!(claim.refers(), expected.refers(), "{written}");
-        assert_eq!(claim.form.to_string(), shown, "{written}");
-        assert_eq!(claim.layer.as_deref(), Some("memory"), "{written}");
-        assert_eq!(claim.the, "app.todo/title", "{written}");
+        let refused = refusals(written)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::ClaimLayer(form, said, name)]
+                if form == written && said == layer && name == ":todo/title"),
+            "{written}: {refused:?}"
+        );
+        let mut relations = Relations::new();
+        let said = phase::declare(&phase::read(written)?, &mut relations);
+        assert!(
+            matches!(said.as_slice(), [(_, (_, Error::ClaimLayer(..)))]),
+            "{written}: {said:?}"
+        );
+        assert!(relations.claims("todo/title").is_empty(), "{written}");
     }
-    // With no layer, a bare attribute is `{:the …}`.
-    assert_eq!(
-        the_claim("(claim (:todo/due text) :app.todo/due)", "todo/due")?,
-        the_claim("(claim (:todo/due text) {:the :app.todo/due})", "todo/due")?
-    );
+    let shown = "(claim (:todo/title text) {:the :app.todo/title})";
+    let expected = the_claim(shown, "todo/title")?;
+    let claim = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
+    assert_eq!(claim, expected);
+    assert_eq!(claim.refers(), expected.refers());
+    assert_eq!(claim.form.to_string(), shown);
+    assert_eq!(claim.layer, None);
+    assert_eq!(claim.the, "app.todo/title");
     // A record the head applies its name to, and a description.
     let card = the_claim(
         "; How a todo is shown.\n(claim (:todo/card {:title text}) :app.todo/card)",
         "todo/card",
     )?;
     assert_eq!(card.the, "app.todo/card");
-    Ok(())
-}
-
-/// A claim that says its layer in its head and another after it is
-/// refused, naming both; one that says the same layer in both is read.
-/// Nothing is declared of a refused claim.
-#[dialog_common::test]
-fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
-    let text = "(claim (:todo/title text :in :memory) {:the :app.todo/title :in :session})";
-    let refused = refusals(text)?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Layered(_, head, after)]
-            if head == ":memory" && after == ":session"),
-        "{refused:?}"
-    );
-    let mut relations = Relations::new();
-    let said = phase::declare(&phase::read(text)?, &mut relations);
-    assert!(
-        matches!(said.as_slice(), [(_, (_, Error::Layered(..)))]),
-        "{said:?}"
-    );
-    assert!(relations.claims("todo/title").is_empty());
-    // A head that ends with anything but its layer is no claim.
+    // A head that ends with anything but a layer is no claim.
     let refused = refusals("(claim (:todo/title text :at :memory) :app.todo/title)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("is no claim")),
@@ -125,44 +129,24 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
     Ok(())
 }
 
-/// A command's attribute may follow its head bare, and its layer end its
-/// head in place of the channel; either way it is a claim of one value
-/// an invocation, as any claim with no star is, and the claim written
-/// out in full in the channel is the same claim.
+/// A command is a claim like any other: its attribute may follow its
+/// head bare or under `:the`, the same claim either way, one value an
+/// invocation as any claim with no star is; its `!` name is that claim
+/// in the channel (R46).
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
-        "(command (:todo/toggle! {:item entity}) :app.todo/toggle)",
+        "(claim (:todo/toggle {:item entity}) :app.todo/toggle)",
         "todo/toggle!",
     )?;
     let mapped = the_claim(
-        "(command (:todo/toggle! {:item entity}) {:the :app.todo/toggle})",
+        "(claim (:todo/toggle {:item entity}) {:the :app.todo/toggle})",
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
     assert!(bare.in_channel());
     assert_eq!(bare.layer.as_deref(), Some("channel"));
     assert_eq!(bare.selector(), phase::Selector::One);
-    let layered = the_claim(
-        "(command (:todo/toggle! {:item entity} :in :memory) :app.todo/toggle)",
-        "todo/toggle!",
-    )?;
-    assert_eq!(layered.layer.as_deref(), Some("memory"));
-    assert!(!layered.in_channel());
-    // A claim written as a claim in the channel is the command's claim.
-    let claimed = the_claim(
-        "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :channel})",
-        "todo/toggle!",
-    )?;
-    assert_eq!(claimed.signature(), bare.signature());
-    assert_eq!(
-        (
-            claimed.the.as_str(),
-            claimed.layer.as_deref(),
-            claimed.selector()
-        ),
-        (bare.the.as_str(), bare.layer.as_deref(), bare.selector())
-    );
     Ok(())
 }
 
@@ -173,17 +157,11 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
 /// view derives into.
 #[dialog_common::test]
 fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
-    let tag = the_claim(
-        "(claim (:todo/tag* text :in :memory) :app.todo/tag)",
-        "todo/tag*",
-    )?;
+    let tag = the_claim("(claim (:todo/tag* text) :app.todo/tag)", "todo/tag*")?;
     assert_eq!(tag.selector(), phase::Selector::Many);
     assert!(tag.starred());
     assert_eq!(tag.the, "app.todo/tag");
-    let title = the_claim(
-        "(claim (:todo/title text :in :memory) :app.todo/title)",
-        "todo/title",
-    )?;
+    let title = the_claim("(claim (:todo/title text) :app.todo/title)", "todo/title")?;
     assert_eq!(title.selector(), phase::Selector::One);
     // Said, and agreeing.
     assert_eq!(
@@ -232,7 +210,7 @@ fn it_reads_how_many_values_a_relation_holds_from_its_star() -> Result<()> {
     // A command's claim, which the notation writes many with no star, is
     // not refused: each invocation is a fact.
     assert!(
-        refusals("(command (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
+        refusals("(claim (:todo/create {:title text}) :app.todo/create)")?.is_empty(),
         "a command is declared"
     );
     Ok(())
@@ -247,7 +225,7 @@ fn it_refuses_an_attribute_that_ends_in_a_star() -> Result<()> {
     for text in [
         "(claim (:todo/tag* text) :app.todo/tag*)",
         "(claim (:todo/tag* text) {:the :app.todo/tag*})",
-        "(command (:todo/ping {:n text}) :app.todo/ping*)",
+        "(claim (:todo/ping {:n text}) :app.todo/ping*)",
     ] {
         let refused = refusals(text)?;
         assert!(
@@ -304,14 +282,14 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook
         .submit(
-            "(claim (:todo/title text :in :memory) :app.todo/title)
-             (claim (:todo/tag* text :in :memory) :app.todo/tag)
-             (command (:todo/retitle! {:todo entity :title text}) :app.todo/retitle)
-             (command (:todo/label! {:todo entity :tag text}) :app.todo/label)
-             (assert (?todo :todo/title ?title)
-               (_ :todo/retitle! {:todo ?todo :title ?title}))
-             (assert (?todo :todo/tag* ?tag)
-               (_ :todo/label! {:todo ?todo :tag ?tag}))",
+            "(claim (:todo/title text) :app.todo/title)
+             (claim (:todo/tag* text) :app.todo/tag)
+             (claim (:todo/retitle {:todo entity :title text}) :app.todo/retitle)
+             (claim (:todo/label {:todo entity :tag text}) :app.todo/label)
+             (induce {:when   #{(_ :todo/retitle! {:todo ?todo :title ?title})}
+                      :assert #{(?todo :todo/title ?title)}})
+             (induce {:when   #{(_ :todo/label! {:todo ?todo :tag ?tag})}
+                      :assert #{(?todo :todo/tag* ?tag)}})",
         )
         .await?;
     assert!(said.is_empty(), "{said:?}");
@@ -385,10 +363,12 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
 /// declares is refused as undeclared.
 #[dialog_common::test]
 async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
-    let claims = "(claim (:todo/status [:todo :done] :in :memory) :app.todo/status)
-                  (command (:todo/done! {:todo entity}) :app.todo/done)";
-    let bare = "(assert (?todo :todo/status :done) (:todo/done! {:todo ?todo}))";
-    let blank = "(assert (?todo :todo/status :done) (_ :todo/done! {:todo ?todo}))";
+    let claims = "(claim (:todo/status [:todo :done]) :app.todo/status)
+                  (claim (:todo/done {:todo entity}) :app.todo/done)";
+    let bare = "(induce {:when   #{(:todo/done! {:todo ?todo})}
+                         :assert #{(?todo :todo/status :done)}})";
+    let blank = "(induce {:when   #{(_ :todo/done! {:todo ?todo})}
+                          :assert #{(?todo :todo/status :done)}})";
     let relations = {
         let mut relations = Relations::new();
         let refused = phase::declare(&phase::read(claims)?, &mut relations);
@@ -424,12 +404,14 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
     let refused = refusals(&format!(
         "{claims}
          (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
-         (assert (?todo :todo/status :done) (:todo/pick {{:todo ?todo}}))"
+         (induce {{:when   #{{(:todo/pick {{:todo ?todo}})}}
+                  :assert #{{(?todo :todo/status :done)}}}})"
     ))?;
     assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!(
         "{claims}
-         (assert (?todo :todo/status :done) (:todo/undone {{:todo ?todo}}))"
+         (induce {{:when   #{{(:todo/undone {{:todo ?todo}})}}
+                  :assert #{{(?todo :todo/status :done)}}}})"
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":todo/undone"),
@@ -442,8 +424,8 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 /// `(max ?r)` (`design/notation-integration.md`, A3), each reading its
 /// own claim of ranked titles.
 const CARDS: &str = r#"
-    (claim (:doc/local* {:rank integer :title text} :in :memory) :app.doc/local)
-    (claim (:doc/shared* {:rank integer :title text} :in :memory) :app.doc/shared)
+    (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
+    (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
@@ -532,8 +514,8 @@ async fn it_reveals_the_next_candidate_and_withdraws_with_none() -> Result<()> {
 
 /// The claims [`CARDS`] reads.
 const CARD_CLAIMS: &str = r#"
-    (claim (:doc/local* {:rank integer :title text} :in :memory) :app.doc/local)
-    (claim (:doc/shared* {:rank integer :title text} :in :memory) :app.doc/shared)"#;
+    (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
+    (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)"#;
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
@@ -705,7 +687,7 @@ fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
         ("min", "max"),
     ] {
         let refused = refusals(&format!(
-            r#"(claim (:doc/local* {{:rank integer :at integer :title text}} :in :memory) :app.doc/local)
+            r#"(claim (:doc/local* {{:rank integer :at integer :title text}}) :app.doc/local)
                (concept (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}})
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
         ))?;

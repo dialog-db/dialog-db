@@ -112,6 +112,13 @@ impl<E: Writer + Pulls> Replica<E> {
     }
 }
 
+/// The rules a branch reports it does not evaluate, each with why.
+const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r :rule/error* ?v))";
+
+/// The rules a commit set aside, each with why, kept in the session.
+const ASIDE: &str = "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
+     (select (?r :rule/aside* ?v :in :session))";
+
 /// The counts each board's tally answers, as `b:N n` text.
 const TALLIES: [&str; 3] = [
     "(b:1 :p/tally {:n 2})",
@@ -451,12 +458,13 @@ async fn retracted_as_a_peer<E: Writer>(
         .transact(|mut transaction| {
             let facts = facts.clone();
             async move {
+                // Retracted as the engine's own: no application writes a
+                // rule's storage (R39).
                 for claim in facts {
-                    transaction = transaction.retract(dialog_query::AttributeStatement {
-                        the: claim.the.clone(),
+                    transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                        the: claim.the.clone().into(),
                         of: claim.of.clone(),
                         is: claim.is.clone(),
-                        cardinality: Some(dialog_query::Cardinality::Many),
                     });
                 }
                 Ok::<_, anyhow::Error>(transaction)
@@ -522,7 +530,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     assert_eq!(one, ["(b:3 :board/name \"Solo\")"]);
     let (definition, needed) = needing_rule(&here.analyzer, tally)?;
     assert!(needed.starts_with("dialog.n.f."), "{needed}");
-    let errors = "(select (dialog.rule/error of: ?r is: ?v))";
+    let errors = ERRORS;
     assert!(
         !there
             .rows(errors)
@@ -773,9 +781,7 @@ async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
     assert_eq!(rows, TALLIES, "the counts return by sync");
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(
-        there
-            .rows("(select (dialog.rule/error of: ?r is: ?v))")
-            .await?,
+        there.rows(ERRORS).await?,
         Vec::<String>::new(),
         "no rule is reported"
     );
@@ -906,11 +912,14 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
     replica
         .write(
             "(concept (?b :p/two {:n ?n :s ?s}) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
-(concept (?b :p/ne {:n ?n}) (?b != b:3) (?b :board/score* (count ?n)))
+(concept (?b :p/ne {:n ?n}) (unless (?b = b:3)) (?b :board/score* (count ?n)))
 (concept (?held :p/nm1 {:n ?n}) (?held :board/name _) (?held :board/score* (count ?n)))
 (concept (?b :p/nm2 {:n ?held}) (?b :board/name _) (?b :board/score* (count ?held)))
 (concept (?b :p/nm3 {:n ?none}) (?b :board/name _) (?b :board/score* (distinct ?none)))
-(assert (?b :p/flag \"big\") (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))",
+(induce {:when   #{(?b :board/name _)
+                   (?b :board/score* (count ?n))
+                   (?n > 1)}
+         :assert #{(?b :p/flag \"big\")}})",
         )
         .await?;
     let cases: [(&str, &[&str]); 9] = [
@@ -1072,7 +1081,10 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     let flag = "(claim (:p/flag text) :app.p/flag)
-(assert (?b :p/flag \"empty\") (?b :board/name _) (?b :board/score* (count ?n)) (?n = 0))";
+(induce {:when   #{(?b :board/name _)
+                   (?b :board/score* (count ?n))
+                   (?n = 0)}
+         :assert #{(?b :p/flag \"empty\")}})";
     let flags = "(select (?b :p/flag ?v))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
@@ -1122,20 +1134,12 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
             .filter(|row| row.contains(&induced.to_string()))
             .collect()
     };
-    let aside = reported(
-        there
-            .rows("(select (dialog.rule/set-aside of: ?r is: ?v))")
-            .await?,
-    );
+    let aside = reported(there.rows(ASIDE).await?);
     assert!(
         matches!(aside.as_slice(), [row] if row.contains("needs") && row.contains(&needed)),
         "{aside:?}"
     );
-    let errors = reported(
-        there
-            .rows("(select (dialog.rule/error of: ?r is: ?v))")
-            .await?,
-    );
+    let errors = reported(there.rows(ERRORS).await?);
     assert!(
         matches!(errors.as_slice(), [row] if row.contains("needs:") && row.contains(&needed)),
         "{errors:?}"
@@ -1152,12 +1156,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
         "writing it again repairs it"
     );
     assert!(
-        reported(
-            there
-                .rows("(select (dialog.rule/error of: ?r is: ?v))")
-                .await?
-        )
-        .is_empty(),
+        reported(there.rows(ERRORS).await?).is_empty(),
         "nothing is reported once the fold rule is back"
     );
     Ok(())
@@ -1660,9 +1659,7 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
     let (rows, left) = left_out_of(&there.branch, &there.analyzer, &there.operator, select).await?;
     assert!(rows.is_empty(), "{rows:?}");
     assert!(needs_left_out(&left, &definition, &needed), "{left:?}");
-    let errors = there
-        .rows("(select (dialog.rule/error of: ?r is: ?v))")
-        .await?;
+    let errors = there.rows(ERRORS).await?;
     assert!(
         errors.iter().any(|row| row.contains(&rule.to_string())),
         "the malformed rule is reported: {errors:?}"

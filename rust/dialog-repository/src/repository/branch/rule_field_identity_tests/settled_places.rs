@@ -1,19 +1,15 @@
 //! What a commit leaves under the entities it retracts rule bodies from,
 //! once every write is in, in the shapes the eighth review of the
-//! withdrawal probed: two entities settled by firings in one commit, a
-//! rule retracted while its `channel:` reader is installed, a last body
+//! withdrawal probed: a rule retracted while its `channel:` reader is
+//! installed, a last body
 //! this release cannot read, an index no body writes, and a rule beside
 //! the body of another rule that is withdrawn.
 
 use super::*;
 
-fn statement(the: &str, of: &Entity, is: Value) -> Result<AttributeStatement> {
-    Ok(AttributeStatement {
-        the: relation(the)?,
-        of: of.clone(),
-        is,
-        cardinality: Some(Cardinality::Many),
-    })
+/// A fact as [`as_written`] writes it.
+fn statement(the: &str, of: &Entity, is: Value) -> Result<Written> {
+    as_written(the, of, is)
 }
 
 /// `facts`, in the order [`rule_facts`] answers.
@@ -35,116 +31,6 @@ async fn indexes_of<S: PeerSpace>(
         .into_iter()
         .filter(|(the, _)| *the != source)
         .collect())
-}
-
-/// The entity this release gives [`alike`] holds `main`'s body of it and
-/// of the rule reading `c` in `channel:`, with the indexes they share,
-/// and the `channel:` reader is installed under its own identity too.
-/// One commit names both of this release's bodies on commands a
-/// `retract!` rule fires on: `alike`'s `main` body under the entity, the
-/// `channel:` reader's under its identity. Nothing of either rule is
-/// left under either entity, neither derives anything, and
-/// `upgrade_rules` finds nothing.
-async fn two_entities_scenario<S: PeerSpace>(
-    session: &Peer<S, Session>,
-    peer: &Peer<S>,
-    inductive: bool,
-) -> Result<()> {
-    let rule = Alike::new(inductive)?;
-    let channel = Alike::reading(inductive, Some("channel:"))?;
-    let entity = rule.this();
-    let source = source_attr().as_str().to_string();
-    let repo = test_repo(session, peer).await;
-    let branch = repo.branch("main").open().perform(session).await?;
-    let mut facts = indexes_of(&repo, session, &rule).await?;
-    facts.push((source.clone(), Value::Bytes(rule.before())));
-    facts.push((source.clone(), Value::Bytes(rule.before_in_channel())));
-    landed(&branch, session, &entity, facts).await?;
-    channel.write(&branch, session, false).await?;
-    branch
-        .transaction()
-        .assert(&retracting_bodies(false)?)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
-
-    let (first, second): (Entity, Entity) = ("cmd:first".parse()?, "cmd:second".parse()?);
-    branch
-        .transaction()
-        .assert(statement(
-            "kill/target",
-            &first,
-            Value::Entity(entity.clone()),
-        )?)
-        .assert(statement(
-            "kill/bytes",
-            &first,
-            Value::Bytes(rule.before()),
-        )?)
-        .assert(statement(
-            "kill/target",
-            &second,
-            Value::Entity(channel.this()),
-        )?)
-        .assert(statement(
-            "kill/bytes",
-            &second,
-            Value::Bytes(channel.encode()),
-        )?)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-
-    let branch = repo.branch("main").load().perform(session).await?;
-    let none: Vec<(String, Value)> = Vec::new();
-    assert_eq!(
-        rule_facts(&branch, session, &entity).await?,
-        none,
-        "nothing of either rule is left under the entity alike's body was retracted from"
-    );
-    assert_eq!(
-        rule_facts(&branch, session, &channel.this()).await?,
-        none,
-        "nothing of the channel: reader is left under its identity"
-    );
-    assert!(
-        !rule.fires(&repo, &branch, session).await?,
-        "the retracted rule derives nothing"
-    );
-    let upgraded = branch.upgrade_rules().perform(session).await?;
-    assert_eq!(
-        upgraded.revision, None,
-        "the upgrade finds nothing: {upgraded:?}"
-    );
-    Ok(())
-}
-
-#[dialog_common::test]
-async fn it_withdraws_two_rules_firings_retract_under_two_entities_in_one_commit_on_a_volatile_branch()
--> Result<()> {
-    for inductive in [false, true] {
-        let (session, peer) = test_session_with_peer().await;
-        two_entities_scenario(&session, &peer, inductive).await?;
-    }
-    Ok(())
-}
-
-/// Native only: the filesystem provider is the native one. The web run
-/// of `it_withdraws_two_rules_firings_retract_under_two_entities_in_one_commit_on_a_volatile_branch`
-/// pins the same scenario there.
-#[cfg(not(target_arch = "wasm32"))]
-#[dialog_common::test]
-async fn it_withdraws_two_rules_firings_retract_under_two_entities_in_one_commit_on_a_filesystem_branch()
--> Result<()> {
-    for inductive in [false, true] {
-        let root = tempfile::tempdir()?;
-        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-        two_entities_scenario(&session, &peer, inductive).await?;
-    }
-    Ok(())
 }
 
 /// The entity this release gives [`alike`] holds `main`'s body of it and

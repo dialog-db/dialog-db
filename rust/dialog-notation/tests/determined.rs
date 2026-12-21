@@ -130,30 +130,32 @@ const LAYERED: &str = r#"
 (claim (:todo/title text) :app.todo/title)
 (claim (:todo/view {:html any}) :app.todo/view)"#;
 
-/// A cardinality-one read `:in` a layer a variable nothing else binds is
-/// refused, at a root as in a repeat: a read without a star is
-/// single-valued (`election.rs`,
-/// `an_unstarred_claim_read_in_a_free_layer_is_refused`).
+/// A cardinality-one read `:in` a layer a variable nothing else binds
+/// reads one value a layer, many a subject (R45): a root that shows it in
+/// one place is refused at the check, `ShapeError::Undetermined`, and
+/// nothing is kept; a repeat that holds a set of them is accepted.
 #[dialog_common::test]
-fn it_refuses_a_read_in_a_layer_nothing_binds() -> Result<()> {
-    for rule in [
-        "(deduce (?t :todo/view {:html [:p ?title]})
-  (?t :todo/title ?title :in ?layer))",
-        "(claim (:list/todo* entity) :app.list/todo)
+fn it_holds_a_read_in_a_layer_nothing_binds_to_many() -> Result<()> {
+    let (refused, steps) = refusal(&format!(
+        "{LAYERED}\n(deduce (?t :todo/view {{:html [:p ?title]}})
+  (?t :todo/title ?title :in ?layer))"
+    ))?;
+    assert!(
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "title"),
+        "{refused:?}"
+    );
+    assert_eq!(steps, 0, "nothing is kept");
+    let (refused, _) = refusal(&format!(
+        "{LAYERED}
+(claim (:list/todo* entity) :app.list/todo)
 (claim (:list/view any) :app.list/view)
 (claim (:list/name text) :app.list/name)
-(deduce (?l :list/view {:titles [... #{{:title ?title}}]})
+(deduce (?l :list/view {{:titles [... #{{{{:title ?title}}}}]}})
   (?l :list/name _)
   (?l :list/todo* ?t)
-  (?t :todo/title ?title :in ?layer))",
-    ] {
-        let (refused, steps) = refusal(&format!("{LAYERED}\n{rule}"))?;
-        assert!(
-            matches!(&refused, Some(Error::EveryLayer(_, layer)) if layer == "layer"),
-            "{refused:?}"
-        );
-        assert_eq!(steps, 0, "nothing is kept");
-    }
+  (?t :todo/title ?title :in ?layer))"
+    ))?;
+    assert!(refused.is_none(), "{refused:?}");
     Ok(())
 }
 

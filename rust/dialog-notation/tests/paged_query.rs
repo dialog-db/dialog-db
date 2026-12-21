@@ -35,8 +35,8 @@ const ROWS: &str = r#"
 (assert (message:1 :message/at "0010" :message/body "one"))
 (assert (message:2 :message/at "0020" :message/body "two"))
 (assert (message:3 :message/at "0030" :message/body "three"))
-(assert (window:1 :window/list list:todos :window/from "b" :window/to "d"))
-(assert (window:2 :window/list list:messages :window/from "0015" :window/to "0100"))
+(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "b" :in :session)) (assert (window:1 :window/to "d" :in :session))
+(assert (window:2 :window/list list:messages :in :session)) (assert (window:2 :window/from "0015" :in :session)) (assert (window:2 :window/to "0100" :in :session))
 "#;
 
 /// The select `asked`, checked after the documents, as the subscription
@@ -217,7 +217,7 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
 
     write(
         &mut notebook,
-        r#"(assert (window:1 :window/list list:todos :window/from "c" :window/to "e"))"#,
+        r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#,
     )
     .await?;
     let moved_to = notebook.frame(&mut page).await?;
@@ -229,8 +229,7 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
 /// The bounds read from the window's `session:` facts by a concept of
 /// its span (spike finding 2): the keys of the members of the window's
 /// list in its range, which a `deduce` concludes. The bounds were the
-/// query's own parameters, `(select (list/span list:todos from: "b" to:
-/// "d" is: ?k))`; parameters no premise binds went with `query`
+/// query's own parameters; parameters no premise binds went with `query`
 /// (2026-12-13), and the window holds them. Moving the window moves the
 /// span.
 #[dialog_common::test]
@@ -239,7 +238,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
     write(
         &mut notebook,
         r#"(concept (?w :list/span* {:key ?k})
-             (?w :window/list ?l :window/from ?lo :window/to ?hi)
+             (?w :window/list ?l :in :session) (?w :window/from ?lo :in :session) (?w :window/to ?hi :in :session)
              (?l :list/item* {?k ?r})
              (?lo <= ?k)
              (?k < ?hi))"#,
@@ -261,7 +260,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
 
     write(
         &mut notebook,
-        r#"(assert (window:1 :window/list list:todos :window/from "c" :window/to "e"))"#,
+        r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#,
     )
     .await?;
     let (span, diagnostics) = notebook
@@ -315,7 +314,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
             .await?;
         Ok(())
     };
-    staged(r#"(assert (window:1 :window/list list:todos :window/from "b" :window/to "d"))"#)
+    staged(r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "b" :in :session)) (assert (window:1 :window/to "d" :in :session))"#)
         .await?;
 
     let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
@@ -334,7 +333,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
 
     // The renderer moves the window: each bound is of one value a
     // window, so the new ones succeed the old.
-    staged(r#"(assert (window:1 :window/list list:todos :window/from "c" :window/to "e"))"#)
+    staged(r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#)
         .await?;
     stack.settle(&notebook.operator).await?;
     let edits = mount.apply(leveled.poll(&notebook.operator).await?)?;
@@ -385,8 +384,8 @@ async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
                (assert (todo:b :todo/title "b"))
                (assert (todo:c :todo/title "c"))
                (assert (todo:d :todo/title "d"))
-               (assert (window:1 :window/list list:todos :window/from {} :window/to {}))
-               (assert (window:3 :window/list list:starred :window/from {} :window/to {}))"#,
+               (assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from {} :in :session)) (assert (window:1 :window/to {} :in :session))
+               (assert (window:3 :window/list list:starred :in :session)) (assert (window:3 :window/from {} :in :session)) (assert (window:3 :window/to {} :in :session))"#,
             key("b"),
             key("d"),
             key("a"),

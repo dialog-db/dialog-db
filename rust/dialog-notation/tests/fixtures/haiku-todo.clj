@@ -7,7 +7,7 @@
 
 ; How a command ended. Transient.
 (claim (:command/status [:done :failed])
-  {:the :dialog.command/status :cardinality :one :in :channel})
+  {:the :dialog.command/status :cardinality :one})
 
 ; The path a page answers.
 (claim (:route/path text)
@@ -75,48 +75,48 @@
 ; ---- Commands ----
 ;
 ; A command is declared with `command`, a claim of facts kept in the
-; channel. Sending one, `(:todo/create {…})`, its name and its
+; channel. Sending one, `(:todo/create! {…})`, its name and its
 ; payload, writes its fact of the invocation, an entity derived from the
 ; relation and the payload. A rule's premise reads what was delivered as
 ; any fact, binding the invocation to work under it or writing `_` where
 ; it needs none.
 
 ; Add a todo to a list.
-(command (:todo/create {:list entity       ; The list it goes on.
+(claim (:todo/create {:list entity       ; The list it goes on.
                         :title text        ; What has to be done.
                         :position text})   ; Where in the list.
   {:the :app.todo/create})
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
-(assert* [(?todo :todo/title ?title :todo/status :todo)
-          (?list :list/item {?position ?todo})
-          (?task :command/status :done)]
+(effect (?task :todo/create! {:list ?list :title ?title :position ?position})
   :name :todo/add
 
-  (?task :todo/create {:list ?list :title ?title :position ?position})
-  ({:todo ?task} entity/from ?todo))
+  ({:todo ?task} entity/from ?todo)
+  (assert (?todo :todo/title ?title :todo/status :todo))
+  (assert (?list :list/item {?position ?todo}))
+  (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
-(command (:todo/complete {:todo entity})   ; The todo.
+(claim (:todo/complete {:todo entity})   ; The todo.
   {:the :app.todo/complete})
 
 ; No receipt is wanted, so the rule does not bind the invocation.
-(assert (?todo :todo/status :done)
+(effect (_ :todo/complete! {:todo ?todo})
   :name :todo/mark-done
 
-  (_ :todo/complete {:todo ?todo}))
+  (assert (?todo :todo/status :done)))
 
 ; Rename a todo.
-(command (:todo/rename {:todo entity       ; The todo.
+(claim (:todo/rename {:todo entity       ; The todo.
                         :title text})      ; Its new title.
   {:the :app.todo/rename})
 
-(assert* [(?todo :todo/title ?title)
-          (?task :command/status :done)]
+(effect (?task :todo/rename! {:todo ?todo :title ?title})
   :name :todo/retitle
 
-  (?task :todo/rename {:todo ?todo :title ?title}))
+  (assert (?todo :todo/title ?title))
+  (assert (?task :command/status! :done)))
 
 
 ; ---- Pages ----
@@ -147,12 +147,12 @@
   (?view = [:article
              [:h1 ?title]
              [:p ?status]
-             [:button {:onclick (:todo/complete {:todo ?todo})} "Done"]]))
+             [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]))
 
 
 ; ---- Data to start with ----
 
 (assert (list:home :list/name "Home"))
 
-(assert (:todo/create {:list list:home :title "Buy milk" :position "a"}))
-(assert (:todo/create {:list list:home :title "Call the plumber" :position "b"}))
+(assert (:todo/create! {:list list:home :title "Buy milk" :position "a"}))
+(assert (:todo/create! {:list list:home :title "Call the plumber" :position "b"}))

@@ -494,6 +494,7 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///
 /// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
 /// the order.
+#[cfg(test)]
 pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
     matches_in(tree, pattern, bindings, Order::Ranked)
 }
@@ -766,6 +767,22 @@ fn taken_row<'a>(rest: &Syntax, bindings: &'a Bindings) -> Option<&'a BTreeMap<S
     }
 }
 
+/// Refused where a run's `... ?rest` took named parts, `once: true`: a
+/// list or a set holds no named part, so filling one would drop it. Only
+/// a call puts them back, under their names.
+fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
+    match rests(run)
+        .filter_map(|rest| taken_row(rest, bindings))
+        .find_map(|taken| taken.iter().next())
+    {
+        Some((label, item)) => Err(Error::Refused(format!(
+            "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
+             are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Every `... p` of a run: each `p`.
 fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
     parts
@@ -791,6 +808,7 @@ fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
 /// call it reads as ([`called`]).
 ///
 /// A set is built in [`Order::Ranked`]; [`fill_in`] takes the order.
+#[cfg(test)]
 pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Syntax, Error> {
     fill_in(template, bindings, fresh, Order::Ranked)
 }
@@ -829,14 +847,14 @@ pub fn fill_in(
             Some(Binding::Many(trees)) => Syntax::Tuple(trees.clone()),
             Some(Binding::Row(_)) | None => Syntax::Variable(crate::syntax::tagged(name, fresh)),
         },
-        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, bindings, fresh, order)?),
+        Syntax::Tuple(items) => {
+            unplaced(items, bindings)?;
+            Syntax::Tuple(fill_run(items, bindings, fresh, order)?)
+        }
         Syntax::Map(_) if crate::select::is_set(template) => {
-            let filled = fill_run(
-                &members(template).unwrap_or_default(),
-                bindings,
-                fresh,
-                order,
-            )?;
+            let members = members(template).unwrap_or_default();
+            unplaced(&members, bindings)?;
+            let filled = fill_run(&members, bindings, fresh, order)?;
             match order {
                 Order::Ranked => set(filled),
                 Order::Written => written_set(filled),
