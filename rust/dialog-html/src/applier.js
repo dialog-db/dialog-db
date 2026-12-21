@@ -1,4 +1,4 @@
-// A page's applier of the wire contract, version 4 (`wire.rs`, "The
+// A page's applier of the wire contract, version 5 (`wire.rs`, "The
 // contract a page's applier keeps"): it applies the ops a `WireHost`
 // recorded to a mount root, and hands back a `Fired` for each bound event.
 // It knows nothing of what it draws: no view, command or row value reaches
@@ -8,10 +8,13 @@
 //   const applier = mount(root, (fired) => post(fired));
 //   applier.apply(ops); // throws, applying none, on a stream of another version
 //
-// Ops are as serde writes `WireOp` in JSON: `{"Begin": {"version": 4}}`,
+// Ops are as serde writes `WireOp` in JSON: `{"Begin": {"version": 5}}`,
 // `{"Create": {"id": 0, "node": {"Element": {...}}}}`, and so on.
 
-export const VERSION = 4;
+export const VERSION = 5;
+
+// The namespace of an element a stream says is SVG's.
+const SVG = "http://www.w3.org/2000/svg";
 
 /**
  * What one read takes off an event, as a `Datum`. A number that is not
@@ -144,8 +147,10 @@ export function mount(root, fire) {
       nodes.set(id, root.ownerDocument.createTextNode(node.Text));
       return;
     }
-    const { tag, attributes: given, events } = node.Element;
-    const element = root.ownerDocument.createElement(tag);
+    const { tag, namespace, attributes: given, events } = node.Element;
+    const element = namespace === "Svg"
+      ? root.ownerDocument.createElementNS(SVG, tag)
+      : root.ownerDocument.createElement(tag);
     nodes.set(id, element);
     attributes(element, given);
     bind(id, element, events);
@@ -157,6 +162,12 @@ export function mount(root, fire) {
     if ("Text" in node) {
       held.textContent = node.Text;
       return;
+    }
+    // A node keeps the namespace it was made in: a Set of another is no
+    // content of this node.
+    const svg = node.Element.namespace === "Svg";
+    if ((held.namespaceURI === SVG) !== svg) {
+      throw new Error(`node ${id} is not in the namespace its Set says`);
     }
     attributes(held, node.Element.attributes);
     bind(id, held, node.Element.events);
