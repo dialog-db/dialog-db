@@ -19,23 +19,29 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 
 ## Working model, from source text (Irakli, 2026-12-21; being worked out)
 
-Irakli chose relations about whole forms, keeping the 2026-11-11 decision that a form is one record: "I meant 1st. And I imagine starting with source text which reader turns into syntax/source relation. Maybe entity is something like source:{hash} and we then create relation to it's from:.. that is read from that has syntax/source not sure it all makes sense but lets consider and figure out".
+Decided by Irakli:
+- Relations about whole forms; a form stays one value, as decided 2026-11-11 (option 1, "I meant 1st").
+- "If form is in two places that is separate relation representing a location of the form and rest should be shared." A form is named by its content; where it was written is a relation of its own.
 
-The agent's reading, to confirm:
+The tree is the one decided 2026-11-11 (`design-forms.md`, "The syntax tree"). `(app/greet person:ada "Hello")` is
 
 ```clj
-source:H  :syntax/source  "(app/greet person:ada \"Hello\")"   ; the text, under the entity its hash names
-form:F    :syntax/form    {head: app/greet parts: [person:ada "Hello"]}   ; what the reader read, one record
-form:F    :syntax/from    source:H                                     ; where it was read from
-form:F    :syntax/expansion  {…}                                       ; deduced by macros
-?part     :syntax/fail    "why"                                        ; deduced by macros
+{type: :application
+ operator: {type: :reference name: app/greet}
+ operand: {type: :parameters
+           items: [{type: :constant value: person:ada} {type: :constant value: "Hello"}]}}
 ```
 
-Agenda, one at a time:
-1. What names a form: its content (`form:` and the hash of its tree, as `syntax.form` does today), or its occurrence (a source and a place in it)?
-2. Is `:syntax/expansion` a live relation, which changes when macros change, or what the compile recorded? Irakli said compiled forms are not affected by later macros, and a deduced relation is live.
-3. How a subform of an expansion that still needs expanding gets its entity.
-4. What a macro reads, and the shape tests and the rest of today's vocabulary, reviewed one by one.
+The pipeline, step by step (the agent's draft over the three phases decided 2026-11-12, `design-pipeline.md`):
+
+| Step | Takes | Gives, as relations | Done by |
+|---|---|---|---|
+| 1. read | text | each top-level form `form:F` with `:syntax/form` its tree, and `:syntax/at` where it was written | a formula: parsing text is not a rule |
+| 2. expand | `form:F` | `:syntax/expansion`, the tree it becomes (itself a form, expanded in turn until it is a core form); `:syntax/fail` and `:syntax/warn` at a path in the tree | rules: macros |
+| 3. verdict | the relations of step 2 | a form is refused where a `fail` holds, where two expansions differ, or where nothing applies | rules over step 2's relations |
+| 4. compile | a core form | what dialog runs, with its sites back to the form (#1185) | a formula; its result recorded, so later macros change nothing compiled |
+
+Open, one at a time: what `:syntax/at` points into (a `source:` entity named by the text's hash, or no entity); whether the text is stored; how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
 
@@ -149,6 +155,8 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
 
 ## History
+
+- 2026-12-21, night. The agent had written a made-up tree, `{head: … parts: …}`; replaced by the decided one. Irakli decided a form's location is a relation of its own and the rest shared, and asked for the pipeline from text to compiled, step by step, before more questions.
 
 - 2026-12-21, latest. Irakli did not recognise `(:map ?value)` or `send`, both from the prelude as agents wrote it, and asked to slow down and align. Decided: everything as relations. The probe of the prelude is dropped until the vocabulary it rests on is reviewed.
 
