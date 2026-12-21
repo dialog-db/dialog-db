@@ -2129,7 +2129,8 @@ impl Expander {
         let spoiled: BTreeSet<String> = self
             .skipping
             .keys()
-            .filter_map(|at| crate::phase::expand::expanded_word(trees.get(*at)?))
+            .filter_map(|at| trees.get(*at))
+            .flat_map(crate::phase::expand::expanded_words)
             .collect();
         let relations = crate::phase::document::read(
             &unskipped,

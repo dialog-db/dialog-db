@@ -731,34 +731,41 @@ impl Rule {
     }
 }
 
-/// The word a written rule about syntax is for, read from the `(expand
-/// pattern)` among its `:when` as written, so that it is found however
-/// the rest of the rule is refused: what tells which word's definition a
-/// refused clause spoils.
-pub(crate) fn expanded_word(form: &Syntax) -> Option<String> {
-    if form.applies() != Some("deduce") {
-        return None;
+/// Every word a written rule about syntax is for, as each `(expand
+/// pattern)` among its `:when` names one, read from the form as written
+/// so that it is found however the rest of the rule is refused: what
+/// tells which word's definition a refused clause spoils. `:when` is
+/// read wherever [`Core::read`] reads it, and further: a key of the map
+/// and a named part alike, and every collection under it, a set, a set
+/// within a set, a vector, searched through. A clause the reader itself
+/// drops, a struct that says `when:` twice, never reaches analysis, and
+/// spoils nothing, as reading it works.
+pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
+    fn gather(written: &Syntax, words: &mut Vec<String>) {
+        match written {
+            Syntax::Map(entries) => entries.iter().for_each(|(_, member)| gather(member, words)),
+            Syntax::Tuple(members) => members.iter().for_each(|member| gather(member, words)),
+            premise if premise.applies() == Some("expand") => {
+                if let Some(word) = premise
+                    .operand()
+                    .and_then(|operand| operand.items.first())
+                    .and_then(Syntax::applies)
+                    .filter(|word| !words.iter().any(|kept| kept == word))
+                {
+                    words.push(word.to_string());
+                }
+            }
+            _ => {}
+        }
     }
-    // The keys of the map are read as the form's terms where each is a
-    // keyword, and kept as the map otherwise.
-    let operand = form.operand()?;
-    let when = match (operand.terms.get("when"), operand.items.first()) {
-        (Some(when), _) => when,
-        (None, Some(Syntax::Map(entries))) => entries
-            .iter()
-            .find(|(key, _)| super::member(key) == Some("when"))
-            .map(|(_, when)| when)?,
-        _ => return None,
-    };
-    let premises: Vec<&Syntax> = match when {
-        Syntax::Map(members) => members.iter().map(|(_, member)| member).collect(),
-        premise => vec![premise],
-    };
-    premises
-        .into_iter()
-        .find(|premise| premise.applies() == Some("expand"))
-        .and_then(|expand| expand.operand()?.items.first()?.applies())
-        .map(str::to_string)
+    let mut words = Vec::new();
+    if form.applies() != Some("deduce") {
+        return words;
+    }
+    for when in super::core::when_written(form) {
+        gather(when, &mut words);
+    }
+    words
 }
 
 /// The refusal of a clause `form` of `word` whose definition another
@@ -1407,7 +1414,7 @@ impl Rules {
                     }
                 }
                 Err(refusal) => {
-                    spoiled.extend(expanded_word(form));
+                    spoiled.extend(expanded_words(form));
                     refused.push((at, refusal));
                 }
             }
@@ -1482,7 +1489,11 @@ impl Rules {
                 if self.defined.remove(word).is_some() {
                     self.let_go(word);
                 }
-                self.older.insert(word.clone(), rule.clone());
+                // An earlier document's rules of the word in this
+                // spelling are let go too: the expander keeps them all.
+                if self.older.insert(word.clone(), rule.clone()).is_some() {
+                    self.replaced.push(word.clone());
+                }
             }
         }
     }

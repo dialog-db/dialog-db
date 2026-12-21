@@ -15,7 +15,7 @@ use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Relations, Type};
-use super::expand::{Expanded, Rule, Rules, Walk, expanded_word, owned, placed, several};
+use super::expand::{Expanded, Rule, Rules, Walk, expanded_words, owned, placed, several};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
 /// What the phases made of a document.
@@ -208,7 +208,7 @@ fn define(
         trees
             .iter()
             .filter(|tree| !Rule::is(tree))
-            .filter_map(expanded_word),
+            .flat_map(expanded_words),
     );
     let defined = written.iter().map(|(at, _)| *at).collect();
     let older: Vec<(usize, String, String)> = trees
@@ -817,7 +817,8 @@ fn equated_right(tree: &Syntax) -> Syntax {
 fn held_words(trees: &[Syntax], refused: &[(usize, Refusal)]) -> BTreeSet<String> {
     refused
         .iter()
-        .filter_map(|(at, _)| expanded_word(trees.get(*at)?))
+        .filter_map(|(at, _)| trees.get(*at))
+        .flat_map(expanded_words)
         .collect()
 }
 

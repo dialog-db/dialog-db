@@ -312,7 +312,9 @@ fn a_word_with_a_refused_clause_is_refused_whole() {
 /// A definition is taken whole however its refused clause is refused:
 /// a `deduce` that is no rule about syntax as written (its `:assert` no
 /// set, a key no keyword), one that writes a name the notation keeps,
-/// and one refused after its rules are read (a spelling not built).
+/// one refused after its rules are read (a spelling not built), and one
+/// whose `(expand …)` is written anywhere `:when` is read or further (a
+/// set within its set, a `when:` beside the map, a vector).
 /// Checked form by form, the sound clause is refused beside it, and a use
 /// of the word on the same analyzer is a form nothing defines.
 #[dialog_common::test]
@@ -322,6 +324,9 @@ fn a_word_is_refused_whole_whatever_refuses_its_clause() {
         "(deduce {:when #{(expand (app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
         "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax (assert (card:a :dialog.n/x \"two\")))} :name :app/t2})",
         "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax ([1 2] ?x))} :name :app/t2})",
+        "(deduce {:when #{#{(expand (app/title ?x)) (:keyword ?x)}} :assert #{(refusal ?x \"no\" :bare)} :name :app/t2})",
+        "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2} when: #{(:keyword ?x)})",
+        "(deduce {:when [(expand (app/title ?x))] :assert #{(syntax ?x)} :name :app/t2})",
     ] {
         let mut analyzer = Analyzer::new().expect("the prelude");
         let checked = check_forms(
@@ -337,6 +342,35 @@ fn a_word_is_refused_whole_whatever_refuses_its_clause() {
         assert!(
             matches!(used.as_slice(), [Error::Refused(why)] if why.starts_with("(app/title)")),
             "{bad}: {used:?}"
+        );
+    }
+}
+
+/// A refused clause whose premises expand two words spoils both: each
+/// word's sound clause is refused beside it, and neither word is defined.
+#[dialog_common::test]
+fn a_refused_clause_spoils_every_word_it_expands() {
+    let mut analyzer = Analyzer::new().expect("the prelude");
+    let checked = check_forms(
+        &mut analyzer,
+        &format!(
+            "{CARDS}{}{}(deduce {{:when #{{(expand (app/aaa ?x)) (expand (app/title ?y))}} \
+             :assert #{{(syntax ?x)}} :name :app/t2}})\n",
+            titling("app/title", "app/title", "one"),
+            titling("app/aaa", "app/aaa", "two"),
+        ),
+    );
+    let refused = refused_in(&checked);
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(title), Error::Refused(aaa), _]
+            if title.contains("taken whole") && aaa.contains("taken whole")),
+        "{refused:?}"
+    );
+    for word in ["app/title", "app/aaa"] {
+        let used = refused_in(&check_forms(&mut analyzer, &format!("{CARDS}({word})")));
+        assert!(
+            matches!(used.as_slice(), [Error::Refused(why)] if why.starts_with(&format!("({word})"))),
+            "{word}: {used:?}"
         );
     }
 }
@@ -381,6 +415,35 @@ const OLDER_TITLE: &str =
 
 /// A use of `app/title` the older spelling's macro expands: a premise.
 const PREMISE: &str = "(select (app/title ?e ?t))";
+
+/// A later document's definition of a word in the older spelling
+/// replaces an earlier one's in that spelling: the use expands by the
+/// later alone, not by both as two that tie.
+#[dialog_common::test]
+fn a_later_older_spelling_definition_replaces_the_earlier() {
+    let later =
+        "(rule (syntax (xyz.card ?e title: \"B\")) (expand (app/title ?e ?t)) (:variable ?e))\n";
+    for whole in [true, false] {
+        let mut checking = {
+            let mut analyzer = Analyzer::new().expect("the prelude");
+            move |text: &str| match whole {
+                true => check(&mut analyzer, text),
+                false => check_forms(&mut analyzer, text),
+            }
+        };
+        let first = checking(&format!("{CARDS}{OLDER_TITLE}{PREMISE}"));
+        assert_eq!(refused_in(&first), Vec::<Error>::new(), "whole: {whole}");
+        let second = checking(&format!("{CARDS}{later}{PREMISE}"));
+        assert_eq!(refused_in(&second), Vec::<Error>::new(), "whole: {whole}");
+        let used = checking(&format!("{CARDS}{PREMISE}"));
+        assert_eq!(refused_in(&used), Vec::<Error>::new(), "whole: {whole}");
+        assert!(
+            analyzed(&used).contains("title: \"B\""),
+            "whole: {whole}: {}",
+            analyzed(&used)
+        );
+    }
+}
 
 /// A later document's definition replaces the earlier one whole in
 /// whichever spelling either is written: a word the older spelling
