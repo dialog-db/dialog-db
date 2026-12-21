@@ -14,6 +14,53 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a claim that would take another claim's place is refused
+
+[#1180](https://github.com/dialog-db/dialog-db/issues/1180).
+
+A claim names a relation by its short name, `(claim (:k/n natural)
+:xyz.k/n)`. Before, a later claim of the same name and value under
+another attribute, `(claim (:k/n natural) :abc.k/n)`, silently took
+its place. Everything that read `:k/n` then read `abc.k/n`, and what
+was written under `xyz.k/n` stopped answering. The same happened to a
+concept that infers its claim: a later claim of its name cut the
+concept's rows off from its readers, and its select answered nothing.
+Such a claim is now refused at the check, `Error::Supplants`.
+
+What this changes for you:
+
+- Refused, each where it was accepted before, with nothing written,
+  while what read the name answers as before:
+  - a claim of another attribute over a claim of an earlier document,
+    or over one declared earlier in the same document;
+  - a claim over the relation a concept infers its claim of, in a
+    later document, whether written or held by a rule about syntax;
+  - a second claim a rule about syntax holds, of a name and value
+    another use already holds under another attribute, in one
+    document, with or without a concept between them.
+- A claim declared again under the attribute it named before is
+  accepted, as before.
+- The error says what to do instead: give the claim another name, or
+  declare it as before; for a concept's relation, give the claim
+  another name, or declare the claim first and write the concept over
+  it.
+- New: `Error::Supplants(claim, earlier, by_concept)`, with the word
+  `supplants` where refusals are named.
+- To confirm: re-pointing a short name to another attribute may later
+  become an explicit operation. Until then it is refused.
+
+Why: what a check accepts must run. A claim that re-points a name
+changes what earlier documents answer without a word, and a peer's
+data cannot do it: the name a claim gives a relation is the checking
+session's, and a peer's facts stay under the attribute they name.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. Claims
+  are the checking session's; a stored rule keeps deriving into the
+  attribute it names. A document of the refused kind that an earlier
+  release accepted is refused when it is checked again.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
