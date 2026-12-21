@@ -643,7 +643,6 @@ impl Conjunction {
                                     seeded,
                                     env,
                                     None,
-                                    None,
                                     narrowing.clone(),
                                     descent.clone(),
                                 ),

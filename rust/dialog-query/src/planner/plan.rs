@@ -46,20 +46,10 @@ pub struct Header {
     pub binds: Environment,
     /// Variables already bound in the environment when this step runs.
     pub env: Environment,
-    /// Variables that a comparison with a constant, among the premises of the
-    /// same rule, filters. A concept can narrow its scans by the interval of
-    /// such a variable, since the comparison keeps the answer exact. `None`
-    /// when no comparison of the rule proved one, which is most rules.
-    pub proved: Option<Arc<Environment>>,
-    /// The comparisons of two variables among the premises of the same
-    /// rule, each read from the side of either variable ([`RelativeBound`]). A
-    /// read of a keyed collection whose key one of them compares with a
-    /// variable bound by an earlier step takes its key range from each
-    /// incoming row: a concept read by its key operand, an attribute read
-    /// of a collection's entries by its attribute variable, over which
-    /// the bound is restated. `None` when the rule compares no two
-    /// variables.
-    pub relative: Option<Arc<[RelativeBound]>>,
+    /// The ranges the comparisons among the premises of the same rule give
+    /// its reads ([`Ranges`]), shared by every step of the rule. `None` when
+    /// the rule compares nothing that gives a range, which is most rules.
+    pub ranges: Option<Arc<Ranges>>,
     /// Of a formula under `unless`, each output variable the rule reads
     /// through a sized number type ([`Kind::sized_view`]), with its type: the
     /// formula reads the value it makes through the type before it
@@ -72,6 +62,42 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
+}
+
+/// The ranges a rule's comparisons give the reads among its premises. One
+/// value behind one pointer in each step's [`Header`], so a step of a rule
+/// that compares nothing carries a single empty pointer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ranges {
+    /// Variables that a comparison with a constant filters. A concept can
+    /// narrow its scans by the interval of such a variable, since the
+    /// comparison keeps the answer exact. `None` when no comparison of the
+    /// rule proved one.
+    pub proved: Option<Environment>,
+    /// The comparisons of two variables, each read from the side of either
+    /// variable ([`RelativeBound`]). A read of a keyed collection whose key
+    /// one of them compares with a variable bound by an earlier step takes
+    /// its key range from each incoming row: a concept read by its key
+    /// operand, an attribute read of a collection's entries by its
+    /// attribute variable, over which the bound is restated. `None` when
+    /// the rule compares no two variables.
+    pub relative: Option<Arc<[RelativeBound]>>,
+}
+
+impl Ranges {
+    /// The ranges of `proved` and `relative`, or `None` when neither holds
+    /// any.
+    pub fn of(
+        proved: Option<Environment>,
+        relative: Option<Arc<[RelativeBound]>>,
+    ) -> Option<Arc<Self>> {
+        (proved.is_some() || relative.is_some()).then(|| Arc::new(Ranges { proved, relative }))
+    }
+
+    /// The comparisons of two variables, if any.
+    pub fn relative(ranges: Option<&Self>) -> Option<&Arc<[RelativeBound]>> {
+        ranges.and_then(|ranges| ranges.relative.as_ref())
+    }
 }
 
 /// A comparison of two variables, read as a bound of one of them: `key`
@@ -274,14 +300,9 @@ impl Plan {
         match self {
             Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
             Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
-            Plan::Concept(header, query) => query.evaluate_proved(
-                selection,
-                env,
-                header.proved,
-                header.relative,
-                header.narrowing,
-                descent,
-            ),
+            Plan::Concept(header, query) => {
+                query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
+            }
             Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -344,8 +365,7 @@ impl Plan {
             Plan::Concept(header, query) => Box::pin(query.evaluate_proved(
                 selection,
                 env,
-                header.proved,
-                header.relative,
+                header.ranges,
                 header.narrowing,
                 descent,
             )),
@@ -376,9 +396,9 @@ fn scan<'a, Env, M: Selection + 'a>(
 where
     Env: crate::Scope<'a>,
 {
-    match header.relative {
-        Some(relative) if query.takes_relative_bound(&header.env, &relative) => {
-            query.evaluate_each_row(env, selection, relative, descent)
+    match Ranges::relative(header.ranges.as_deref()) {
+        Some(relative) if query.takes_relative_bound(&header.env, relative) => {
+            query.evaluate_each_row(env, selection, relative.clone(), descent)
         }
         _ => query.evaluate_within(env, selection, descent),
     }

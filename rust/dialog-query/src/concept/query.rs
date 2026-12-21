@@ -23,7 +23,7 @@ use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::pattern::{self, Pattern};
-use crate::planner::{Disjunction, Plan, RelativeBound};
+use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -307,16 +307,6 @@ fn merge_parameters(
     merged.adopt_citations(result);
 
     Ok(Some(merged))
-}
-
-/// The ranges a rule's comparisons give a concept read that is a premise
-/// of it: the variables a comparison with a constant proved, and the
-/// comparisons of two variables ([`RelativeBound`]). Carried together from
-/// the plan's step to the read.
-#[derive(Clone, Default)]
-struct Ranges {
-    proved: Option<Arc<Environment>>,
-    relative: Option<Arc<[RelativeBound]>>,
 }
 
 /// Represents an application of a concept with specific term bindings.
@@ -706,13 +696,13 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
-        self.evaluate_proved(selection, env, None, None, None, Descent::default())
+        self.evaluate_proved(selection, env, None, None, Descent::default())
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a
-    /// rule whose comparisons with a constant filter the variables in `proved`,
-    /// and whose comparisons of two variables are `relative`.
-    /// See [`bounds`](Self::bounds) and
+    /// rule whose comparisons give the read `ranges`: the variables its
+    /// comparisons with a constant filter, and its comparisons of two
+    /// variables. See [`bounds`](Self::bounds) and
     /// [`relative_bounds`](Self::relative_bounds). The read is polled on
     /// `descent`, the descent of the read whose body it is a premise of, or
     /// none where it is read by itself (see [`nesting`]).
@@ -720,8 +710,7 @@ impl ConceptQuery {
         self,
         selection: M,
         env: &'a Env,
-        proved: Option<Arc<Environment>>,
-        relative: Option<Arc<[RelativeBound]>>,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -733,7 +722,7 @@ impl ConceptQuery {
                 Box::pin(selection),
                 env,
                 false,
-                Ranges { proved, relative },
+                ranges,
                 narrowing,
                 descent,
             );
@@ -760,14 +749,7 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(
-            built,
-            env,
-            true,
-            Ranges { proved, relative },
-            narrowing,
-            descent,
-        )
+        .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -780,7 +762,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         apart: bool,
-        ranges: Ranges,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -979,7 +961,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
-        ranges: Ranges,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -987,7 +969,6 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self;
-        let Ranges { proved, relative } = ranges;
 
         try_stream! {
             let mut selection = selection;
@@ -1116,44 +1097,47 @@ impl ConceptQuery {
             // A key range from the values each incoming row binds: a
             // window's read of its list, read row by row
             // ([`read_each_row`](Self::read_each_row)). Its stream is a box of
-            // its own, so a read that takes no such range holds nothing of it.
-            if let Some(ranged) = relative.as_deref()
-                && elect.is_none()
+            // its own, read by the loop that reads a plan's rows: a loop of
+            // its own here would add room for its row to this stream's state,
+            // which every read holds, ranged or not.
+            let each_row = elect.is_none()
                 && !widen
                 && reduced.is_empty()
-                && app.relative_bounds(&first, ranged, &mut Vec::new())
-            {
-                let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
-                let ranges = Ranges { proved, relative };
-                for await merged in app.read_each_row(rules, rows, env, ranges, narrowing, descent) {
+                && Ranges::relative(ranges.as_deref())
+                    .is_some_and(|ranged| app.relative_bounds(&first, ranged, &mut Vec::new()));
+
+            if reduced.is_empty() {
+                let read = if each_row {
+                    let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
+                    app.read_each_row(rules, rows, env, ranges, narrowing, descent)
+                } else {
+                    let plan = app.ranged_plan(
+                        &rules,
+                        &seeds,
+                        &first,
+                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
+                        narrowing.as_deref(),
+                    );
+                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                    let rows = stream::iter([Ok(first)]).chain(selection);
+                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, exact }, descent)
+                };
+                for await merged in read {
                     yield merged?;
                 }
                 return;
             }
-            let bounds = match &proved {
-                Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
-                _ => Vec::new(),
-            };
-            let plan = if bounds.is_empty() {
-                narrow_arc_disjunction(rules.plan(&seeds, &first), narrowing.as_deref())
-            } else {
-                let mut ranged = Environment::new();
-                for (field, _) in &bounds {
-                    ranged.add(field.clone());
-                }
-                Arc::new(narrow_disjunction(
-                    rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds),
-                    narrowing.as_deref(),
-                ))
-            };
+            let plan = app.ranged_plan(
+                &rules,
+                &seeds,
+                &first,
+                &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
+                narrowing.as_deref(),
+            );
             let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
             let rows = stream::iter([Ok(first)]).chain(selection);
 
-            if reduced.is_empty() {
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared: None, exact }, descent) {
-                    yield merged?;
-                }
-            } else if widen {
+            if widen {
                 // Folded rows and scanned rows both count as matches for
                 // the widening, so each input is evaluated on its own:
                 // the one shape where the pipeline is per row.
@@ -1196,6 +1180,46 @@ impl ConceptQuery {
         }
     }
 
+    /// The key ranges a comparison with a constant gives this read's scans
+    /// for the values `row` binds ([`bounds`](Self::bounds)): none where the
+    /// rule proved nothing, or where `ranged` is false, for a read that
+    /// elects or widens.
+    fn proved_bounds(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        ranged: bool,
+    ) -> Vec<(String, Kind)> {
+        match ranges.and_then(|ranges| ranges.proved.as_ref()) {
+            Some(proved) if ranged => self.bounds(row, proved),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The plan of this read's `rules` for `row`, its scans ranged by
+    /// `bounds` and narrowed by `narrowing`. A plan with no range comes from
+    /// the rules' cache.
+    fn ranged_plan(
+        &self,
+        rules: &ConceptRules,
+        seeds: &Parameters,
+        row: &Match,
+        bounds: &[(String, Kind)],
+        narrowing: Option<&ConceptNarrowing>,
+    ) -> Arc<Disjunction> {
+        if bounds.is_empty() {
+            return narrow_arc_disjunction(rules.plan(seeds, row), narrowing);
+        }
+        let mut ranged = Environment::new();
+        for (field, _) in bounds {
+            ranged.add(field.clone());
+        }
+        Arc::new(narrow_disjunction(
+            rules.plan_ranged(seeds, row, &ranged).bounded(bounds),
+            narrowing,
+        ))
+    }
+
     /// The rows of this read for each of `rows`, each read by a plan of its
     /// own that ranges its collections' scans by the bounds that row binds
     /// ([`relative_bounds`](Self::relative_bounds), with the constant ones of
@@ -1209,7 +1233,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         rows: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
-        ranges: Ranges,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
@@ -1217,30 +1241,15 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let app = self.clone();
-        let Ranges { proved, relative } = ranges;
         Box::pin(try_stream! {
             let seeds = app.seeds(false);
             for await each in rows {
                 let input = each?;
-                let mut bounds = match &proved {
-                    Some(proved) => app.bounds(&input, proved),
-                    None => Vec::new(),
-                };
-                if let Some(relative) = relative.as_deref() {
+                let mut bounds = app.proved_bounds(&input, ranges.as_deref(), true);
+                if let Some(relative) = Ranges::relative(ranges.as_deref()) {
                     app.relative_bounds(&input, relative, &mut bounds);
                 }
-                let plan = if bounds.is_empty() {
-                    narrow_arc_disjunction(rules.plan(&seeds, &input), narrowing.as_deref())
-                } else {
-                    let mut ranged = Environment::new();
-                    for (field, _) in &bounds {
-                        ranged.add(field.clone());
-                    }
-                    Arc::new(narrow_disjunction(
-                        rules.plan_ranged(&seeds, &input, &ranged).bounded(&bounds),
-                        narrowing.as_deref(),
-                    ))
-                };
+                let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
                 let reading = Reading { elect: None, widen: false, declared: None, exact };
@@ -1835,7 +1844,7 @@ impl ConceptQuery {
                     ),
                 )))));
             }
-            return Box::pin(self.evaluate_proved(selection, env, None, None, None, descent));
+            return Box::pin(self.evaluate_proved(selection, env, None, None, descent));
         }
         // The rows are boxed for the read to hand to its driver, and what
         // reads the relation is held in that box, where it had a box of

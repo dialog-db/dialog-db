@@ -101,9 +101,11 @@ impl Planner {
         let env = scope.clone();
         let mut bound = scope.clone();
         let mut remaining: Vec<Premise> = mem::take(&mut self.premises);
-        // Shared by every step, and absent for a rule that compares nothing
-        // with a constant.
-        let shared = self.proved.take().map(Arc::new);
+        // Shared by every step, and absent for a rule whose comparisons
+        // give no range.
+        let shared = Ranges::of(self.proved.take(), self.relative.take());
+        let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
+        let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
         let mut cost = 0;
 
@@ -117,11 +119,11 @@ impl Planner {
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
-                let narrowed = narrowed_cost(premise, &bound, shared.as_deref());
-                let relative = relative_cost(premise, &bound, self.relative.as_deref());
+                let narrowed = narrowed_cost(premise, &bound, proved);
+                let relative_cost = relative_cost(premise, &bound, relative);
                 // A read that a constant also narrows keeps that cost where
                 // it is lower: the run-time range only adds to it.
-                let cost = match (relative, narrowed) {
+                let cost = match (relative_cost, narrowed) {
                     (Some(relative), Some(narrowed)) => Some(relative.min(narrowed)),
                     (relative, _) => relative,
                 };
@@ -130,14 +132,7 @@ impl Planner {
                     .or(narrowed)
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
-                let cost = ranging_cost(
-                    cost,
-                    premise,
-                    &binds,
-                    &bound,
-                    &remaining,
-                    self.relative.as_deref(),
-                );
+                let cost = ranging_cost(cost, premise, &binds, &bound, &remaining, relative);
                 // Of two premises estimated alike, the one whose bindings
                 // let more of the remaining filters run is taken: the
                 // filters then cut the rows the other is read for. Only
@@ -179,8 +174,7 @@ impl Planner {
                     cost: step_cost,
                     binds,
                     env: step_env,
-                    proved: shared.clone(),
-                    relative: self.relative.clone(),
+                    ranges: shared.clone(),
                     viewed,
                     narrowing,
                 },
