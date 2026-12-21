@@ -1563,7 +1563,9 @@ mod tests {
             "dialog.rule/invalid",
             "dialog.rule/quarantined",
             "dialog.rule/error",
+            "dialog.rule/dormant",
             "dialog.rule/set-aside",
+            "dialog.attribute/revoked",
             "dialog.rulex/source",
         ] {
             assert!(is_reserved(the), "{the}");

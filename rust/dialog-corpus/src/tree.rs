@@ -1652,7 +1652,8 @@ pub fn selector_range(
 /// ([`Update::record`](crate::Update::record)); no application does
 /// ([`is_reserved`]). The other attributes under `dialog.rule/`
 /// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
-/// `dialog.rule/error`, `dialog.rule/set-aside`) are reports the engine
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// are reports the engine
 /// answers or writes of the rules a branch holds.
 pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/source",
@@ -1697,7 +1698,9 @@ const ENGINE_WRITTEN: [&str; 9] = [
 /// its API (`Transaction::declare` in `dialog-repository`): no statement
 /// writes them as the engine's own ([`is_engine_written`]), so an
 /// application's write of one, plain or recorded, is refused
-/// ([`is_reserved`]).
+/// ([`is_reserved`]). An attribute whose claim is revoked holds
+/// `dialog.attribute/revoked` on its entity instead, written the same
+/// way: no part of a declaration, so not among these.
 pub const ATTRIBUTE_STORAGE: [&str; 5] = [
     "dialog.attribute/identifier",
     "dialog.attribute/type",
