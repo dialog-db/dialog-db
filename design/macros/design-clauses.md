@@ -1,0 +1,98 @@
+# Macros: how matching clauses combine, where errors land, what a macro reads
+
+An implementation decision of the macros topic ([macros.md](../macros.md)). Phase: Directing. Nothing here is decided.
+
+## The four questions
+
+- **What do we know?** Macros are rules about syntax (Irakli, 2026-11-11), and nothing about them may depend on written order, naming or arrival. Today several clauses of one word can match a form, and the clause written first wins. Five surveys of prior art are in [prior-art-metaprogramming.md](prior-art-metaprogramming.md).
+- **What do we need to know?** How several matching clauses combine, where an error lands and what it stops, what a macro may read, and who may add clauses to a word someone else owns.
+- **Where are we?** The approach below is a proposal assembled from the prior art. No part of it is decided.
+- **Where are we going?** Irakli answers the questions at the end, one at a time.
+
+## Description
+
+A macro is a rule whose premise is `(expand pattern)` and whose conclusion is `(syntax template)` or `(refusal part "why")`:
+
+```clj
+(deduce {:when   #{(expand (app/greet ?who ?text))}
+         :assert #{(syntax (assert (?who :app/greeting ?text)))}})
+
+(app/greet person:ada "Hello")   ; becomes (assert (person:ada :app/greeting "Hello"))
+```
+
+Add a clause that catches a mistake, and both clauses match `(app/greet :someone "Hello")`:
+
+```clj
+(deduce {:when   #{(expand (app/greet ?who ?text)) (:keyword ?who)}
+         :assert #{(refusal ?who "is a keyword, and a greeting names someone")}})
+```
+
+Today the clause written first wins (`phase/prelude.clj`: "The first rule written here that applies is the step"). The prelude depends on it. `effect` has one expanding clause and four refusals, and a correct effect matches all five, so the refusals are fallbacks only because they are written last. `concept` with a `(max ?rank)` field matches both `:max-field` and the plain `:concept` clause. The test `refusal_codes.rs` expects one refusal of three clauses that match.
+
+The first macro design said otherwise: "No answer and two different answers are both refused" (`design/macros/primitive.md`, 2026-11-11). First match came in with the implementation.
+
+On 2026-12-21 Irakli chose to keep every matching expansion (option U), and preferred variant ranks to `unless`. He then asked (this sitting):
+
+> It seems like it would make sense for error to prevent expansion, although as written it's unclear to me where would error even land. … sometimes we may have multiple successful expansions so how do they merge is an interesting question, for which I have no clear answer.
+
+He also asked how a macro such as `view/html` can know its own markup and give errors and warnings, as a language server does, without that knowledge in the core, and how a macro reads what inference knows, which in dialog is probably premises.
+
+## Problem (draft)
+
+A word's clauses cannot say how their results combine. Written order is the only place an author's intent ("this clause is a fallback", "this check overrides that expansion", "keep both") is recorded, and written order may not decide anything.
+
+## What the prior art says
+
+Two families answer "several rules match" without order:
+
+| | Choose one by specificity | Keep all, combine by a declared merge |
+|---|---|---|
+| Who | GHC instances, Julia methods, Rust impls and specialization | Cinch tables, Flix and Bloom^L lattices, IncA, Datalog generally |
+| Several match | the most specific wins; two where neither is more specific are an error ("rather than arbitrarily picking a method", Julia) | every result is kept, and the relation declares how results for one key combine: all, a join (max, set, or), or `Const`, where two different values are a conflict and an error |
+| The fix for a clash | write a clause for the intersection | declare the merge, or make the results agree |
+| Order | declared nowhere; computed from patterns | where order truly matters, declared as edges ("`wrap/outer-of` instead of a CSS-style magic priority number"), and an unordered pair or a cycle is an error |
+
+Specificity was considered and set aside on 2026-12-21 in favour of U. U is the second family. The second family has an answer to "how do they merge" that dialog does not have yet: the merge is declared on the relation, and one of the declared merges is "must agree".
+
+On errors:
+
+- **Cinch.** A diagnostic is a row, with its span chosen by the rule that writes it. A refusal is a separate rule's row, not a candidate that competes with an expansion. "No rule handled this" is its own error, raised after everything else settles (`E-META-UNHANDLED-DERIVE`).
+- **syntax-parse.** When nothing matches, it reports the failures that got furthest into the form. A failed check outranks a failed shape at the same node, and ties are reported together. The report does not depend on clause order.
+- **JastAdd.** Errors are contributions from the node that is wrong to an unordered set.
+
+On what a macro reads and says:
+
+- **Turnstile.** A type is a property on syntax, and a rule reads a subterm's type after the subterm expands.
+- **Lux.** A macro asks for the type of a name and for the type expected where it is used.
+- **Cinch.** Rules read the compiler's tables. They write diagnostics with fixes, declared vocabularies (`meta attr`) that drive completion and "did you mean", and inline badges. All of it is the same data the command line checks.
+- **jerd.** Its author stored inferred types in the program and abandoned it: "I tried implementing this, and was in fact a bad user experience." A stored inference depends on how the code got there. What held up was storing an author's decision, such as a pinned hash.
+
+Third parties:
+
+- **Rust's orphan rule** exists so "overlap cannot be created accidentally when linking crates together".
+- **Cinch** lets a dependency's rules write diagnostics or code only with a grant.
+
+## Proposal (the agent's, to examine)
+
+1. **A refusal is a check, not a candidate.** `(refusal ?part "why")` is a diagnostic about the node `?part`, and any refusal of a form refuses it, whatever else matched. This is the "error prevents expansion" Irakli expects. A refusal clause must then say exactly when the form is wrong. Fallback refusals, the prelude's "no head" and "no name", stop being clauses.
+2. **"Nothing applies" is the notation's, with syntax-parse's report.** A form whose word has clauses, none of which expands or refuses, is refused once, and the report names the furthest the clauses got into it. A failed premise outranks a failed shape, and ties are reported together. A word gets a description of its shapes, as syntax-parse's syntax classes do, so that the report is written in the author's terms.
+3. **How expansions combine is declared on the word, with the cardinality concepts already use.**
+   - An unstarred word: every expansion must be the same once variables are renamed. Two different expansions are a conflict, refused at the check where the author can act, and set aside and reported when they come from a peer. This is Cinch's `Const` and the 2026-11-11 rule. It elects nothing.
+   - A starred word keeps every expansion: several concepts with alternative bodies.
+   - A ranked word (A2's sentinel) keeps the expansion of the highest variant, as Cinch's `Priority` lattice does. A tie at the top between different expansions is the same conflict as above, which answers #1206's tie question by the same rule.
+4. **Warnings and fixes are conclusions beside `syntax`.** `(warning ?part "why")` reports without blocking. A fix, an edit offered at a part, is checked before it is offered. `view/html` keeps its vocabulary as facts, the elements and the attributes each allows, and its rules conclude warnings and refusals from them. The same facts can drive completion. Nothing about HTML is in the core.
+5. **A macro reads facts, never what it writes.** Premises read claims, concepts and facts about other syntax nodes, such as an inferred type, as ordinary premises. Those facts are computed and never stored as part of the program (jerd). A macro that reads facts about its own output is refused at the check, as an aggregation through a cycle is today.
+6. **Who may add clauses to a word is a rule of its own** (open). Rust allows only the owner. Cinch requires a grant. Julia lets anyone, and errors at the use.
+7. **`:name` is not part of a rule about syntax.** The word is in the `expand` pattern. A name to find or retract a rule by is the bookmark, `(deduce {…} :name :app/greet)` (Irakli, this sitting).
+
+What it costs. The prelude's refusal clauses are rewritten as checks, which is roughly five clauses. Every word with overlapping expanding clauses (`concept`, `send`) must make them agree or become ranked. Concepts elect among data by "newest", and unstarred macro words would refuse instead: a deliberate difference, because an expansion has no "newest" and because a peer's rule would otherwise change what a document means.
+
+## Questions for Irakli, in order
+
+1. For an unstarred word, when two clauses expand one form differently, should the form be refused (both must agree), or should one be elected?
+2. Should any refusal refuse the form (a refusal is a check), or should a refusal show only when nothing expands (syntax-parse)?
+3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
+
+## History
+
+- 2026-12-21. Started from #1206. Irakli asked for prior art (Cinch part 2, Type Systems as Macros, Shen, "Type inference that sticks", Lux) and a coherent design. Five surveys written, key quotes checked. The agent withdrew two of its own earlier proposals: "a refusal applies only when no expansion does" (wrong for checks that override an expansion), and a `[:span.badge …]` template, which no rule about syntax can conclude.
