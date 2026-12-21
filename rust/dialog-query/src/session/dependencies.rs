@@ -78,6 +78,7 @@ use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
 use crate::types::{Any, Type};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::iter;
 
 /// What separates a typed node's relation from its type
@@ -836,11 +837,10 @@ impl<'a> Entries<'a> {
             && matches!(field.the(), The::Relation(_))
             && let Some(whole) = Reach::of(field.the())
                 .half()
-                .and_then(|half| half.on_entity())
+                .and_then(|half| ProgramAnalysis::reach_node(&half, field.content_type()))
         {
             // The collection read under the type this read declares, whose
             // entry under the relation's name is the relation.
-            let whole = ProgramAnalysis::typed(whole, field.content_type());
             // A relation with rules of its own runs them when read, and the
             // entry under its name is the same relation: it reads both.
             let own = own_rules.contains(&node);
@@ -1541,39 +1541,37 @@ impl ProgramAnalysis {
         let Some((_, field)) = concept.attribute_field() else {
             return concept.this();
         };
-        let reach = Reach::of(field.the());
-        let node = match (field.content_type(), &reach) {
-            (None, _) => reach.on_entity(),
-            (Some(kind), Reach::Relation(the)) => Self::spell("on:", the.as_str(), kind),
-            (kind, Reach::Domain { .. }) => reach.on_entity().map(|on| Self::typed(on, kind)),
+        Self::reach_node(&Reach::of(field.the()), field.content_type())
+            .unwrap_or_else(|| concept.this())
+    }
+
+    /// The node of a read of `reach` under `kind` ([`node`](Self::node)):
+    /// the reach's own `on:` entity under no type, else its typed node,
+    /// spelled once into a string of its exact length.
+    fn reach_node(reach: &Reach, kind: Option<Type>) -> Option<Entity> {
+        let Some(kind) = kind else {
+            return reach.on_entity();
         };
-        node.unwrap_or_else(|| concept.this())
-    }
-
-    /// The node of the relation or collection whose `on:` entity is `on`,
-    /// read under `kind` ([`node`](Self::node)).
-    fn typed(on: Entity, kind: Option<Type>) -> Entity {
-        match kind {
-            None => on,
-            Some(kind) => Self::spell("", on.as_str(), kind).unwrap_or(on),
+        match reach {
+            Reach::Relation(the) => Self::spell(&["on:", the.as_str()], kind),
+            Reach::Domain { domain, shape } => Self::spell(
+                &["on:", domain.as_str(), "/", Reach::cover_name(*shape)],
+                kind,
+            ),
         }
     }
 
-    /// The typed node `<prefix><relation>@<code>` ([`TYPED`]), spelled
-    /// into a string of its exact length.
-    fn spell(prefix: &str, relation: &str, kind: Type) -> Option<Entity> {
+    /// The typed node `<parts>@<code>` ([`TYPED`]).
+    fn spell(parts: &[&str], kind: Type) -> Option<Entity> {
         let code = kind as u8;
-        let mut node = String::with_capacity(prefix.len() + relation.len() + TYPED.len() + 3);
-        node.push_str(prefix);
-        node.push_str(relation);
+        let length: usize = parts.iter().map(|part| part.len()).sum();
+        let mut node = String::with_capacity(length + TYPED.len() + 3);
+        for part in parts {
+            node.push_str(part);
+        }
         node.push_str(TYPED);
-        if code >= 100 {
-            node.push(char::from(b'0' + code / 100));
-        }
-        if code >= 10 {
-            node.push(char::from(b'0' + code / 10 % 10));
-        }
-        node.push(char::from(b'0' + code % 10));
+        // Into the capacity reserved above: no allocation of its own.
+        write!(node, "{code}").ok()?;
         node.parse().ok()
     }
 
@@ -1603,15 +1601,27 @@ impl ProgramAnalysis {
 
     /// The spelling of a node's relation ([`relation_of`](Self::relation_of)),
     /// read off the node without building an entity.
+    ///
+    /// Only an `on:` entity ending in `@` and one or more digits is a
+    /// typed node, and only that suffix is taken off. `@` is safe to split
+    /// on: no `on:` entity of a relation or a collection holds one (the
+    /// domain and name of a relation are symbols or positions, neither of
+    /// which admits `@`), so the last `@` is the one [`spell`](Self::spell)
+    /// wrote. Any other entity, a concept's own among them, is its own
+    /// relation.
     fn relation_part(node: &Entity) -> &str {
         let uri = node.as_str();
-        uri.strip_prefix("on:")
-            .and_then(|_| uri.rfind(TYPED))
-            .filter(|at| {
-                let code = &uri[at + TYPED.len()..];
-                !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit())
-            })
-            .map_or(uri, |at| &uri[..at])
+        if !uri.starts_with("on:") {
+            return uri;
+        }
+        match uri.rsplit_once(TYPED) {
+            Some((relation, code))
+                if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                relation
+            }
+            _ => uri,
+        }
     }
 
     /// The concepts `rule`'s body reads, each once per premise reading
@@ -1709,6 +1719,12 @@ impl ProgramAnalysis {
         })
     }
 
+    /// Whether the analysis holds `node` ([`node`](Self::node)) as a node
+    /// of its graph: one some rule concludes or reads.
+    pub fn knows(&self, node: &Entity) -> bool {
+        self.edges.contains_key(&Node::Concept(node.clone()))
+    }
+
     /// The node a question about `concept` is asked of: the concept's
     /// node when the analysis saw it, else the entity itself.
     fn key<'a>(&'a self, concept: &'a Entity) -> &'a Entity {
@@ -1781,16 +1797,6 @@ impl ProgramAnalysis {
             }
             order.push(node.clone());
             if !self.edges.contains_key(&node) {
-                // A typed read of a relation no rule reads under its type
-                // and no head concludes it under: its rules are some of
-                // those every read of the relation evaluates, so the
-                // relation's closure holds its own.
-                if descriptor.attribute_field().is_some() {
-                    let relation = Node::Concept(Self::relation(&descriptor));
-                    if relation != node && seen.insert(relation.clone()) {
-                        order.push(relation);
-                    }
-                }
                 for (target, _) in selecting_edges(&descriptor, &self.derived) {
                     structural.push_back(target);
                 }
@@ -1812,8 +1818,8 @@ impl ProgramAnalysis {
             .find(|aggregation| seen.contains(&Node::Concept(aggregation.concept.clone())))
         {
             return Err(EvaluationError::AggregationThroughRecursion {
-                concept: aggregation.concept.to_string(),
-                aggregated: aggregation.aggregated.to_string(),
+                concept: Self::relation_of(&aggregation.concept).to_string(),
+                aggregated: Self::relation_of(&aggregation.aggregated).to_string(),
             });
         }
         if order
@@ -2752,5 +2758,54 @@ mod tests {
             .map(|quarantine| quarantine.rule.clone())
             .collect();
         assert_eq!(aside, vec![negating.this()], "the newest rule of the cycle");
+    }
+
+    /// "The registry checks a typed read as the session does": a float
+    /// read of `x/v`, which no rule reads and no head concludes as a
+    /// float, evaluates the integer rule alone (numbers being one band).
+    /// Its closure is that rule's, so a recursion of the text rules of
+    /// `x/v` is no part of it: the float read is checked acyclic, where
+    /// the text read and the read declaring no type, whose rules the
+    /// recursion is, are checked recursive.
+    #[dialog_common::test]
+    fn it_checks_a_typed_read_of_no_node_by_the_rules_its_type_admits() {
+        let integers = attribute("x/n", Some(Type::SignedInt));
+        let texts = attribute("x/s", Some(Type::String));
+        let read = |kind: Option<Type>| attribute("x/v", kind);
+        let mut registry = RuleRegistry::new();
+        registry
+            .register(joined(&read(Some(Type::SignedInt)), &integers, &[], &[]))
+            .unwrap();
+        registry
+            .register(joined(
+                &read(Some(Type::String)),
+                &texts,
+                &[&read(Some(Type::String))],
+                &[],
+            ))
+            .unwrap();
+        // The read declaring no type reaches the recursion through the
+        // text rule, and is on no cycle itself.
+        for (kind, closure, recursive) in [
+            (Some(Type::Float), Closure::Acyclic, false),
+            (Some(Type::SignedInt), Closure::Acyclic, false),
+            (Some(Type::String), Closure::Recursive, true),
+            (None, Closure::Recursive, false),
+        ] {
+            let analysis = registry.analysis_for(&read(kind)).unwrap();
+            assert_eq!(analysis.check(&read(kind)).unwrap(), closure, "{kind:?}");
+            assert_eq!(
+                registry.acquire(&read(kind)).unwrap().recursion().is_some(),
+                recursive,
+                "{kind:?}"
+            );
+        }
+        assert!(
+            !registry
+                .analysis()
+                .unwrap()
+                .knows(&ProgramAnalysis::node(&read(Some(Type::Float)))),
+            "nothing reads or concludes x/v as a float: the float read has a node of its own"
+        );
     }
 }

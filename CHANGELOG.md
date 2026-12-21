@@ -53,19 +53,30 @@ What this changes for you:
   under a type as a node of its own (`ProgramAnalysis::node` is
   `on:<domain>/<name>@<code>` for it, the code the type's number in
   the value encoding; a read declaring no type is `on:<domain>/<name>`
-  as before), whose rules are those the read evaluates. Two types of
-  one relation meet only where a rule of one reads the other: a cycle
-  closed through a rule of another type is found from whichever read
-  enters it, one that only taking two types for one made is no longer
-  reported, and a recursion reading a sibling type's rule evaluates
-  that rule. A rule set aside, its cycle and `dialog.rule/quarantined`
-  are still reported by relation. New: `ProgramAnalysis::relation` and
-  `ProgramAnalysis::relation_of`.
-- An attribute read reads its relation under no type, so it is on a
-  cycle only where a rule of the cycle reads the relation under no type
-  too. One asking whether a fact was deduced (or its layer or cause) of
-  a relation only a typed read of which is on a cycle now answers,
-  where it was refused as reading the cycle's rows.
+  as before), whose rules are those the read evaluates. A recursion's
+  table for a typed read holds each value as that type reads it, so a
+  rule of another number type reads inside the recursion as outside it.
+  A rule set aside, its cycle, `dialog.rule/quarantined` and the
+  errors naming a cycle are still reported by relation. New:
+  `ProgramAnalysis::relation`, `ProgramAnalysis::relation_of` and
+  `ProgramAnalysis::knows`.
+- Typed reads of one relation meet only where a rule of one reads the
+  other, for a read made through a concept premise or a concept (a
+  premise `{"with": {..: {"the": .., "as": ..}}}`, a select of one): a
+  cycle closed through a rule of another type is found from whichever
+  read enters it, a program stratified across two types reports no
+  cycle, and a recursion reading a sibling type's rule evaluates it.
+- An attribute premise (`{"the": ..}` with `of` and `is`), its `is`
+  term typed or not, still reads its relation under no type: it
+  evaluates the rules of every type of the relation and then keeps what
+  its term admits. A program stratified across two types but written
+  with an attribute premise is analysed through the untyped node, and a
+  cycle through it is reported and a rule of it set aside, as it was:
+  as evaluation stands, the premise does read every type's rules. The
+  same holds for whether such a read is on a cycle: one asking whether
+  a fact was deduced (or its layer or cause) of a relation only a typed
+  read of which is on a cycle now answers, where it was refused as
+  reading the cycle's rows.
 - A cardinality-one read declaring no type elects one value among the
   rules of every type, as it elects one among stored facts of every
   type (until C5-3 makes the cell per type).

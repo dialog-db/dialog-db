@@ -65,6 +65,7 @@ use crate::selection::{Binding, Match, Standing};
 use crate::session::ProgramAnalysis;
 use crate::source::SelectRules;
 use crate::term::Term;
+use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
 use crate::{Entity, Environment, Value};
 use core::fmt;
@@ -497,6 +498,10 @@ struct Member {
     descriptor: ConceptDescriptor,
     /// Its node ([`ProgramAnalysis::node`]): the table it writes.
     node: Entity,
+    /// The type the member's attribute field declares, when it is an
+    /// attribute concept declaring one: what every row of its table is
+    /// read through ([`read_through`]).
+    kind: Option<Kind>,
     rules: Vec<SplitRule>,
     key_operand: String,
 }
@@ -535,8 +540,8 @@ fn in_component(
         let target = ProgramAnalysis::node(&collection.predicate);
         if analysis.in_same_cycle(root, &target) {
             return Err(EvaluationError::AbsenceThroughRecursion {
-                concept: root.to_string(),
-                target: target.to_string(),
+                concept: ProgramAnalysis::relation_of(root).to_string(),
+                target: ProgramAnalysis::relation_of(&target).to_string(),
             });
         }
     }
@@ -569,8 +574,8 @@ fn in_component(
     }
     if absence {
         return Err(EvaluationError::AbsenceThroughRecursion {
-            concept: root.to_string(),
-            target: target.to_string(),
+            concept: ProgramAnalysis::relation_of(root).to_string(),
+            target: ProgramAnalysis::relation_of(&target).to_string(),
         });
     }
     if !plain {
@@ -753,11 +758,16 @@ where
             .attribute_field()
             .map(|(name, _)| The::key_operand(name))
             .unwrap_or_default();
+        let kind = descriptor
+            .attribute_field()
+            .and_then(|(_, field)| field.content_type())
+            .map(Kind::from);
         members.insert(
             entity.clone(),
             Member {
                 descriptor,
                 node: entity,
+                kind,
                 rules,
                 key_operand,
             },
@@ -878,7 +888,7 @@ where
             return Err(EvaluationError::Planning {
                 message: format!(
                     "premises of a recursive rule for {} cannot be bound",
-                    member.node
+                    ProgramAnalysis::relation_of(&member.node)
                 ),
             });
         }
@@ -941,10 +951,31 @@ pub(crate) fn project_complete(descriptor: &ConceptDescriptor, matched: &Match) 
         .then_some(row)
 }
 
+/// `row`, projected into `member`'s table, read through the type the
+/// member's attribute field declares ([`read_as`](super::read_as)), as a
+/// read of it outside the component reads it: a rule of another type the
+/// member's type admits (a float rule of an integer read, numbers being
+/// one band) concludes values the table holds as that type reads them,
+/// so an occurrence reading the table inside the component reads what
+/// the same read outside it would. `None` when the type does not read
+/// the value. A member declaring no type keeps the row as it is.
+fn read_through(member: &Member, mut row: Row) -> Option<Row> {
+    if let Some(kind) = &member.kind
+        && let Some((name, _)) = member.descriptor.attribute_field()
+        && let Some(value) = row.get_mut(name)
+        && !super::read_as(kind, value)
+    {
+        return None;
+    }
+    Some(row)
+}
+
 /// [`project_complete`] with the standing the projected row holds and
-/// the values of its cell it displaces, for a row `split` derived.
+/// the values of its cell it displaces, for a row `split` derived, read
+/// through the member's type ([`read_through`]).
 fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Option<Answer> {
-    project_complete(&member.descriptor, matched).map(|row| Answer {
+    let row = read_through(member, project_complete(&member.descriptor, matched)?)?;
+    Some(Answer {
         row,
         standing: standing_of(&member.descriptor, matched),
         displaced: displaced_by(member, split, matched),
@@ -969,7 +1000,7 @@ where
         rounds += 1;
         if rounds > MAX_ROUNDS {
             return Err(EvaluationError::FixpointDivergence {
-                concept: root.to_string(),
+                concept: ProgramAnalysis::relation_of(root).to_string(),
                 rounds,
             });
         }
@@ -1115,12 +1146,12 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
+                let Some(row) = read_through(member, project(&member.descriptor, &matched)) else {
+                    continue;
+                };
                 table.insert(
                     &member.node,
-                    Answer::new(
-                        project(&member.descriptor, &matched),
-                        standing_of(&member.descriptor, &matched),
-                    ),
+                    Answer::new(row, standing_of(&member.descriptor, &matched)),
                 );
             }
         }

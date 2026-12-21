@@ -667,16 +667,20 @@ fn premise(the: &str, as_: Option<&str>, value: serde_json::Value) -> serde_json
     })
 }
 
-/// A rule concluding `the` typed `as` of `?this` with the value `?out`,
-/// from `when`, unless any of `unless`.
+/// A rule concluding `the` typed `as` (no type for `""`) of `?this` with
+/// the value `?out`, from `when`, unless any of `unless`.
 fn rule(
     the: &str,
     as_: &str,
     when: Vec<serde_json::Value>,
     unless: Vec<serde_json::Value>,
 ) -> Result<DeductiveRule> {
+    let mut head = serde_json::json!({ "the": the });
+    if !as_.is_empty() {
+        head["as"] = serde_json::json!(as_);
+    }
     let mut descriptor = serde_json::json!({
-        "deduce": { "with": { "out": { "the": the, "as": as_ } } },
+        "deduce": { "with": { "out": head } },
         "when": when,
     });
     if !unless.is_empty() {
@@ -1407,6 +1411,222 @@ async fn same_number_twice_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A recursion whose members read `x/v` as an integer, beside a float
+/// rule of `x/v` the integer read admits (numbers being one band):
+///
+/// - `x/v:integer` from `x/n`, and from `y/w` (the recursion);
+/// - `x/v:float` from `x/f`;
+/// - `y/w` (no type) from `x/v:integer`.
+///
+/// The integer read sees the float rule's `2.5` through the integer view,
+/// as `2`, inside the recursion as outside it: `y/w` reads `x/v` as an
+/// integer, so it holds `2` for bob, never `2.5`. `y/w` and the integer
+/// read answer the same on a replica without the rule closing the
+/// recursion, where nothing is recursive, and on one with it.
+async fn member_reads_its_type_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, bob): (Entity, Entity) = ("id:alice".parse()?, "id:bob".parse()?);
+    let integer = rule(
+        "x/v",
+        "integer:",
+        vec![premise("x/n", Some("integer:"), var("out"))],
+        vec![],
+    )?;
+    let float = rule(
+        "x/v",
+        "float:",
+        vec![premise("x/f", Some("float:"), var("out"))],
+        vec![],
+    )?;
+    let forth = rule(
+        "y/w",
+        "",
+        vec![premise("x/v", Some("integer:"), var("out"))],
+        vec![],
+    )?;
+    let back = rule(
+        "x/v",
+        "integer:",
+        vec![premise("y/w", None, var("out"))],
+        vec![],
+    )?;
+
+    let data = repo.branch("data").open().perform(operator).await?;
+    data.transaction()
+        .assert(the!("x/n").of(alice.clone()).is(1i64))
+        .assert(the!("x/f").of(bob.clone()).is(2.5f64))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    let plain = repo.branch("plain").open().perform(operator).await?;
+    let recursive = repo.branch("recursive").open().perform(operator).await?;
+    for (replica, rules) in [
+        (&plain, vec![&integer, &float, &forth]),
+        (&recursive, vec![&integer, &float, &forth, &back]),
+    ] {
+        pull(replica, &data, operator).await?;
+        plant_all(replica, operator, &rules).await?;
+    }
+
+    let integers = vec![row(&alice, "integer:1"), row(&bob, "integer:2")];
+    let mut seen = Vec::new();
+    for (name, replica) in [("plain", &plain), ("recursive", &recursive)] {
+        let w = read_of(replica, operator, "y/w", None, true, None).await?;
+        assert_eq!(w, integers, "{name}: y/w reads x/v as an integer");
+        let v = read(replica, operator, Some("integer:"), true, None).await?;
+        assert_eq!(v, integers, "{name}: x/v as an integer");
+        // A float read sees every number rule of x/v: the rule closing the
+        // recursion concludes bob's 2 as an integer, which it reads too.
+        let floats = read(replica, operator, Some("float:"), true, None).await?;
+        let expected = match name {
+            "plain" => vec![row(&alice, "float:1"), row(&bob, "float:2.5")],
+            _ => vec![
+                row(&alice, "float:1"),
+                row(&bob, "float:2"),
+                row(&bob, "float:2.5"),
+            ],
+        };
+        assert_eq!(floats, expected, "{name}: x/v as a float");
+        let mut subscription = replica.subscribe(query_of("y/w", None, true, None)?);
+        subscription.poll(operator).await?;
+        assert_eq!(spelled(subscription.results())?, integers, "{name}");
+        assert_eq!(
+            set_aside(replica, operator).await?,
+            (vec![], vec![]),
+            "{name}"
+        );
+        seen.push((w, v));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "recursive or not, y/w and x/v as an integer answer alike"
+    );
+    Ok(())
+}
+
+/// An attribute premise of `x/v`, its `is` term typed `integer` or
+/// declaring no type.
+fn attribute_premise(the: &str, typed: bool) -> serde_json::Value {
+    let mut seen = serde_json::json!({ "?": { "name": "seen" } });
+    if typed {
+        seen["?"]["type"] = serde_json::json!({ "type": { "int": {} } });
+    }
+    serde_json::json!({
+        "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+        "where": { "of": var("this"), "is": seen }
+    })
+}
+
+/// The program of `no_cycle_across_types_scenario`, with the rule of
+/// `x/q` reading `x/v` through an attribute premise instead of a concept
+/// premise typed `integer`:
+///
+/// - `x/v:text` from `x/s`, unless `x/q`;
+/// - `x/q` from `x/v` (an attribute premise, its `is` term typed
+///   `integer` or not) and `x/b`;
+/// - `x/v:integer` from `x/n`.
+///
+/// An attribute premise reads its relation under no type: it evaluates
+/// the rules of every type of `x/v`, the text rule among them, and only
+/// then keeps what its term admits. So it depends on the text rule, and
+/// the cycle through `unless x/q` is real as evaluation stands: a rule of
+/// it is set aside and reported as a cycle, whichever order the rules
+/// arrive in. Pinned as it stands, beside the concept-premise program,
+/// where nothing is set aside.
+async fn attribute_premise_cycle_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let alice: Entity = "id:alice".parse()?;
+    let data = repo.branch("data").open().perform(operator).await?;
+    data.transaction()
+        .assert(the!("x/s").of(alice.clone()).is("a".to_string()))
+        .assert(the!("x/n").of(alice.clone()).is(1i64))
+        .assert(the!("x/b").of(alice.clone()).is(true))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    for typed in [true, false] {
+        let negating = rule(
+            "x/v",
+            "text:",
+            vec![premise("x/s", Some("text:"), var("out"))],
+            vec![premise("x/q", Some("boolean:"), serde_json::json!(true))],
+        )?;
+        let closing = rule(
+            "x/q",
+            "boolean:",
+            vec![
+                attribute_premise("x/v", typed),
+                premise("x/b", Some("boolean:"), var("out")),
+            ],
+            vec![],
+        )?;
+        let base = rule(
+            "x/v",
+            "integer:",
+            vec![premise("x/n", Some("integer:"), var("out"))],
+            vec![],
+        )?;
+        let first = repo
+            .branch(format!("first-{typed}").as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        plant_all(&first, operator, &[&negating]).await?;
+        let second = repo
+            .branch(format!("second-{typed}").as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        plant_all(&second, operator, &[&closing, &base]).await?;
+        let one = repo
+            .branch(format!("one-{typed}").as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        let other = repo
+            .branch(format!("other-{typed}").as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        for (replica, order) in [(&one, [&first, &second]), (&other, [&second, &first])] {
+            pull(replica, &data, operator).await?;
+            for from in order {
+                pull(replica, from, operator).await?;
+            }
+        }
+        let mut reports = Vec::new();
+        for (name, replica) in [("one", &one), ("other", &other)] {
+            let (quarantined, errors) = set_aside(replica, operator).await?;
+            assert!(
+                quarantined.len() == 1
+                    && (quarantined[0] == negating.this() || quarantined[0] == closing.this()),
+                "{name}, typed {typed}: the attribute premise reads every type, so the \
+                 cycle is reported: {quarantined:?}"
+            );
+            assert!(
+                errors.len() == 1 && errors[0].1.starts_with("cycle: "),
+                "{name}, typed {typed}: {errors:?}"
+            );
+            assert_eq!(
+                read(replica, operator, Some("integer:"), true, None).await?,
+                vec![row(&alice, "integer:1")],
+                "{name}, typed {typed}: the integer rule is no rule of the cycle"
+            );
+            reports.push((quarantined, errors));
+        }
+        assert_eq!(reports[0], reports[1], "typed {typed}: both orders alike");
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -1507,6 +1727,22 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 same_number_twice_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reads_a_float_rule_through_an_integer_read_inside_a_recursion_as_outside()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                member_reads_its_type_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reports_a_cycle_through_an_attribute_premise_reading_every_type()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                attribute_premise_cycle_scenario(&session, &peer).await
             }
         }
     };

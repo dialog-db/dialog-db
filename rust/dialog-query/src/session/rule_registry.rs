@@ -54,6 +54,12 @@ pub struct RuleRegistry {
     /// and stratification), shared across clones and invalidated by
     /// [`register`](Self::register) / [`extend`](Self::extend).
     analysis: Arc<RwLock<Option<Arc<ProgramAnalysis>>>>,
+    /// The analysis of the program with a typed read no rule reads and no
+    /// head concludes under its own type, by the read's node
+    /// ([`analysis_for`](Self::analysis_for)): [`analysis`](Self::analysis)
+    /// with that read's node and rules beside the rest. Invalidated with
+    /// it.
+    rooted: Arc<RwLock<HashMap<Entity, Arc<ProgramAnalysis>>>>,
 }
 
 /// The entity a field's relation is indexed under: the `derives`
@@ -288,7 +294,7 @@ impl RuleRegistry {
     /// switches to the semi-naive fixpoint. A rule the analysis
     /// quarantined is left out of the returned rules.
     pub fn acquire(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
-        let analysis = self.analysis()?;
+        let analysis = self.analysis_for(predicate)?;
         analysis.check(predicate)?;
         let rules = self
             .bundle(predicate)?
@@ -353,16 +359,56 @@ impl RuleRegistry {
         if let Some(analysis) = self.analysis.read().map_err(poisoned)?.as_ref() {
             return Ok(analysis.clone());
         }
-        // Every node a read reaches has its own bundle: the rules of its
-        // relation whose head the node's type reads, as
-        // [`bundle`](Self::bundle) assembles for a read of it. Seeded by
-        // each derived relation read under no type and under each head's
-        // own type, and grown by what those rules' bodies read, and by the
-        // fields of the concepts they read, whose selecting rules read
-        // each derived attribute through its attribute concept.
+        let analysis = Arc::new(self.analyze(None)?);
+        *self.analysis.write().map_err(poisoned)? = Some(analysis.clone());
+        Ok(analysis)
+    }
+
+    /// The program analysis a read of `predicate` is checked and
+    /// evaluated by: [`analysis`](Self::analysis), whose nodes are every
+    /// relation read under no type, under each head's own type and under
+    /// each type a rule's body reads, and the concepts those read. A typed
+    /// read of a derived relation under none of these types (a float read
+    /// where only integer heads exist and nothing reads a float) has no
+    /// node there, so it gets an analysis with its own node beside the
+    /// rest, holding the rules its type admits: as the session's analysis,
+    /// rooted at the read, holds them. No rule reads that node, so it is
+    /// on no cycle, and every other node keeps the rules and edges it has.
+    pub(crate) fn analysis_for(
+        &self,
+        predicate: &ConceptDescriptor,
+    ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
+        let analysis = self.analysis()?;
+        let Some((_, field)) = predicate.attribute_field() else {
+            return Ok(analysis);
+        };
+        if field.content_type().is_none() || !self.derives(field)? {
+            return Ok(analysis);
+        }
+        let node = ProgramAnalysis::node(predicate);
+        if analysis.knows(&node) {
+            return Ok(analysis);
+        }
+        if let Some(rooted) = self.rooted.read().map_err(poisoned)?.get(&node) {
+            return Ok(rooted.clone());
+        }
+        let rooted = Arc::new(self.analyze(Some(predicate))?);
+        self.rooted
+            .write()
+            .map_err(poisoned)?
+            .insert(node, rooted.clone());
+        Ok(rooted)
+    }
+
+    /// The program analysis over every node a read reaches from the
+    /// derived relations, and from `root` too where given.
+    fn analyze(
+        &self,
+        root: Option<&ConceptDescriptor>,
+    ) -> Result<ProgramAnalysis, EvaluationError> {
         let relations = self.derived()?;
         let index = self.heads.read().map_err(poisoned)?;
-        let mut pending: Vec<ConceptDescriptor> = Vec::new();
+        let mut pending: Vec<ConceptDescriptor> = root.into_iter().cloned().collect();
         for rules in index.values() {
             for rule in rules {
                 if let Some((_, field)) = rule.conclusion().attribute_field() {
@@ -413,12 +459,10 @@ impl RuleRegistry {
         // The nodes some rule derives: what a concept the walk never
         // resolved reads through.
         let derived: HashSet<Entity> = entries.iter().map(|(node, _)| node.clone()).collect();
-        let analysis = Arc::new(ProgramAnalysis::analyze_with(
+        Ok(ProgramAnalysis::analyze_with(
             entries.iter().map(|(entity, bundle)| (entity, bundle)),
             derived,
-        ));
-        *self.analysis.write().map_err(poisoned)? = Some(analysis.clone());
-        Ok(analysis)
+        ))
     }
 
     /// Every stratification violation in the current rule set.
@@ -440,6 +484,7 @@ impl RuleRegistry {
     fn invalidate(&self) -> Result<(), EvaluationError> {
         self.bundles.write().map_err(poisoned)?.clear();
         *self.analysis.write().map_err(poisoned)? = None;
+        self.rooted.write().map_err(poisoned)?.clear();
         Ok(())
     }
 }
