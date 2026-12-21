@@ -176,7 +176,7 @@ coordinator's session id.
 | M1.1 `session_01RoNCmJJ1w6QzVcdapeusVc` | #1120 (with #1175 folded in), then #1191, then R78.6 |
 | M1.2 `session_01RoNCmKe7ButiPdtJ8rwBjV` | #1185 (three must-fixes from review in the rework), then #1198 (plans keyed by identity alone), then #1055 |
 | M3 `session_01RoNCmGTsCqPcN2hhDG1jEG` | #1176 perf fix, then C5-2a, then C5-2b (an open transition: before anything new) |
-| Follow-ups `session_01RoNCmH7hnUDJReyySevNXi` | #1194 (24fdbe0, third review running), #1201 (the #1180 fix, draft c1a973b), #1187 (conflict sets, stacked on #1201), #1197, #1192, #1196, then the #1193 ghosts |
+| Follow-ups `session_01RoNCmH7hnUDJReyySevNXi` | #1194 (87a3796, sort only), #1201 (the #1180 fix, review READY plus should-fixes at 6c0dfee), #1187 (conflict sets, uncardinal included), #1202 (mixed bounds from ties), #1197, #1192, #1196, then the #1193 ghosts |
 | Decimals `session_01RoNCmKEXNDoWinoNutmkXb` | #1199 (fixes #1186, byte-identical perf; review and CI running), then the SEARCH_LIMIT order-independence and doc fix as its own PR, then #1190 |
 
 ## Tools and how to run them
