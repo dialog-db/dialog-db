@@ -84,8 +84,9 @@ pub(crate) fn closed(
 }
 
 /// A select's head and premises closed over its equalities as a deduce
-/// is ([`closed_deduce`]): a class tied to a number stays one variable
-/// and keeps the `=` tying it, which compares the number by its value,
+/// is ([`closed_deduce`]) where a read, the select's own fact among them,
+/// reads a variable tied to a number: its class stays one variable and
+/// keeps the `=` tying it, which compares the number by its value,
 /// so `(?p :a/f ?x) (?x = 3)` answers the stored `3.0` and not `3.5`,
 /// which a `3` written into the read would match through its own type's
 /// lens (#1078, #1145).
@@ -143,7 +144,11 @@ fn closed_keeping(
             _ => None,
         })
         .collect();
+    // A select's head is its own first read.
     let mut read_by_a_read = Vec::new();
+    if keep == Keep::ReadNumbers {
+        read_variables(head, &mut read_by_a_read);
+    }
     for premise in body {
         read_variables(premise, &mut read_by_a_read);
     }
@@ -229,10 +234,6 @@ fn closed_keeping(
     Ok((head, body))
 }
 
-/// The classes `body`'s own equalities tie its variables into, each
-/// with the constant it is tied to, and which premises tied them. A
-/// class tied to two constants is refused, naming both. `optional` are
-/// the variables only optional fields bind, which nothing ties.
 /// The variables the reads in `tree` read, within `unless` and other
 /// nesting as well.
 fn read_variables(tree: &Syntax, found: &mut Vec<String>) {
@@ -257,6 +258,10 @@ fn read_variables(tree: &Syntax, found: &mut Vec<String>) {
     }
 }
 
+/// The classes `body`'s own equalities tie its variables into, each
+/// with the constant it is tied to, and which premises tied them. A
+/// class tied to two constants is refused, naming both. `optional` are
+/// the variables only optional fields bind, which nothing ties.
 fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<bool>), Error> {
     let mut classes = Classes::default();
     let mut consumed = vec![false; body.len()];

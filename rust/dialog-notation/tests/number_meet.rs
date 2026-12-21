@@ -2,7 +2,7 @@
 //! exact value (the maintainer, 2026-12-18; #1078): a natural and an
 //! integer meet at the naturals, a float and a whole number at the whole
 //! floats. Each pair answers alike joined by one variable or tied by `=`,
-//! in either premise order, as a select, a `deduce`, a `rule` and a
+//! in either premise order, as a select, a `deduce` and a
 //! concept, over a peer's facts holding negatives, `0`, fractions and a
 //! natural past `integer`'s range.
 
@@ -204,7 +204,7 @@ async fn it_concludes_the_number_both_reads_hold() -> Result<()> {
 }
 
 /// Installing a rule never changes what an earlier one answers: each
-/// `deduce`, `rule` and concept over a natural and an integer read of one
+/// `deduce` and concept over a natural and an integer read of one
 /// number answers the same after every later one is installed. A later
 /// rule's stored descriptor reshapes the tree, which turns a join of the
 /// two reads from a probe per row into a merge of two scans, and the merge
@@ -352,7 +352,7 @@ async fn rows(notebook: &mut Notebook, read: &str) -> Result<Vec<String>> {
 /// changes no answer, and once the rule concludes the base relation's
 /// numbers into it every join answers as the join of the base relation
 /// does, reporting the stored number (a stored 4.3 joins no natural 4 and
-/// is never reported as 4), in a select, a `deduce`, a `rule` and a
+/// is never reported as 4), in a select, a `deduce` and a
 /// concept.
 #[dialog_common::test]
 async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
@@ -673,6 +673,14 @@ async fn it_concludes_a_tied_number_in_a_deduce_as_the_narrower_type() -> Result
                 continue;
             }
         }
+        let expected = match body.contains(":a/i ?x) (?p :a/f") {
+            true => set(&["x:1", "x:2", "x:3"]),
+            false => set(&["x:1", "x:2"]),
+        };
+        let subjects = answered(&mut notebook, &read).await?;
+        if subjects != expected {
+            wrong.push(format!("{body} into {claim}: concluded {subjects:?}"));
+        }
         let deduced = rows(&mut notebook, &read).await?;
         if deduced.iter().any(|row| row.contains(".0")) {
             wrong.push(format!(
@@ -686,15 +694,10 @@ async fn it_concludes_a_tied_number_in_a_deduce_as_the_narrower_type() -> Result
 
 /// A `deduce` tying a variable read as `float` to a whole number keeps the
 /// tie, so it compares the stored float with the number by its value and
-/// concludes the one stored float that is it, `3.0` and not `3.5`: a
-/// number written into the read would match through its own lens (#1145).
-/// Through a chain of ties and into an `any` claim alike.
-///
-/// The select of the same body does not agree yet: on `feat/m1.2` it runs
-/// as a rule whose report reads the fact again with the variable bound to
-/// `3`, which the engine matches through the integer lens, so it answers
-/// `3.5` too (#1145). The rework of #1120 makes the engine compare by
-/// value and adds the assertion that the select answers as the deduce.
+/// concludes the one stored float that is it, `3.0` and not `3.5`, as the
+/// select answers: a number written into the read would match through
+/// its own lens (#1145). Through a chain of ties and into an `any` claim
+/// alike.
 #[dialog_common::test]
 async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
     let mut wrong = Vec::new();
@@ -712,6 +715,7 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
             .submit(&format!("(claim (:k{at}/v {claim}) :xyz.k{at}/v)"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
         let document = format!("(deduce (?p :k{at}/v ?x) {body})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
@@ -721,8 +725,10 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
             }
         }
         let concluded = answered(&mut notebook, &format!("(select (?p :k{at}/v ?v))")).await?;
-        if concluded != set(&["x:1"]) {
-            wrong.push(format!("{document}: deduce {concluded:?}"));
+        if selected != set(&["x:1"]) || concluded != selected {
+            wrong.push(format!(
+                "{document}: select {selected:?}, deduce {concluded:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
@@ -732,12 +738,18 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
 /// A number tied to a read whose number type does not hold it, a
 /// fraction tied to an integer or a natural or a negative tied to a
 /// natural, is refused as `Refused` in every form, however the tie is
-/// spelled: a deduce keeps the tie as written, so it is refused at the
-/// check as the select and the concept are, not answered
-/// through the read's type (3.5 matching the integer 3).
+/// spelled, and so is a number past a sized type's range, and a number
+/// tied to a variable read under `unless`, as the same number written
+/// into that read is: each form keeps the tie as written, so it is
+/// refused at the check, not answered through the read's type (3.5
+/// matching the integer 3).
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
+    let (_, said) = notebook
+        .submit("(claim (:s/n8 natural8) :xyz.s/n8)")
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut wrong = Vec::new();
     for (at, body) in [
         "(?p :a/i ?x) (?x = 3.5)",
@@ -747,20 +759,20 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math/sum ?r)",
         "(?p :a/n ?x) (?x = 2.5)",
         "(?p :a/n ?x) (?x = -3)",
+        "(?p :s/n8 ?x) (?x = 300)",
+        "(?p :a/f ?f) (unless (?p :a/i ?x)) (?x = 3.5)",
+        "(?p :a/f ?f) (unless (?p :a/i ?y)) (?x = 3.5) (?x = ?y)",
     ]
     .into_iter()
     .enumerate()
     {
         let (_, said) = notebook
-            .submit(&format!(
-                "(claim (:d{at}/v any) :xyz.d{at}/v) (claim (:r{at}/v any) :xyz.r{at}/v)"
-            ))
+            .submit(&format!("(claim (:d{at}/v any) :xyz.d{at}/v)"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [
             format!("(select {body})"),
             format!("(deduce (?p :d{at}/v ?x) {body})"),
-            format!("(deduce (?p :r{at}/v ?x) {body})"),
             format!("(concept (?p :oc{at}/k {{:x ?x}}) {body})"),
         ] {
             let refused = notebook.submit(&document).await;

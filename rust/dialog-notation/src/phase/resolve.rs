@@ -329,7 +329,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
-    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
+    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&asked, relations) {
         let at = core
             .when
             .iter()
@@ -2655,9 +2655,9 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
 /// natural, or a number past a sized type's range. A rule writes the
 /// number into the read, which the claim refuses; a deduce keeps the
 /// equality as written (`closed_deduce`), so it is refused here alike,
-/// never answered through the read's type (#1078). A select refuses the
-/// fraction and the negative as it compiles the equality, but takes a
-/// number past a sized type's range and answers nothing.
+/// never answered through the read's type (#1078), and so is a select,
+/// which keeps a tie to a number its read reads (`closed_select`). A read
+/// under `unless` counts, as the number written into it is refused.
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
@@ -2687,10 +2687,21 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         return None;
     }
     let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
-    let written: Vec<Member> = premises
-        .iter()
-        .map(|premise| Member::at(premise.clone(), Vec::new()))
-        .collect();
+    // A read under `unless` reads its variables as a positive read does:
+    // the number written into it is refused as the claim compiles it, so
+    // the number tied to it is refused alike.
+    let mut written: Vec<Member> = Vec::new();
+    let mut pending: Vec<&Syntax> = premises.iter().rev().collect();
+    while let Some(premise) = pending.pop() {
+        match premise.applies() {
+            Some("unless") => {
+                if let Syntax::Application(_, operand) = premise {
+                    pending.extend(operand.items.iter().rev());
+                }
+            }
+            _ => written.push(Member::at(premise.clone(), Vec::new())),
+        }
+    }
     let reads = typed_reads(&written, relations);
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.

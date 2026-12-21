@@ -788,7 +788,7 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
 }
 
 /// Through `float64`, a sized float, a number tied to a hole answers the
-/// same in a `rule`, a `deduce` and a concept, as `1` and `1.0` and as
+/// same in a `deduce` and a concept, as `1` and `1.0` and as
 /// the range spelling: a stored `1.5` never meets `1`. Through an unsized
 /// `float` it is refused as before, `Unsupported`: a rule and a concept
 /// would compare the number exactly with the hole and meet `1.5`.
@@ -915,10 +915,10 @@ async fn mixed_floats(balanced: bool) -> Result<Notebook> {
 }
 
 /// A number written out tied to a hole a `float32` read narrows meets
-/// every stored number `float32` reads as it, in a select, a `deduce`, a
-/// `rule` and a concept alike, by `=` and by the range spelling, through
+/// every stored number `float32` reads as it, in a select, a `deduce`
+/// and a concept alike, by `=` and by the range spelling, through
 /// a tie, beside a second `float32` read and through the lens written
-/// out: each answers x:1 to x:4. A `rule` and a concept make the number
+/// out: each answers x:1 to x:4. A concept makes the number
 /// the value of every read, so the `float32` read is pinned to the stored
 /// numbers reading as `0.1`; where the engine joined it with the hole's
 /// read by a merge on the entity (the `balanced` data), it took the pinned
