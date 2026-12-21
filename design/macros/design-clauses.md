@@ -10,7 +10,9 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 - Expansions that are the same once variables are renamed are one expansion. Two different expansions of one form are a conflict, raised at that form with both clauses named, and the form is refused at the check.
 - The author resolves a conflict by retracting one of the clauses, or by declaring precedence between them. How precedence is spelled is not decided. It can come after the first release without changing any accepted document, since it only resolves conflicts that are refused until then.
 - Several forms from one use are written as one clause concluding several `(syntax …)`, as the prelude's `concept` already does, so no starred `syntax*` is needed.
-- Still standing from earlier in the sitting, to confirm: a `(refusal …)` refuses the form whatever else matched (Irakli: "it would make sense for error to prevent expansion"), and lands on the part it names.
+- Diagnostics are conclusions rules deduce: `fail` and `warn` (Irakli: "we could have fail and warn as conclusions rules can deduce to provide diagnostics, where fail prevents compilation"). A `fail` from any matching clause refuses the form, at the part it names; a `warn` is reported and blocks nothing. Today's `(refusal …)` is the `fail`.
+- Expansion happens at compile time, so a macro added or changed later, a peer's included, does not change forms already compiled (Irakli: "we expand at compile time so more macros or changes in them don't affect compiled forms").
+- The prelude has to be written under this rule. If it cannot be, cleanly, the decision is revisited (Irakli).
 
 The proposal below is kept as the record of what was weighed.
 
@@ -106,6 +108,8 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
 
 ## History
+
+- 2026-12-21, later still. Irakli confirmed compile-time expansion and `fail`/`warn` as conclusions, and made the decision conditional on the prelude being expressible under it. The agent's word-by-word check of the prelude is in the conversation's next answer and goes here once settled.
 
 - 2026-12-21, later. Irakli found the per-word combining declarations and `syntax`/`syntax*` too complicated to ship, and decided: run all matches, raise conflicting expansions at the form, resolve by precedence or retraction (above). Supersedes the proposal's points 3 and 6 for now; #1206's tie question is answered by it, and the sentinel spelling is deferred with precedence.
 
