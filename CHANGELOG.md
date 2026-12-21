@@ -16,12 +16,16 @@ says how to cut a release.
 
 ### A head fold refused for its premises is refused alike in any premise order
 
+[#1194](https://github.com/dialog-db/dialog-db/pull/1194).
+
 A select whose head folds, `(select (?t :out/m (max ?v)) …)`, refused
 for two premises that each block the fold named the first one written,
 and said why for that one. Its premises are a set, which a planner
 orders as it pleases, so nothing may depend on their order. Each check
 is now a pass over every premise, and a refusal names the least of the
-premises a pass finds, by its written form.
+premises a pass finds, by its written form. A value the premises read
+as several kinds, none of them the head's claim's, is refused naming
+the least of those kinds by its written form.
 
 What this changes for you:
 
@@ -29,7 +33,13 @@ What this changes for you:
   they are written in. A supplied formula is named before a premise of
   another form a head fold does not take, and that before a premise that
   reads what nothing binds.
-- The variant, `Error::Unsupported`, is as before.
+- A head fold with a fold in a premise as well names the head and that
+  premise, `(?t :out/m (max ?v)) folds in its head and in a premise,
+  (?t :c/v* (count ?n))`, where it named the whole select as written.
+- `Error::Mistyped` for such a head fold says the same kind, `bound`,
+  whatever order the premises that read it are in.
+- The variants, `Error::Unsupported` and `Error::Mistyped`, are as
+  before.
 
 Why: premise order must not matter to an answer, a refusal or a choice
 of claim; a planner is free to change it.

@@ -734,10 +734,10 @@ fn lift_head(
     if let Some(premise) = least(&|premise: &Syntax| !plain(premise)) {
         return Err(blocking(premise, "is none of these"));
     }
-    if rest.iter().any(folds) {
+    if let Some(premise) = least(&|premise: &Syntax| folds(premise)) {
         return Err(refuse(Error::Unsupported(format!(
-            "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
-             and select the fold over the concept"
+            "{head} folds in its head and in a premise, {premise}: fold the premise's read in \
+             a concept, and select the fold over the concept"
         ))));
     }
     if let Some(premise) = least(&|premise: &Syntax| !settled(premise, rest)) {

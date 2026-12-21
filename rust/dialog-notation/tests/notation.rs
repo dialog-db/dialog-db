@@ -5483,23 +5483,38 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 
 /// A head fold refused for its premises is refused the same way, naming
 /// the same premise, whatever order the premises are written in: they
-/// are a set, which a planner orders as it pleases. Each pair holds two
-/// different premises that block the fold.
+/// are a set, which a planner orders as it pleases. Each case holds two
+/// different premises that block the fold, the premise its refusal names
+/// and why: a supplied formula before a form a head fold does not take,
+/// before a read of what nothing binds, and of two alike the least by
+/// its written form.
 #[dialog_common::test]
 fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
          (claim (:c/name text) :xyz.c/name)
          (claim (:out/m integer) :xyz.out/m)";
-    let pairs = [
+    let cases = [
         (
             "({:text ?s} syntax/read {:at ?k :tree ?t})",
             "(?c :c/v* (option ?z))",
+            "({:text ?s} syntax/read {:at ?k :tree ?t})",
+            "asks a supplied formula",
         ),
-        ("(?c :c/v* (option ?z))", "(unless (?c :c/name _))"),
-        ("(?q = ?r)", "(?a < ?b)"),
+        (
+            "(?c :c/v* (option ?z))",
+            "(unless (?c :c/name _))",
+            "(?c :c/v* (option ?z))",
+            "is none of these",
+        ),
+        (
+            "(?q = ?r)",
+            "(?a < ?b)",
+            "(?a < ?b)",
+            "reads a variable no other premise binds",
+        ),
     ];
-    for (one, other) in pairs {
-        let refusal = |first: &str, second: &str| -> Result<(String, String)> {
+    for (one, other, named, why) in cases {
+        let refusal = |first: &str, second: &str| -> Result<String> {
             let checked = dialog_notation::check(
                 &mut dialog_notation::Analyzer::new()?,
                 &format!(
@@ -5511,22 +5526,48 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
                 .refusals()
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("not refused: {first} {second}"))?;
-            Ok((
-                format!(
-                    "{:?}",
-                    std::mem::discriminant(found.refusal.as_ref().unwrap())
-                ),
-                found.message.clone(),
-            ))
+            assert!(
+                matches!(found.refusal, Some(Error::Unsupported(_))),
+                "{first} {second}: {found:?}"
+            );
+            Ok(found.message.clone())
         };
         let written = refusal(one, other)?;
-        let swapped = refusal(other, one)?;
-        assert_eq!(written, swapped, "{one} and {other}");
+        assert_eq!(written, refusal(other, one)?, "{one} and {other}");
         assert!(
-            written.1.contains("folds the select's rows, and"),
-            "{one} and {other}: {}",
-            written.1
+            written.contains("folds the select's rows, and (")
+                && written.contains(&format!("{named} {why}")),
+            "{one} and {other}: {written}"
         );
     }
+    Ok(())
+}
+
+/// A head fold whose value the premises read as several kinds, none of
+/// them the head's claim's, is refused naming the same kind whatever
+/// order the premises are written in: the least by its written form.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:c/t* text) :xyz.c/t)
+         (claim (:c/b* boolean) :xyz.c/b)
+         (claim (:out/m integer) :xyz.out/m)";
+    let refusal = |first: &str, second: &str| -> Result<String> {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("{CLAIMS} (select (?c :out/m (max ?n)) (?c :c/v* ?k) {first} {second})"),
+        );
+        let found = checked
+            .refusals()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not refused: {first} {second}"))?;
+        let Some(Error::Mistyped(mistyped)) = &found.refusal else {
+            panic!("{first} {second}: {found:?}");
+        };
+        Ok(mistyped.bound.clone())
+    };
+    let (text, boolean) = ("(?c :c/t* ?n)", "(?c :c/b* ?n)");
+    assert_eq!(refusal(text, boolean)?, "boolean");
+    assert_eq!(refusal(boolean, text)?, "boolean");
     Ok(())
 }

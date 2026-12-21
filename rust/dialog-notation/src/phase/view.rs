@@ -1772,7 +1772,14 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
             let bound = match kinds.len() {
                 0 => return None,
                 1 => Bound::Typed(kinds.remove(0)),
-                _ => Bound::All(kinds),
+                // The kinds of a variable several reads type are a set:
+                // held in the order of their written forms, so what is
+                // said of them is the same whatever order the premises
+                // are in.
+                _ => {
+                    kinds.sort_by_key(|kind| kind.form().to_string());
+                    Bound::All(kinds)
+                }
             };
             Some((name, bound))
         })
