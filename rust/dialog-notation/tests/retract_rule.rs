@@ -719,13 +719,6 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod support {
-    pub mod filesystem;
-    #[cfg(feature = "integration-tests")]
-    pub mod s3;
-}
-
 /// A concept's claim stays once its rule is retracted, so a claim of its
 /// name and value under another attribute is refused after that too
 /// (#1180): facts written through the name since are kept under the
@@ -755,19 +748,25 @@ async fn it_refuses_a_claim_of_a_retracted_concepts_name() -> Result<()> {
     )
     .await?;
     let before = branch.revision();
-    let checked = check(&mut analyzer, "(claim (:k/a {:x natural}) :xyz.k/a)");
-    let refusals: Vec<_> = checked
-        .refusals()
-        .map(|found| found.refusal.clone())
-        .collect();
+    let refused = submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
+    )
+    .await;
     assert!(
-        matches!(
-            refusals.as_slice(),
-            [Some(dialog_notation::Error::Supplants(_, _, true))]
-        ),
-        "{:?}",
-        checked.diagnostics()
+        matches!(&refused, Err(ApplyError::Refused(found))
+            if matches!(found.refusal, Some(dialog_notation::Error::Supplants(_, _, true)))),
+        "{refused:?}"
     );
     assert_eq!(branch.revision(), before);
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+    #[cfg(feature = "integration-tests")]
+    pub mod s3;
 }

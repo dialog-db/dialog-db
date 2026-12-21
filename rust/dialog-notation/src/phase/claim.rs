@@ -1126,8 +1126,9 @@ impl Relations {
     }
 
     /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value, or a concept's claim of its name, naming
-    /// another attribute ([`crate::Error::Supplants`]). Declaring a claim
+    /// of its name and value naming another attribute, a concept's claim
+    /// among them ([`crate::Error::Supplants`]); a claim of another value
+    /// is kept beside it. Declaring a claim
     /// as it was declared before replaces nothing.
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
         self.claims.get(&claim.name)?.iter().find(|known| {

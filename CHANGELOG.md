@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a claim that would take another claim's place is refused
 
-[#1180](https://github.com/dialog-db/dialog-db/issues/1180).
+[#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
 
 A claim names a relation by its short name, `(claim (:k/n natural)
 :xyz.k/n)`. Before, a later claim of the same name and value under
@@ -37,8 +37,8 @@ What this changes for you:
     claim of, in a later document, whether written or held by a rule
     about syntax. A claim of another value is kept beside the
     concept's, as claims of one name and two values always are, and a
-    read of the name that fits both is refused as before: "fits more
-    than one definition" (#1187);
+    read of the name that fits both is refused as before,
+    `Error::Several`: "fits more than one definition";
   - a second claim a rule about syntax holds, of a name and value
     another use already holds under another attribute, in one
     document, with or without a concept between them.
@@ -54,13 +54,13 @@ What this changes for you:
   first and write the concept over it.
 - New: `Error::Supplants(claim, earlier, by_concept)`, with the word
   `supplants` where refusals are named.
-- To confirm: re-pointing a short name to another attribute may later
-  become an explicit operation. Until then it is refused.
 
 Why: what a check accepts must run. A claim that re-points a name
 changes what earlier documents answer without a word, and a peer's
 data cannot do it: the name a claim gives a relation is the checking
 session's, and a peer's facts stay under the attribute they name.
+Re-pointing a name on purpose may later become an operation of its
+own; until then it is refused.
 
 #### Compatibility and migration
 
