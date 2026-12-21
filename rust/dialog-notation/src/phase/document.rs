@@ -216,30 +216,26 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 /// Whether `tree` expands, by `rules`, through the rule of a concept:
 /// what declares the claim it derives into, or is refused for having
 /// none. A display macro's view is one, once it is expanded.
-/// The relations the concepts `tree` comes to conclude: a `(concept …)`
-/// written, or one a rule about syntax or a display macro, `view/html`,
-/// expands to, each the form a `concept` step took.
-fn concepts_of(tree: &Syntax, rules: &Rules) -> Vec<String> {
-    let (steps, _) = rules.walk(tree);
-    let mut before = tree.clone();
-    let mut concluded = Vec::new();
-    for step in steps {
-        if step.rule == "concept" {
-            for form in forms_of(&before) {
-                if form.applies() != Some("concept") {
-                    continue;
-                }
-                let relation = form
-                    .operand()
-                    .and_then(|operand| operand.items.first())
-                    .and_then(super::fact_parts)
-                    .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
-                concluded.extend(relation);
-            }
-        }
-        before = step.form;
+/// The relations whose claim a concept `tree` defines will infer
+/// ([`infer`]): each a rule of its expansion is named for, `(concept …)`
+/// written, a rule about syntax's or `view/html`'s, or a `deduce` with a
+/// `:name`, which neither a claim of the expansion nor a claim `declared`
+/// already holds that a concept did not infer. A concept over a declared
+/// claim reads as the claim says, and is not one of them.
+fn concepts_of(tree: &Syntax, rules: &Rules, declared: &Relations) -> Vec<String> {
+    if !derives(tree, rules) {
+        return Vec::new();
     }
-    concluded
+    let Ok(Some(Expanded { cores, claims })) = rules.expanded_all(tree) else {
+        return Vec::new();
+    };
+    cores
+        .iter()
+        .filter(|core| owned(&claims, core).is_none())
+        .filter_map(|core| core.key("name").and_then(Syntax::as_label))
+        .filter(|name| declared.declared(name).iter().all(|claim| claim.concept))
+        .map(str::to_string)
+        .collect()
 }
 
 fn derives(tree: &Syntax, rules: &Rules) -> bool {
@@ -927,7 +923,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     let concepts_defined: BTreeSet<String> = match folding {
         true => trees
             .iter()
-            .flat_map(|tree| concepts_of(tree, rules))
+            .flat_map(|tree| concepts_of(tree, rules, &declared))
             .collect(),
         false => BTreeSet::new(),
     };

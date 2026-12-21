@@ -33,8 +33,8 @@ What this changes for you:
 
 - `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
   binds `?v` (a read, an equality, or a formula's output, not a
-  comparison), answer the
-  greatest or least `?v` of each `S`, reported as `:rel`. The head's relation is not read; its claim gives the
+  comparison), answer the greatest or least `?v` of each `S`, reported
+  as `:rel`. The head's relation is not read; its claim gives the
   answer's type and must be declared, or the select is refused,
   `Error::Undeclared`. Through a select asked once and a select kept
   standing alike.
@@ -82,10 +82,13 @@ What this changes for you:
     channel's, `Error::Refused`;
   - a head of several relations, one folding, `(?t :out/m (max ?v)
     :c/name ?n)`, `Error::Unsupported`;
-  - a value a concept's read binds, or one tied to it, a concept or a
-    view of an earlier document or of the same one, however written,
-    `Error::Unsupported` (to confirm: folding it once a rule's write is
-    typed by a concept's read, #1165);
+  - a value a concept's read binds, or one tied to it, where the
+    concept infers its claim (no claim declares its relation), a
+    concept, a view or a named `deduce` of an earlier document or of
+    the same one, however written, `Error::Unsupported` (to confirm:
+    folding it once a rule's write is typed by a concept's read,
+    #1165). A concept over a declared claim reads as the claim says,
+    and its read folds;
   - a premise relation no claim declares, beside a head fold, is
     refused as the select refuses it, `Error::Undeclared` or
     `Error::Misnamed`, as before;

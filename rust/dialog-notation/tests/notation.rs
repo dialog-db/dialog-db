@@ -4436,6 +4436,15 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
              (select (?t :out/m (max ?v)) (?t :c/v* ?v))",
             vec!["(c:1 :out/m 3)", "(c:2 :out/m 7)"],
         ),
+        // A concept over a declared claim reads as the claim says: its
+        // read folds, whichever document defines it.
+        (
+            "(claim (:k/d {:a text}) :xyz.k/d)
+             (concept (?x :k/d {:a ?n}) (?x :c/name ?n))
+             (claim (:out/t text) :xyz.out/t)
+             (select (?t :out/t (max ?v)) (?t :k/d {:a ?v}))",
+            vec![r#"(c:1 :out/t "one")"#, r#"(c:3 :out/t "three")"#],
+        ),
         // A formula reading `?v` binds it not: the head elects what it
         // reads, as before.
         (
@@ -4787,6 +4796,28 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                       :name :my-kind})
              (my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
+            "a concept's relation",
+        ),
+        // A named `deduce` a rule about syntax expands to infers its
+        // claim as a concept does.
+        (
+            "(deduce {:when #{(expand (pair ?a ?b))}
+                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
+                                (syntax (deduce {:when #{(?t :c/k ?x)}
+                                                 :assert #{(?t ?b ?x)} :name ?b}))}
+                      :name :pair})
+             (pair :k/p :k/n)
+             (select (?t :out/m (max ?v)) (?t :k/n ?v))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(deduce {:when #{(expand (pair ?a ?b))}
+                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
+                                (syntax (deduce {:when #{(?t :c/k ?x)}
+                                                 :assert #{(?t ?b ?x)} :name ?b}))}
+                      :name :pair})
+             (pair :k/p :k/n)
+             (select (?t :k/n (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
     ] {
