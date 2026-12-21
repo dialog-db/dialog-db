@@ -44,6 +44,10 @@ The pipeline, step by step (the agent's draft over the three phases decided 2026
 
 Irakli, on how a part is pointed at: "I think one thing I'm thinking about is how clojurescript reader and anlyzer work which I copied in https://github.com/wisp-lang/wisp specifically reading produced just lists but because clojure allows adding metadata to anything analysis where metadata I think in dialog we can do same as relations". Checked in wisp's `src/reader.wisp` and `src/analyzer.wisp` (master, 2026-12-21): `read-form` attaches `{:uri :start {:line :column} :end {:line :column}}` with `with-meta` to every form but booleans, nil and keywords; the analyzer reads `(meta form)` into its nodes (`analyze-special`, `analyze-identifier` and others) and `syntax-error` reads it for the error's line and column. So: data is plain, and where it was written rides beside it as metadata.
 
+Irakli, on how much of it is stored: "I think we don't need store all metadata but we could have it in :session or somewhere temporary during compilation and it can perhaps drop after compilation. That said (ii) could be ok if that is more visible." Taken: the metadata is one occurrence per top-level form, `occ:O :syntax/of form:F`, `:syntax/in source:H`, and `:syntax/written`, a value mapping each path in the form to where it sits (the "written" mapping of 2026-11-12); it is held in a temporary layer while the document is compiled, and dropped after.
+
+To reconcile (agent): two things already decided keep some of it after compilation. #1185 stores the names a rule's variables were written with (`dialog.source/names` on the `rule:` entity) so a refusal after compilation speaks in the author's names; and 2026-11-12 decided the compiled form prints back to the original text, which needs the written mapping, the origin and the sites kept.
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
