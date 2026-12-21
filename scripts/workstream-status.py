@@ -230,6 +230,39 @@ def mermaid(milestones, tasks):
     return lines
 
 
+def overview(milestones, tasks):
+    """One node per deliverable, with its counts, and the order between them."""
+    short = {m["number"]: m["title"].removeprefix(PREFIX).strip() for m in milestones}
+    by_name = {name.lower(): n for n, name in short.items()}
+    lines = ["```mermaid", "flowchart LR"]
+    for m in milestones:
+        mine = [t for t in tasks if t["milestone"] == m["number"]]
+        count = {k: sum(1 for t in mine if t["status"] == k) for k in WORDS}
+        parts = [f"{count['done']}/{len(mine)} done"]
+        parts += [f"{count[k]} {WORDS[k]}" for k in WORDS if k not in ("done", "queued") and count[k]]
+        if not mine:
+            state = "uphill"
+        elif count["done"] == len(mine):
+            state = "done"
+        elif count["decision"] or count["uphill"] == len(mine) - count["done"]:
+            state = "decision" if count["decision"] else "uphill"
+        elif count["review"] or count["progress"]:
+            state = "progress"
+        else:
+            state = "queued"
+        lines.append(f'  m{m["number"]}["<b>{label(short[m["number"]], 60)}</b><br/>{" · ".join(parts)}"]:::{state}')
+    for m in milestones:
+        found = re.search(r"^After:\s*(.+)$", clean(m.get("description")), re.M)
+        for name in (found.group(1).split(",") if found else []):
+            before = by_name.get(name.strip().lower())
+            if before:
+                lines.append(f'  m{before} --> m{m["number"]}')
+    for key, style in STYLE.items():
+        lines.append(f"  classDef {key} {style}")
+    lines.append("```")
+    return lines
+
+
 def row(t):
     pr = t["pr"]
     if pr is None:
@@ -257,9 +290,15 @@ def render(milestones, tasks, loose, head):
         "",
         "## The whole work",
         "",
-        "Green: done · blue: in review · yellow: in progress · orange: needs a decision · red: blocked · grey dashed: uphill (still being figured out) · white: queued. An arrow points from a task to one that depends on it.",
+        "Green: done · blue: in review · yellow: in progress · orange: needs a decision · red: blocked · grey dashed: uphill (still being figured out) · white: queued. An arrow points from what comes first to what comes after it; a deliverable's order is the `After:` line of its milestone.",
+        "",
+        *overview(milestones, tasks),
+        "",
+        "<details><summary>Every task, by deliverable</summary>",
         "",
         *mermaid(milestones, tasks),
+        "",
+        "</details>",
         "",
         "## Now",
         "",
