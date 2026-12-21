@@ -738,11 +738,13 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
 /// A number tied to a read whose number type does not hold it, a
 /// fraction tied to an integer or a natural or a negative tied to a
 /// natural, is refused as `Refused` in every form, however the tie is
-/// spelled, and so is a number past a sized type's range, and a number
-/// tied to a variable read under `unless`, as the same number written
-/// into that read is: each form keeps the tie as written, so it is
-/// refused at the check, not answered through the read's type (3.5
-/// matching the integer 3).
+/// spelled, and so is a number past a sized type's range: each form
+/// keeps the tie as written, so it is refused at the check, not answered
+/// through the read's type (3.5 matching the integer 3). A number tied to
+/// a variable a read under `unless` cannot hold is refused too, read
+/// positively as well or not, as the same number written into that read
+/// is: that `unless` excludes nothing, which is almost certainly a
+/// mistake (whether to accept it is #1171).
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
@@ -762,6 +764,8 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :s/n8 ?x) (?x = 300)",
         "(?p :a/f ?f) (unless (?p :a/i ?x)) (?x = 3.5)",
         "(?p :a/f ?f) (unless (?p :a/i ?y)) (?x = 3.5) (?x = ?y)",
+        "(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)",
+        "(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)",
     ]
     .into_iter()
     .enumerate()

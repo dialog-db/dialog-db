@@ -2687,22 +2687,35 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         return None;
     }
     let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
-    // A read under `unless` reads its variables as a positive read does:
-    // the number written into it is refused as the claim compiles it, so
-    // the number tied to it is refused alike.
+    // What must hold, and what reads under `unless`: the number written
+    // into a negated read is refused as the claim compiles it, so the
+    // number tied to it is refused alike, though that `unless` only
+    // excludes nothing.
     let mut written: Vec<Member> = Vec::new();
-    let mut pending: Vec<&Syntax> = premises.iter().rev().collect();
-    while let Some(premise) = pending.pop() {
-        match premise.applies() {
-            Some("unless") => {
-                if let Syntax::Application(_, operand) = premise {
-                    pending.extend(operand.items.iter().rev());
-                }
+    let mut negated: Vec<Member> = Vec::new();
+    let mut pending: Vec<(&Syntax, bool)> = premises
+        .iter()
+        .rev()
+        .map(|premise| (premise, false))
+        .collect();
+    while let Some((premise, under)) = pending.pop() {
+        match (premise.applies(), premise) {
+            (Some("unless"), Syntax::Application(_, operand)) => {
+                pending.extend(operand.items.iter().rev().map(|item| (item, true)));
             }
+            _ if under => negated.push(Member::at(premise.clone(), Vec::new())),
             _ => written.push(Member::at(premise.clone(), Vec::new())),
         }
     }
-    let reads = typed_reads(&written, relations);
+    let reads: Vec<(String, String, bool)> = typed_reads(&written, relations)
+        .into_iter()
+        .map(|(name, word, _)| (name, word, false))
+        .chain(
+            typed_reads(&negated, relations)
+                .into_iter()
+                .map(|(name, word, _)| (name, word, true)),
+        )
+        .collect();
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
         let mut class: Vec<&str> = vec![variable];
@@ -2723,18 +2736,23 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 && super::claim::number(word)
                 && super::claim::as_number(word, &value).is_none()
         });
-        if let Some((name, word, _)) = misread {
+        if let Some((name, word, under)) = misread {
             let tied = match name == variable {
                 true => String::new(),
                 false => format!(", which ?{variable} is tied to,"),
             };
-            return Some((
-                premise.clone(),
-                Error::Refused(format!(
+            let why = match under {
+                false => format!(
                     "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
                      {word}: `{constant}` is no {word}, so the body holds of nothing"
-                )),
-            ));
+                ),
+                true => format!(
+                    "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
+                     {word} under `unless`: `{constant}` is no {word}, so that `unless` \
+                     excludes nothing, as `{constant}` written into the read is refused (#1171)"
+                ),
+            };
+            return Some((premise.clone(), Error::Refused(why)));
         }
     }
     None
