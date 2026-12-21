@@ -14,9 +14,9 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a rule is found by the identifier and the type it concludes, and no rule is set aside for typing a relation otherwise
+### Breaking: a rule is found by the identifier and the type it concludes, and only a cycle typing a relation twice sets a rule aside
 
-#TBD (milestone 1.2, C5-2; R54 in `design/notation-requirements.md`;
+#TBD (milestone 1.2, C5-2a; R54 in `design/notation-requirements.md`;
 decision D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
 
 A rule was found by the relation it concludes alone
@@ -35,48 +35,89 @@ number type (`integer`, `natural`, `float` or a sized one) finds a rule
 under any other, and reads its values through its own type. A head
 declaring no type is found by every read, as before.
 
+One shape keeps a rule aside, narrower than `unlike`: a relation on a
+cycle of rules concluded or read there under two types. A cycle's rules
+are evaluated together, one table a relation, so two types there would
+drop one type's rules from the cycle, miss a cycle through them, or join
+one type's rows where a read of the other expects its own. The program
+analysis draws its graph over the rules of every type of each relation,
+as a read declaring no type finds them, and within each cycle counts the
+types the cycle's rules conclude each relation under and the types their
+premises read it under (heads and reads declaring no type count none;
+integer and float count as two). A relation given two is in the refused
+shape. A relation on no cycle takes any number of types, and so does a
+read of a cycle's relation from a rule outside the cycle.
+
 What this changes for you:
 
-- `QuarantineReason::Unlike` and `RuleError::Unlike` are gone, with
-  the `unlike: …` diagnostic under `dialog.rule/error`. A rule is no
-  longer listed under `dialog.rule/quarantined` for typing a relation
-  otherwise than another; `QuarantineReason` has one variant, `Cycle`.
-- Two rules concluding one relation under two types, from peers or
-  laid over a query, both answer, each to the reads of its type. A
-  select, a subscription and a pull of such rules carry both.
-- A read under one type no longer evaluates the rules of another type
-  of its relation, nor reaches what they read when the program analysis
-  walks from it, so a rule of another type set aside (for a cycle, say)
-  leaves it answering. Where a peer's rule of another type was set aside
-  as `unlike`, the rule of the read's own type now answers it.
+- `QuarantineReason::Unlike` and `RuleError::Unlike` are gone, with the
+  `unlike: …` diagnostic under `dialog.rule/error`. In their place,
+  `QuarantineReason::TypedRecursion { relation, cycle, expected, found }`
+  and `RuleError::TypedRecursion { concept, relation, cycle, expected,
+  found }`, spelled `typed-recursion: …` under `dialog.rule/error`.
+- A commit writing a deductive rule that, with the rules beneath it,
+  puts a relation in the refused shape is refused,
+  `CommitError::InvalidRule` with `RuleError::TypedRecursion`, and writes
+  nothing. Only a commit writing a rule whose body reads a relation some
+  rule derives is analysed for it.
+- A rule laid over a query (`QueryLayer::with`) that puts a relation in
+  that shape fails the query, `EvaluationError::RefusedRule` with the
+  `typed-recursion: …` reason, as a commit of it is refused.
+- A peer's rule in that shape, which arrives already written, is set
+  aside and listed under `dialog.rule/quarantined`: of the rules giving
+  the relation a type on the cycle, the one of least canonical identity
+  is set aside, and again until the cycle types the relation once or is
+  broken. Every replica holding the rules sets aside the same ones,
+  whatever order they arrived in and however their premises and
+  variables are spelled; when a rule was installed does not count. Every
+  other rule and fact answers as before.
+- The relation a refusal or a quarantine names is the least such
+  relation by name, and its two types (`expected`, `found`) are the two
+  least the cycle gives it, by the fixed order of types.
+- Two rules concluding one relation under two types off any cycle, from
+  peers, from a commit or laid over a query, both answer, each to the
+  reads of its type. A select, a subscription and a pull of such rules
+  carry both.
+- A read of a relation on a cycle evaluates the cycle's rules whatever
+  type it reads under (they are of one type and of none) and reads the
+  answers through its own type, so a rule of the cycle declaring no type
+  answers it.
 - A cardinality-one read declaring no type elects one value among the
   rules of every type, as it elects one among stored facts of every
   type (until C5-3 makes the cell per type).
-- New: `dialog_query::type_system::reads_concluded(read, concluded)`
-  and `DeductiveRule::concludes_for(read)`, the test a lookup applies.
-- `RuleRegistry` (the in-memory registry) finds rules the same way.
+- New: `dialog_query::type_system::reads_concluded(read, concluded)` and
+  `DeductiveRule::concludes_for(read)`, the test a lookup applies.
+- `RuleRegistry` (the in-memory registry) finds rules the same way and
+  sets aside the same rules; it refuses nothing at `register`.
 
 Why: under R54 an attribute is an identifier and a type, and two types
 under one identifier are two attributes. Setting one rule aside made a
 replica answer only one of two attributes its peers wrote, and chose
-between them by when each arrived.
+between them by when each arrived. Lookup by type alone would let a
+cycle's evaluation, which identifies a relation by its identifier, drop
+or mix the rules of two types; until the analysis tells a cycle's types
+apart (C5-2b), a cycle takes one.
 
 #### Compatibility and migration
 
 - Nothing stored changes, and nothing is rewritten: the `derives`
   index, rule bodies and rule identities stay as they are (D6). The type
-  is read from each rule's own head.
-- `dialog.rule/quarantined` and `dialog.rule/error` were never stored,
-  only answered from the rules a branch holds, so no replica holds an
-  `unlike` report to read: a replica holding two such rules answers both
-  once it opens under this release. `Unlike` was added after the last
-  release and never shipped.
+  is read from each rule's own head and premises.
+- `dialog.rule/quarantined` and `dialog.rule/error` are never stored,
+  only computed from the rules a branch holds, so no replica holds an
+  `unlike` report to read. A replica holding rules that `Unlike` set
+  aside answers them once it opens under this release, unless they are
+  in the refused shape, which it sets aside and reports as
+  `typed-recursion`. `Unlike` was added after the last release and never
+  shipped.
 - An older release reading what this one writes finds rules by
   relation alone, as it always did: it mixes two typed rules of one
   relation in one read, a typed read dropping the values its type does
   not read.
 - Embedders: nothing to run for this change. Match no longer on
-  `QuarantineReason::Unlike` or `RuleError::Unlike`.
+  `QuarantineReason::Unlike` or `RuleError::Unlike`; match
+  `TypedRecursion` where a quarantine reason or a rule error is matched
+  exhaustively.
 
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 

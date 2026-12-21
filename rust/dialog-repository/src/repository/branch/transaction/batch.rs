@@ -25,6 +25,7 @@ use super::withdraw;
 use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
 use crate::Channel;
 use crate::Ephemeral;
+use crate::RuleError;
 use crate::placement::{
     Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
@@ -69,7 +70,8 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
-use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
+use dialog_query::session::{ProgramAnalysis, QuarantineReason};
+use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::StreamExt as _;
@@ -1519,7 +1521,28 @@ where
         .collect();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
-    refuse_invalid_rules(&changes, &view.rule_cache())?;
+    // A deductive rule is refused, too, where with the rules beneath it
+    // it puts a relation on a cycle of rules typing it twice: a peer's
+    // such rule is set aside, the commit's own refused where its author
+    // can act. Only a commit writing a deductive rule pays for the look,
+    // and its rules are held by the boxed check alone.
+    {
+        let typed = {
+            let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
+            (!rules.is_empty()).then(|| {
+                Box::pin(refuse_typed_recursion(
+                    &composite,
+                    shared_metadata(from_ref(&view), &operator),
+                    &changes,
+                    rules,
+                    env,
+                ))
+            })
+        };
+        if let Some(typed) = typed {
+            typed.await?;
+        }
+    }
     // A fact under a relation only the notation lays is written into no
     // layer.
     refuse_laid_facts(&changes)?;
@@ -1809,6 +1832,78 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
         share
             .iter()
             .any(|(_, _, change)| matches!(change, Change::Retract(_)))
+    })
+}
+
+/// Refuse a commit writing a deductive rule that, with the rules
+/// beneath the commit, puts a relation on a cycle of rules that concludes
+/// or reads it under two types (`RuleError::TypedRecursion`): the program
+/// analysis would set a rule of it aside
+/// ([`QuarantineReason::TypedRecursion`])
+/// that it does not set aside without the commit. Nothing of the commit
+/// is written. Only a commit writing a rule that reads a relation some
+/// rule derives is analysed: a rule reading none is on no cycle.
+async fn refuse_typed_recursion(
+    composite: &Composite,
+    metadata: Ephemeral,
+    changes: &Staged,
+    rules: Vec<DeductiveRule>,
+    env: &Erased,
+) -> Result<(), CommitError> {
+    let beneath = QueryEnv::over(composite.clone(), metadata.clone(), env);
+    let roots = beneath.recursion_roots(&rules).await?;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut layers = vec![changes.clone()];
+    for (layer, share) in changes.shares() {
+        if !is_channel(layer) {
+            layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
+        }
+    }
+    let with = QueryEnv::over(composite.clone(), metadata, env).with_layers(layers);
+    let set_aside = with.typed_recursions(&roots).await?;
+    if set_aside.is_empty() {
+        return Ok(());
+    }
+    let before = beneath.typed_recursions(&roots).await?;
+    // Of the rules the commit makes the analysis set aside, the least by
+    // identity, whatever order the commit's rules came in.
+    let Some(new) = set_aside
+        .into_iter()
+        .filter(|quarantine| !before.iter().any(|known| known.rule == quarantine.rule))
+        .min_by(|a, b| a.rule.cmp(&b.rule))
+    else {
+        return Ok(());
+    };
+    // The rule named is the one set aside when the commit writes it,
+    // else the least, by identity, of the rules it writes concluding a
+    // relation of the cycle.
+    let cycle: &[dialog_corpus::Entity] = match &new.reason {
+        QuarantineReason::TypedRecursion { cycle, .. } | QuarantineReason::Cycle { cycle, .. } => {
+            cycle
+        }
+    };
+    let concludes_in_cycle = |rule: &DeductiveRule| {
+        rule.conclusion().with().iter().any(|(_, field)| {
+            cycle.contains(&ProgramAnalysis::node(
+                &dialog_query::ConceptDescriptor::of_attribute(field),
+            ))
+        })
+    };
+    let rule = match rules.iter().any(|rule| rule.this() == new.rule) {
+        true => new.rule.clone(),
+        false => rules
+            .iter()
+            .filter(|rule| concludes_in_cycle(rule))
+            .map(DeductiveRule::this)
+            .min()
+            .or_else(|| rules.iter().map(DeductiveRule::this).min())
+            .expect("the check runs for a commit writing a rule"),
+    };
+    Err(CommitError::InvalidRule {
+        rule,
+        reason: RuleError::from(&new),
     })
 }
 

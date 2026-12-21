@@ -224,6 +224,8 @@ mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
+mod typed_recursion_tests;
+#[cfg(test)]
 mod typed_rules_tests;
 #[cfg(test)]
 mod undecodable_tests;

@@ -25,6 +25,7 @@ use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Quarantine, QuarantineReason};
+use dialog_query::types::Type;
 use dialog_query::{DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
@@ -122,6 +123,31 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and with the other rules the branch holds it
+    /// puts a relation on a cycle of rules that the cycle concludes or
+    /// reads under two types (integer and float are two here). A cycle's
+    /// rules are evaluated together, one table a relation, so a relation
+    /// on a cycle takes one type. A commit writing such a rule is
+    /// refused; one a peer wrote is set aside
+    /// ([`QuarantineReason::TypedRecursion`]), the rule of least
+    /// canonical identity among those typing the relation first. The
+    /// relation named is the least such relation by name, and the two
+    /// types are the two least the cycle gives it, by the fixed order of
+    /// types; none of it depends on the order rules arrived in or their
+    /// premises and variables are spelled.
+    TypedRecursion {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The relation the cycle types twice.
+        relation: Entity,
+        /// The concepts of the cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The least type the cycle gives the relation, by the fixed
+        /// order of types.
+        expected: Type,
+        /// The next type by that order.
+        found: Type,
+    },
 }
 
 impl RuleError {
@@ -139,17 +165,23 @@ impl RuleError {
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
+            RuleError::TypedRecursion { .. } => "typed-recursion",
         }
     }
 
     /// Whether the error depends on which other rules the branch holds:
     /// a cycle does, and lifts once a rule of it is retracted; so does a
-    /// relation needed, once a rule derives it. Every other kind is the
-    /// rule's own, fixed for its bytes under this release.
+    /// relation needed, once a rule derives it; so does a relation a
+    /// cycle types twice, once a rule of the cycle or of the other type
+    /// is. Every other kind is the rule's own, fixed for its bytes under
+    /// this release.
     pub fn depends_on_other_rules(&self) -> bool {
         matches!(
             self,
-            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } | RuleError::Needs { .. }
+            RuleError::Cycle { .. }
+                | RuleError::ReadsItself { .. }
+                | RuleError::TypedRecursion { .. }
+                | RuleError::Needs { .. }
         )
     }
 
@@ -158,8 +190,10 @@ impl RuleError {
     pub(crate) fn reads_itself(quarantine: &Quarantine) -> Self {
         // What a read sets aside is a cycle's
         // (`ProgramAnalysis::set_aside_over`).
-        let QuarantineReason::Cycle { cycle, .. } = &quarantine.reason;
-        let cycle = cycle.clone();
+        let cycle = match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. }
+            | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+        };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
             cycle,
@@ -168,15 +202,16 @@ impl RuleError {
 
     /// The reason `dialog.rule/invalid` answers for a rule's own error,
     /// spelled as that relation always spelled it: a body that does not
-    /// compile reads as undecodable there. `None` for a cycle and a
-    /// relation needed, which depend on the other rules and which that
-    /// relation does not list.
+    /// compile reads as undecodable there. `None` for a cycle, a
+    /// relation a cycle types twice and a relation needed, which depend
+    /// on the other rules and which that relation does not list.
     pub(crate) fn invalid_reason(&self) -> Option<String> {
         match self {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
-            RuleError::Cycle { .. } | RuleError::ReadsItself { .. } | RuleError::Needs { .. } => {
-                None
-            }
+            RuleError::Cycle { .. }
+            | RuleError::ReadsItself { .. }
+            | RuleError::TypedRecursion { .. }
+            | RuleError::Needs { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -184,10 +219,23 @@ impl RuleError {
 
 impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
-        let QuarantineReason::Cycle { cycle, .. } = &quarantine.reason;
-        RuleError::Cycle {
-            concept: quarantine.concept.clone(),
-            cycle: cycle.clone(),
+        match &quarantine.reason {
+            QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::TypedRecursion {
+                relation,
+                cycle,
+                expected,
+                found,
+            } => RuleError::TypedRecursion {
+                concept: quarantine.concept.clone(),
+                relation: relation.clone(),
+                cycle: cycle.clone(),
+                expected: *expected,
+                found: *found,
+            },
         }
     }
 }
@@ -242,6 +290,23 @@ impl Display for RuleError {
                 write!(
                     f,
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
+            }
+            RuleError::TypedRecursion {
+                concept,
+                relation,
+                cycle,
+                expected,
+                found,
+            } => {
+                write!(f, "concluding {concept} puts {relation} on a cycle through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " that types it as {expected:?} and as {found:?}, and a relation on a cycle \
+                     of rules takes one type"
                 )
             }
         }
@@ -500,7 +565,13 @@ pub(crate) fn refuse_reserved_shares(written: &Staged) -> Result<(), CommitError
 /// elsewhere is not written through a commit, and is not refused: it is
 /// inert where it is read. Judged through the line's rule `cache`, so the
 /// body a commit judged is the one its first read finds.
-pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Result<(), CommitError> {
+///
+/// Returns the deductive rules it judged, for the checks that read them
+/// beside the other rules the branch holds.
+pub(crate) fn refuse_invalid_rules(
+    written: &Staged,
+    cache: &RuleCache,
+) -> Result<Vec<DeductiveRule>, CommitError> {
     // A commit that writes no rule body pays for a look and nothing
     // more: no selector, no scan, no list.
     let source = source();
@@ -508,9 +579,9 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
         written.scan(&Selector::new().the(source.clone()))
     } else {
         Vec::new()
-    }
-    .into_iter()
-    .map(|fact| (fact.of, fact.is));
+    };
+    let mut deductive = Vec::with_capacity(primary.len());
+    let primary = primary.into_iter().map(|fact| (fact.of, fact.is));
     // A channel runs no rule: a body written into one is the channel's
     // data for its tick, and is neither checked nor run.
     let shares = written
@@ -524,10 +595,12 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
             })
         });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        refuse_body(rule.clone(), &body, cache)?;
+        if let Hydrated::Deductive(judged) = refuse_body(rule.clone(), &body, cache)? {
+            deductive.push(judged);
+        }
         refuse_heads(rule, &body, cache)?;
     }
-    Ok(())
+    Ok(deductive)
 }
 
 /// Refuse a rule written by this commit whose head a commit would refuse
@@ -844,7 +917,7 @@ fn source() -> &'static Relation {
 /// Dialog-DB keeps, refused as one
 /// ([`DialogCorpusError::ReservedRelation`]), as the notation's check
 /// refuses every document's write of it.
-fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<Hydrated, CommitError> {
     // What a commit writes is stored: a body concluding a relation only
     // the notation lays is no rule there.
     let judged = match body {
@@ -862,7 +935,7 @@ fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Comm
         Err(reason) => Err(CommitError::InvalidRule { rule, reason }),
         Ok(hydrated) => match unknown_layer(&hydrated) {
             Some(layer) => Err(CommitError::UnknownLayer { rule, layer }),
-            None => Ok(()),
+            None => Ok(hydrated),
         },
     }
 }

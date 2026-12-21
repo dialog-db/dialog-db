@@ -76,8 +76,8 @@ use crate::proposition::shaped::{Selected, Shaped};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
-use crate::types::Any;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use crate::types::{Any, Type};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
 
 /// Polarity of a dependency edge: whether the rule body references
@@ -213,6 +213,26 @@ pub enum QuarantineReason {
         /// aside over: which rule tests what, and how.
         tested: Option<Tested>,
     },
+    /// The rule concludes or reads a relation on a cycle of rules that
+    /// the cycle concludes or reads under two types. A cycle's rules are
+    /// evaluated together, one table a relation, so a relation on a
+    /// cycle takes one type. Of the rules giving it a type there, the one
+    /// of least canonical identity is set aside, and again, until the
+    /// cycle gives it one type or is broken. Integer and float are two
+    /// types here, though a read of one reads the other. Every replica
+    /// holding the rules sets aside the same ones, whatever order they
+    /// arrived in and however their premises and variables are spelled.
+    TypedRecursion {
+        /// The relation the cycle types twice.
+        relation: Entity,
+        /// The concepts of the cycle, sorted.
+        cycle: Vec<Entity>,
+        /// The least of the types the cycle gives the relation, by the
+        /// fixed order of types ([`Type`]'s `Ord`).
+        expected: Type,
+        /// The next of them by that order.
+        found: Type,
+    },
 }
 
 impl Quarantine {
@@ -221,6 +241,7 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
+            QuarantineReason::TypedRecursion { .. } => None,
         }
     }
 }
@@ -659,7 +680,7 @@ impl Node {
 /// One rule's dependency edges: the identity it can be quarantined by
 /// (`None` for a concept's implicit rule), when it was installed, the
 /// node it concludes, and the nodes its body reads.
-struct RuleEdges {
+struct RuleEdges<'a> {
     rule: Option<Entity>,
     installed: Installed,
     concept: Node,
@@ -667,6 +688,10 @@ struct RuleEdges {
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
     edges: Vec<(Node, Polarity)>,
+    /// The rule itself, where the edges are one rule's: what it
+    /// concludes and reads under a type is read from it where its node
+    /// is on a cycle ([`Graph::typed_recursion`]).
+    source: Option<&'a DeductiveRule>,
 }
 
 /// How the analysis tells the entries of a keyed collection apart.
@@ -836,8 +861,8 @@ impl<'a> Entries<'a> {
 
     /// Each collection's whole read: from its node, to every entry some
     /// rule concludes and to its any node.
-    fn wholes(&self) -> Vec<RuleEdges> {
-        let mut wholes: Vec<RuleEdges> = self
+    fn wholes(&self) -> Vec<RuleEdges<'static>> {
+        let mut wholes: Vec<RuleEdges<'static>> = self
             .concluded
             .iter()
             .map(|(whole, (entries, any))| RuleEdges {
@@ -845,6 +870,7 @@ impl<'a> Entries<'a> {
                 installed: Installed::Builtin,
                 concept: Node::Concept(whole.clone()),
                 bundle: whole.clone(),
+                source: None,
                 edges: entries
                     .iter()
                     .map(|key| {
@@ -886,6 +912,11 @@ impl<'a> Entries<'a> {
     }
 }
 
+/// A type a relation on a cycle is given: the type, the rule giving it
+/// (`None` for a concept's selecting read), and when that rule was
+/// installed.
+type Given<'a> = (Type, Option<&'a Entity>, &'a Installed);
+
 /// An absence test inside a cycle: the rule making it (`None` for a
 /// concept's selecting read), the node it reads, and how.
 struct AbsenceTest {
@@ -906,7 +937,7 @@ struct Graph {
 
 impl Graph {
     fn of(
-        rules: &[RuleEdges],
+        rules: &[RuleEdges<'_>],
         selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
         quarantined: &[Quarantine],
         concluded: &HashSet<Node>,
@@ -972,7 +1003,7 @@ impl Graph {
     fn absence_tests(
         &self,
         members: &HashSet<&Node>,
-        rules: &[RuleEdges],
+        rules: &[RuleEdges<'_>],
         quarantined: &[Quarantine],
     ) -> Vec<AbsenceTest> {
         let mut tests = Vec::new();
@@ -1010,6 +1041,173 @@ impl Graph {
             }
         }
         tests
+    }
+
+    /// The rule to set aside over the first relation, by its node, that
+    /// a cycle concludes or reads under two types
+    /// ([`QuarantineReason::TypedRecursion`]), of the rules not set aside.
+    ///
+    /// A relation on a cycle is given a type by each rule of the
+    /// program concluding it under one, and by each premise reading it
+    /// under one in a rule concluding a relation of the same cycle (a
+    /// concept's selecting read among them). A head or a read declaring
+    /// no type gives it none. The rules of a cycle are evaluated together,
+    /// one table a relation, so two types there would put the rows of one
+    /// where a read of the other joins them unconverted, or leave one
+    /// type's rules out of the cycle. Integer and float are two types
+    /// here. The relation is the least by its node (its name), and of the
+    /// rules giving it a type the one of least canonical identity is set
+    /// aside, so that every replica holding the rules sets aside the same
+    /// one, whatever order they arrived in or are spelled in. Where none
+    /// can be (it is built in, or a concept's selecting read), the rule
+    /// of least identity among those of the cycle reading the cycle is,
+    /// which breaks it. The quarantine names the two least types the
+    /// cycle gives the relation. `None` when no relation is typed twice
+    /// on a cycle, or no rule can be set aside over one that is.
+    fn typed_recursion(
+        &self,
+        rules: &[RuleEdges<'_>],
+        selecting_typed: &[(Node, Node, Type)],
+        quarantined: &[Quarantine],
+    ) -> Option<Quarantine> {
+        let mut size = vec![0usize; self.nodes.len()];
+        for &component in &self.component {
+            size[component] += 1;
+        }
+        // The node at `index` is on a cycle: its component has more than
+        // one member, or it reads itself.
+        let cyclic = |index: usize| {
+            size[self.component[index]] > 1 || self.adjacency[index].contains(&index)
+        };
+        let set_aside = |rule: &RuleEdges<'_>| {
+            rule.rule
+                .as_ref()
+                .is_some_and(|id| quarantined.iter().any(|aside| aside.rule == *id))
+        };
+        let builtin = Installed::Builtin;
+        // Each type a relation on a cycle is given, by the relation's
+        // node, with the rule giving it and when it was installed.
+        let mut given: BTreeMap<Node, Vec<Given<'_>>> = BTreeMap::new();
+        for rule in rules {
+            let Some(source) = rule.source else {
+                continue;
+            };
+            let Some(&at) = self.index_of.get(&rule.concept) else {
+                continue;
+            };
+            if !cyclic(at) || set_aside(rule) {
+                continue;
+            }
+            let component = self.component[at];
+            // An installed rule's head gives the relation it concludes
+            // its type; a concept's implicit rule concludes none.
+            if rule.rule.is_some()
+                && let Some(kind) = concluded_type(source)
+            {
+                given.entry(rule.concept.clone()).or_default().push((
+                    kind,
+                    rule.rule.as_ref(),
+                    &rule.installed,
+                ));
+            }
+            for (target, _, _) in rule_edges(source) {
+                let Some(kind) = read_type(&target) else {
+                    continue;
+                };
+                let node = Node::Concept(ProgramAnalysis::node(&target));
+                if self
+                    .index_of
+                    .get(&node)
+                    .is_some_and(|&index| self.component[index] == component)
+                {
+                    given.entry(node).or_default().push((
+                        kind,
+                        rule.rule.as_ref(),
+                        &rule.installed,
+                    ));
+                }
+            }
+        }
+        for (from, target, kind) in selecting_typed {
+            let (Some(&at), Some(&to)) = (self.index_of.get(from), self.index_of.get(target))
+            else {
+                continue;
+            };
+            if cyclic(at) && self.component[at] == self.component[to] {
+                given
+                    .entry(target.clone())
+                    .or_default()
+                    .push((*kind, None, &builtin));
+            }
+        }
+        for (relation, types) in given {
+            // Every choice below is by a fixed order over what the rules
+            // are: the types by the order of types, the rules by their
+            // canonical identity. Neither when a rule arrived nor the
+            // order rules or premises are written or met in decides.
+            let mut kinds: Vec<Type> = types.iter().map(|(kind, ..)| *kind).collect();
+            kinds.sort();
+            kinds.dedup();
+            let [expected, found, ..] = kinds[..] else {
+                continue;
+            };
+            let component = self.component[self.index_of[&relation]];
+            let in_component = |node: &Node| {
+                self.index_of
+                    .get(node)
+                    .is_some_and(|&index| self.component[index] == component)
+            };
+            // The rule set aside: the least canonical identity among the
+            // rules giving the relation a type on the cycle that can be
+            // set aside; where none can, among the rules of the cycle
+            // reading it.
+            let chosen = types
+                .iter()
+                .filter(|(_, owner, installed)| {
+                    owner.is_some() && **installed != Installed::Builtin
+                })
+                .filter_map(|(_, owner, _)| *owner)
+                .min()
+                .or_else(|| {
+                    rules
+                        .iter()
+                        .filter(|rule| rule.installed != Installed::Builtin && !set_aside(rule))
+                        .filter(|rule| in_component(&rule.concept))
+                        .filter(|rule| rule.edges.iter().any(|(target, _)| in_component(target)))
+                        .filter_map(|rule| rule.rule.as_ref())
+                        .min()
+                })
+                .cloned();
+            let Some(rule) = chosen else {
+                continue;
+            };
+            let concept = rules
+                .iter()
+                .filter(|edges| edges.rule.as_ref() == Some(&rule))
+                .map(|edges| &edges.bundle)
+                .min()?
+                .clone();
+            let mut cycle: Vec<Entity> = self
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.component[*index] == component)
+                .map(|(_, node)| node.shown())
+                .collect();
+            cycle.sort();
+            cycle.dedup();
+            return Some(Quarantine {
+                rule,
+                concept,
+                reason: QuarantineReason::TypedRecursion {
+                    relation: relation.shown(),
+                    cycle,
+                    expected,
+                    found,
+                },
+            });
+        }
+        None
     }
 
     /// The members, sorted, of the first component (by its least node)
@@ -1098,7 +1296,7 @@ impl ProgramAnalysis {
                     .is_some_and(|(_, field)| matches!(field.the(), The::Collection { .. }))
         });
 
-        let mut rules: Vec<RuleEdges> = Vec::with_capacity(rule_count);
+        let mut rules: Vec<RuleEdges<'_>> = Vec::with_capacity(rule_count);
         let mut aliases: HashMap<Entity, Entity> = HashMap::with_capacity(bundles.len() * 2);
         let mut pending: VecDeque<ConceptDescriptor> = VecDeque::new();
         let mut concluded: HashSet<Node> = HashSet::with_capacity(bundles.len());
@@ -1157,6 +1355,7 @@ impl ProgramAnalysis {
                         concept: node,
                         bundle: entity.clone(),
                         edges: out,
+                        source: Some(rule),
                     });
                 }
             }
@@ -1190,6 +1389,7 @@ impl ProgramAnalysis {
                         concept: node.clone(),
                         bundle: entity.clone(),
                         edges: out,
+                        source: Some(rule),
                     });
                 }
             }
@@ -1198,6 +1398,9 @@ impl ProgramAnalysis {
         // Concepts referenced by premises but never registered still
         // constrain the graph through their embedded descriptors.
         let mut selecting: HashMap<Node, Vec<(Node, Polarity)>> = HashMap::new();
+        // The relations a concept's selecting read reads under a type:
+        // the concept, the relation, the type.
+        let mut selecting_typed: Vec<(Node, Node, Type)> = Vec::new();
         while let Some(descriptor) = pending.pop_front() {
             let entity = Self::node(&descriptor);
             let node = Node::Concept(entity);
@@ -1208,6 +1411,9 @@ impl ProgramAnalysis {
             for (target, polarity) in selecting_edges(&descriptor, derived) {
                 let target_node = Self::node(&target);
                 aliases.insert(target.this(), target_node.clone());
+                if let Some(kind) = read_type(&target) {
+                    selecting_typed.push((node.clone(), Node::Concept(target_node.clone()), kind));
+                }
                 out.push((Node::Concept(target_node), polarity));
                 pending.push_back(target);
             }
@@ -1220,16 +1426,24 @@ impl ProgramAnalysis {
         let graph = loop {
             let graph = Graph::of(&rules, &selecting, &quarantined, &concluded);
             let Some(cycle) = graph.first_unstratified() else {
-                break graph;
+                // No cycle reads itself so; then each relation a cycle
+                // concludes or reads under two types.
+                match graph.typed_recursion(&rules, &selecting_typed, &quarantined) {
+                    Some(quarantine) => {
+                        quarantined.push(quarantine);
+                        continue;
+                    }
+                    None => break graph,
+                }
             };
             let members: HashSet<&Node> = cycle.iter().collect();
-            let live = |rule: &RuleEdges| -> Option<Entity> {
+            let live = |rule: &RuleEdges<'_>| -> Option<Entity> {
                 let id = rule.rule.clone()?;
                 (!quarantined.iter().any(|set_aside| set_aside.rule == id)).then_some(id)
             };
             // The rules of the cycle that read the cycle, by the node
             // each concludes.
-            let feeding: Vec<(Entity, &RuleEdges)> = rules
+            let feeding: Vec<(Entity, &RuleEdges<'_>)> = rules
                 .iter()
                 .filter(|rule| members.contains(&rule.concept))
                 .filter(|rule| {
@@ -1259,7 +1473,7 @@ impl ProgramAnalysis {
             // one the test would lose: its own rule when it derives what
             // it tests, else the rule deriving what it reads. Then the
             // greatest identity.
-            let preferred = |id: &Entity, rule: &RuleEdges| -> bool {
+            let preferred = |id: &Entity, rule: &RuleEdges<'_>| -> bool {
                 test.as_ref().is_some_and(|test| {
                     let derives = feeding.iter().any(|(owner, rule)| {
                         Some(owner) == test.owner.as_ref() && rule.concept == test.target
@@ -1284,13 +1498,21 @@ impl ProgramAnalysis {
             let Some(rule) = chosen else {
                 // A cycle with no rule to set aside: it stays, and its
                 // absence tests are reported.
-                break graph;
+                match graph.typed_recursion(&rules, &selecting_typed, &quarantined) {
+                    Some(quarantine) => {
+                        quarantined.push(quarantine);
+                        continue;
+                    }
+                    None => break graph,
+                }
             };
             let concept = rules
                 .iter()
-                .find(|edges| edges.rule.as_ref() == Some(&rule))
-                .map(|edges| edges.bundle.clone())
-                .expect("the chosen rule is one of the program's");
+                .filter(|edges| edges.rule.as_ref() == Some(&rule))
+                .map(|edges| &edges.bundle)
+                .min()
+                .expect("the chosen rule is one of the program's")
+                .clone();
             let tested = test.and_then(|test| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
@@ -1573,6 +1795,52 @@ impl ProgramAnalysis {
         reads
     }
 
+    /// Whether some premise of `rule` may reach a rule deriving what it
+    /// reads, as [`reads`](Self::reads) would draw an edge to it: a
+    /// concept premise over a concept a field of which `derived` says
+    /// some rule derives (or which reads another concept through a
+    /// field), an attribute premise reading a relation `relation` says
+    /// some rule derives, or the keyed collection it reads an entry of
+    /// where `derived` says so. A rule for which this is `false` is on
+    /// no cycle of rules. Nothing is built to answer it.
+    pub fn reads_derived(
+        rule: &DeductiveRule,
+        relation: &dyn Fn(&str) -> bool,
+        derived: &dyn Fn(&The) -> bool,
+    ) -> bool {
+        rule.analysis().premises().any(|premise| {
+            let read = match premise {
+                Premise::Assert(Proposition::Concept(query))
+                | Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    return query
+                        .predicate
+                        .with()
+                        .iter()
+                        .any(|(_, field)| field.conforms().is_some() || derived(field.the()));
+                }
+                Premise::Assert(Proposition::Attribute(read))
+                | Premise::Unless(Negation(Proposition::Attribute(read))) => &**read,
+                Premise::Assert(Proposition::OptionalAttribute(read)) => read.query(),
+                _ => return false,
+            };
+            if read.written_only() {
+                return false;
+            }
+            if let Term::Constant(crate::Value::Symbol(name)) = read.the()
+                && relation(name.as_str())
+            {
+                return true;
+            }
+            read.unrewritten_collection_read()
+                .is_some_and(|(query, _, _)| {
+                    query
+                        .predicate
+                        .attribute_field()
+                        .is_some_and(|(_, field)| derived(field.the()))
+                })
+        })
+    }
+
     /// Whether some premise of `rule` reads a relation as an attribute
     /// read that may reach a rule: one [`reads`](Self::reads) asks its
     /// `relation` and `derived` of. A rule whose attribute premises all
@@ -1695,6 +1963,22 @@ impl ProgramAnalysis {
     }
 }
 
+/// The type the head of `rule` gives the one attribute it concludes,
+/// where it declares one.
+fn concluded_type(rule: &DeductiveRule) -> Option<Type> {
+    rule.conclusion()
+        .attribute_field()
+        .and_then(|(_, field)| field.content_type())
+}
+
+/// The type a read of the attribute concept `target` reads its relation
+/// under, where it declares one.
+fn read_type(target: &ConceptDescriptor) -> Option<Type> {
+    target
+        .attribute_field()
+        .and_then(|(_, field)| field.content_type())
+}
+
 /// Iterative Tarjan: returns the component id per node index.
 fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
     struct Frame {
@@ -1782,6 +2066,7 @@ mod tests {
     use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
     use crate::session::RuleRegistry;
     use crate::types::Any;
+    use crate::types::Type as ValueType;
     use crate::{ConceptFieldDescriptor, Parameters, Term};
 
     /// A one-field concept in the given domain: `{domain}/name` as
@@ -2408,5 +2693,103 @@ mod tests {
             both.sort();
             assert_eq!(found(&registry, None), both);
         }
+    }
+
+    /// `to` of an entity copied from its `from`, the head typed `to_as`
+    /// and the premise read `from_as`, each untyped where `None`.
+    fn copy(to: &str, to_as: Option<&str>, from: &str, from_as: Option<&str>) -> DeductiveRule {
+        let field = |the: &str, as_: Option<&str>| match as_ {
+            Some(as_) => serde_json::json!({ "the": the, "as": as_ }),
+            None => serde_json::json!({ "the": the }),
+        };
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "v": field(to, to_as) } },
+            "when": [{
+                "assert": { "with": { "value": field(from, from_as) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } }
+                }
+            }]
+        }))
+        .expect("a rule descriptor");
+        descriptor.compile().expect("the rule compiles")
+    }
+
+    /// What `rules`, registered in order, set aside, sorted by rule.
+    fn set_aside(rules: &[&DeductiveRule]) -> Vec<Quarantine> {
+        let mut registry = RuleRegistry::new();
+        for rule in rules {
+            registry.register((*rule).clone()).unwrap();
+        }
+        let mut quarantined = registry.analysis().unwrap().quarantined().to_vec();
+        quarantined.sort_by(|a, b| a.rule.cmp(&b.rule));
+        quarantined
+    }
+
+    /// Program (a): `x/v` an integer from `x/n` (I1) and from `y/w` (I2),
+    /// `y/w` from `x/v` as an integer (R), `x/v` as text from `x/s` (T),
+    /// `y/w` from `x/v` as text (R2). Its cycle types `x/v` twice: the
+    /// rule of least identity giving it a type is set aside, and again
+    /// until it is typed once, the same rules in every order of
+    /// registration, each as `TypedRecursion` naming `x/v` and its two
+    /// least types. Without R2 and T it
+    /// is one type, and nothing is set aside; two types of `x/v` off any
+    /// cycle set nothing aside either.
+    #[dialog_common::test]
+    fn it_sets_aside_the_rules_typing_a_cycles_relation_otherwise() {
+        let i1 = copy("x/v", Some("integer:"), "x/n", Some("integer:"));
+        let i2 = copy("x/v", Some("integer:"), "y/w", None);
+        let r = copy("y/w", None, "x/v", Some("integer:"));
+        let t = copy("x/v", Some("text:"), "x/s", Some("text:"));
+        let r2 = copy("y/w", None, "x/v", Some("text:"));
+        let relation = on("x/v");
+
+        // The same rules are set aside in every order of registration,
+        // each of the program's, each naming `x/v` and its two types.
+        let quarantined = set_aside(&[&i1, &i2, &r, &t, &r2]);
+        assert!(!quarantined.is_empty());
+        assert_eq!(quarantined, set_aside(&[&t, &r2, &r, &i2, &i1]));
+        assert_eq!(quarantined, set_aside(&[&r2, &i1, &t, &r, &i2]));
+        let program = [i1.this(), i2.this(), r.this(), t.this(), r2.this()];
+        let mut two_least = [ValueType::SignedInt, ValueType::String];
+        two_least.sort();
+        for quarantine in &quarantined {
+            assert!(program.contains(&quarantine.rule));
+            assert!(
+                matches!(
+                    &quarantine.reason,
+                    QuarantineReason::TypedRecursion { relation: typed, cycle, expected, found }
+                        if *typed == relation
+                            && cycle.contains(&relation)
+                            && [*expected, *found] == two_least
+                ),
+                "{quarantine:?}"
+            );
+        }
+        // The rule of least identity among those typing `x/v` goes first.
+        let least = program.iter().min().expect("five rules");
+        assert!(quarantined.iter().any(|q| q.rule == *least));
+
+        assert!(set_aside(&[&i1, &i2, &r]).is_empty());
+        let untyped = copy("y/w", None, "x/v", None);
+        assert!(set_aside(&[&i1, &i2, &untyped]).is_empty());
+        let numbers = copy("z/a", None, "x/v", Some("integer:"));
+        let words = copy("z/b", None, "x/v", Some("text:"));
+        assert!(set_aside(&[&i1, &t, &numbers, &words]).is_empty());
+
+        // An integer and a float on one cycle are two types.
+        let float = copy("y/w", None, "x/v", Some("float:"));
+        let quarantined = set_aside(&[&i2, &r, &float]);
+        assert_eq!(quarantined, set_aside(&[&float, &r, &i2]));
+        assert!(
+            quarantined.iter().any(|q| matches!(
+                &q.reason,
+                QuarantineReason::TypedRecursion { expected, found, .. }
+                    if (*expected).min(*found) == ValueType::SignedInt.min(ValueType::Float)
+                        && (*expected).max(*found) == ValueType::SignedInt.max(ValueType::Float)
+            )),
+            "{quarantined:?}"
+        );
     }
 }
