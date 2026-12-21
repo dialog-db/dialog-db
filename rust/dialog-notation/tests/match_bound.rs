@@ -909,13 +909,13 @@ fn light(at: usize, zeros: usize) -> String {
 /// A use whose member is named last against `HEAVY` members: it burns
 /// past its form's base, and is taken.
 fn heavy(at: usize) -> String {
-    record("rec", at, HEAVY)
+    record("app/rec", at, HEAVY)
 }
 
 /// A use whose member is named last against `HEAVIER` members: it burns
 /// several times its form's base, draws on the pool, and is taken.
 fn heavier(at: usize) -> String {
-    record("rec", at, HEAVIER)
+    record("app/rec", at, HEAVIER)
 }
 
 /// The members of a heavy use besides `[:id …]`: a walk of it burns
@@ -1022,7 +1022,7 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
     }
     for at in 0..13 {
         text.push('\n');
-        text.push_str(&record("rec", at, 190));
+        text.push_str(&record("app/rec", at, 190));
     }
     let found = verdicts(&text)?;
     assert!(found.whole.forms.is_empty(), "{:?}", found.whole.forms);

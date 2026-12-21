@@ -749,8 +749,8 @@ fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> Result<
 /// name of the rule that took it, and the analyzer would read the rule's
 /// steps as the prelude's (a claim the rule wrote as a command's). It is
 /// refused at check, `Error::Builtin`, its word is then defined by
-/// nothing, so its use is refused as a namespaced form nothing defines
-/// is, a call at the top level, and nothing is kept.
+/// nothing, so its use is refused as any form nothing defines is,
+/// `Error::Unknown`, and nothing is kept.
 #[dialog_common::test]
 fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
     for name in ["concept", "all", "bound"] {
@@ -761,7 +761,7 @@ fn a_document_names_no_rule_by_a_prelude_rules_name() -> Result<()> {
                (app/frob :app/go :demo.app/go)"#
         ))?;
         assert!(
-            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Refused(used), _)]
+            matches!(refusals.as_slice(), [(Error::Builtin(taken, why), _), (Error::Unknown(used), _)]
                 if taken == name && why.contains("prelude") && used.starts_with("(app/frob ")),
             "{name}: {refusals:?}"
         );

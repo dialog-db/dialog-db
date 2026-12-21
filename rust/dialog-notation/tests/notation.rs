@@ -1695,11 +1695,11 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 /// `Error::Undeclared`, saying what is missing, and nothing is written.
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
-    let kind = "(deduce {:when #{(expand (memo-kind ?name))}
+    let kind = "(deduce {:when #{(expand (app/memo-kind ?name))}
                  :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
-                 :name :memo-kind})";
+                 :name :app/memo-kind})";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
-    let declare = "(memo-kind :memo/note)";
+    let declare = "(app/memo-kind :memo/note)";
     let open = || async {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -4787,10 +4787,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
         (
-            "(deduce {:when #{(expand (my-kind ?name))}
+            "(deduce {:when #{(expand (app/my-kind ?name))}
                       :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :my-kind})
-             (my-kind :k/q)
+                      :name :app/my-kind})
+             (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
             "folds ?v, which a concept's read binds",
         ),
@@ -4801,10 +4801,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(expand (my-kind ?name))}
+            "(deduce {:when #{(expand (app/my-kind ?name))}
                       :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
-                      :name :my-kind})
-             (my-kind :k/q)
+                      :name :app/my-kind})
+             (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
@@ -4829,22 +4829,22 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A named `deduce` a rule about syntax expands to infers its
         // claim as a concept does.
         (
-            "(deduce {:when #{(expand (pair ?a ?b))}
+            "(deduce {:when #{(expand (app/pair ?a ?b))}
                       :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
                                 (syntax (deduce {:when #{(?t :c/k ?x)}
                                                  :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :pair})
-             (pair :k/p :k/n)
+                      :name :app/pair})
+             (app/pair :k/p :k/n)
              (select (?t :out/m (max ?v)) (?t :k/n ?v))",
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(expand (pair ?a ?b))}
+            "(deduce {:when #{(expand (app/pair ?a ?b))}
                       :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
                                 (syntax (deduce {:when #{(?t :c/k ?x)}
                                                  :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :pair})
-             (pair :k/p :k/n)
+                      :name :app/pair})
+             (app/pair :k/p :k/n)
              (select (?t :k/n (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
@@ -4922,10 +4922,10 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
          (assert (c:2 :c/v* 2))";
     let beside = |kind: &str, other: &str| {
         format!(
-            "(deduce {{:when #{{(expand (mc ?n ?f ?a))}}
+            "(deduce {{:when #{{(expand (app/mc ?n ?f ?a))}}
                        :assert #{{(syntax (claim (?n {kind}) ?f)) (syntax {other})}}
-                       :name :mc}})
-             (mc :k/c :xyz.k/c :k/a)"
+                       :name :app/mc}})
+             (app/mc :k/c :xyz.k/c :k/a)"
         )
     };
     let concept = "(concept (?t ?a ?x) (?t :c/k ?x))";
