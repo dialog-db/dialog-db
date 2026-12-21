@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
 
-Pull request to follow (milestone 1.2, C4 dormancy; R61 and OQ7 in
+[#1178](https://github.com/dialog-db/dialog-db/pull/1178) (milestone 1.2, C4 dormancy; R61 and OQ7 in
 `design/notation-requirements.md`;
 `design/notation-handoff/2026-12-20-dormancy/decisions.md`).
 
