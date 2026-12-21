@@ -432,8 +432,9 @@ fn infer(
     // A claim no rule of the form is named for is one of a relation of
     // the expansion's own, declared as written. Each is declared before
     // any concept infers a claim, so a concept over it reads as it says
-    // wherever in the document it is written: one written before the
-    // form that declares its claim infers none beside it.
+    // wherever in the document it is written: a concept written before
+    // the form that declares its claim does not infer a second claim of
+    // that name.
     for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores

@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A concept over a claim a rule about syntax declares reads the same in either order
+### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
 
@@ -31,8 +31,12 @@ What this changes for you:
 
 - A document refused with "fits more than one definition" for this
   reason is accepted, and answers as the other order does.
-- Nothing else answers differently: a document accepted before reads as
-  before.
+- A concept whose record does not fit that claim, `(concept (?t :k/a
+  {:y ?x}) …)` over `(:k/a {:x natural})`, written before the rule's
+  use, is refused at the check: "derives `:k/a`, and no claim of `:k/a`
+  with its record is declared". It was accepted before, answering
+  through a claim it inferred of its own beside the declared one. With
+  the use first it was refused already, with that same error.
 - A concept written in an earlier document and a later document that
   declares a claim of the same name is a separate defect (#1180),
   pinned as it is.
@@ -44,7 +48,10 @@ be acted on.
 #### Compatibility and migration
 
 - Nothing a replica stores changes, and nothing is rewritten. The
-  change is in how one document's declarations are read.
+  change is in how one document's declarations are read. A rule an
+  earlier check accepted from a concept-first document of the refused
+  kind stays stored and keeps deriving; only checking such a document
+  again is refused.
 
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 

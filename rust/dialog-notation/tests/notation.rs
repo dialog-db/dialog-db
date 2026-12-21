@@ -4815,7 +4815,7 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
             one.clone(),
         ),
         (
-            "the finding (#1180): concept, then the use in a later document",
+            "the finding, to flip when #1180 is fixed: concept, then the use in a later document",
             vec![format!("{RULE} {CONCEPT}"), format!("{USE} {SELECT}")],
             Vec::new(),
         ),
@@ -4830,6 +4830,42 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
                 .0;
         }
         assert_eq!(rows, answered, "{order}");
+    }
+    Ok(())
+}
+
+/// A concept whose record does not fit the claim a rule about syntax
+/// declares beside a concept of its own is refused at the check in
+/// either order, and nothing is written. The base accepted it with the
+/// concept written first, where the concept had inferred a claim of its
+/// own before the held one was declared (#1177).
+#[dialog_common::test]
+async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
+    const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (assert (c:1 :c/k 1))
+         (deduce {:when #{(expand (mc ?n ?f ?a))}
+                  :assert #{(syntax (claim (?n {:x natural}) ?f))
+                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+                  :name :mc})";
+    const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
+    const USE: &str = "(mc :k/a :xyz.k/a :k/b)";
+    for (order, document) in [
+        ("concept first", format!("{CONCEPT} {USE}")),
+        ("use first", format!("{USE} {CONCEPT}")),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RULE).await?;
+        let before = notebook.branch.revision();
+        let refused = notebook
+            .submit(&document)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::Refused(why)))
+                if why.contains("no claim of `:k/a` with its record")),
+            "{order}: {refused:?}"
+        );
+        assert_eq!(notebook.branch.revision(), before, "{order}");
     }
     Ok(())
 }
