@@ -4908,6 +4908,67 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
     Ok(())
 }
 
+/// A claim a rule about syntax declares beside a concept is the claim a
+/// head fold reads and folds into, whether the
+/// rule's use is in an earlier document or in the select's own: the
+/// select folds, or is refused in the head's words, the same way in
+/// both.
+#[dialog_common::test]
+async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Result<()> {
+    const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (claim (:c/v* natural) :xyz.c/v)
+         (claim (:out/m natural) :xyz.out/m)
+         (assert (c:1 :c/v* 1))
+         (assert (c:2 :c/v* 2))";
+    let beside = |kind: &str, other: &str| {
+        format!(
+            "(deduce {{:when #{{(expand (mc ?n ?f ?a))}}
+                       :assert #{{(syntax (claim (?n {kind}) ?f)) (syntax {other})}}
+                       :name :mc}})
+             (mc :k/c :xyz.k/c :k/a)"
+        )
+    };
+    let concept = "(concept (?t ?a ?x) (?t :c/k ?x))";
+    for other in [concept] {
+        for split in [true, false] {
+            let run = |defined: String, select: &'static str| async move {
+                let mut notebook = Notebook::open().await?;
+                let submitted = match split {
+                    true => {
+                        notebook.submit(&format!("{BASE} {defined}")).await?;
+                        notebook.submit(select).await
+                    }
+                    false => notebook.submit(&format!("{BASE} {defined} {select}")).await,
+                };
+                anyhow::Ok(submitted.map(|(rows, _)| rows))
+            };
+            let folded = run(
+                beside("natural", other),
+                "(select (?t :k/c (max ?v)) (?t :c/v* ?v))",
+            )
+            .await?;
+            assert_eq!(
+                folded.map_err(|error| anyhow::anyhow!("{other}, split {split}: {error}"))?,
+                vec!["(c:1 :k/c 1)", "(c:2 :k/c 2)"],
+                "{other}, split {split}"
+            );
+            for select in [
+                "(select (?t :out/m (max ?v)) (?t :k/c ?v))",
+                "(select (?t :k/c (max ?v)) (?t :c/v* ?v))",
+            ] {
+                let refused = run(beside("text", other), select)
+                    .await?
+                    .map_err(|error| error.downcast::<Error>());
+                assert!(
+                    matches!(&refused, Err(Ok(Error::Mistyped(mistyped))) if mistyped.folds),
+                    "{other}, split {split}, {select}: {refused:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A select's head fold derives its rows into a relation of a family
 /// laid over its query alone (`dialog_query::notation::HEAD_FOLDED`): a
 /// fact a peer stored under that relation, which the select's text

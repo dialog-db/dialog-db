@@ -213,21 +213,17 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused
 }
 
-/// The relations the concepts `trees` define conclude, whose claim says
-/// `concept` once they are read ([`infer`], [`declare_concept`]): each a
-/// rule of a tree's expansion is named for, `(concept …)` written, a rule
-/// about syntax's or `view/html`'s, or a `deduce` with a `:name`, whether
-/// it infers its claim or its expansion holds one. A relation a claim
-/// that no concept gives holds, declared (`declared`) or held by an
-/// expansion and no rule of it, is not one: a concept over it reads as
-/// that claim says.
-fn concepts_of(trees: &[Syntax], rules: &Rules, declared: &Relations) -> BTreeSet<String> {
+/// What the concepts `trees` define come to, before they are declared
+/// ([`infer`], [`declare_concept`]): the relations each a rule of a
+/// tree's expansion is named for, `(concept …)` written, a rule about
+/// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
+/// infers its claim or its expansion holds one; and each claim any
+/// tree's expansion holds beside its rules, no rule of it owns, declared
+/// as written (`Relations::own`).
+fn concepts_of(trees: &[Syntax], rules: &Rules) -> (BTreeSet<String>, Vec<Claim>) {
     let mut named: BTreeSet<String> = BTreeSet::new();
-    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    let mut held: Vec<Claim> = Vec::new();
     for tree in trees {
-        if !derives(tree, rules) {
-            continue;
-        }
         let Ok(Some(Expanded { cores, claims })) = rules.expanded_all(tree) else {
             continue;
         };
@@ -237,8 +233,11 @@ fn concepts_of(trees: &[Syntax], rules: &Rules, declared: &Relations) -> BTreeSe
                 .any(|core| owned(&claims, core).as_ref() == Some(claim))
         }) {
             if let Ok(claim) = Relations::own(claim) {
-                claimed.insert(claim.name);
+                held.push(claim);
             }
+        }
+        if !derives(tree, rules) {
+            continue;
         }
         named.extend(
             cores
@@ -247,12 +246,7 @@ fn concepts_of(trees: &[Syntax], rules: &Rules, declared: &Relations) -> BTreeSe
                 .map(str::to_string),
         );
     }
-    named
-        .into_iter()
-        .filter(|name| {
-            !claimed.contains(name) && declared.declared(name).iter().all(|claim| claim.concept)
-        })
-        .collect()
+    (named, held)
 }
 
 /// Whether `tree` expands, by `rules`, through the rule of a concept:
@@ -938,10 +932,22 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
     }
-    // The relations the concepts this document defines conclude: a head
-    // fold over one is refused before the concept's claim is declared.
+    // The relations the concepts this document defines give a claim: a
+    // head fold over one is refused before the concept's claim is
+    // declared. A claim an expansion holds beside its rules is declared
+    // for the fold as it will be, and a concept over a claim declared
+    // apart, so held, reads as the claim says.
     let concepts_defined: BTreeSet<String> = match folding {
-        true => concepts_of(&trees, rules, &declared),
+        true => {
+            let (named, held) = concepts_of(&trees, rules);
+            for claim in held {
+                declared.declare(claim);
+            }
+            named
+                .into_iter()
+                .filter(|name| declared.declared(name).iter().all(|claim| claim.concept))
+                .collect()
+        }
         false => BTreeSet::new(),
     };
     for (at, tree) in trees.iter_mut().enumerate() {

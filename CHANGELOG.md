@@ -88,7 +88,10 @@ What this changes for you:
     `deduce` of an earlier document or of the same one, however
     written, `Error::Unsupported` (to confirm: folding it once a rule's
     write is typed by a concept's read, #1165). A concept over a claim
-    declared apart reads as the claim says, and its read folds;
+    declared apart, or one a rule about syntax declares beside it,
+    reads as the claim says, and a read of the claim's short name
+    folds; a read naming the concept's relation in full is the
+    concept's, and is refused;
   - a premise relation no claim declares, beside a head fold, is
     refused as the select refuses it, `Error::Undeclared` or
     `Error::Misnamed`, as before;
