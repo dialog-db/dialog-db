@@ -86,6 +86,9 @@ What this changes for you:
     view of an earlier document or of the same one, however written,
     `Error::Unsupported` (to confirm: folding it once a rule's write is
     typed by a concept's read, #1165);
+  - a premise relation no claim declares, beside a head fold, is
+    refused as the select refuses it, `Error::Undeclared` or
+    `Error::Misnamed`, as before;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
     the head and said as its fold. `Mistyped` has a new field, `folds`,

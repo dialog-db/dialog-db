@@ -447,9 +447,10 @@ fn ordered(word: &str) -> bool {
 }
 
 /// The forms a head fold's premises may take, as a refusal names them.
-const PLAIN: &str = "a read of one relation, in no layer it names and of no value it may \
-                     miss, a formula applied by name, or an equality of variables or of a \
-                     variable and a value written out in full";
+const PLAIN: &str = "a read of one relation, naming no layer by `:in` and of no value it \
+                     may miss (a `!` read of the channel is one), a formula applied by name, \
+                     or an equality of variables or of a variable and a value written out \
+                     in full";
 
 /// Whether `premise` is a form a head fold's laid rule takes as the
 /// select does: a read of one relation, in no layer it names and of no
@@ -769,18 +770,17 @@ fn lift_head(
     // A concept's read binds its value as the concept reports it, which
     // a rule's write is not typed by yet (#1165), so the laid rule would
     // be refused in its own words: a value a concept's read binds, or one
-    // tied to it, is refused here in the head's. A relation with no claim
-    // yet is one too: a concept or a view the document defines, however
-    // written, a rule about syntax's expansion among them, is declared
-    // only after the fold is lifted.
+    // tied to it, is refused here in the head's. A concept or a view the
+    // document defines, however written, a rule about syntax's expansion
+    // among them, is declared only after the fold is lifted: `defined`
+    // names it. A relation nothing declares or defines is refused by the
+    // select's own reading, `Error::Undeclared` or `Error::Misnamed`.
     let by_a_concept = |variable: &str| {
         rest.iter().any(|premise| {
             fact_parts(premise).is_some_and(|(_, relation, value)| {
                 relation.as_label().is_some_and(|name| {
-                    let claims = relations.claims(name);
                     defined.contains(name)
-                        || claims.is_empty()
-                        || claims.iter().any(|claim| claim.concept)
+                        || relations.claims(name).iter().any(|claim| claim.concept)
                 }) && mentions(&value, &Syntax::Variable(variable.to_string()))
             })
         })
@@ -795,10 +795,9 @@ fn lift_head(
     });
     if by_a_concept(&out) || tied_to_a_concept {
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds ?{out}, which a concept's read binds, or a read of a relation no \
-             claim declares yet, as a concept or a view the document defines: a select's \
-             head folds a value a read of a claim binds; select the concept's fold in the \
-             concept, or read the claims the concept reads"
+            "{head} folds ?{out}, which a concept's read binds: a select's head folds a \
+             value a read of a claim binds; select the concept's fold in the concept, or \
+             read the claims the concept reads"
         ))));
     }
     let types = super::view::bound_types(rest, relations);

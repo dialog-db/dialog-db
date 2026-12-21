@@ -4610,6 +4610,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             matches!(error, Error::Unsupported(why)
                 if why.contains(":out/kw") && why.contains("a claim of keyword"))
         }),
+        // A premise relation no claim declares is refused as the select
+        // refuses it, naming the claim to write, never as a concept.
+        ("(select (?t :out/m (max ?v)) (?t :c/v ?v))", |error| {
+            matches!(error, Error::Misnamed(..))
+        }),
+        ("(select (?t :out/m (max ?v)) (?t :nope/x ?v))", |error| {
+            matches!(error, Error::Undeclared(_))
+        }),
         // A head of several relations, one folding, is refused, never
         // read as an election of `:out/m`.
         (
@@ -4772,6 +4780,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
              (select (?t :out/m (max ?v)) (?t :app/page ?v))",
             "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(deduce {:when #{(expand (my-kind ?name))}
+                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+                      :name :my-kind})
+             (my-kind :k/q)
+             (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
+            "a concept's relation",
         ),
     ] {
         let checked = dialog_notation::check(
