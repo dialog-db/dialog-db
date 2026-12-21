@@ -19,7 +19,7 @@
   {:the :xyz.chat/channels})
 
 (view/html (?p :chat/channels ?view)
-  (?p :page/channel _)
+  (?p :page/channel _ :in :session)
   (?c :channel/name ?name :channel/head ?head)
   (?view = [:ul {:class "chat-channels"}
              ... #{[:li {:class "chat-channel"}
@@ -47,7 +47,8 @@
   {:the :xyz.chat/ui})
 
 (view/html (?p :chat/ui ?view)
-  (?p :page/channel ?c :chat/channels {:html ?channels})
+  (?p :page/channel ?c :in :session)
+  (?p :chat/channels {:html ?channels})
   (?c :channel/name ?name)
   (?c :channel/log {?k ?m})
   (?m :chat/line {:html ?line})

@@ -614,7 +614,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
+        rows(&mut notebook, "(select (?p :page/channel ?c :in :session))").await?,
         ["(page:1 :page/channel channel:random)"]
     );
     Ok(())
@@ -935,7 +935,9 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
         ),
         (
             "?p",
-            "(?p :page/channel ?c :window/from ?lo :window/to ?hi)
+            "(?p :page/channel ?c :in :session)
+             (?p :window/from ?lo :in :session)
+             (?p :window/to ?hi :in :session)
              (?c :chat/entry* {:key ?k})
              (?lo <= ?k)
              (?k < ?hi)",
