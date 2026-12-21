@@ -1,6 +1,18 @@
 # Macros: how matching clauses combine, where errors land, what a macro reads
 
-An implementation decision of the macros topic ([macros.md](../macros.md)). Phase: Directing. Nothing here is decided.
+An implementation decision of the macros topic ([macros.md](../macros.md)). Phase: Designing.
+
+## Decided (Irakli, 2026-12-21)
+
+> I think perhaps we run all matches and if there are multiple conflicting expansions we raise it at the expansion and allow user to handle either by defining precedence or by retracting one of them.
+
+- Every clause that matches a form is applied. Written order decides nothing.
+- Expansions that are the same once variables are renamed are one expansion. Two different expansions of one form are a conflict, raised at that form with both clauses named, and the form is refused at the check.
+- The author resolves a conflict by retracting one of the clauses, or by declaring precedence between them. How precedence is spelled is not decided. It can come after the first release without changing any accepted document, since it only resolves conflicts that are refused until then.
+- Several forms from one use are written as one clause concluding several `(syntax …)`, as the prelude's `concept` already does, so no starred `syntax*` is needed.
+- Still standing from earlier in the sitting, to confirm: a `(refusal …)` refuses the form whatever else matched (Irakli: "it would make sense for error to prevent expansion"), and lands on the part it names.
+
+The proposal below is kept as the record of what was weighed.
 
 ## The four questions
 
@@ -94,5 +106,7 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
 
 ## History
+
+- 2026-12-21, later. Irakli found the per-word combining declarations and `syntax`/`syntax*` too complicated to ship, and decided: run all matches, raise conflicting expansions at the form, resolve by precedence or retraction (above). Supersedes the proposal's points 3 and 6 for now; #1206's tie question is answered by it, and the sentinel spelling is deferred with precedence.
 
 - 2026-12-21. Started from #1206. Irakli asked for prior art (Cinch part 2, Type Systems as Macros, Shen, "Type inference that sticks", Lux) and a coherent design. Five surveys written, key quotes checked. The agent withdrew two of its own earlier proposals: "a refusal applies only when no expansion does" (wrong for checks that override an expansion), and a `[:span.badge …]` template, which no rule about syntax can conclude.
