@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept over a claim a rule about syntax declares reads the same in either order
+
+[#1177](https://github.com/dialog-db/dialog-db/issues/1177).
+
+A rule about syntax can declare a claim beside a concept of its own,
+`(claim (?n {:x natural}) ?f)` beside `(concept (?t ?a ?y) …)`. A
+concept the document writes over that claim, `(concept (?t :k/a {:x
+?x}) …)`, was refused when it came before the rule's use: "fits more
+than one definition, (:k/a {:x natural}) and (:k/a {:x natural})". The
+same document with the use first was accepted. Every claim such an
+expansion declares is now declared before any concept infers a claim,
+so both orders read the declared claim.
+
+What this changes for you:
+
+- A document refused with "fits more than one definition" for this
+  reason is accepted, and answers as the other order does.
+- Nothing else answers differently: a document accepted before reads as
+  before.
+- A concept written in an earlier document and a later document that
+  declares a claim of the same name is a separate defect (#1180),
+  pinned as it is.
+
+Why: what a document means does not depend on the order its forms are
+written in, and a refusal that names two identical definitions cannot
+be acted on.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. The
+  change is in how one document's declarations are read.
+
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 
 [#1164](https://github.com/dialog-db/dialog-db/pull/1164), replacing

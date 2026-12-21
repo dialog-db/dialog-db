@@ -4781,3 +4781,55 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     );
     Ok(())
 }
+
+/// A concept over a claim a rule about syntax declares beside a concept
+/// of its own reads as that claim says, whichever is written first in
+/// the document: the claim is declared before any concept infers one,
+/// so a concept written first infers none beside it (#1177).
+///
+/// Finding, not fixed here (#1180), pinned as it is: with the concept in
+/// an earlier document, it infers a claim of its own, and the later
+/// declaration replaces it, so the select reads the declared relation,
+/// which holds nothing, and answers no row.
+#[dialog_common::test]
+async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
+    const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (assert (c:1 :c/k 1))
+         (deduce {:when #{(expand (mc ?n ?f ?a))}
+                  :assert #{(syntax (claim (?n {:x natural}) ?f))
+                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+                  :name :mc})";
+    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const USE: &str = "(mc :k/a :xyz.k/a :k/b)";
+    const SELECT: &str = "(select (?t :k/a {:x ?x}))";
+    let one = vec!["(c:1 :k/a {:x 1})"];
+    for (order, documents, answered) in [
+        (
+            "concept first",
+            vec![format!("{RULE} {CONCEPT} {USE} {SELECT}")],
+            one.clone(),
+        ),
+        (
+            "use first",
+            vec![format!("{RULE} {USE} {CONCEPT} {SELECT}")],
+            one.clone(),
+        ),
+        (
+            "the finding (#1180): concept, then the use in a later document",
+            vec![format!("{RULE} {CONCEPT}"), format!("{USE} {SELECT}")],
+            Vec::new(),
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let mut rows = Vec::new();
+        for document in &documents {
+            rows = notebook
+                .submit(document)
+                .await
+                .map_err(|error| anyhow::anyhow!("{order}: {error:#}"))?
+                .0;
+        }
+        assert_eq!(rows, answered, "{order}");
+    }
+    Ok(())
+}
