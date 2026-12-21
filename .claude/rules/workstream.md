@@ -20,14 +20,17 @@ next person needs is in the task issue or on a pushed branch.
 
 ## Taking work
 
-- Take a task from #1204. At most three tasks hold the `now` label at
-  once. When three do, finish one before you take another.
+- Take a task from #1204. At most three tasks are in progress at once,
+  each holding the `now` label. A task leaves its slot when its pull
+  request is marked ready for review. When three hold `now`, help finish
+  one (a review, a fix) before you take another.
 - Do not implement a task labelled `uphill`: it is still being figured
   out. Work on it is design (the `dialog-db:explore` skill). It goes
   downhill when the maintainer removes the label.
 - To take a task: put yourself (and your session id) under Owner, add
   `now`, push a branch, and open a **draft** pull request whose body says
   `Part of #N` or `Fixes #N`. Put its number under Pull request.
+- When you mark it ready, remove `now` from the task.
 - Work found along the way becomes a new task issue in its milestone. It
   is not started unless it takes a free slot.
 - Finish a transition before you open another: a pull request that adds a
@@ -58,5 +61,4 @@ next person needs is in the task issue or on a pushed branch.
   that do not conflict merge one after another, each on its own green head;
   the integration head's CI catches what they break together.
 - After the merge, close the task issue yourself (`Fixes #N` closes it
-  only on `main`), remove
-  `now`, and run the status script.
+  only on `main`) and run the status script.
