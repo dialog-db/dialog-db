@@ -217,13 +217,18 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 /// ([`infer`], [`declare_concept`]): the relations each a rule of a
 /// tree's expansion is named for, `(concept …)` written, a rule about
 /// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
-/// infers its claim or its expansion holds one; and each claim any
+/// infers its claim or its expansion holds one; and each claim such a
 /// tree's expansion holds beside its rules, no rule of it owns, declared
-/// as written (`Relations::own`).
+/// as written (`Relations::own`), as `infer` declares it: only a tree
+/// that derives, as `infer` reads only those. A claim beside an `assert`
+/// or a `deduce` with no `:name` is declared by no phase.
 fn concepts_of(trees: &[Syntax], rules: &Rules) -> (BTreeSet<String>, Vec<Claim>) {
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut held: Vec<Claim> = Vec::new();
     for tree in trees {
+        if !derives(tree, rules) {
+            continue;
+        }
         let Ok(Some(Expanded { cores, claims })) = rules.expanded_all(tree) else {
             continue;
         };
@@ -235,9 +240,6 @@ fn concepts_of(trees: &[Syntax], rules: &Rules) -> (BTreeSet<String>, Vec<Claim>
             if let Ok(claim) = Relations::own(claim) {
                 held.push(claim);
             }
-        }
-        if !derives(tree, rules) {
-            continue;
         }
         named.extend(
             cores
