@@ -146,7 +146,7 @@ As of 08:30 UTC 2026-12-21, integration head `0a58e560b`.
 |---|---|---|---|
 | #1182 | concept over a macro's claim, read the same in either order | MERGED as 1fbc7e1a8 (#1120, #1176, #1185 and #1194 then conflicted; their owners were told to merge integration in) | squash: `fix(notation)!: read a concept over a claim a rule about syntax declares the same in either order (#1182)` |
 | #1181 | carries feat/m1.2 (#1168) | MERGED as 770f23c68 | merge commit: `feat(notation)!: carry feat/m1.2 (#1168 number typing) into feat/notation-integration (#1181)` |
-| #1184 | feat/macros into integration | review READY; 1df37849f (integration merged in after #1181), native:release still running at 2h, watcher re-armed | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
+| #1184 | feat/macros into integration | MERGED as 1093c9396. feat/macros is done: later macros PRs (#1179 retargeted, #1127, #1195, #1167, #1189) target integration | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
 | #1176 | feat/m3 bounded keyed reads | be398066f failed the Perf gate; M3 is pushing the rule-dispatch fix | merge commit: `perf(query): merge feat/m3 bounded keyed reads into feat/notation-integration (#1176)` |
 | #1185 | source maps | cff292bc5, CI and review | squash |
 | #1193 | permutation harness, 252 documents | draft, red on purpose: lands last, after #1190, #1191 and #1192 | squash |
@@ -192,7 +192,7 @@ coordinator's session id.
     re-arm the watcher, don't re-run the tests.
 - The previous coordinator's watchers and its hourly check
   (`trig_019PvcedNG1NccQ7zxPY4GbP`) belong to its session. Re-arm the
-  watcher for #1184 in your own session, and create
+  watchers for whichever PRs are armed then in your own session, and create
   your own scheduled check. Ask him to disable the old one, or disable it
   yourself if you can.
 - To record a call: check out `docs/notation-requirements`, insert rows
