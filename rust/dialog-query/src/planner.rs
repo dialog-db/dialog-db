@@ -513,6 +513,11 @@ fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
         }
     }
     relative.extend(restated);
+    // In an order of their own, not the premises': a read takes each bound
+    // of its key in turn, and where two cannot meet it keeps the first, so
+    // the order of the premises would choose the range it reads.
+    relative.sort();
+    relative.dedup();
     Some(relative.into())
 }
 
@@ -1719,29 +1724,31 @@ mod plan_ordering {
             .find(|range| range.other == hi && range.key != attribute)
             .map(|range| range.key.clone())
             .expect("the key's own bound");
+        let mut expected = vec![
+            RelativeBound {
+                key: key.clone(),
+                other: hi.clone(),
+                lower: false,
+                inclusive: false,
+            },
+            RelativeBound {
+                key: hi.clone(),
+                other: key,
+                lower: true,
+                inclusive: false,
+            },
+            RelativeBound {
+                key: attribute,
+                other: hi,
+                lower: false,
+                inclusive: false,
+            },
+        ];
+        expected.sort();
         assert_eq!(
             relative.to_vec(),
-            vec![
-                RelativeBound {
-                    key: key.clone(),
-                    other: hi.clone(),
-                    lower: false,
-                    inclusive: false,
-                },
-                RelativeBound {
-                    key: hi.clone(),
-                    other: key,
-                    lower: true,
-                    inclusive: false,
-                },
-                RelativeBound {
-                    key: attribute,
-                    other: hi,
-                    lower: false,
-                    inclusive: false,
-                },
-            ],
-            "the key's bound restated over the attribute, and nothing else"
+            expected,
+            "the key's bound restated over the attribute, and nothing else, in their own order"
         );
     }
 
@@ -1882,6 +1889,217 @@ mod plan_ordering {
             assert_eq!(plan.steps[0].cost(), 2_100, "an unnarrowed concept scan");
         }
     }
+
+    /// Every order of `premises`.
+    fn permutations(premises: &[Premise]) -> Vec<Vec<Premise>> {
+        if premises.len() <= 1 {
+            return vec![premises.to_vec()];
+        }
+        let mut all = Vec::new();
+        for at in 0..premises.len() {
+            let mut rest = premises.to_vec();
+            let first = rest.remove(at);
+            for mut tail in permutations(&rest) {
+                tail.insert(0, first.clone());
+                all.push(tail);
+            }
+        }
+        all
+    }
+
+    /// The bounds that comparisons of two variables give, in the same order
+    /// in every order of the premises they come from: a read takes them in
+    /// turn, so their order must not be the premises'. A window of entries
+    /// bounded below and above, each bound restated over the entries'
+    /// attribute.
+    #[dialog_common::test]
+    fn it_reads_the_same_relative_bounds_in_every_order_of_the_premises() {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" }
+            }},
+            "when": [
+                {
+                    "assert": {
+                        "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                        "cardinality": "many"
+                    },
+                    "where": {
+                        "of": { "entity:": "list:0" },
+                        "is": { "?": { "name": "this" } },
+                        "key": { "?": { "name": "key" } }
+                    }
+                },
+                {
+                    "assert": ">=",
+                    "where": { "of": { "?": { "name": "key" } }, "with": { "?": { "name": "lo" } } }
+                },
+                {
+                    "assert": "<",
+                    "where": { "of": { "?": { "name": "key" } }, "with": { "?": { "name": "hi" } } }
+                },
+                {
+                    "assert": { "with": {
+                        "lower": { "the": "test.window/lower", "as": "text:" },
+                        "upper": { "the": "test.window/upper", "as": "text:" }
+                    }},
+                    "where": {
+                        "this": { "?": { "name": "window" } },
+                        "lower": { "?": { "name": "lo" } },
+                        "upper": { "?": { "name": "hi" } }
+                    }
+                }
+            ]
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        let premises: Vec<Premise> = pattern::lower(rule.analysis().premises().cloned().collect());
+        let orders = permutations(&premises);
+        let first = relative_ranges(&orders[0]).expect("the rule compares two variables");
+        assert!(
+            first.len() > 2,
+            "both bounds, from both sides, and restated: {first:?}"
+        );
+        for order in &orders[1..] {
+            assert_eq!(
+                relative_ranges(order).as_deref(),
+                Some(&*first),
+                "the bounds of {order:?}"
+            );
+        }
+    }
+
+    /// A rule that compares its key both with a constant and with a
+    /// variable gives every step one [`Ranges`] holding both: the proved
+    /// variable and the comparisons of two variables, shared, in every order
+    /// of its premises. A rule that compares nothing gives its steps none.
+    #[dialog_common::test]
+    fn it_gives_every_step_one_ranges_holding_both_kinds_of_bound() {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" }
+            }},
+            "when": [
+                {
+                    "assert": { "with": { "log": {
+                        "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                        "as": "entity:",
+                        "pick": "all"
+                    }}},
+                    "where": {
+                        "this": { "entity:": "list:0" },
+                        "log": { "the": { "?": { "name": "key" } }, "is": { "?": { "name": "this" } } }
+                    }
+                },
+                {
+                    "assert": ">=",
+                    "where": { "of": { "?": { "name": "key" } }, "with": "n00100" }
+                },
+                {
+                    "assert": "<",
+                    "where": { "of": { "?": { "name": "key" } }, "with": { "?": { "name": "hi" } } }
+                },
+                {
+                    "assert": { "with": {
+                        "upper": { "the": "test.window/upper", "as": "text:" }
+                    }},
+                    "where": { "this": { "?": { "name": "window" } }, "upper": { "?": { "name": "hi" } } }
+                }
+            ]
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        let premises: Vec<Premise> = rule.analysis().premises().cloned().collect();
+        for order in permutations(&premises) {
+            let plan = Planner::from(order).plan(&Environment::new()).unwrap();
+            let ranges = plan.steps[0]
+                .header()
+                .ranges
+                .clone()
+                .expect("a rule that compares has ranges");
+            assert!(ranges.proved.is_some(), "the constant's bound: {ranges:?}");
+            assert!(
+                ranges.relative.is_some(),
+                "the variable's bound: {ranges:?}"
+            );
+            for step in &plan.steps {
+                assert!(
+                    step.header()
+                        .ranges
+                        .as_ref()
+                        .is_some_and(|shared| Arc::ptr_eq(shared, &ranges)),
+                    "every step shares the one ranges"
+                );
+            }
+        }
+        let (premises, _) = keyed_window_premises(false);
+        let plan = Planner::from(premises).plan(&Environment::new()).unwrap();
+        assert!(
+            plan.steps.iter().all(|step| step.header().ranges.is_none()),
+            "a rule that compares nothing has no ranges"
+        );
+    }
+
+    /// A window's rule plans to the same steps, in the same order and at the
+    /// same costs, in whatever order its premises are listed: the window's
+    /// read of its bound, the comparison, and the read of the keyed
+    /// collection whose key the bound ranges, as a concept or as an
+    /// attribute read of its entries. "Before" in a bounded read means
+    /// before in this plan, never in the order written.
+    #[dialog_common::test]
+    fn it_plans_a_window_alike_in_every_order_of_its_premises() {
+        for (name, premises) in [
+            ("a concept read", relative_window_premises(true)),
+            ("an entries read", entries_window_premises(true)),
+        ] {
+            let orders = permutations(&premises);
+            assert!(orders.len() > 1, "{name}: more than one order");
+            let first = Planner::from(orders[0].clone())
+                .plan(&Environment::new())
+                .unwrap();
+            for order in &orders[1..] {
+                let plan = Planner::from(order.clone())
+                    .plan(&Environment::new())
+                    .unwrap();
+                assert_eq!(plan, first, "{name}: the plan of {order:?}");
+            }
+        }
+    }
+
+    /// A window whose key a comparison with a constant narrows reads alike
+    /// in every order of its premises: the same reads, in the same order and
+    /// at the same costs, and the same filters. The two comparisons cost the
+    /// same and bind nothing, so the planner orders them as listed: the order
+    /// of two filters on one row, which changes no answer and no row read.
+    #[dialog_common::test]
+    fn it_plans_a_constant_window_alike_in_every_order_of_its_premises() {
+        let (premises, types) = keyed_window_premises(true);
+        let reads_and_filters = |plan: Conjunction| {
+            let (filters, reads): (Vec<Plan>, Vec<Plan>) = plan
+                .steps
+                .into_iter()
+                .partition(|step| matches!(step, Plan::Constraint(..)));
+            let mut filters: Vec<String> = filters
+                .iter()
+                .map(|step| format!("{:?}", step.as_premise()))
+                .collect();
+            filters.sort();
+            (reads, filters)
+        };
+        let orders = permutations(&premises);
+        let first = reads_and_filters(
+            Planner::with_types(orders[0].clone(), types.clone())
+                .plan(&Environment::new())
+                .unwrap(),
+        );
+        assert_eq!(first.1.len(), 2, "both comparisons filter");
+        for order in &orders[1..] {
+            let plan = Planner::with_types(order.clone(), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(reads_and_filters(plan), first, "the plan of {order:?}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1904,6 +2122,13 @@ mod relative_bound_tests {
         }
     }
 
+    /// `bounds` in the order the planner keeps them: their own, never the
+    /// premises'.
+    fn sorted(mut bounds: Vec<RelativeBound>) -> Vec<RelativeBound> {
+        bounds.sort();
+        bounds
+    }
+
     fn compare(constraint: Constraint) -> Vec<RelativeBound> {
         relative_ranges(&[Premise::Assert(Proposition::Constraint(constraint))])
             .map(|ranges| ranges.to_vec())
@@ -1918,19 +2143,31 @@ mod relative_bound_tests {
         let (k, v) = (|| Term::var("k"), || Term::var("v"));
         assert_eq!(
             compare(Constraint::LessThan(LessThan::new(k(), v()))),
-            vec![bound("k", "v", false, false), bound("v", "k", true, false)]
+            sorted(vec![
+                bound("k", "v", false, false),
+                bound("v", "k", true, false)
+            ])
         );
         assert_eq!(
             compare(Constraint::AtMost(AtMost::new(k(), v()))),
-            vec![bound("k", "v", false, true), bound("v", "k", true, true)]
+            sorted(vec![
+                bound("k", "v", false, true),
+                bound("v", "k", true, true)
+            ])
         );
         assert_eq!(
             compare(Constraint::GreaterThan(GreaterThan::new(k(), v()))),
-            vec![bound("k", "v", true, false), bound("v", "k", false, false)]
+            sorted(vec![
+                bound("k", "v", true, false),
+                bound("v", "k", false, false)
+            ])
         );
         assert_eq!(
             compare(Constraint::AtLeast(AtLeast::new(v(), k()))),
-            vec![bound("v", "k", true, true), bound("k", "v", false, true)]
+            sorted(vec![
+                bound("v", "k", true, true),
+                bound("k", "v", false, true)
+            ])
         );
     }
 

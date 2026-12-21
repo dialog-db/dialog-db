@@ -109,7 +109,7 @@ impl Ranges {
 /// This one gives a range only at evaluation, from the value an earlier
 /// step bound `other` to, which is how a window whose bounds are facts
 /// narrows the scan of its list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RelativeBound {
     /// The variable the comparison bounds.
     pub key: String,
