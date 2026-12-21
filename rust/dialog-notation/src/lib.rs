@@ -490,9 +490,10 @@ impl Mistyped {
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     match concept {
         true => format!(
-            "{claim} would take the place of the claim the concept of {earlier} infers: the \
-             concept's rows would stop answering {earlier}; give the claim another name, or \
-             write the concept over a claim declared before it"
+            "{claim} would take the place of the claim a concept of {earlier} gave it: what \
+             reads {earlier} would stop reading what that concept derived or what was written \
+             under its claim; give the claim another name, or, for a concept written anew, \
+             declare the claim first and write the concept over it"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \

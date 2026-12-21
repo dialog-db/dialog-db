@@ -5646,6 +5646,9 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
     let mut notebook = Notebook::open().await?;
     notebook.submit(&format!("{BASE} {WRITTEN}")).await?;
     notebook.submit("(claim (:k/n natural) :xyz.k/n)").await?;
+    notebook
+        .submit("(claim (:k/n natural) {:the :xyz.k/n :cardinality :one})")
+        .await?;
     assert_eq!(
         report(&mut notebook, "(select (?t :k/n ?n))").await?,
         vec!["(c:1 :k/n 5)"]

@@ -33,17 +33,25 @@ What this changes for you:
   while what read the name answers as before:
   - a claim of another attribute over a claim of an earlier document,
     or over one declared earlier in the same document;
-  - a claim over the relation a concept infers its claim of, in a
-    later document, whether written or held by a rule about syntax;
+  - a claim of the same value over the relation a concept infers its
+    claim of, in a later document, whether written or held by a rule
+    about syntax. A claim of another value is kept beside the
+    concept's, as claims of one name and two values always are, and a
+    read of the name that fits both is refused as before: "fits more
+    than one definition" (#1187);
   - a second claim a rule about syntax holds, of a name and value
     another use already holds under another attribute, in one
     document, with or without a concept between them.
 - A claim declared again under the attribute it named before is
-  accepted, as before.
+  accepted, as before, however its attribute is spelled
+  (`:xyz.k/n`, `{:the :xyz.k/n}`).
+- A concept's claim stays once its rule is retracted, so a claim of
+  its name and value is refused after that too: facts written through
+  the name since are kept under the concept's attribute.
 - The error says what to do instead: give the claim another name, or
   declare it as before; for a concept's relation, give the claim
-  another name, or declare the claim first and write the concept over
-  it.
+  another name, or, for a concept written anew, declare the claim
+  first and write the concept over it.
 - New: `Error::Supplants(claim, earlier, by_concept)`, with the word
   `supplants` where refusals are named.
 - To confirm: re-pointing a short name to another attribute may later
