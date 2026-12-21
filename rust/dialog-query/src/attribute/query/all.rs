@@ -121,6 +121,12 @@ pub struct AttributeQueryAll {
     /// that saw the comparison sets it, with [`ranged`](Self::ranged). An
     /// interval without it keeps the meaning it has with no comparison.
     ranged: bool,
+    /// Whether a value this scan's `is` is bound to before it reads is
+    /// matched as the number it is, not through the lens of its type: set
+    /// by the planner, with [`exact_numbers`](Self::exact_numbers), where
+    /// the rule joins this read with a read of another number type. Not
+    /// carried, as `ranged` is not.
+    exact: bool,
 }
 
 /// A scan as it is read and written: its terms, `in` always, `deduced`
@@ -181,6 +187,7 @@ impl<'de> Deserialize<'de> for AttributeQueryAll {
             deduced,
             source: read.source,
             ranged: false,
+            exact: false,
         })
     }
 }
@@ -198,6 +205,7 @@ impl AttributeQueryAll {
             && self.layer() == other.layer()
             && self.deduced() == other.deduced()
             && self.ranged == other.ranged
+            && self.exact == other.exact
     }
 
     /// Create a new attribute query.
@@ -246,6 +254,7 @@ impl AttributeQueryAll {
             deduced: boxed_layer::Deduced::Blank,
             source,
             ranged: false,
+            exact: false,
         }
     }
 
@@ -381,12 +390,30 @@ impl AttributeQueryAll {
         }
     }
 
+    /// This scan, matching a value its `is` is bound to as the number it
+    /// is: the join of a read of one number type with a read of another
+    /// keeps the rows where both are one number (a stored 3.0 joins the
+    /// integer 3, a stored 3.5 does not), where a value written out
+    /// matches through the lens of its type. See the field.
+    pub(crate) fn exact_numbers(self) -> Self {
+        Self {
+            exact: true,
+            ..self
+        }
+    }
+
     /// Whether this scan reads a range its rows are checked against:
     /// one it is marked [`ranged`](Self::ranged) for, or a value pinned
     /// under a sized float ([`pinned_value`]), which is the interval of
     /// stored numbers that read as the value.
     pub(crate) fn is_ranged(&self) -> bool {
         self.ranged || pins(&self.is)
+    }
+
+    /// Whether this scan matches numbers as they are
+    /// ([`exact_numbers`](Self::exact_numbers)).
+    pub(crate) fn is_exact(&self) -> bool {
+        self.exact
     }
 
     /// Whether this scan's value is pinned under a sized float
@@ -510,6 +537,7 @@ impl AttributeQueryAll {
             )?;
         }
         if let Some(name) = self.is.shared_name() {
+            self.agrees(candidate, name, claim.is())?;
             candidate.bind_variable(name, self.is.kind(), claim.is().clone())?;
         }
         if let Some(name) = self.cause.shared_name() {
@@ -631,6 +659,29 @@ impl AttributeQueryAll {
         }
     }
 
+    /// `Ok` unless this scan matches numbers as they are
+    /// ([`Self::exact_numbers`]) and `candidate` already binds `name` to a
+    /// number `value` is not: the row is no match, which the caller reads
+    /// from [`EvaluationError::Assignment`] ([`agreed`]).
+    fn agrees(&self, candidate: &Match, name: &str, value: &Value) -> Result<(), EvaluationError> {
+        // A scan that is not exact looks nothing up.
+        if !self.exact {
+            return Ok(());
+        }
+        match candidate.value_of(name) {
+            Some(held)
+                if held.data_type().is_number()
+                    && value.data_type().is_number()
+                    && !held.same_number(value) =>
+            {
+                Err(EvaluationError::Assignment {
+                    reason: format!("{name} holds {held:?}, which is not the number {value:?}"),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// [`Self::merge`] for a row bound in place: its slots and its claim
     /// share the scanned row, and nothing is materialized until something
     /// reads it. [`Self::place`] decided the row is bound in place.
@@ -674,6 +725,11 @@ impl AttributeQueryAll {
             )?;
         }
         if let Some(name) = self.is.shared_name() {
+            if self.exact
+                && let crate::Binding::Present(value) = row.binding(Part::Is)
+            {
+                self.agrees(candidate, name, value)?;
+            }
             // `place` checked the value against the scan's kind.
             candidate.bind_scanned(name, placement.is.as_ref(), &row, Part::Is, true)?;
         }
@@ -762,6 +818,7 @@ impl AttributeQueryAll {
             deduced,
             source: self.source.clone(),
             ranged: self.ranged,
+            exact: self.exact,
         }
     }
 
@@ -1072,8 +1129,9 @@ impl AttributeQueryAll {
         let fact = match self.place(placement, base, fact)? {
             Placed::InPlace(row, standing, viewed) => {
                 let mut extension = base.clone();
-                self.merge_scanned(placement, &mut extension, row, standing, viewed, layer)?;
-                return Ok(Some(extension));
+                let merged =
+                    self.merge_scanned(placement, &mut extension, row, standing, viewed, layer);
+                return Ok(agreed(merged)?.then_some(extension));
             }
             Placed::Corrupt => return Ok(None),
             Placed::Eager(fact) => fact,
@@ -1095,8 +1153,8 @@ impl AttributeQueryAll {
             return Ok(None);
         };
         let mut extension = base.clone();
-        self.merge(&mut extension, fact, standing, layer)?;
-        Ok(Some(extension))
+        let merged = self.merge(&mut extension, fact, standing, layer);
+        Ok(agreed(merged)?.then_some(extension))
     }
 
     /// Execute this query, returning a stream of claims.
@@ -1243,6 +1301,15 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
         }
 
         match &from.is {
+            // A number bound by a join of number types is the range of that
+            // one number, compared as it is ([`Self::exact_numbers`]); a
+            // tree keying each type in its own band scans without it, and
+            // the merge keeps the rows of that number.
+            Term::Constant(value) if from.exact && value.data_type().is_number() => {
+                let bounded = push_bound(selector.take(), value.clone(), true, true);
+                selector =
+                    Some(push_bound(Some(bounded), value.clone(), true, false).across_numbers());
+            }
             Term::Constant(value) => {
                 selector = Some(match selector {
                     None => Selector::new().is(value.clone()),
@@ -1594,6 +1661,18 @@ impl Display for AttributeQueryAll {
             write!(f, "deduced: {},", self.deduced())?;
         }
         write!(f, "}}")
+    }
+}
+
+/// Whether a row merged: `false` where the row read binds a variable to
+/// a value other than the one the row it extends holds for it (see
+/// [`AttributeQueryAll::exact_numbers`]), which is no match, not an
+/// error.
+pub(crate) fn agreed(merged: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
+    match merged {
+        Ok(()) => Ok(true),
+        Err(EvaluationError::Assignment { .. }) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -2748,6 +2827,70 @@ mod tests {
         .plan(&Environment::new())?;
         let rows = Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
         assert_eq!(rows.len(), 200, "an entity with both attributes is a row");
+        Ok(())
+    }
+
+    /// A scan whose value is pinned under `float:32` reads the interval of
+    /// stored numbers that read as the pin, in value order: several
+    /// stored numbers, each with its entities. It is not sorted on the
+    /// entity, so it is no input of a merge join on the entity, whether
+    /// the pin is written in the scan or bound by the row it is probed
+    /// with. Merged, the entities stored under the second number were
+    /// dropped (#1071).
+    #[dialog_common::test]
+    async fn it_keeps_a_value_pinned_under_a_sized_float_out_of_a_merge_join() -> anyhow::Result<()>
+    {
+        use crate::attribute::query::AttributeQuery;
+        use crate::planner::Planner;
+        use crate::{Cardinality, Environment, Premise, Proposition};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let widened = f64::from(0.1f32);
+        let mut tx = branch.transaction();
+        for i in 0..200u64 {
+            let entity: Entity = format!("id:thing-{i:03}").parse()?;
+            let a = if i % 2 == 0 { 0.1 } else { widened };
+            tx = tx
+                .assert(the!("float-pin/a").of(entity.clone()).is(a))
+                .assert(the!("float-pin/b").of(entity.clone()).is(i as f64));
+        }
+        tx.commit().publish().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let float32 = Kind::from(Type::F32);
+        let pin = float32
+            .pin(&Value::Float(widened))
+            .expect("float:32 pins its own number");
+        let scan = |the, is: Term<Any>| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                is,
+                Term::blank(),
+                Some(Cardinality::One),
+            ))))
+        };
+        // The pin written in the scan, as a rule stores a number written
+        // out where a `float:32` value stands.
+        let plan = Planner::from(vec![
+            scan(the!("float-pin/a"), Term::<Any>::blank().with_kind(pin)),
+            scan(the!("float-pin/b"), Term::var("b")),
+        ])
+        .plan(&Environment::new())?;
+        let rows = Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+        assert_eq!(rows.len(), 200, "every entity reads as the pin");
+        // The pin bound by the row the scans are probed with.
+        let mut bound = Environment::new();
+        bound.add("v");
+        let plan = Planner::from(vec![
+            scan(the!("float-pin/a"), Term::var("v").with_kind(float32)),
+            scan(the!("float-pin/b"), Term::var("b")),
+        ])
+        .plan(&bound)?;
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("v"), Value::Float(0.1))?;
+        let rows = Selection::try_vec(plan.evaluate(row.seed(), &source)).await?;
+        assert_eq!(rows.len(), 200, "every entity reads as the bound value");
         Ok(())
     }
 

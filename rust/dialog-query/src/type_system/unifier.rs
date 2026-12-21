@@ -90,6 +90,9 @@ pub struct Context {
     names: HashMap<String, VarId>,
     /// Counter for fresh `VarId` allocation within this context.
     next_id: u32,
+    /// Whether the unification under way meets number types as sets of
+    /// values ([`Self::unify_values`]) rather than as disjoint types.
+    by_value: bool,
 }
 
 impl Context {
@@ -193,6 +196,39 @@ impl Context {
     /// a [`Primitive`] constraint that's intersected with the
     /// primitive part of any concrete type they're unified with.
     pub fn unify(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
+        self.by_value = false;
+        self.unify_inner(a, b)
+    }
+
+    /// [`Self::unify`] where the two sides are reads of one value: number
+    /// types meet as the sets of numbers they hold
+    /// ([`Primitive::meet_values`]), so a natural read and an integer read
+    /// of one variable meet as a natural, where [`Self::unify`] refuses
+    /// them. A formula scheme's bounds unify by [`Self::unify`].
+    pub fn unify_values(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
+        self.by_value = true;
+        let unified = self.unify_inner(a, b);
+        self.by_value = false;
+        unified
+    }
+
+    fn meet(&self, a: Primitive, b: Primitive) -> Option<Primitive> {
+        if self.by_value {
+            a.meet_values(b)
+        } else {
+            a.intersect(b)
+        }
+    }
+
+    fn meet_static(&self, a: &StaticType, b: &StaticType) -> Option<StaticType> {
+        if self.by_value {
+            a.meet_values(b)
+        } else {
+            a.intersect(b)
+        }
+    }
+
+    fn unify_inner(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
         match (a, b) {
             (Type::Variable(x), Type::Variable(y)) => {
                 let x = self.root(*x);
@@ -213,15 +249,15 @@ impl Context {
                 let ys = self.substitution.get(&y).cloned();
                 let resolved = match (xs, ys) {
                     (Some(Type::Static(sx)), _) => {
-                        Some(self.unify(&Type::Static(sx), &Type::Variable(y))?)
+                        Some(self.unify_inner(&Type::Static(sx), &Type::Variable(y))?)
                     }
                     (_, Some(Type::Static(sy))) => {
-                        Some(self.unify(&Type::Variable(x), &Type::Static(sy))?)
+                        Some(self.unify_inner(&Type::Variable(x), &Type::Static(sy))?)
                     }
                     _ => None,
                 };
                 if let Some(resolved) = resolved {
-                    let merged = self.constraint(x).intersect(self.constraint(y)).ok_or(
+                    let merged = self.meet(self.constraint(x), self.constraint(y)).ok_or(
                         UnifyError::ConstraintConflict {
                             left: self.constraint(x),
                             right: self.constraint(y),
@@ -235,7 +271,7 @@ impl Context {
                 }
                 let cx = self.constraint(x);
                 let cy = self.constraint(y);
-                let merged = cx.intersect(cy).ok_or(UnifyError::ConstraintConflict {
+                let merged = self.meet(cx, cy).ok_or(UnifyError::ConstraintConflict {
                     left: cx,
                     right: cy,
                 })?;
@@ -255,19 +291,18 @@ impl Context {
                     _ => None,
                 };
                 let narrowed_static = match prev {
-                    Some(prev) => {
-                        prev.intersect(s)
-                            .ok_or_else(|| UnifyError::ConstraintConflict {
-                                left: prev.primitive_part(),
-                                right: s.primitive_part(),
-                            })?
-                    }
+                    Some(prev) => self.meet_static(&prev, s).ok_or_else(|| {
+                        UnifyError::ConstraintConflict {
+                            left: prev.primitive_part(),
+                            right: s.primitive_part(),
+                        }
+                    })?,
                     None => s.clone(),
                 };
                 let cx = self.constraint(x);
                 let p = narrowed_static.primitive_part();
-                let merged = cx
-                    .intersect(p)
+                let merged = self
+                    .meet(cx, p)
                     .ok_or(UnifyError::ConstraintConflict { left: cx, right: p })?;
                 self.constraints.insert(x, merged);
                 // Rebuild around the merged membership without
@@ -276,14 +311,13 @@ impl Context {
                 self.substitution.insert(x, Type::Static(resolved.clone()));
                 Ok(Type::Static(resolved))
             }
-            (Type::Static(a), Type::Static(b)) => {
-                a.intersect(b)
-                    .map(Type::Static)
-                    .ok_or_else(|| UnifyError::ConstraintConflict {
-                        left: a.primitive_part(),
-                        right: b.primitive_part(),
-                    })
-            }
+            (Type::Static(a), Type::Static(b)) => self
+                .meet_static(a, b)
+                .map(Type::Static)
+                .ok_or_else(|| UnifyError::ConstraintConflict {
+                    left: a.primitive_part(),
+                    right: b.primitive_part(),
+                }),
         }
     }
 }
