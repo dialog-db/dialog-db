@@ -4530,6 +4530,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/y bytes) :xyz.out/y)
              (claim (:out/i8 integer8) :xyz.out/i8)
              (concept (?x :k/w ?v) (?x :c/k ?v))
+             (concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (assert (c:1 :c/v* 3))",
         )
         .await?;
@@ -4668,6 +4669,15 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                 if why.contains("folds ?v, which a concept's read binds"))
             },
         ),
+        // A concept written with its relation in full holds its own
+        // claim, a concept's too.
+        (
+            "(select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
+            |error| {
+                matches!(error, Error::Unsupported(why)
+                if why.contains("folds ?v, which a concept's read binds"))
+            },
+        ),
         // A concept's relation is derived by the concept, never folded
         // into.
         ("(select (?t :k/w (max ?v)) (?t :c/v* ?v))", |error| {
@@ -4796,6 +4806,24 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                       :name :my-kind})
              (my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
+            "a concept's relation",
+        ),
+        // A concept or a view written with its relation in full holds its
+        // own claim: refused as in a later document.
+        (
+            "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
+             (select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(claim (:c/name text) :xyz.c/name)
+             (view/html (?t :xyz.app/page [:h1 ?n]) (?t :c/name ?n))
+             (select (?t :out/m (max ?v)) (?t :xyz.app/page ?v))",
+            "folds ?v, which a concept's read binds",
+        ),
+        (
+            "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
+             (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
         // A named `deduce` a rule about syntax expands to infers its

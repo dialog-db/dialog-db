@@ -83,12 +83,12 @@ What this changes for you:
   - a head of several relations, one folding, `(?t :out/m (max ?v)
     :c/name ?n)`, `Error::Unsupported`;
   - a value a concept's read binds, or one tied to it, where the
-    concept infers its claim (no claim declares its relation), a
-    concept, a view or a named `deduce` of an earlier document or of
-    the same one, however written, `Error::Unsupported` (to confirm:
-    folding it once a rule's write is typed by a concept's read,
-    #1165). A concept over a declared claim reads as the claim says,
-    and its read folds;
+    concept gives its relation its claim (infers it, or holds it,
+    written with its relation in full), a concept, a view or a named
+    `deduce` of an earlier document or of the same one, however
+    written, `Error::Unsupported` (to confirm: folding it once a rule's
+    write is typed by a concept's read, #1165). A concept over a claim
+    declared apart reads as the claim says, and its read folds;
   - a premise relation no claim declares, beside a head fold, is
     refused as the select refuses it, `Error::Undeclared` or
     `Error::Misnamed`, as before;
