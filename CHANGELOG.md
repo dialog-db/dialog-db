@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A head fold refused for its premises is refused alike in any premise order
+
+A select whose head folds, `(select (?t :out/m (max ?v)) …)`, refused
+for two premises that each block the fold named the first one written,
+and said why for that one. Its premises are a set, which a planner
+orders as it pleases, so nothing may depend on their order. Each check
+is now a pass over every premise, and a refusal names the least of the
+premises a pass finds, by its written form.
+
+What this changes for you:
+
+- The same premises are refused with the same message whatever order
+  they are written in. A supplied formula is named before a premise of
+  another form a head fold does not take, and that before a premise that
+  reads what nothing binds.
+- The variant, `Error::Unsupported`, is as before.
+
+Why: premise order must not matter to an answer, a refusal or a choice
+of claim; a planner is free to change it.
+
 ### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
 
 [#1178](https://github.com/dialog-db/dialog-db/pull/1178) (milestone 1.2, C4 dormancy; R61 and OQ7 in

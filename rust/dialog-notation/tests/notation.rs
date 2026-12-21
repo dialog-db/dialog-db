@@ -5480,3 +5480,53 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     );
     Ok(())
 }
+
+/// A head fold refused for its premises is refused the same way, naming
+/// the same premise, whatever order the premises are written in: they
+/// are a set, which a planner orders as it pleases. Each pair holds two
+/// different premises that block the fold.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:c/name text) :xyz.c/name)
+         (claim (:out/m integer) :xyz.out/m)";
+    let pairs = [
+        (
+            "({:text ?s} syntax/read {:at ?k :tree ?t})",
+            "(?c :c/v* (option ?z))",
+        ),
+        ("(?c :c/v* (option ?z))", "(unless (?c :c/name _))"),
+        ("(?q = ?r)", "(?a < ?b)"),
+    ];
+    for (one, other) in pairs {
+        let refusal = |first: &str, second: &str| -> Result<(String, String)> {
+            let checked = dialog_notation::check(
+                &mut dialog_notation::Analyzer::new()?,
+                &format!(
+                    "{CLAIMS} (select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s) \
+                     {first} {second})"
+                ),
+            );
+            let found = checked
+                .refusals()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("not refused: {first} {second}"))?;
+            Ok((
+                format!(
+                    "{:?}",
+                    std::mem::discriminant(found.refusal.as_ref().unwrap())
+                ),
+                found.message.clone(),
+            ))
+        };
+        let written = refusal(one, other)?;
+        let swapped = refusal(other, one)?;
+        assert_eq!(written, swapped, "{one} and {other}");
+        assert!(
+            written.1.contains("folds the select's rows, and"),
+            "{one} and {other}: {}",
+            written.1
+        );
+    }
+    Ok(())
+}

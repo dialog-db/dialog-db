@@ -715,15 +715,24 @@ fn lift_head(
             )),
         )
     };
-    for premise in rest {
-        if super::formula_parts(premise)
+    // Each check is a pass over every premise, and a refusal names the
+    // least of the premises a pass finds by its written form: premises
+    // are a set, which a planner orders as it pleases, so what is refused
+    // and how is said is the same whatever order they are written in.
+    let least = |blocks: &dyn Fn(&Syntax) -> bool| -> Option<&Syntax> {
+        rest.iter()
+            .filter(|premise| blocks(premise))
+            .min_by_key(|premise| premise.to_string())
+    };
+    let supplied = |premise: &Syntax| {
+        super::formula_parts(premise)
             .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
-        {
-            return Err(blocking(premise, "asks a supplied formula"));
-        }
-        if !plain(premise) {
-            return Err(blocking(premise, "is none of these"));
-        }
+    };
+    if let Some(premise) = least(&supplied) {
+        return Err(blocking(premise, "asks a supplied formula"));
+    }
+    if let Some(premise) = least(&|premise: &Syntax| !plain(premise)) {
+        return Err(blocking(premise, "is none of these"));
     }
     if rest.iter().any(folds) {
         return Err(refuse(Error::Unsupported(format!(
@@ -731,7 +740,7 @@ fn lift_head(
              and select the fold over the concept"
         ))));
     }
-    if let Some(premise) = rest.iter().find(|premise| !settled(premise, rest)) {
+    if let Some(premise) = least(&|premise: &Syntax| !settled(premise, rest)) {
         return Err(blocking(
             premise,
             "reads a variable no other premise binds, by a read, a formula or a tie to either",
