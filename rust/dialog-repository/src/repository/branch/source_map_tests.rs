@@ -36,8 +36,9 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::source::{Name, SourceMap, SourceMapError, names_attr};
 use dialog_query::rule::statement::{RuleFact, source_attr};
-use dialog_query::{DeductiveRule, InductiveRule, Parameters, Term};
+use dialog_query::{DeductiveRule, EvaluationError, InductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
+use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -759,7 +760,7 @@ async fn hand_written_scenario<S: PeerSpace>(
         .publish()
         .perform(operator)
         .await?;
-    let refused = |committed: &std::result::Result<crate::Revision, CommitError>| {
+    let refused = |committed: &StdResult<crate::Revision, CommitError>| {
         matches!(
             committed,
             Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
@@ -855,7 +856,7 @@ async fn caller_spelling_scenario<S: PeerSpace>(
     assert!(
         matches!(
             &read,
-            Err(dialog_query::EvaluationError::RefusedRule { reason, .. })
+            Err(EvaluationError::RefusedRule { reason, .. })
                 if reason.contains("?layer") && !reason.contains("?aaa")
         ),
         "the caller's spelling: {read:?}"
