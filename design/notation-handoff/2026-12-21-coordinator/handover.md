@@ -169,10 +169,10 @@ coordinator's session id.
 
 | Session | Owns now |
 |---|---|
-| Macros `session_01RoNCmHDAxHa33VdGH3HHoQ` | #1184, then #1179, #1127, #1167, #1189 |
-| M1.1 `session_01RoNCmJJ1w6QzVcdapeusVc` | #1120, then #1191, then R78.6 |
+| Macros `session_01RoNCmHDAxHa33VdGH3HHoQ` | #1184, then #1179, #1127 (builds the shared A2 piece in dialog-query), #1195 (concept A2 on that piece), #1167, #1189 |
+| M1.1 `session_01RoNCmJJ1w6QzVcdapeusVc` | #1120 (with #1175 folded in), then #1191, then R78.6 |
 | M1.2 `session_01RoNCmKe7ButiPdtJ8rwBjV` | #1185, then #1055 |
-| M3 `session_01RoNCmGTsCqPcN2hhDG1jEG` | #1176 perf fix, then C5-2a |
+| M3 `session_01RoNCmGTsCqPcN2hhDG1jEG` | #1176 perf fix, then C5-2a, then C5-2b (an open transition: before anything new) |
 | Follow-ups `session_01RoNCmH7hnUDJReyySevNXi` | #1193, #1192, the premise-order PR, #1187 |
 | Decimals `session_01RoNCmKEXNDoWinoNutmkXb` | #1186 (with the SEARCH_LIMIT fix), then #1190 |
 
