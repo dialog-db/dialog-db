@@ -274,7 +274,7 @@ impl Value {
     }
 
     /// The view through which a constant or write observes stored numbers.
-    pub(crate) fn lens(&self) -> ValueDataType {
+    pub fn lens(&self) -> ValueDataType {
         match self {
             Self::Decimal(Decimal {
                 places: Some(n), ..

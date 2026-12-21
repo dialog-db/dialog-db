@@ -650,9 +650,9 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
-    /// See [`AttributeQueryAll::is_exact`].
-    pub(crate) fn is_exact(&self) -> bool {
-        self.query.is_exact()
+    /// See [`AttributeQueryAll::joins_across_numbers`].
+    pub(crate) fn joins_across_numbers(&self) -> bool {
+        self.query.joins_across_numbers()
     }
 
     /// Return a copy with the `is` term's type narrowed to `kind`.
@@ -664,10 +664,10 @@ impl AttributeQueryOnly {
         }
     }
 
-    /// See [`AttributeQueryAll::exact_numbers`].
-    pub(crate) fn exact_numbers(self) -> Self {
+    /// See [`AttributeQueryAll::joined_across_numbers`].
+    pub(crate) fn joined_across_numbers(self) -> Self {
         Self {
-            query: self.query.exact_numbers(),
+            query: self.query.joined_across_numbers(),
             ranking: self.ranking,
         }
     }

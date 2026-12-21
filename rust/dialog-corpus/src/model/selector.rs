@@ -880,10 +880,13 @@ impl Selector<Constrained> {
                 .is_some_and(|value| value.data_type().is_number())
             && let Some(value) = self.value.take()
         {
+            // A decimal written with places reads the stored numbers through
+            // them (R69): its range is the one its places read as it.
+            let across = !matches!(value.lens(), ValueDataType::DecimalPlaces(_));
             let bound = ValueBound {
                 value,
                 inclusive: true,
-                across: true,
+                across,
                 narrowing: false,
                 encoded: None,
             };

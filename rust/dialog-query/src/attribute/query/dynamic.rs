@@ -146,19 +146,21 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::exact_numbers`].
-    pub(crate) fn exact_numbers(self) -> Self {
+    /// See [`AttributeQueryAll::joined_across_numbers`].
+    pub(crate) fn joined_across_numbers(self) -> Self {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.joined_across_numbers()),
+            DynamicAttributeQuery::Only(q) => {
+                DynamicAttributeQuery::Only(q.joined_across_numbers())
+            }
         }
     }
 
-    /// See [`AttributeQueryAll::is_exact`].
-    pub(crate) fn is_exact(&self) -> bool {
+    /// See [`AttributeQueryAll::joins_across_numbers`].
+    pub(crate) fn joins_across_numbers(&self) -> bool {
         match self {
-            DynamicAttributeQuery::All(query) => query.is_exact(),
-            DynamicAttributeQuery::Only(query) => query.is_exact(),
+            DynamicAttributeQuery::All(query) => query.joins_across_numbers(),
+            DynamicAttributeQuery::Only(query) => query.joins_across_numbers(),
         }
     }
 
@@ -482,10 +484,12 @@ impl DynamicAttributeQuery {
         Env: crate::Scope<'a>,
     {
         // A read the rule joins with a read of another number type
-        // ([`AttributeQueryAll::exact_numbers`]) reads the relation through
+        // ([`AttributeQueryAll::joined_across_numbers`]) reads the relation through
         // its own type, and keeps the values that are the number the row
         // already holds, as its scan does.
-        let exact = self.is_exact().then(ConceptNarrowing::exact_value);
+        let exact = self
+            .joins_across_numbers()
+            .then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {

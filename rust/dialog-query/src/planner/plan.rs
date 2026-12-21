@@ -735,7 +735,7 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
         .kind()
         .is_some_and(|own| crosses_number_types(&own, kind))
     {
-        return query.exact_numbers();
+        return query.joined_across_numbers();
     }
     query.with_type(kind.clone())
 }
