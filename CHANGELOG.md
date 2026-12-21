@@ -94,6 +94,101 @@ Why: a refusal is for the author to act on, and should name what they
 wrote; the stored spelling exists so one rule is one entity, and that
 need not cost the author their names.
 
+### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
+
+[#1178](https://github.com/dialog-db/dialog-db/pull/1178) (milestone 1.2, C4 dormancy; R61 and OQ7 in
+`design/notation-requirements.md`;
+`design/notation-handoff/2026-12-20-dormancy/decisions.md`).
+
+An effect (an inductive rule with a trigger, `dialog.rule/trigger`) is
+now dormant while its trigger's claim is revoked: it stays installed,
+fires on nothing, and is reported. `Transaction::revoke` revokes a
+claim. It withdraws the attribute's declaration and leaves a
+`dialog.attribute/revoked` fact on the attribute's entity, naming the
+identifier. `Transaction::declare` wakes the effects again. A missing
+declaration is not a revocation: an effect on an attribute that was
+never declared (most attributes, since installing a rule declares
+nothing) fires as before. Dormancy is computed at dispatch from the
+revocations and declarations a branch holds, never stored on a rule.
+
+What this changes for you:
+
+- New: `Transaction::revoke(&AttributeDescriptor)`. From the commit
+  that revokes a claim, that commit's own writes included, every effect
+  firing on its identifier fires on nothing while no declaration under
+  the identifier stands. A claim that was never declared can be revoked.
+  Revoking one already revoked writes nothing. An attribute under
+  `dialog.` is refused, `DeclarationError::Reserved`.
+- `Transaction::declare` of a revoked claim wakes its effects. No rule is
+  written, and no rule's identity moves. A woken effect fires on what is
+  written from then on. Of what was written while it slept, a fact an
+  induction saw then (a commit, or `Branch::induce`) never fires. A fact
+  that arrived by pull and that no induction has seen when the effect
+  wakes fires at the next induction, which may be the waking commit:
+  each replica induces at its own commits. A pull bringing a trigger
+  fact and the reassertion together is such a case. The mirror holds
+  too: a fact pulled while the effect was awake and not yet induced when
+  a revoke commits never fires, because the revoking commit's induction
+  sees it asleep.
+- A revocation is of an identifier. One held on any entity revokes it,
+  a peer's on another attribute's entity among them. `declare` and
+  `undeclare` of any attribute under the identifier withdraw every
+  revocation of it.
+- Changed: `Transaction::undeclare` also withdraws the revocations of
+  the attribute's identifier, leaving the claim as one never declared,
+  so its effects fire. Of a `declare`, an `undeclare` and a `revoke` of
+  one attribute in a transaction, the last wins. A `revoke` of one type
+  beside a `declare` of another keeps both, and the declaration standing
+  keeps the effect awake.
+- New report: `dialog.rule/dormant`, answered by the branch and never
+  stored, like `dialog.rule/quarantined`. Each row is a dormant effect,
+  valued with its trigger as a symbol. A dormant effect is not answered
+  under `dialog.rule/error`.
+- New: `Branch::attributes().revoked(env)` answers `Revoked {
+  identifiers, revocations, set_aside }`: the identifiers revoked with
+  no declaration standing, every revocation that names an identifier
+  with the entity holding it, and each revocation that names no
+  identifier, with why.
+- New in `dialog_query`: `attribute::declaration::revoked_attr`,
+  `revocation`, `trigger_identifier` and `Declaration::identifier`, and
+  `rule::statement::dormant_attr`.
+- An application's write of `dialog.attribute/revoked` is refused,
+  `CommitError::Fact(ReservedRelation)`, and writes nothing.
+- A peer's revocation or declaration takes effect at the next commit
+  after the pull, whichever order it arrives in relative to the rules.
+  When a revocation and a declaration under one identifier both stand,
+  the claim is declared. A revocation that names no identifier (not text,
+  no relation, under `dialog.`) revokes nothing and is listed in
+  `Revoked::set_aside`. A declaration that does not decode does not wake
+  an effect.
+- R61 is partly built. The notation has no spelling for revoking a claim
+  yet, and a notation `claim` writes no declaration when a document is
+  applied, so applying a document again does not wake a claim an
+  embedder revoked through `Transaction::revoke`. Only
+  `Transaction::declare` or `undeclare` does. The notation spelling, and
+  a `claim` that declares as it is applied, are to come after C5-4.
+
+#### Compatibility and migration
+
+- What a replica stores changes: a revoke writes one
+  `dialog.attribute/revoked` fact on the attribute's entity. Nothing
+  stored is rewritten, no key changes, and no rule's identity moves.
+  Revoking and waking write no `dialog.rule/*` fact.
+- An older replica holds no revocation, so after upgrading every effect
+  it holds fires as before.
+- An older release that syncs a revocation from this one ignores it (a
+  reserved `dialog.` name it does not read), so it keeps firing the
+  dormant effects. That is the divergence R2 tolerates for rule features
+  an older release does not know.
+- Embedders: nothing to run for this change.
+
+Why: R61 decides that revoking an effect's trigger makes its effects
+dormant ("stopped, reported, woken if the claim is asserted again"),
+which needs a revocation the branch stores and every replica reads the
+same way. With declarations not written at rule install (C5-1's
+amendment of D2), "no declaration" cannot mean dormant, so a revoke
+writes what says the claim was revoked.
+
 ### Breaking: `(max ?v)` in a select's head folds the select's rows
 
 [#1151](https://github.com/dialog-db/dialog-db/pull/1151) (milestone 1.2;
@@ -118,6 +213,10 @@ What this changes for you:
   answer's type and must be declared, or the select is refused,
   `Error::Undeclared`. Through a select asked once and a select kept
   standing alike.
+- Rust API: `dialog_notation::Mistyped` has a new public field,
+  `folds: bool`, true where the misfit is a select's head fold's.
+  Code that builds a `Mistyped` as a struct literal sets it (`false`
+  for a rule's write).
 - The head's relation is not read once a premise binds `?v`: where it
   held values, their election is no longer joined in, and a head
   naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
@@ -170,17 +269,19 @@ What this changes for you:
     write is typed by a concept's read, #1165). A concept over a claim
     declared apart, or one a rule about syntax declares beside it,
     reads as the claim says, and a read of the claim's short name
-    folds; a read naming the concept's relation in full is the
-    concept's, and is refused;
+    folds. A concept written with its relation in full, `(concept (?x
+    :xyz.k/e ?v) …)`, holds a claim of its own, over a claim declared
+    apart too: a read naming that relation in full is the concept's,
+    and is refused;
   - a premise relation no claim declares, beside a head fold, is
     refused as the select refuses it, `Error::Undeclared` or
     `Error::Misnamed`, as before;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
-    the head and said as its fold. `Mistyped` has a new field, `folds`,
-    true for a head fold's misfit. A value read of `any` is not checked: a row whose value
-    the head's claim does not hold is left out, as a rule writing it
-    leaves it out;
+    the head and said as its fold. `Mistyped` has a new field,
+    `folds`, true for a head fold's misfit. A value read of `any` is
+    not checked: a row whose value the head's claim does not hold is
+    left out, as a rule writing it leaves it out;
   - a value arithmetic makes of a class the head's claim does not
     hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
     naming the head.

@@ -112,6 +112,16 @@ pub fn invalid_attr() -> CorpusRelation {
     the!("dialog.rule/invalid").into()
 }
 
+/// The `dialog.rule/dormant` attribute: an effect a branch holds that
+/// fires on nothing, its trigger's claim revoked, valued with the
+/// trigger, a symbol. It stays installed, its identity unchanged, and
+/// wakes when the claim is declared again. Never stored: a branch answers
+/// it from the revocations, the declarations and the effects it holds,
+/// so a peer's revocation or declaration moves it as it arrives.
+pub fn dormant_attr() -> CorpusRelation {
+    the!("dialog.rule/dormant").into()
+}
+
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
 /// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`). It answers
