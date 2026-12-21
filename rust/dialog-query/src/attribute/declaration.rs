@@ -19,6 +19,17 @@
 //! - `dialog.attribute/description`: what the attribute is, as text, when
 //!   it says, written under cardinality one.
 //!
+//! An attribute whose claim is revoked keeps one more fact on its entity,
+//! in place of its declaration:
+//!
+//! - `dialog.attribute/revoked`: the attribute's identifier, as text, the
+//!   one `dialog.attribute/identifier` held. It is no part of a
+//!   declaration and [`Declaration::read`] does not look at it. It says
+//!   the claim was revoked (`Transaction::revoke`), which an attribute
+//!   never declared does not say: the effects firing on that identifier
+//!   are dormant while no declaration under it stands
+//!   ([`revocation`] reads one).
+//!
 //! Everything but the description is part of the attribute's identity, so
 //! one attribute's declaration is the same facts on the same entity
 //! whoever writes it: declaring it again changes nothing. Two attributes
@@ -74,6 +85,49 @@ pub fn description_attr() -> CorpusRelation {
     the!("dialog.attribute/description").into()
 }
 
+/// `dialog.attribute/revoked`: the identifier of an attribute whose claim
+/// was revoked, as text, on the attribute's entity. No part of the
+/// declaration: it stands where the declaration stood, and declaring the
+/// attribute again withdraws it.
+pub fn revoked_attr() -> CorpusRelation {
+    the!("dialog.attribute/revoked").into()
+}
+
+/// The identifier a `dialog.attribute/revoked` fact names, or why it
+/// names none: a value that is not text ([`DeclarationError::NotText`]),
+/// text that names no relation ([`DeclarationError::Identifier`]), or an
+/// identifier under `dialog.` ([`DeclarationError::Reserved`]). A peer's
+/// revocation arrives already written, so nothing of it is trusted: one
+/// that names no identifier revokes nothing, and is set aside.
+pub fn revocation(value: &Value) -> Result<The, DeclarationError> {
+    let identifier = text(&revoked_attr(), value)?;
+    let the: The = identifier
+        .parse()
+        .map_err(|_| DeclarationError::Identifier(identifier.clone()))?;
+    let spelled = the.to_string();
+    if spelled != identifier {
+        return Err(DeclarationError::Identifier(identifier));
+    }
+    if is_reserved(&spelled) {
+        return Err(DeclarationError::Reserved(spelled));
+    }
+    Ok(the)
+}
+
+/// The identifier an effect's trigger (`dialog.rule/trigger`) names, as a
+/// revocation names it, or `None` where [`revocation`] would read no
+/// identifier from the same text. Dispatch and `dialog.rule/dormant`
+/// both compare a trigger with a revocation through this and
+/// [`revocation`], one reading, so an effect is dormant exactly where it
+/// is reported: a trigger spelled in a way no revocation is read as
+/// (none an effect this release labels holds, but a peer's body might)
+/// is never revoked.
+pub fn trigger_identifier(trigger: &str) -> Option<String> {
+    revocation(&Value::String(trigger.to_owned()))
+        .ok()
+        .map(|the| the.to_string())
+}
+
 /// An attribute's declaration: the `dialog.attribute/*` facts that store
 /// it on its entity.
 ///
@@ -104,6 +158,7 @@ pub fn description_attr() -> CorpusRelation {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declaration {
     entity: Entity,
+    identifier: String,
     facts: Vec<(CorpusRelation, Value)>,
     description: Option<Value>,
 }
@@ -132,7 +187,7 @@ impl Declaration {
             return Err(DeclarationError::Reserved(identifier));
         }
         let mut facts = Vec::with_capacity(4);
-        facts.push((identifier_attr(), Value::String(identifier)));
+        facts.push((identifier_attr(), Value::String(identifier.clone())));
         if let Some(kind) = attribute.content_type() {
             facts.push((type_attr(), Value::String(kind.uri().into_owned())));
         }
@@ -149,6 +204,7 @@ impl Declaration {
             .then(|| Value::String(attribute.description().to_owned()));
         Ok(Declaration {
             entity: Entity::from(attribute.clone()),
+            identifier,
             facts,
             description,
         })
@@ -158,6 +214,12 @@ impl Declaration {
     /// stored on.
     pub fn entity(&self) -> &Entity {
         &self.entity
+    }
+
+    /// The attribute's identifier, as `dialog.attribute/identifier` holds
+    /// it: what an effect's trigger names (`dialog.rule/trigger`).
+    pub fn identifier(&self) -> &str {
+        &self.identifier
     }
 
     /// The declaration's identity facts, each its attribute and value:
@@ -466,7 +528,10 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Declaration, DeclarationError, cardinality_attr, identifier_attr, type_attr};
+    use super::{
+        Declaration, DeclarationError, cardinality_attr, identifier_attr, revocation,
+        trigger_identifier, type_attr,
+    };
     use crate::attribute::{AttributeDescriptor, Keyed, The};
     use crate::corpus::{CorpusRelation, Entity, Value};
     use crate::schema::Cardinality;
@@ -489,6 +554,66 @@ mod tests {
     ) -> Result<AttributeDescriptor, DeclarationError> {
         Declaration::read(entity, facts.iter().map(|(the, is)| (the, is)))
             .map(|decoded| decoded.attribute)
+    }
+
+    /// A revocation names an identifier, as a declaration stores it; one
+    /// that names none says why, and revokes nothing.
+    #[dialog_common::test]
+    fn it_reads_a_revocation_and_sets_aside_one_naming_no_identifier() -> anyhow::Result<()> {
+        let title = AttributeDescriptor::new(
+            "note/title".parse()?,
+            "",
+            Cardinality::One,
+            Some(Type::String),
+        );
+        let declaration = Declaration::of(&title)?;
+        assert_eq!(declaration.identifier(), "note/title");
+        assert_eq!(
+            revocation(&Value::String(declaration.identifier().to_owned()))?,
+            "note/title".parse::<The>()?
+        );
+        assert!(matches!(
+            revocation(&Value::UnsignedInt(1)),
+            Err(DeclarationError::NotText { attribute }) if attribute == "dialog.attribute/revoked"
+        ));
+        assert!(matches!(
+            revocation(&Value::String("no relation".into())),
+            Err(DeclarationError::Identifier(said)) if said == "no relation"
+        ));
+        assert!(matches!(
+            revocation(&Value::String("dialog.rule/on".into())),
+            Err(DeclarationError::Reserved(said)) if said == "dialog.rule/on"
+        ));
+        Ok(())
+    }
+
+    /// A trigger is read as a revocation is: the same text names the
+    /// same identifier on both sides, or none on both, so an effect is
+    /// dormant at dispatch exactly where `dialog.rule/dormant` reports it.
+    #[dialog_common::test]
+    fn it_reads_a_trigger_as_a_revocation_is_read() {
+        for text in [
+            "note/title",
+            "app.todo/toggle",
+            "note/[symbol]",
+            "note/[position]",
+            "no relation",
+            "notitle",
+            " note/title",
+            "note/title ",
+            "Note/Title",
+            "note//title",
+            "dialog.rule/on",
+            "",
+        ] {
+            let read = revocation(&Value::String(text.to_owned()))
+                .ok()
+                .map(|the| the.to_string());
+            assert_eq!(trigger_identifier(text), read, "{text:?}");
+            if let Some(identifier) = &read {
+                assert_eq!(identifier, text, "an identifier read is spelled as written");
+            }
+        }
     }
 
     #[dialog_common::test]
