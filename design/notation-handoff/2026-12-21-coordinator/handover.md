@@ -174,7 +174,7 @@ coordinator's session id.
 | M1.2 `session_01RoNCmKe7ButiPdtJ8rwBjV` | #1185 (three must-fixes from review in the rework), then #1198 (plans keyed by identity alone), then #1055 |
 | M3 `session_01RoNCmGTsCqPcN2hhDG1jEG` | #1176 perf fix, then C5-2a, then C5-2b (an open transition: before anything new) |
 | Follow-ups `session_01RoNCmH7hnUDJReyySevNXi` | #1194 (head-fold premise order; review must-fixes in 1b54855), #1197 (laid relation by canonical identity), #1192 (repeats by identity), #1196 (repeated-copy descriptions, stacked on #1192), #1187 (after #1182), then the #1193 ghosts |
-| Decimals `session_01RoNCmKEXNDoWinoNutmkXb` | #1186 (with the SEARCH_LIMIT fix), then #1190 |
+| Decimals `session_01RoNCmKEXNDoWinoNutmkXb` | #1199 (fixes #1186, byte-identical perf; review and CI running), then the SEARCH_LIMIT order-independence and doc fix as its own PR, then #1190 |
 
 ## Tools and how to run them
 
