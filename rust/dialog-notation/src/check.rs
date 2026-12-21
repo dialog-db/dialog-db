@@ -341,7 +341,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
 /// would install, of the form, by `forms`, that asks or writes, and is
 /// moved into the query's [`laid`](crate::Query::laid). A select stores
 /// nothing. Every form reading a fold is given its rule
-/// (`Expander::check`), so a rule a definition stores and a select lays
+/// (`analyze::State::check`), so a rule a definition stores and a select lays
 /// is stored by the one and laid by the other, in either order; one two
 /// definitions store is installed once. Answers each rule moved or
 /// dropped, by the form it was of.
@@ -415,7 +415,7 @@ fn lay_folds(
 
 /// Give each view of `steps` the rules of the folds it reads, kept in
 /// `analyzer` with it: the rules `steps` install of the same form, which
-/// a view's form installs for its folds alone (`Expander::check`). Runs
+/// a view's form installs for its folds alone (`analyze::State::check`). Runs
 /// before [`lay_folds`], which installs a rule two forms store once, so
 /// that a view reading a fold another form also reads is given its rules
 /// too. They stay installed as well, for whatever else reads the fold; a
@@ -1392,7 +1392,6 @@ mod tests {
             Error::Unlisted(_) => "unlisted",
             Error::Builtin(..) => "builtin",
             Error::Unnamespaced(..) => "unnamespaced",
-            Error::Definitions(..) => "definitions",
             Error::BoundTwice(..) => "bound-twice",
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
@@ -1442,10 +1441,10 @@ mod tests {
             // A claim a macro's expansion declares, read by a rule and
             // a select of the same document: whatever the order.
             vec![
-                "(deduce {:when #{(expand (memo-claim ?rel ?the))}
+                "(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
                           :assert #{(syntax (claim (?rel text) ?the))}
-                          :name :memo-claim})",
-                "(memo-claim :memo/note :xyz.memo/text)",
+                          :name :app/memo-claim})",
+                "(app/memo-claim :memo/note :xyz.memo/text)",
                 "(claim (:out/v text) :xyz.out/v)",
                 "(deduce (?t :out/v ?x) (?t :memo/note ?x))",
                 "(select (?t :memo/note ?x))",

@@ -320,50 +320,59 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 }
 
 /// The prelude has a rule about syntax for each written form of the
-/// agreed spelling, in this order, and no other: a written form given a
-/// rule here, or a rule taken away, is a change to the table in
+/// agreed spelling, and no other: each word's clauses in the order
+/// written, and after them the rules whose pattern applies no word, the
+/// send on its own, the sends among a core form's heads and `unless`,
+/// tried at a form whose word's clauses take none. A written form given
+/// a rule here, or a rule taken away, is a change to the table in
 /// `src/phase/expand.rs` and to what is done in Rust beside it. A view
 /// is no rule about syntax: `view/html` is a built-in macro.
 #[dialog_common::test]
 fn it_has_a_rule_for_each_written_form_and_no_other() {
     let prelude = phase::Rules::prelude();
     assert!(prelude.builtin("view/html").is_some());
-    let names: Vec<&str> = prelude
-        .rules()
-        .iter()
-        .map(|rule| rule.name.as_str())
-        .collect();
+    let names = |word: &str| -> Vec<&str> {
+        prelude
+            .definition(word)
+            .unwrap_or_default()
+            .iter()
+            .map(|rule| rule.name.as_str())
+            .collect()
+    };
+    let words: [(&str, &[&str]); 8] = [
+        ("effect", &["effect"; 5]),
+        ("assert", &["assert"]),
+        ("retract", &["retract"]),
+        ("assert*", &["assert*", "assert*"]),
+        ("retract*", &["retract*", "retract*"]),
+        ("deduce", &["deduce", "the"]),
+        ("deduce*", &["deduce*", "deduce*"]),
+        (
+            "concept",
+            &[
+                "bound",
+                "max-field",
+                "min-field",
+                "concept",
+                "concept",
+                "concept",
+            ],
+        ),
+    ];
+    for (word, clauses) in words {
+        assert_eq!(names(word), clauses, "{word}");
+    }
+    let headless = ["send", "send", "send", "send", "unless"];
+    let all: Vec<&str> = prelude.rules().map(|rule| rule.name.as_str()).collect();
     assert_eq!(
-        names,
-        [
-            "send",
-            "effect",
-            "effect",
-            "effect",
-            "effect",
-            "effect",
-            "assert",
-            "retract",
-            "assert*",
-            "assert*",
-            "retract*",
-            "retract*",
-            "deduce",
-            "deduce*",
-            "deduce*",
-            "bound",
-            "max-field",
-            "min-field",
-            "concept",
-            "concept",
-            "concept",
-            "the",
-            "send",
-            "send",
-            "send",
-            "unless",
-        ]
+        all.len(),
+        words
+            .iter()
+            .map(|(_, clauses)| clauses.len())
+            .sum::<usize>()
+            + headless.len()
     );
+    assert_eq!(all[all.len() - headless.len()..], headless);
 }
 
 /// A fact of several relations is split, one fact a relation, by the
@@ -1753,7 +1762,6 @@ fn it_replaces_a_rule_about_syntax_defined_again() -> Result<()> {
         assert_eq!(
             rules
                 .rules()
-                .iter()
                 .filter(|rule| rule.name == "mark" || rule.name == "remark")
                 .count(),
             1,
@@ -1764,11 +1772,11 @@ fn it_replaces_a_rule_about_syntax_defined_again() -> Result<()> {
 }
 
 /// A namespaced word a prelude defines, as a set of rules taken as a
-/// prelude's may ([`phase::Rules::of`]), has its definition there: a
-/// document's rule for it is a second definition, refused listing both,
-/// and the prelude's stays the one that expands it. (The dialog prelude's
-/// own words have no namespace, and a document's rule for one is refused
-/// as the core's word, `it_expands_a_written_form_a_document_defines`.)
+/// prelude's may ([`phase::Rules::of`]), is built in: a document's rule
+/// for it is refused, `Error::Builtin`, and the prelude's stays the one
+/// that expands it. (The dialog prelude's own words have no namespace,
+/// and a document's rule for one is refused as the core's word,
+/// `it_expands_a_written_form_a_document_defines`.)
 #[dialog_common::test]
 fn it_refuses_a_document_rule_for_a_namespaced_word_of_a_prelude() -> Result<()> {
     let core = phase::Rule::read(&one(
@@ -1781,12 +1789,11 @@ fn it_refuses_a_document_rule_for_a_namespaced_word_of_a_prelude() -> Result<()>
         "(deduce {:when #{(expand (core/mark ?x))} :assert #{(syntax (assert (?x :grocery/done false)))} :name :mine})",
     ));
     assert!(
-        matches!(&taken, Err((_, Error::Definitions(word, each)))
-            if word == "core/mark"
-                && matches!(each.as_slice(), [prelude, this]
-                    if prelude.starts_with("the prelude's") && this.starts_with("this document's"))),
+        matches!(&taken, Err((_, Error::Builtin(word, why)))
+            if word == "core/mark" && why.contains("a written form of the prelude")),
         "{taken:?}"
     );
+    assert_eq!(rules.definition("core/mark").map(<[_]>::len), Some(1));
     let steps = rules
         .steps(&one("(core/mark item:1)"))
         .map_err(|(_, error)| error)?;
@@ -1840,9 +1847,9 @@ fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let rule = "(claim (:todo/title text) :xyz.todo/title)
-        (deduce {:when   #{(expand (nothing ?x))}
+        (deduce {:when   #{(expand (app/nothing ?x))}
                  :assert #{(syntax (frobnicate ?x))}
-                 :name   :nothing})";
+                 :name   :app/nothing})";
     let refusals = |text: &str| -> Result<(Vec<Error>, usize)> {
         let checked = check(&mut Analyzer::new()?, &format!("{rule}\n{text}"));
         Ok((
@@ -1853,16 +1860,16 @@ fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
             checked.steps().len(),
         ))
     };
-    let (refused, steps) = refusals("(select (?t :todo/title ?x) (unless (nothing ?x)))")?;
+    let (refused, steps) = refusals("(select (?t :todo/title ?x) (unless (app/nothing ?x)))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(nothing ?x)"),
+        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(app/nothing ?x)"),
         "{refused:?}"
     );
     assert_eq!(steps, 0);
-    let (refused, steps) = refusals("(nothing todo:1)")?;
+    let (refused, steps) = refusals("(app/nothing todo:1)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.starts_with("(nothing todo:1) expands to (frobnicate todo:1), which is no core form")),
+            if why.starts_with("(app/nothing todo:1) expands to (frobnicate todo:1), which is no core form")),
         "{refused:?}"
     );
     assert_eq!(steps, 0);

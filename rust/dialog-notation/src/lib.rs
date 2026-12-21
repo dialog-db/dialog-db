@@ -327,9 +327,6 @@ impl Error {
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
             Error::Unnamespaced(word, why) => Error::Unnamespaced(word, say(&why)),
-            Error::Definitions(word, each) => {
-                Error::Definitions(word, each.iter().map(|one| say(one)).collect())
-            }
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
@@ -933,7 +930,8 @@ pub enum Error {
     /// else that expands it: the word, and why. A host's macro for a word
     /// a rule about syntax already expands, or a built-in macro already
     /// registered expands (`Analyzer::with_macro`); a document's rule
-    /// about syntax for a built-in macro's word, or named by it. The
+    /// about syntax for a built-in macro's word, or named by it, or for a
+    /// namespaced word of the prelude, which every replica holds. The
     /// macro is tried first, so the other would never apply, or a step
     /// it took would be read as the macro's.
     #[error("{1}")]
@@ -944,17 +942,6 @@ pub enum Error {
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]
     Unnamespaced(String, String),
-    /// A macro word with two or more definitions in force: the word, and
-    /// each definition, said by where it is and its clauses as written.
-    /// A word has one definition, its clauses tried in the order written,
-    /// so its author keeps one of those listed.
-    #[error(
-        "`{0}` has {count} definitions, and a macro word has one: keep one of them and \
-         remove the others, or name one under another word; {listed}",
-        count = .1.len(),
-        listed = .1.join("; ")
-    )]
-    Definitions(String, Vec<String>),
     /// A head field bound by more than one `=` among a concept's
     /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
     /// = [:h2 …])`, or bound to a list and equated to a variable the

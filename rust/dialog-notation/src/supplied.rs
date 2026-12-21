@@ -356,7 +356,6 @@ fn word(error: &Error) -> &str {
         Error::Unlisted(_) => "unlisted",
         Error::Builtin(..) => "builtin",
         Error::Unnamespaced(..) => "unnamespaced",
-        Error::Definitions(..) => "definitions",
         Error::BoundTwice(..) => "bound-twice",
         Error::Unsubstituted(..) => "unsubstituted",
         Error::Unmarked(..) => "unmarked",

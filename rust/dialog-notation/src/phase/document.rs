@@ -199,32 +199,8 @@ fn define(
             .flat_map(expanded_words),
     );
     let defined = written.iter().map(|(at, _)| *at).collect();
-    let older: Vec<(usize, String, String)> = trees
-        .iter()
-        .enumerate()
-        .filter_map(|(at, tree)| Some((at, older_word(tree)?, tree.to_string())))
-        .collect();
-    let refused = rules.define_all(written, &older, &spoiled);
+    let refused = rules.define_all(written, &spoiled);
     (defined, refused)
-}
-
-/// The word a rule about syntax of the older spelling defines, `(rule
-/// (syntax template) (expand (word …)))`: what makes it a definition of
-/// the word beside the agreed spelling's.
-fn older_word(tree: &Syntax) -> Option<String> {
-    if tree.applies() != Some("rule") {
-        return None;
-    }
-    let items = &tree.operand()?.items;
-    let (head, premises) = items.split_first()?;
-    if !matches!(head.applies(), Some("syntax" | "warning")) {
-        return None;
-    }
-    premises
-        .iter()
-        .find(|premise| premise.applies() == Some("expand"))
-        .and_then(|expand| expand.operand()?.items.first()?.applies())
-        .map(str::to_string)
 }
 
 /// Declare into `relations` what `trees` declare: each claim, and the
@@ -1046,7 +1022,7 @@ pub(crate) fn read(
     // as a concept's closure refuses it, in a select, a `deduce`, an
     // `induce`, an effect and a display macro's view as much as in a
     // concept: none of them ever matches
-    // (`crate::expand::closure::self_held`). A read of a concept this
+    // (`crate::phase::closure::self_held`). A read of a concept this
     // document defines is read with the bindings of its body
     // ([`inlined_bindings`]), so a list it would hold through the
     // concept's own is refused too, and so is a read of a concept an

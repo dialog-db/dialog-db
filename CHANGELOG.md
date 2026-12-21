@@ -16,45 +16,49 @@ says how to cut a release.
 
 ### Breaking: a macro word has one definition, and carries a namespace
 
-The milestone "Macros as data", plan pull request 3 (decisions D1,
-option C, and D2).
+The milestone "Macros as data", plan pull request 3 (decisions D1 and
+D2).
 
-A macro word has one definition in force: the clauses one document
-writes for it, whatever each is named, tried in the order written, the
-first that applies taking the form. A definition is taken whole or not
-at all, and a later document's definition of the word replaces the
-earlier one whole. A word that would have two definitions in force at
-once is refused at the check, each definition listed so its author can
-choose: one document's definitions of a word in both spellings, a rule
-about syntax and a rule of the older spelling `(rule (syntax …) (expand
-…))`. So would be a document's rule for a namespaced word of the
-prelude, were there one (a built-in macro's word, `view/html`, is
-refused as `Error::Builtin`, as before).
-And a document's macro word carries a namespace, `app/toggle`: a word
-without one is the dialog core's, the prelude's written forms among
-them, and is refused where the macro is defined.
+A form is taken by the definition of its head word: the prelude's words
+and the words documents define are one table, and a form tries only its
+own word's clauses, each a candidate for it. A word's definition is the
+clauses one document writes for it, whatever each is named; several
+clauses, under one name or several, are candidates, not an error. A
+definition is taken whole or not at all, a later accepted document's
+definition of the word replaces the earlier one whole, and a refused
+document defines nothing. A document's macro word carries a namespace,
+`app/toggle`: a word without one is the dialog core's, the prelude's
+written forms among them, and is refused where the macro is defined.
+
+Which candidate takes the form is, for now, an interim choice that the
+election of #1127 (A2) replaces: a starred word, `app/mark*`, keeps
+every candidate, the form becoming the forms of each as a rule
+concluding several `(syntax …)` does; any other word keeps its first
+candidate in the order written. Do not rely on written order: it is a
+stand-in, not the rule.
 
 What this changes for you:
 
 - New: `Error::Unnamespaced(word, why)`, for a macro word without a
   namespace that a document's rule about syntax defines. A rule about
-  syntax for a word of the prelude, `(expand (command …))`, was refused
+  syntax for a word of the prelude, `(expand (effect …))`, was refused
   as `Error::Refused` ("a written form of the prelude") and is now this
   variant, since the word is the core's. A bare word the prelude does
   not hold, `(expand (query …))` or `(expand (toggle …))`, was accepted
-  and is now refused. Name it under a namespace, `app/query`.
-- New: `Error::Definitions(word, definitions)`, for a word that would
-  have two or more definitions in force at once, each definition said
-  by whose it is and its clauses. A `match` on `dialog_notation::Error`
-  that lists every variant needs an arm for each of the two.
+  and is now refused. Name it under a namespace, `app/query`. A `match`
+  on `dialog_notation::Error` that lists every variant needs an arm for
+  it. The analyzer's rows of refusals say `unnamespaced` for it.
+- A form tries only the clauses of its head word, and the prelude's
+  rules with no word (a send on its own, the sends among a core form's
+  heads, `unless`) where its word's clauses take none; those were
+  tried before a document's clauses, and are now tried after them. A
+  form no longer burns fuel trying other words' clauses; a starred
+  word's form tries every clause of its word.
 - A later document that defines a word again replaced only the earlier
   clauses of the same `:name`, and stood beside the others, tried after
   them. It now replaces the earlier definition whole, every clause
-  whatever its name, as a concept defined again does, in whichever
-  spelling either is written: a rule about syntax replaces a word the
-  older spelling defined, and the older spelling's rule is let go, and
-  the other way round. So does `phase::Rules::define` called again for
-  a word.
+  whatever its name, as a concept defined again does. So does
+  `phase::Rules::define` called again for a word.
 - A document of which one clause of a word is refused, for whatever
   reason (a refusal code without a namespace, a malformed `deduce`, a
   name the notation keeps, a spelling not built), kept the word's other
@@ -64,31 +68,26 @@ What this changes for you:
   document's definition of it stays in force, as a refused document
   defines nothing. A form the reader cannot read, such as one giving
   `when:` twice, is not a clause and spoils nothing.
+- A document's rule for a namespaced word of a prelude (only a set of
+  rules taken as a prelude's, `phase::Rules::of`, has one) is refused as
+  `Error::Builtin`, as a built-in macro's word, `view/html`, already is.
+- `phase::Rules::rules` gives an iterator, each word's clauses in turn
+  and then the prelude's rules with no word, not a slice in the order
+  tried; `phase::Rules::definition(word)` gives one word's clauses.
+- The older spelling of a macro, `(rule (syntax …) (expand …))`, is no
+  longer read as a definition: a document writing one is refused as a
+  form nothing defines, `Error::Unknown`.
 - A document whose check is accepted keeps its definitions in the
   analyzer whether or not it is applied after, for macros as for
   concepts; that is not changed here (#1167).
-- A word one document defined both as a rule about syntax and as a rule
-  of the older spelling was taken, the rule about syntax silently
-  winning. Each form is now refused as `Error::Definitions`.
-- Clauses of one word that one document names apart, `:name :do/both`
-  and `:name :do/deduce`, were already tried in the order written and
-  still are: they are one definition, not two.
-- The analyzer's rows of refusals say `unnamespaced` and `definitions`
-  for the two.
-- A macro of the older spelling, `(rule (syntax …) (expand (word …)))`,
-  is not held to a namespace: that spelling is being removed, a
-  namespaced word of it does not expand at the top level, and it cannot
-  tell a macro from a concept written in it. It counts as a definition
-  of its word beside a rule about syntax all the same.
 
 Why: once macros are stored and synced, a word without a namespace is a
 name any peer could claim for every replica, which the maintainer keeps
 for the core (R40, D2: "Unnamespaced macros are reserved for the dialog
-core, user space defines namespaced ones"). Two definitions of one word
-in force at once would be picked between by the order they arrived in,
-which differs between replicas; refusing the ambiguity and listing the
-choices is how names resolve from the database (D1, option C, to
-confirm). One author's later definition is an edit, and replaces.
+core, user space defines namespaced ones"). Dispatching by head word
+makes a word's definition the one place its forms are decided, so the
+choice between its candidates is one function the election of #1127
+can replace. One author's later definition is an edit, and replaces.
 
 #### Compatibility and migration
 
@@ -98,9 +97,11 @@ confirm). One author's later definition is an edit, and replaces.
   word, so no stored rule identity moves.
 - A document that defined a bare macro word checked before and is now
   refused at its check. Rename its macro words under a namespace,
-  `app/word`.
+  `app/word`. A document that defined a macro in the older spelling is
+  refused; write it as a rule about syntax, `(deduce {:when #{(expand
+  (app/word …))} :assert #{(syntax …)}})`.
 - Data from peers: stored macros do not exist yet. How a replica treats
-  a peer's macro that is unnamespaced or a second definition of a word
+  a peer's macro that is unnamespaced, or several definitions of a word,
   comes with stored macros (plan pull request 4), which sets such a
   definition aside and reports it rather than refusing what a peer has
   already written.
