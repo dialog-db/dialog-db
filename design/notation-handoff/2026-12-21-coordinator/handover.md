@@ -145,12 +145,12 @@ As of 08:30 UTC 2026-12-21, integration head `0a58e560b`.
 | PR | What | State | Merge as |
 |---|---|---|---|
 | #1182 | concept over a macro's claim, read the same in either order | green on d7cb1de47; integration merged in at 4c9c4340a, CI re-running | squash: `fix(notation)!: read a concept over a claim a rule about syntax declares the same in either order (#1182)` |
-| #1181 | carries feat/m1.2 (#1168) | 73cbe82f8, re-run after the #1188 flake | merge commit: `feat(notation)!: carry feat/m1.2 (#1168 number typing) into feat/notation-integration (#1181)` |
-| #1184 | feat/macros into integration | review READY; 1af6c768c, CI running | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
+| #1181 | carries feat/m1.2 (#1168) | MERGED as 770f23c68 | merge commit: `feat(notation)!: carry feat/m1.2 (#1168 number typing) into feat/notation-integration (#1181)` |
+| #1184 | feat/macros into integration | review READY; conflicts after #1181, macros session merging integration in, then re-arm on its new head | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
 | #1176 | feat/m3 bounded keyed reads | be398066f failed the Perf gate; M3 is pushing the rule-dispatch fix | merge commit: `perf(query): merge feat/m3 bounded keyed reads into feat/notation-integration (#1176)` |
 | #1185 | source maps | cff292bc5, CI and review | squash |
 | #1193 | permutation harness, 252 documents | draft, red on purpose: lands last, after #1190, #1191 and #1192 | squash |
-| #1120 | number typing (M1.1) | draft on feat/m1.1; retarget to integration after #1181 | squash |
+| #1120 | number typing (M1.1) | retargeted to integration; M1.1 merging integration in and folding #1175 | squash |
 | #1179 | macros: head-word dispatch, flat list deleted | draft on feat/macros | squash |
 
 When one of these lands, the others often need integration merged in,
@@ -192,7 +192,7 @@ coordinator's session id.
     re-arm the watcher, don't re-run the tests.
 - The previous coordinator's watchers and its hourly check
   (`trig_019PvcedNG1NccQ7zxPY4GbP`) belong to its session. Re-arm the
-  watchers for #1182, #1181 and #1184 in your own session, and create
+  watchers for #1182 and #1184 in your own session, and create
   your own scheduled check. Ask him to disable the old one, or disable it
   yourself if you can.
 - To record a call: check out `docs/notation-requirements`, insert rows
