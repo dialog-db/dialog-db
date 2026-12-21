@@ -33,7 +33,10 @@ impl StringHost {
         match value {
             HtmlNode::Text(text) => escape(text, into),
             HtmlNode::Element {
-                tag, attributes, ..
+                tag,
+                namespace,
+                attributes,
+                ..
             } => {
                 into.push('<');
                 into.push_str(tag);
@@ -49,8 +52,9 @@ impl StringHost {
                 }
                 into.push('>');
                 // A void element has no end tag, and holds nothing: the
-                // policy refuses one written holding something.
-                if policy::void(tag) {
+                // policy refuses one written holding something. Only an
+                // HTML element is void: in SVG every element ends.
+                if *namespace == crate::Namespace::Html && policy::void(tag) {
                     return;
                 }
                 for child in children {
