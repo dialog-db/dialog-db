@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule written again in another order is reported as the repeat it is
+
+[#1192](https://github.com/dialog-db/dialog-db/issues/1192).
+
+A rule written twice in one document is reported as a repeat,
+`Did::Repeats`, and installed once. Before, a copy counted as a repeat
+only when it was spelled alike. A copy whose premises, clauses or head
+fields were written in another order is the same rule, with one
+identity, but was not reported as a repeat. Repeats are now matched by
+the identity of each rule a copy compiles to, the hash of its canonical
+spelling, the one identity the rule is stored under.
+
+What this changes for you:
+
+- `stage` reports `Did::Repeats(earlier)` for such a copy, where it
+  reported nothing before. The rule is installed once, as before.
+- A copy whose rule has another identity is not a repeat, as before.
+
+Why: the order of a rule's premises, clauses and fields must not change
+what it is or what is said of it.
+
 ### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
 
 [#1178](https://github.com/dialog-db/dialog-db/pull/1178) (milestone 1.2, C4 dormancy; R61 and OQ7 in

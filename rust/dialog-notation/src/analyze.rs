@@ -132,6 +132,10 @@ impl State {
             );
         }
         let mut primitives = Vec::new();
+        // What each kept rule is, worked out when a later rule is not
+        // spelled as it is.
+        let mut kept_as: Vec<Option<Option<Vec<String>>>> = Vec::new();
+        let functional = self.relations.functional();
         for (at, rules) in done {
             let folds = phased.folds.get(&at);
             for rule in rules {
@@ -141,9 +145,22 @@ impl State {
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
                 let stored_fold = own_fold && !phased.laid.contains(&at);
-                match primitives.iter().position(|kept| *kept == rule) {
+                let found = primitives
+                    .iter()
+                    .position(|kept| *kept == rule)
+                    .or_else(|| {
+                        let this = identities(&rule, &functional)?;
+                        (0..primitives.len()).find(|&kept| {
+                            kept_as[kept]
+                                .get_or_insert_with(|| identities(&primitives[kept], &functional))
+                                .as_ref()
+                                == Some(&this)
+                        })
+                    });
+                match found {
                     Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
+                        kept_as.push(None);
                         self.origin.push(at);
                     }
                     Some(first) if !writes(&rule) => {
@@ -154,6 +171,7 @@ impl State {
                     }
                     _ => {
                         primitives.push(rule);
+                        kept_as.push(None);
                         self.origin.push(at);
                     }
                 }
@@ -309,6 +327,32 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         open.extend(operand.items.iter().rev());
     }
     None
+}
+
+/// What `rule`, a primitive tree, is, however it is spelled: the
+/// identity of each rule it compiles to, the hash of its canonical
+/// spelling (`dialog_query::rule::canonical`), so two trees whose
+/// premises, clauses or fields are written in another order are one
+/// rule. `None` when it does not compile here, where only its spelling
+/// says what it is.
+fn identities(rule: &Syntax, functional: &BTreeSet<String>) -> Option<Vec<String>> {
+    use crate::compile::Step;
+    let steps = crate::phase::compile::compiled_with(
+        rule,
+        &crate::phase::compile::Shapes::new(),
+        functional,
+    )
+    .ok()?;
+    let mut identities: Vec<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect();
+    identities.sort();
+    Some(identities).filter(|identities| !identities.is_empty())
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands: an `induce`

@@ -252,6 +252,60 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
     Ok(())
 }
 
+/// A rule written again in another order is the rule it repeats, as
+/// one written again alike is: its premises, its clauses and the fields
+/// of its head are a set, and what a rule is does not hang on the order
+/// they are written in (#1192). The concept is written again with its
+/// premises and its head's fields the other way round, and the rule
+/// with its premises and its writes the other way round; each `Repeats`
+/// the first, installed once.
+#[dialog_common::test]
+async fn it_reports_a_rule_written_again_in_another_order_as_a_repeat() -> Result<()> {
+    let mut document = Document::open().await?;
+    let checked = check_forms(
+        &mut document.analyzer,
+        r#"(claim (:q/a integer) :xyz.q/a)
+           (claim (:q/b integer) :xyz.q/b)
+           (concept (?x :q/both {:a ?a :b ?b})
+             (?x :q/a ?a) (?x :q/b ?b))
+           (concept (?x :q/both {:b ?b :a ?a})
+             (?x :q/b ?b) (?x :q/a ?a))
+           (induce {:when   #{(?t :q/a 2) (?t :q/b 3)}
+                    :assert #{(?t :q/a 4) (?t :q/b 5)}})
+           (induce {:when   #{(?t :q/b 3) (?t :q/a 2)}
+                    :assert #{(?t :q/b 5) (?t :q/a 4)}})"#,
+    );
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let transaction = document.branch.transaction();
+    let (transaction, report) = stage(transaction, &checked, &document.operator).await?;
+    let repeats: Vec<(usize, usize)> = report
+        .forms
+        .iter()
+        .flat_map(|form| {
+            form.did.iter().filter_map(|did| match did {
+                Did::Repeats(earlier) => Some((form.form, *earlier)),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(repeats, vec![(3, 2), (5, 4)]);
+    let installed = |at: usize| {
+        report.forms[at]
+            .did
+            .iter()
+            .filter(|did| matches!(did, Did::Installed(..)))
+            .count()
+    };
+    assert_eq!((installed(3), installed(5)), (0, 0));
+    assert!(installed(2) > 0 && installed(4) > 0);
+    let _ = transaction;
+    Ok(())
+}
+
 /// `stage` never commits, and a document checked whole and refused
 /// stages nothing: every form is reported refused, and the transaction,
 /// committed, leaves the branch at its revision. A document checked
