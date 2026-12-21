@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule with many alike premise groups compiles in quadratic time
+
+[#1186](https://github.com/dialog-db/dialog-db/issues/1186)
+
+Naming a rule's variables canonically, which gives the rule its
+identity, kept the symmetries it found between alike premise groups as
+every pairwise swap, and took the orbits under them afresh for each
+variable it tried. A rule or select of `n` premise groups alike up to
+renaming, such as `n` reads of one concept, took about `n^5.5` to
+compile: 31.6 s at 160 groups. The search now keeps each set of alike
+groups as one, takes each level's orbits once with a union-find, and
+joins later symmetries into them, so the same rule takes 305 ms at 160
+groups and 1.4 s at 320.
+
+What this changes for you:
+
+- Rules and selects with many alike premise groups compile in time about
+  quadratic in their size. Before, they took minutes or hours. So does a
+  stored rule a replica hydrates, which a peer could otherwise use to
+  stall it.
+- No rule's identity or canonical spelling changes: the search visits
+  the same branches in the same order.
+
+Why: the identity search is run for every rule compiled, including every
+stored rule hydrated, so its cost has to stay in proportion to the rule.
+
 ### Breaking: `(max ?v)` in a select's head folds the select's rows
 
 [#1151](https://github.com/dialog-db/dialog-db/pull/1151) (milestone 1.2;
