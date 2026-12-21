@@ -381,6 +381,7 @@ impl Error {
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            Error::Redescribed(a, b, c, d) => Error::Redescribed(a, b, c, d),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -898,6 +899,15 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
+    /// One rule written twice in a document, each copy with its own
+    /// description: a rule has one description (#1196). The two forms
+    /// as written and the two descriptions, each pair in the order of
+    /// its written form, so which copy comes first says nothing.
+    #[error(
+        "{0} and {1} are one rule, described as {2} and as {3}: a rule has one description; \
+         give both copies the same one, or describe one copy alone"
+    )]
+    Redescribed(String, String, String, String),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

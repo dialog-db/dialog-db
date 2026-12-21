@@ -221,7 +221,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         return checked;
     }
     let mut trial = analyzer.clone();
-    let analysis = trial.analyze(&trees);
+    let analysis = trial.analyze_said(&trees, &descriptions(&checked.written, trees.len()));
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
         // A refusal is among the diagnostics, which refuse the whole.
@@ -235,7 +235,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         .analyzed
         .iter()
         .zip(&analysis.origin)
-        .map(|(tree, origin)| described(tree, &checked.written, *origin))
+        .map(|(tree, _)| tree.clone())
         .collect();
     let prior = foresee(described_trees.iter(), &mut trial);
     // The rules kept on the branch, which read what is stored.
@@ -772,7 +772,7 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
     let (mut checked, trees) = Checked::of(parse_document(text));
     checked.whole = false;
-    let analysis = analyzer.analyze_forms(&trees);
+    let analysis = analyzer.analyze_forms(&trees, &descriptions(&checked.written, trees.len()));
     checked
         .diagnostics
         .extend(analysis.diagnostics.iter().cloned());
@@ -791,7 +791,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         .iter()
         .zip(&analysis.origin)
         .filter(|(_, origin)| !refused.contains(origin))
-        .map(|(tree, origin)| (described(tree, &checked.written, *origin), *origin))
+        .map(|(tree, origin)| (tree.clone(), *origin))
         .collect();
     let prior = foresee(described_trees.iter().map(|(tree, _)| tree), analyzer);
     for (tree, origin) in described_trees {
@@ -1042,18 +1042,13 @@ fn clashes<'s>(
     clashes
 }
 
-/// `analyzed` with what the comments about the tree it came of say as
-/// its `description:`, when it has none.
-fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
-    let said = crate::written::description(written.comments(&[Segment::Item(origin)]));
-    let mut analyzed = analyzed.clone();
-    if let (Some(said), Syntax::Application(_, operand)) = (said, &mut analyzed) {
-        operand
-            .terms
-            .entry("description".into())
-            .or_insert_with(|| Syntax::Constant(Value::String(said)));
-    }
-    analyzed
+/// What the comments about each of the `count` trees of `written` say,
+/// its description, which the analyzer gives each rule the tree comes
+/// to that has none.
+fn descriptions(written: &Written, count: usize) -> Vec<Option<String>> {
+    (0..count)
+        .map(|origin| crate::written::description(written.comments(&[Segment::Item(origin)])))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1377,6 +1372,7 @@ mod tests {
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
+            Error::Redescribed(..) => "redescribed",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",

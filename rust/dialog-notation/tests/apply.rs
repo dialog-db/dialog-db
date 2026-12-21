@@ -4,7 +4,9 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, check, check_forms, stage};
+use dialog_notation::{
+    Analyzer, Applied, ApplyError, Did, Error, Segment, apply, check, check_forms, stage,
+};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -303,6 +305,108 @@ async fn it_reports_a_rule_written_again_in_another_order_as_a_repeat() -> Resul
     assert_eq!((installed(3), installed(5)), (0, 0));
     assert!(installed(2) > 0 && installed(4) > 0);
     let _ = transaction;
+    Ok(())
+}
+
+/// The rule two copies of one rule are staged as, by `check_forms`
+/// then `stage`, the first copy described `first` and the second
+/// `second`: what each form did, and the description the rule is given.
+async fn copies(first: &str, second: &str) -> Result<(Vec<Vec<Did>>, Vec<String>)> {
+    let rule = "(induce {:when #{(?t :q/a 2)} :assert #{(?t :q/a 4)}})";
+    let mut document = Document::open().await?;
+    let checked = check_forms(
+        &mut document.analyzer,
+        &format!("(claim (:q/a integer) :xyz.q/a)\n{first}{rule}\n{second}{rule}"),
+    );
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let transaction = document.branch.transaction();
+    let (_, report) = stage(transaction, &checked, &document.operator).await?;
+    let described = report
+        .forms
+        .iter()
+        .flat_map(|form| form.did.iter())
+        .filter_map(|did| match did {
+            Did::Asserted(statement) => Some(format!("{:?}", statement.with)),
+            _ => None,
+        })
+        .collect();
+    Ok((
+        report.forms.into_iter().map(|form| form.did).collect(),
+        described,
+    ))
+}
+
+/// A rule written twice, one copy described by the comment above it
+/// and one not, is described, whichever copy comes first: an absent
+/// description gives way to one said (#1196). The second copy repeats
+/// the first, and the rule is installed once and described once.
+#[dialog_common::test]
+async fn it_keeps_the_description_of_either_copy_of_a_rule() -> Result<()> {
+    for (first, second) in [("", "; Says why.\n"), ("; Says why.\n", "")] {
+        let (did, described) = copies(first, second).await?;
+        assert!(
+            matches!(did[2].as_slice(), [Did::Repeats(1)]),
+            "{first:?} then {second:?}: {did:?}"
+        );
+        assert_eq!(
+            described.len(),
+            1,
+            "{first:?} then {second:?}: {described:?}"
+        );
+        assert!(
+            described[0].contains("Says why."),
+            "{first:?} then {second:?}: {described:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Two copies of a rule that say one description are a plain repeat.
+#[dialog_common::test]
+async fn it_repeats_a_rule_written_again_with_its_description() -> Result<()> {
+    let (did, described) = copies("; Says why.\n", "; Says why.\n").await?;
+    assert!(matches!(did[2].as_slice(), [Did::Repeats(1)]), "{did:?}");
+    assert_eq!(described.len(), 1, "{described:?}");
+    Ok(())
+}
+
+/// Two copies of a rule that say two descriptions are refused at the
+/// check, `Error::Redescribed`, alike in either order: a rule has one
+/// description, and which copy comes first does not choose it (#1196).
+/// Nothing of the refused copy is staged.
+#[dialog_common::test]
+async fn it_refuses_a_rule_written_again_with_another_description_alike_in_either_order()
+-> Result<()> {
+    let rule = "(induce {:when #{(?t :q/a 2)} :assert #{(?t :q/a 4)}})";
+    let mut said = Vec::new();
+    for (first, second) in [("; One.\n", "; Two.\n"), ("; Two.\n", "; One.\n")] {
+        let mut document = Document::open().await?;
+        let checked = check_forms(
+            &mut document.analyzer,
+            &format!("(claim (:q/a integer) :xyz.q/a)\n{first}{rule}\n{second}{rule}"),
+        );
+        let refusals: Vec<_> = checked.refusals().collect();
+        let [refusal] = refusals.as_slice() else {
+            panic!("{first:?} then {second:?}: {refusals:?}");
+        };
+        assert!(
+            matches!(&refusal.refusal, Some(Error::Redescribed(..))),
+            "{first:?} then {second:?}: {refusal:?}"
+        );
+        assert!(
+            matches!(refusal.path.first(), Some(Segment::Item(2))),
+            "{refusal:?}"
+        );
+        let transaction = document.branch.transaction();
+        let (_, report) = stage(transaction, &checked, &document.operator).await?;
+        assert!(report.forms[2].did.is_empty(), "{:?}", report.forms[2]);
+        said.push(refusal.message.clone());
+    }
+    assert_eq!(said[0], said[1]);
     Ok(())
 }
 

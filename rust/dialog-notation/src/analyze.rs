@@ -66,7 +66,13 @@ struct State {
 }
 
 impl State {
-    fn check(&mut self, trees: Vec<Syntax>) -> (Vec<Syntax>, Vec<Diagnostic>) {
+    /// `said` holds what the comments about each tree say, its
+    /// description, given to each rule it comes to that has none.
+    fn check(
+        &mut self,
+        trees: Vec<Syntax>,
+        said: &[Option<String>],
+    ) -> (Vec<Syntax>, Vec<Diagnostic>) {
         let skipping = std::mem::take(&mut self.skipping);
         let unskipped: Vec<Syntax> = trees
             .iter()
@@ -138,8 +144,12 @@ impl State {
         let functional = self.relations.functional();
         for (at, rules) in done {
             let folds = phased.folds.get(&at);
-            for rule in rules {
+            for mut rule in rules {
                 let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
+                if let Some(Some(said)) = said.get(at) {
+                    let said = Syntax::Constant(dialog_corpus::Value::String(said.clone()));
+                    describe(&mut rule, said);
+                }
                 // A fold's rule is stored beside the form that reads it,
                 // so a repeat of that form keeps its own; a select's head
                 // fold's is laid over that select alone, and a repeat of
@@ -165,6 +175,33 @@ impl State {
                     }
                     Some(first) if !writes(&rule) => {
                         let earlier = self.origin[first];
+                        // A rule has one description: a copy that says
+                        // none, or the one the rule has, repeats it; one
+                        // that says another is refused, whichever comes
+                        // first (#1196).
+                        match (description(&primitives[first]), description(&rule)) {
+                            (Some(kept), Some(said)) if kept != said => {
+                                let mut forms = [trees[earlier].to_string(), trees[at].to_string()];
+                                forms.sort();
+                                let mut described = [kept.to_string(), said.to_string()];
+                                described.sort();
+                                let [one, other] = forms;
+                                let [first_said, second_said] = described;
+                                refused.entry(at).or_insert_with(|| {
+                                    Diagnostic::refused(
+                                        Some(trees[at].clone()),
+                                        vec![Segment::Item(at)],
+                                        Error::Redescribed(one, other, first_said, second_said),
+                                    )
+                                });
+                                continue;
+                            }
+                            (None, Some(said)) => {
+                                let said = said.clone();
+                                describe(&mut primitives[first], said);
+                            }
+                            _ => {}
+                        }
                         if earlier != at && !self.repeats.contains(&(at, earlier)) {
                             self.repeats.push((at, earlier));
                         }
@@ -353,6 +390,23 @@ fn identities(rule: &Syntax, functional: &BTreeSet<String>) -> Option<Vec<String
         .collect();
     identities.sort();
     Some(identities).filter(|identities| !identities.is_empty())
+}
+
+/// The description `rule`, a primitive tree, is given, written or by
+/// the comments above the form it came of.
+fn description(rule: &Syntax) -> Option<&Syntax> {
+    match rule {
+        Syntax::Application(_, operand) => operand.terms.get("description"),
+        _ => None,
+    }
+}
+
+/// Give `rule`, a primitive tree, the description `said`, where it is
+/// given none.
+fn describe(rule: &mut Syntax, said: Syntax) {
+    if let Syntax::Application(_, operand) = rule {
+        operand.terms.entry("description".into()).or_insert(said);
+    }
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands: an `induce`
@@ -663,8 +717,14 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
+        self.analyze_said(trees, &[])
+    }
+
+    /// [`analyze`](Self::analyze), each tree given what the comments
+    /// about it say, `said`, as its description.
+    pub(crate) fn analyze_said(&mut self, trees: &[Syntax], said: &[Option<String>]) -> Analysis {
         let mut trial = self.state.clone();
-        let (analyzed, diagnostics) = trial.check(trees.to_vec());
+        let (analyzed, diagnostics) = trial.check(trees.to_vec(), said);
         let analysis = Analysis {
             analyzed,
             origin: trial.origin.clone(),
@@ -688,7 +748,11 @@ impl Analyzer {
     /// says the way to the form it is about. What the forms define is
     /// kept, so the analyzer is not left as it was when a form is
     /// refused, as it is by [`analyze`](Self::analyze).
-    pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
+    pub(crate) fn analyze_forms(
+        &mut self,
+        trees: &[Syntax],
+        described: &[Option<String>],
+    ) -> Analysis {
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a
@@ -700,7 +764,7 @@ impl Analyzer {
             _ => None,
         };
         loop {
-            let (analyzed, diagnostics) = self.state.check(trees.to_vec());
+            let (analyzed, diagnostics) = self.state.check(trees.to_vec(), described);
             let refused: BTreeSet<usize> = diagnostics
                 .iter()
                 .filter_map(at)
@@ -979,7 +1043,7 @@ mod tests {
             let trees: Vec<Syntax> = trees.iter().map(|tree| renamed(tree, "w", made)).collect();
             for (entry, analysis) in [
                 ("analyze", Analyzer::new()?.analyze(&trees)),
-                ("analyze_forms", Analyzer::new()?.analyze_forms(&trees)),
+                ("analyze_forms", Analyzer::new()?.analyze_forms(&trees, &[])),
             ] {
                 assert!(
                     analysis.diagnostics.iter().any(|diagnostic| matches!(

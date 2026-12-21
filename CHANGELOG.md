@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule written twice keeps its description in either order, and two descriptions are refused
+
+[#1196](https://github.com/dialog-db/dialog-db/issues/1196).
+
+A rule written twice in one document is installed once, the second
+copy a repeat of the first. The second copy's description, the comment
+above it, was dropped without a word. So a rule
+described only by its second copy was installed undescribed, and of
+two copies with different descriptions the first won. Which
+description a rule kept hung on the order of its copies. A rule's
+description is now a value with "absent" below any text: the copies
+merge, and copies that say different things are refused.
+
+What this changes for you:
+
+- A rule written twice, one copy described and one not, is described,
+  whichever copy comes first.
+- Two copies that say one description are a repeat, as before.
+- Two copies that say different descriptions are refused at the check,
+  `Error::Redescribed`, naming both forms and both descriptions, each
+  pair in the order of its written form, so the message is the same
+  whichever copy comes first. Before, the first description was kept.
+- New: `Error::Redescribed(form, form, description, description)`,
+  with the word `redescribed` where refusals are named.
+
+Why: the order of a document's forms must not change what a rule is
+or what is said of it.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A
+  document of the refused kind that an earlier release accepted is
+  refused when it is checked again.
+
 ### A rule written again in another order is reported as the repeat it is
 
 [#1192](https://github.com/dialog-db/dialog-db/issues/1192).
