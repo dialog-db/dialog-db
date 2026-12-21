@@ -14,8 +14,8 @@ const NOTEBOOK: &str = r#"
 (claim (:app/name text) :app.app/name)
 (claim (:item/title text) :app.item/title)
 (claim (:item/done boolean) :app.item/done)
-(command (:item/rename! {:item entity :title text}) :app.item/rename)
-(command (:item/check! {:item entity :done boolean}) :app.item/check)
+(claim (:item/rename {:item entity :title text}) :app.item/rename)
+(claim (:item/check {:item entity :done boolean}) :app.item/check)
 
 (view/html (app:main :app/list ?html)
   (app:main :app/name _)
@@ -229,10 +229,10 @@ fn a_time_stamp_fills_a_float_field_only() -> Result<()> {
     let stamped = |kind: &str| {
         NOTEBOOK
             .replace(
-                "(command (:item/check! {:item entity :done boolean}) :app.item/check)",
+                "(claim (:item/check {:item entity :done boolean}) :app.item/check)",
                 &format!(
-                    "(command (:item/check! {{:item entity :done boolean}}) :app.item/check)\n\
-                     (command (:item/stamp! {{:item entity :at {kind}}}) :app.item/stamp)"
+                    "(claim (:item/check {{:item entity :done boolean}}) :app.item/check)\n\
+                     (claim (:item/stamp {{:item entity :at {kind}}}) :app.item/stamp)"
                 ),
             )
             .replace(
@@ -439,8 +439,8 @@ fn a_handler_in_markup_no_view_holds_is_refused() -> Result<()> {
 (claim (:item/title text) :app.item/title)
 (claim (:item/done boolean) :app.item/done)
 (claim (:item/button any) :app.item/button)
-(command (:item/rename! {{:item entity :title text}}) :app.item/rename)
-(command (:item/check! {{:item entity :done boolean}}) :app.item/check)
+(claim (:item/rename {{:item entity :title text}}) :app.item/rename)
+(claim (:item/check {{:item entity :done boolean}}) :app.item/check)
 (deduce (?item :item/button ?button)
   (?item :item/title ?title)
   (?button = [:button {{:onclick {send}}} ?title]))

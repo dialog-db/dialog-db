@@ -32,7 +32,7 @@ const CLAIMS: &str = r#"
 (claim (:hit/b natural) :xyz.hit/b)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/f! {:f float32}) :xyz.app/f)"#;
+(claim (:app/f {:f float32}) :xyz.app/f)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -115,7 +115,9 @@ async fn one(notebook: &mut Notebook, read: &str) -> Result<String> {
 async fn it_keeps_a_formula_result_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
     let mut notebook = notebook(&[
         "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
-        "(assert (?p :dst/g32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
+        "(induce {:when   #{(?p :src/f32 ?x)
+                            ({:of ?x :with 0.1} math/sum ?y)}
+                  :assert #{(?p :dst/g32 ?y)}})",
         "(assert (x:1 :src/f32 0.5))",
     ])
     .await?;
@@ -147,8 +149,8 @@ async fn it_refuses_a_float_read_flowing_into_a_float32_field() -> Result<()> {
     for (read, wider) in [("(?p :src/f ?x)", "float"), ("(?p :src/f64 ?x)", "float64")] {
         for document in [
             format!("(deduce (?p :dst/f32 ?x) {read})"),
-            format!("(assert (?p :dst/g32 ?x) {read})"),
-            format!("(assert (?p :app/f! {{:f ?x}}) {read})"),
+            format!("(induce {{:when #{{{read}}} :assert #{{(?p :dst/g32 ?x)}}}})"),
+            format!("(induce {{:when #{{{read}}} :assert #{{(?p :app/f! {{:f ?x}})}}}})"),
             format!(
                 "(view/html (?p :app/page [:button {{:onclick (:app/f! {{:f ?x}})}} \"go\"]) \
                  {read})"
@@ -260,7 +262,7 @@ async fn it_reads_a_peers_value_either_side_of_a_float32_bound_as_its_nearest() 
                 &held,
             ),
             (
-                format!("(select (?p {relation} ?v) (?v != {literal}))"),
+                format!("(select (?p {relation} ?v) (unless (?v = {literal})))"),
                 &others,
             ),
             (
@@ -297,7 +299,6 @@ async fn it_reads_a_peers_unrounded_float_under_unless_in_a_view() -> Result<()>
     let views = [
         ("(unless (?p :dst/f32 0.1))", vec!["x:2", "x:3"]),
         ("(?p :dst/f32 ?v) (unless (?v = 0.1))", vec!["x:2"]),
-        ("(?p :dst/f32 ?v) (unless (?v != 0.1))", vec!["x:1"]),
         ("(?p :dst/f32 ?v) (unless (?v <= 0.1))", vec!["x:2"]),
         ("(?p :dst/f32 ?v) (unless (?v > 0.1))", vec!["x:1"]),
     ];

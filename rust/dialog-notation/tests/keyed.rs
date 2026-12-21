@@ -1,15 +1,17 @@
-//! A collection's key is an ordinary head field (the maintainer,
-//! 2026-12-01: "OK I love it lets do it and call it a decision";
-//! `design/macros/design-row-identity.md`). The variable in a line's
-//! attribute name, `xyz.nb/?k`, is what makes the head field holding it
-//! the key. A concept's keyed lines share one key; a line with no key is
-//! one value of the entity, beside each of its rows; an assert binds the
-//! key; the entry form `block: {?k ?b}` is gone from a concept's head.
+//! A keyed collection's key (the maintainer, 2026-12-01: "OK I love it
+//! lets do it and call it a decision";
+//! `design/macros/design-row-identity.md`). A collection is a claim
+//! typed `{position entity}` or `{text text}`, and each of its facts is
+//! one entry, `{key value}`: written with its key, read back by a key
+//! variable or a key constant, retracted at its key. A concept reading
+//! two collections at one key variable reads them at that key, never
+//! crossed; a fact with no key is one value of the entity, beside each
+//! of its rows.
 //!
-//! A key is a name: text, `"N1"` or `"tui"`. A label is an entity
-//! value everywhere in the notation, `display: :tui` included, so a
-//! label where a key goes is refused naming the field, never read as
-//! a name.
+//! A key is a name: text, `"N1"` or `"tui"`, or, in a positional
+//! collection, a position. A label, `:N1`, is an entity value, and a
+//! label where a position goes is refused naming it, never read as a
+//! name.
 
 #![allow(deprecated)]
 
@@ -41,8 +43,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Error {
 
 /// A notebook's blocks, keyed by position.
 const BLOCKS: &str = r#"
-    (concept (nb/blocks ?n key: ?k block: ?b)
-      (xyz.nb/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+    (claim (:nb/block* {position entity}) :xyz.nb)
 "#;
 
 async fn blocks() -> Result<Notebook> {
@@ -50,29 +51,28 @@ async fn blocks() -> Result<Notebook> {
     notebook.submit(BLOCKS).await?;
     notebook
         .submit(
-            r#"(assert (nb/blocks nb:1 key: "N1" block: block:a))
-               (assert (nb/blocks nb:1 key: "N2" block: block:b))"#,
+            r#"(assert (nb:1 :nb/block* {"N1" block:a}))
+               (assert (nb:1 :nb/block* {"N2" block:b}))"#,
         )
         .await?;
     Ok(notebook)
 }
 
-/// The key is a field: written with it, read back with it, by a key
-/// variable and by a key constant.
+/// The key is part of the entry: written with it, read back with it, by
+/// a key variable and by a key constant.
 #[dialog_common::test]
 async fn it_writes_and_reads_a_collection_by_its_key_field() -> Result<()> {
     let mut notebook = blocks().await?;
     assert_eq!(
-        report(&mut notebook, "(select (nb/blocks nb:1 key: ?k block: ?b))").await?,
-        vec!["(xyz.nb nb:1 N1: block:a)", "(xyz.nb nb:1 N2: block:b)"]
+        report(&mut notebook, "(select (nb:1 :nb/block* {?k ?b}))").await?,
+        vec![
+            r#"(nb:1 :nb/block* {"N1" block:a})"#,
+            r#"(nb:1 :nb/block* {"N2" block:b})"#
+        ]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(select (nb/blocks nb:1 key: "N2" block: ?b))"#
-        )
-        .await?,
-        vec!["(xyz.nb nb:1 N2: block:b)"]
+        report(&mut notebook, r#"(select (nb:1 :nb/block* {"N2" ?b}))"#).await?,
+        vec![r#"(nb:1 :nb/block* {"N2" block:b})"#]
     );
     Ok(())
 }
@@ -82,27 +82,28 @@ async fn it_writes_and_reads_a_collection_by_its_key_field() -> Result<()> {
 async fn it_retracts_the_entry_at_its_key() -> Result<()> {
     let mut notebook = blocks().await?;
     notebook
-        .submit(r#"(retract (nb/blocks nb:1 key: "N1" block: block:a))"#)
+        .submit(r#"(retract (nb:1 :nb/block* {"N1" block:a}))"#)
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (nb/blocks nb:1 key: ?k block: ?b))").await?,
-        vec!["(xyz.nb nb:1 N2: block:b)"]
+        report(&mut notebook, "(select (nb:1 :nb/block* {?k ?b}))").await?,
+        vec![r#"(nb:1 :nb/block* {"N2" block:b})"#]
     );
     Ok(())
 }
 
-/// An assert that does not bind the key is refused, naming the key's
-/// field, and writes nothing.
+/// An assert that does not give the key is refused, naming where the
+/// entry stands, and writes nothing.
 #[dialog_common::test]
 async fn it_refuses_an_assert_without_the_key() -> Result<()> {
     let mut notebook = blocks().await?;
-    let error = refused(&mut notebook, "(assert (nb/blocks nb:1 block: block:c))").await;
+    let error = refused(&mut notebook, "(assert (nb:1 :nb/block* block:c))").await;
     assert!(
-        matches!(&error, Error::Unkeyed(_, label) if label == "key"),
+        matches!(&error, Error::Refused(why)
+            if why.contains("block:c where a keyed collection's entry, `{key value}`, stands")),
         "{error:?}"
     );
     assert_eq!(
-        report(&mut notebook, "(select (nb/blocks nb:1 key: ?k block: ?b))")
+        report(&mut notebook, "(select (nb:1 :nb/block* {?k ?b}))")
             .await?
             .len(),
         2,
@@ -111,162 +112,120 @@ async fn it_refuses_an_assert_without_the_key() -> Result<()> {
     Ok(())
 }
 
-/// A label is an entity value, not a name: where a key goes it is
-/// refused naming the field, in a write and in a read. Text is the key.
+/// A label is an entity value, not a position: where a position goes it
+/// is refused naming it, in a write and in a read, and nothing is
+/// written.
 #[dialog_common::test]
 async fn it_refuses_a_keyword_where_a_key_goes() -> Result<()> {
     let mut notebook = blocks().await?;
-    let written = refused(
-        &mut notebook,
-        "(assert (nb/blocks nb:1 key: :N3 block: block:c))",
-    )
-    .await;
+    let written = refused(&mut notebook, "(assert (nb:1 :nb/block* {:N3 block:c}))").await;
     assert!(
-        matches!(&written, Error::Refused(why) if why.contains("key:") && why.contains("text")),
+        matches!(&written, Error::Unpositioned(_, key) if key == "N3"),
         "{written:?}"
     );
-    let read = refused(
-        &mut notebook,
-        "(select (nb/blocks nb:1 key: :N1 block: ?b))",
-    )
-    .await;
+    let read = refused(&mut notebook, "(select (nb:1 :nb/block* {:N1 ?b}))").await;
     assert!(
-        matches!(&read, Error::Refused(why) if why.contains("key:") && why.contains("text")),
+        matches!(&read, Error::Unpositioned(_, key) if key == "N1"),
         "{read:?}"
     );
-    Ok(())
-}
-
-/// The entry form is gone from a concept's head: declaring it is
-/// refused, saying the key's field.
-#[dialog_common::test]
-async fn it_refuses_the_entry_form_in_a_concepts_head() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    let error = refused(
-        &mut notebook,
-        "(concept (nb/old ?n block: {?k ?b})
-           (xyz.nb/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))",
-    )
-    .await;
-    assert!(
-        matches!(&error, Error::Refused(why) if why.contains("key: ?k")),
-        "{error:?}"
+    assert_eq!(
+        report(&mut notebook, "(select (nb:1 :nb/block* {?k ?b}))")
+            .await?
+            .len(),
+        2,
+        "nothing was written"
     );
     Ok(())
 }
 
-/// Two keyed lines of one concept share its key: a row is one (entity,
-/// key), and its two fields are read at that key, never crossed: the
-/// key given reads that key's markup and title alone.
+/// A panel's markup and title, each a collection keyed by the variant.
+const PANELS: &str = r#"
+    (claim (:panel/markup {text text}) :xyz.panel.markup)
+    (claim (:panel/title {text text}) :xyz.panel.title)
+    (claim (:panel/owner text) :xyz.panel/owner)
+"#;
+
+/// Two collections read by one concept at one key share it: a row is
+/// one (entity, key), and its two fields are read at that key, never
+/// crossed: the key given reads that key's markup and title alone.
 #[dialog_common::test]
 async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(
-            r#"(concept (panel ?i variant: ?d markup: ?m title: ?t)
-                 (xyz.panel.markup/?d of: ?i is: ?m as: :text cardinality: :one by: :name)
-                 (xyz.panel.title/?d of: ?i is: ?t as: :text cardinality: :one by: :name))
-               (assert (panel p:1 variant: "tui" markup: "[T]" title: "Terminal"))
-               (assert (panel p:1 variant: "gui" markup: "<G>" title: "Browser"))"#,
-        )
+        .submit(&format!(
+            r#"{PANELS}
+               (concept (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
+                 (?i :panel/markup {{?d ?m}})
+                 (?i :panel/title {{?d ?t}}))
+               (assert (p:1 :panel/markup {{"tui" "[T]"}} :panel/title {{"tui" "Terminal"}}))
+               (assert (p:1 :panel/markup {{"gui" "<G>"}} :panel/title {{"gui" "Browser"}}))"#
+        ))
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (panel p:1 variant: "tui" markup: ?m title: ?t))"#
+            r#"(select (p:1 :panel/variant* {:variant "tui" :markup ?m :title ?t}))"#
         )
         .await?,
-        vec![
-            r#"(xyz.panel.markup p:1 tui: "[T]")"#,
-            r#"(xyz.panel.title p:1 tui: "Terminal")"#,
-        ]
+        vec![r#"(p:1 :panel/variant* {:markup "[T]" :title "Terminal" :variant "tui"})"#]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (panel p:1 variant: ?d markup: ?m title: ?t))"
-        )
-        .await?,
+        report(&mut notebook, "(select (p:1 :panel/variant* ?v))").await?,
         vec![
-            r#"(xyz.panel.markup p:1 gui: "<G>")"#,
-            r#"(xyz.panel.markup p:1 tui: "[T]")"#,
-            r#"(xyz.panel.title p:1 gui: "Browser")"#,
-            r#"(xyz.panel.title p:1 tui: "Terminal")"#,
+            r#"(p:1 :panel/variant* {:markup "<G>" :title "Browser" :variant "gui"})"#,
+            r#"(p:1 :panel/variant* {:markup "[T]" :title "Terminal" :variant "tui"})"#,
         ]
     );
     Ok(())
 }
 
-/// A line with no key is one value of the entity, beside each of its
+/// A fact with no key is one value of the entity, beside each of its
 /// rows.
 #[dialog_common::test]
 async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(
-            r#"(concept (owned ?i variant: ?d markup: ?m owner: ?o)
-                 (xyz.owned.markup/?d of: ?i is: ?m as: :text cardinality: :one by: :name)
-                 (xyz.owned/owner of: ?i is: ?o as: :text cardinality: :one))
-               (assert (owned o:1 variant: "tui" markup: "[T]" owner: "Ann"))
-               (assert (owned o:1 variant: "gui" markup: "<G>" owner: "Ann"))"#,
-        )
+        .submit(&format!(
+            r#"{PANELS}
+               (concept (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
+                 (?i :panel/markup {{?d ?m}})
+                 (?i :panel/owner ?o))
+               (assert (o:1 :panel/markup {{"tui" "[T]"}} :panel/owner "Ann"))
+               (assert (o:1 :panel/markup {{"gui" "<G>"}}))"#
+        ))
         .await?;
     for variant in ["gui", "tui"] {
         let markup = if variant == "gui" { "<G>" } else { "[T]" };
         assert_eq!(
             report(
                 &mut notebook,
-                &format!(r#"(select (owned o:1 variant: "{variant}" markup: ?m owner: ?o))"#)
+                &format!(
+                    r#"(select (o:1 :panel/owned* {{:variant "{variant}" :markup ?m :owner ?o}}))"#
+                )
             )
             .await?,
-            vec![
-                r#"(xyz.owned o:1 owner: "Ann")"#.to_string(),
-                format!(r#"(xyz.owned.markup o:1 {variant}: "{markup}")"#),
-            ]
+            vec![format!(
+                r#"(o:1 :panel/owned* {{:markup "{markup}" :owner "Ann" :variant "{variant}"}})"#
+            )]
         );
     }
     Ok(())
 }
 
-/// Two keyed lines under two different keys are refused, with the
-/// present reason: they would give a row for every pair of entries.
-#[dialog_common::test]
-async fn it_refuses_two_different_keys_in_one_concept() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    let error = refused(
-        &mut notebook,
-        "(concept (two ?e name: ?n source: ?s at: ?p block: ?b)
-           (xyz.two.source/?n of: ?e is: ?s as: :text cardinality: :one by: :name)
-           (xyz.two.block/?p of: ?e is: ?b as: :entity cardinality: :one by: :position))",
-    )
-    .await;
-    assert!(
-        matches!(&error, Error::Refused(why) if why.contains("every pair")),
-        "{error:?}"
-    );
-    Ok(())
-}
-
-/// A thing's name and note, and a display concept whose variant is its
-/// key.
+/// A thing's name and note, and its display, a collection keyed by the
+/// variant, that two rules conclude into.
 const DISPLAY: &str = r#"
-    (concept (thing ?x name: ?n)
-      (xyz.thing/name of: ?x is: ?n as: :text cardinality: :one))
-    (concept (thing/noted ?x note: ?n)
-      (xyz.thing/note of: ?x is: ?n as: :text cardinality: :one))
-    (concept (display ?i variant: ?d markup: ?m)
-      (xyz.display/?d of: ?i is: ?m as: :text cardinality: :one by: :name))
-    (assert (thing thing:a name: "A"))
-    (assert (thing/noted thing:a note: "note A"))
-    (rule (display ?i variant: "tui" markup: ?m) (thing ?i name: ?m))
-    (rule (display ?i variant: "gui" markup: ?m) (thing/noted ?i note: ?m))
+    (claim (:thing/name text) :xyz.thing/name)
+    (claim (:thing/note text) :xyz.thing/note)
+    (claim (:display/markup {text text}) :xyz.display)
+    (assert (thing:a :thing/name "A"))
+    (assert (thing:a :thing/note "note A"))
+    (deduce (?i :display/markup {"tui" ?m}) (?i :thing/name ?m))
+    (deduce (?i :display/markup {"gui" ?m}) (?i :thing/note ?m))
 "#;
 
 /// Two rules for one entity, told apart by the key: a key constant reads
-/// one rule's entry, a key variable both, never crossed. Waits on the
-/// engine's election per key (`fix/derived-dictionary-election`): under
-/// cardinality one a derived entry is elected per entity today, so one
-/// of the two is lost.
+/// one rule's entry, a key variable both, never crossed.
 #[dialog_common::test]
 async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -274,20 +233,16 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (display thing:a variant: "tui" markup: ?m))"#
+            r#"(select (thing:a :display/markup {"tui" ?m}))"#
         )
         .await?,
-        vec![r#"(xyz.display thing:a tui: "A")"#]
+        vec![r#"(thing:a :display/markup {"tui" "A"})"#]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (display thing:a variant: ?d markup: ?m))"
-        )
-        .await?,
+        report(&mut notebook, "(select (thing:a :display/markup {?d ?m}))").await?,
         vec![
-            r#"(xyz.display thing:a gui: "note A")"#,
-            r#"(xyz.display thing:a tui: "A")"#,
+            r#"(thing:a :display/markup {"gui" "note A"})"#,
+            r#"(thing:a :display/markup {"tui" "A"})"#,
         ]
     );
     Ok(())
@@ -297,7 +252,6 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// threads the key: a read giving `:key` reads the block at that key,
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
-    (claim (:nb/block* {position entity}) :xyz.nb)
     (concept (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
@@ -353,7 +307,6 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:nb/title text) :xyz.nb/title)
-               (claim (:nb/block* {position entity}) :xyz.nb)
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
                (concept (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
@@ -371,54 +324,79 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
     Ok(())
 }
 
-/// Items listed by an integer index, and the dictionary their index is
+/// Items listed by an integer index, and the collection their index is
 /// meant to key: a rule taking that index for a key concludes from a
 /// value whose type is known when the rule is defined.
 const INDEXED: &str = r#"
-    (concept (list/indexed ?l at: ?at item: ?i)
-      (xyz.list.index/at of: ?l is: ?at as: :integer cardinality: :one)
-      (xyz.list.index/item of: ?l is: ?i as: :entity cardinality: :one))
-    (concept (list/item ?l key: ?k item: ?i)
-      (xyz.list.item/?k of: ?l is: ?i as: :entity cardinality: :one by: :name))
-    (assert (list/indexed list:x at: 7 item: item:a))
+    (claim (:list/at integer) :xyz.list.index/at)
+    (claim (:list/member entity) :xyz.list.index/item)
+    (claim (:list/item {text entity}) :xyz.list.item)
+    (assert (list:x :list/at 7 :list/member item:a))
 "#;
 
 /// An integer where a key goes is refused in an assert, and in a rule
 /// that concludes one, deduced or asserted on commit: the key's type is
-/// known from the line the rule reads, so it is refused when the rule is
-/// defined, naming the key's field, and nothing is installed.
+/// known from the claim the rule reads, so it is refused when the rule
+/// is defined, naming the key's variable, and nothing is installed.
 #[dialog_common::test]
 async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(INDEXED).await?;
-    let written = refused(
-        &mut notebook,
-        "(assert (list/item list:x key: 7 item: item:a))",
-    )
-    .await;
+    let written = refused(&mut notebook, "(assert (list:x :list/item {7 item:a}))").await;
     assert!(
-        matches!(&written, Error::Refused(why) if why.contains("key:")),
+        matches!(&written, Error::Refused(why) if why.contains("keys an entry by 7")),
         "{written:?}"
     );
     for rule in [
-        "(rule (list/item ?l key: ?at item: ?i) (list/indexed ?l at: ?at item: ?i))",
-        "(rule (assert (list/item ?l key: ?at item: ?i)) (list/indexed ?l at: ?at item: ?i))",
+        "(deduce (?l :list/item {?at ?i}) (?l :list/at ?at) (?l :list/member ?i))",
+        "(induce {:when   #{(?l :list/at ?at)
+                            (?l :list/member ?i)}
+                  :assert #{(?l :list/item {?at ?i})}})",
     ] {
         let error = refused(&mut notebook, rule).await;
         assert!(
-            matches!(&error, Error::Refused(why)
-                if why.contains("key:") && why.contains("?at") && why.contains("integer")),
+            matches!(&error, Error::Mistyped(mistyped)
+                if mistyped.variable == "?at" && mistyped.bound == "integer"),
             "{rule}: {error:?}"
         );
     }
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (list/item list:x key: ?k item: ?i))"
-        )
-        .await?,
+        report(&mut notebook, "(select (list:x :list/item {?k ?i}))").await?,
         Vec::<String>::new(),
         "no rule was installed and nothing was written"
     );
+    Ok(())
+}
+
+/// A concept reading two collections at two key variables reads every
+/// pair of their entries, one row each.
+#[dialog_common::test]
+async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:two/source {text text}) :xyz.two.source)
+               (claim (:two/block* {position entity}) :xyz.two.block)
+               (claim (:two/pair* {:name text :source text :at text :block entity})
+                 :xyz.two/pair)
+               (concept (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
+                 (?e :two/source {?n ?s})
+                 (?e :two/block* {?p ?b}))
+               (assert (e:1 :two/source {"a" "x"}))
+               (assert (e:1 :two/source {"b" "y"}))
+               (assert (e:1 :two/block* {"N1" block:a}))
+               (assert (e:1 :two/block* {"N2" block:b}))"#,
+        )
+        .await?;
+    let rows = report(&mut notebook, "(select (?e :two/pair* {:name ?n :at ?p}))").await?;
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (name, at) in [("a", "N1"), ("a", "N2"), ("b", "N1"), ("b", "N2")] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(&format!(":name \"{name}\""))
+                    && row.contains(&format!(":at \"{at}\""))),
+            "{name} {at}: {rows:?}"
+        );
+    }
     Ok(())
 }

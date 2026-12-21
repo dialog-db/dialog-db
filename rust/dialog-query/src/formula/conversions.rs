@@ -23,6 +23,7 @@ impl ToString {
             Value::UnsignedInt(n) => n.to_string(),
             Value::SignedInt(n) => n.to_string(),
             Value::Float(f) => f.to_string(),
+            Value::Decimal(n) => n.to_string(),
             Value::Boolean(b) => b.to_string(),
             Value::Entity(e) => e.to_string(),
             Value::Symbol(s) => s.to_string(),

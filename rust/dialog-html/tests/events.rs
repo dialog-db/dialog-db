@@ -26,12 +26,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CARDS: &str = r#"
     (claim (:card/title text) :xyz.card/title)
     (claim (:card/item {:html any}) :xyz.card/item)
-    (command (:card/rate {:card entity :title text :stars natural :tag entity :said text})
+    (claim (:card/rate {:card entity :title text :stars natural :tag entity :said text})
       :xyz.card/rate)
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title
-                         :onclick (:card/rate {:card ?c :title ?title :stars 3 :tag :work
+                         :onclick (:card/rate! {:card ?c :title ?title :stars 3 :tag :work
                                                :said .target.value})}
                  ?title]))"#;
 
@@ -180,7 +180,7 @@ fn it_builds_the_command_a_click_posts() -> Result<()> {
         binding: binding.binding,
         data: vec![Datum::Text("five".into())],
     })?;
-    assert_eq!(command.name, "card/rate");
+    assert_eq!(command.name, "card/rate!");
     let field = |label: &str| {
         command
             .fields

@@ -1,8 +1,8 @@
 //! Every way one commit can retract the rule bodies one entity holds,
 //! checked against what the withdrawal promises.
 //!
-//! The promise: after a commit, at each entity where it, or a rule's
-//! firing in it, retracts a rule body, every body of a rule whose own
+//! The promise: after a commit, at each entity where it retracts a rule
+//! body, every body of a rule whose own
 //! body it retracts there is gone unless it writes one back, and the
 //! `dialog.rule/*` index facts left are those that were there or that it
 //! asserts which a readable body left there writes, with, only where a
@@ -15,9 +15,10 @@
 //! `session:` (which `main` stored under the same entity), and bytes that
 //! are no rule. The `session:` reader reads `t` from `p/d`, so it writes
 //! an index the other two do not, and the index facts a body left writes
-//! are told apart from every index the entity holds. Each body it holds is left alone, retracted by a
-//! statement, retracted by a firing, retracted by a firing that another
-//! firing undoes, or retracted and asserted again by statements; for
+//! are told apart from every index the entity holds. Each body it holds
+//! is left alone, retracted by a statement, or retracted and asserted
+//! again by statements (no rule's firing writes a rule's storage, R39);
+//! for
 //! [`alike`], the statements retract and install the rule itself, its
 //! indexes with it. One commit writes it all, on the branch, through a
 //! stack, as the second link of a staged batch, or on a snapshot. The
@@ -47,30 +48,22 @@ enum Fate {
     /// A statement retracts it; for [`alike`], the statement retracting
     /// the rule.
     Statement,
-    /// A `retract!` rule's firing retracts it.
-    Firing,
-    /// A `retract!` rule's firing retracts it and an `assert!` rule's
-    /// firing in the same round asserts it again.
-    FiringUndone,
     /// Statements retract it and assert it again; for [`alike`], the
     /// statements retracting and installing the rule.
     Reinstated,
 }
 
-const FATES: [Fate; 6] = [
+const FATES: [Fate; 4] = [
     Fate::Absent,
     Fate::Untouched,
     Fate::Statement,
-    Fate::Firing,
-    Fate::FiringUndone,
     Fate::Reinstated,
 ];
 
 impl Fate {
-    /// Whether the commit, or a firing in it, writes a retraction of the
-    /// body.
+    /// Whether the commit writes a retraction of the body.
     fn retracts(self) -> bool {
-        matches!(self, Fate::Statement | Fate::Firing | Fate::Reinstated)
+        matches!(self, Fate::Statement | Fate::Reinstated)
     }
 }
 
@@ -154,33 +147,9 @@ fn add(into: &mut Vec<(String, Value)>, facts: &[(String, Value)]) {
     }
 }
 
-/// An `assert!` rule writing `dialog.rule/source` of the entity a
-/// command names, the bytes the command names too: the firing undoing
-/// [`retracting_bodies`]'s.
-fn asserting_bodies() -> Result<InductiveRule> {
-    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
-    let rule: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-        "assert!": { "with": { "body": {
-            "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
-        } } },
-        "when": [{
-            "assert": { "with": {
-                "target": { "the": "back/target" },
-                "bytes": { "the": "back/bytes", "as": "bytes:" }
-            } },
-            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
-        }]
-    }))?;
-    Ok(rule.compile()?)
-}
-
-fn statement(the: &str, of: &Entity, is: Value) -> Result<AttributeStatement> {
-    Ok(AttributeStatement {
-        the: relation(the)?,
-        of: of.clone(),
-        is,
-        cardinality: Some(Cardinality::Many),
-    })
+/// A fact as [`as_written`] writes it.
+fn statement(the: &str, of: &Entity, is: Value) -> Result<Written> {
+    as_written(the, of, is)
 }
 
 /// One of the three rules, its body `main` stored under the entity, the
@@ -221,8 +190,6 @@ struct Rules {
     alike: Body,
     channel: Body,
     archive: Body,
-    retracting: InductiveRule,
-    asserting: InductiveRule,
 }
 
 impl Rules {
@@ -264,8 +231,6 @@ impl Rules {
             alike,
             channel,
             archive,
-            retracting: retracting_bodies(false)?,
-            asserting: asserting_bodies()?,
         })
     }
 }
@@ -326,8 +291,8 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
     let body = |bytes: &[u8]| (source.clone(), Value::Bytes(bytes.to_vec()));
     // Every body of `alike` goes when the commit retracts one and writes
     // none back.
-    let withdrawn = matches!(shape.alike, Fate::Statement | Fate::Firing);
-    let stays = |fate: Fate| !matches!(fate, Fate::Absent | Fate::Statement | Fate::Firing);
+    let withdrawn = shape.alike == Fate::Statement;
+    let stays = |fate: Fate| !matches!(fate, Fate::Absent | Fate::Statement);
     let mut bodies: Vec<(String, Value)> = Vec::new();
     let alike_left = stays(shape.alike) && !withdrawn;
     if alike_left {
@@ -461,35 +426,16 @@ async fn run<S: PeerSpace>(
         landing.push((source.clone(), Value::Bytes(JUNK.to_vec())));
     }
     landed(&branch, session, &entity, landing).await?;
-    branch
-        .transaction()
-        .assert(&rules.retracting)
-        .assert(&rules.asserting)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
 
     let note = statement("note/label", &entity, Value::String("kept".into()))?;
-    let mut statements: Vec<(bool, AttributeStatement)> = Vec::new();
+    let mut statements: Vec<(bool, Written)> = Vec::new();
     for (name, fate, bytes) in [
         ("alike", shape.alike, &rules.alike.before),
         ("channel", shape.channel, &rules.channel.before),
         ("archive", shape.archive, &rules.archive.before),
     ] {
-        let command: Entity = format!("cmd:{name}").parse()?;
-        let target = Value::Entity(entity.clone());
         let bytes = Value::Bytes(bytes.clone());
         match fate {
-            Fate::Firing | Fate::FiringUndone => {
-                statements.push((true, statement("kill/target", &command, target.clone())?));
-                statements.push((true, statement("kill/bytes", &command, bytes.clone())?));
-                if fate == Fate::FiringUndone {
-                    statements.push((true, statement("back/target", &command, target)?));
-                    statements.push((true, statement("back/bytes", &command, bytes)?));
-                }
-            }
             Fate::Statement | Fate::Reinstated if name != "alike" => {
                 statements.push((false, statement(&source, &entity, bytes.clone())?));
                 if fate == Fate::Reinstated {

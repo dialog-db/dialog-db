@@ -22,6 +22,9 @@ pub use thiserror::Error;
 /// validation, planning, and syntax parsing.
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum TypeError {
+    /// Invalid decimal calculation.
+    #[error("decimal: {0}")]
+    Decimal(String),
     /// An inductive-rule definition carries both an `assert!` and a
     /// `retract!` head; exactly one is required.
     #[error("An inductive rule must have exactly one of `assert!` / `retract!`, not both")]
@@ -785,6 +788,9 @@ impl FieldTypeError {
 /// Errors that occur during query execution at runtime.
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum EvaluationError {
+    /// Decimal arithmetic failed.
+    #[error("decimal: {0}")]
+    Decimal(#[from] dialog_number::DecimalError),
     /// A named variable has no binding in the current match.
     #[error("Unbound variable {variable_name:?}")]
     UnboundVariable {
@@ -1092,6 +1098,19 @@ pub enum EvaluationError {
         /// The rule's entity.
         rule: String,
         /// Why it is no rule, as the store says it.
+        reason: String,
+    },
+
+    /// A rule deriving a concept read `:in` a layer could not be
+    /// evaluated within that layer (`DeductiveRule::within_layer`): the
+    /// read fails rather than answer with the rule evaluated across every
+    /// layer, which is another answer.
+    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
+    UnlayeredRule {
+        /// The rule's entity, or its concept's for a rule with no
+        /// identity.
+        rule: String,
+        /// Why its rewriting failed.
         reason: String,
     },
 }

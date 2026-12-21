@@ -751,9 +751,9 @@ thread_local! {
 /// refused for their fuel cost their bases and the pool once. Each
 /// form's base and the pool last the whole of `run`, however many times
 /// it walks the forms again, and a walk taken again by the same rules is
-/// given again, burning nothing, in both spellings. The texts forms and
-/// rules are known by ([`intern`]) are kept for `run` alone, and dropped
-/// when it ends, a panic included. Checking a document form by form
+/// given again, burning nothing. The texts forms and rules are known by
+/// ([`intern`]) are kept for `run` alone, and dropped when it ends, a
+/// panic included. Checking a document form by form
 /// judges each form so; checking it whole bounds its forms together.
 pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<Accounts>);
@@ -1356,6 +1356,7 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///
 /// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
 /// the order.
+#[cfg(test)]
 pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
     matches_in(tree, pattern, bindings, Order::Ranked)
 }
@@ -1784,6 +1785,31 @@ fn taken_row<'a>(rest: &Syntax, bindings: &'a Bindings) -> Option<&'a BTreeMap<S
     }
 }
 
+/// Refused where a run's `... ?rest` took named parts, `once: true`: a
+/// list or a set holds no named part, so filling one would drop it. Only
+/// a call puts them back, under their names.
+fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
+    match rests(run)
+        .filter_map(|rest| taken_row(rest, bindings))
+        .find_map(|taken| taken.iter().next())
+    {
+        Some((label, item)) => Err(Error::Refused(format!(
+            "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
+             are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Every `... p` of a run: each `p`.
+fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| dots(part))
+        .filter_map(|(at, _)| parts.get(at + 1))
+}
+
 /// `template` with every variable the bindings hold replaced by what it
 /// took. Any other variable is the template's own: it is renamed with
 /// `fresh`, so no two expansions share it and it cannot capture a
@@ -1800,6 +1826,7 @@ fn taken_row<'a>(rest: &Syntax, bindings: &'a Bindings) -> Option<&'a BTreeMap<S
 /// call it reads as ([`called`]).
 ///
 /// A set is built in [`Order::Ranked`]; [`fill_in`] takes the order.
+#[cfg(test)]
 pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Syntax, Error> {
     fill_in(template, bindings, fresh, Order::Ranked)
 }
@@ -1902,9 +1929,13 @@ fn fill_scoped(
                 Syntax::Variable(crate::syntax::tagged(name, fresh))
             }
         },
-        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, scope, fresh, order)?),
+        Syntax::Tuple(items) => {
+            unplaced(items, scope.bindings)?;
+            Syntax::Tuple(fill_run(items, scope, fresh, order)?)
+        }
         Syntax::Map(_) if set => {
             let members = members(template).ok_or_else(spent)?;
+            unplaced(&members, scope.bindings)?;
             let filled = fill_run(&members, scope, fresh, order)?;
             match order {
                 Order::Ranked => set_of(filled)?,

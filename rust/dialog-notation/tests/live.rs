@@ -125,11 +125,9 @@ impl<E: Holds> Holds for Flaky<E> {
     }
 }
 
+/// Tasks, a title one a task and tags many, and the pairs of each
+/// task's title and tag.
 const TAGGED: &str = r#"
-    (concept (task ?t title: ?title)
-      (xyz.task/title of: ?t is: ?title as: :text cardinality: :one))
-    (concept (task/tag ?t tag: ?g)
-      (xyz.task/tag of: ?t is: ?g as: :text cardinality: :many))
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) :xyz.task/tag)
     (concept (?t :task/pair* {:title ?title :tag ?g})
@@ -146,14 +144,9 @@ const PAIRED: &str = "(select (?t :task/pair* ?pair))";
 const PAIRS: &str = "(select (?t :task/title ?title) (?t :task/tag* ?g))";
 
 /// A row of each task, its title and a chip of each of its tags: the
-/// tasks' fields claimed in the agreed spelling, of the attributes
-/// `TAGGED`'s concepts read, which a view reads.
-///
-/// CHANGED: the row was a query view collecting another query view's
-/// chips, `(task/chip ?t is: (distinct ?chips))`; a view's markup
-/// repeats each tag instead. A flat view of a row a tag, `task/flat`,
-/// showed a tag of many outside any repeat, which is refused now
-/// (`Undetermined`); the tests that read it read the row.
+/// tasks' fields claimed as `TAGGED` claims them, which a view reads.
+/// The view's markup repeats each tag; a tag of many shown outside any
+/// repeat is refused (`Undetermined`).
 const ROW: &str = r#"
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) :xyz.task/tag)
@@ -209,17 +202,17 @@ async fn tasks() -> Result<Notebook> {
     notebook.submit(TAGGED).await?;
     notebook
         .submit(
-            r#"(assert (task task:1 title: "Buy milk"))
-               (assert (task/tag task:1 tag: "errand"))"#,
+            r#"(assert (task:1 :task/title "Buy milk"))
+               (assert (task:1 :task/tag* "errand"))"#,
         )
         .await?;
     Ok(notebook)
 }
 
 /// What changes both layers of the row.
-const CHANGE: &str = r#"(assert (task task:3 title: "Water plants"))
-    (assert (task/tag task:3 tag: "home"))
-    (assert (task/tag task:1 tag: "dairy"))"#;
+const CHANGE: &str = r#"(assert (task:3 :task/title "Water plants"))
+    (assert (task:3 :task/tag* "home"))
+    (assert (task:1 :task/tag* "dairy"))"#;
 
 /// How many places a poll may fail at that are tried.
 const PLACES: usize = 200;
@@ -353,14 +346,13 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
     Ok(())
 }
 
-/// A select of a concept kept standing follows writes through it: two
-/// claims of a `cardinality: :one` field answer the newest, and a
-/// retract of the entity alone, which retracts every claim, leaves it
-/// answering nothing of that entity, as a select asked once does.
+/// A select of a concept kept standing follows writes under it: two
+/// values written of a field of one value answer the newest, and a
+/// retract of the value it holds leaves it answering nothing of that
+/// entity, as a select asked once does.
 #[dialog_common::test]
 async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result<()> {
-    const NAMED: &str = "(concept (p ?t n: ?n) (xyz.p/n of: ?t is: ?n as: :text cardinality: :one))
-         (claim (:p/n text) :xyz.p/n)
+    const NAMED: &str = "(claim (:p/n text) :xyz.p/n)
          (concept (?t :p/name ?n) (?t :p/n ?n))";
     let select = "(select (?t :p/name ?n))";
     let mut notebook = Notebook::open().await?;
@@ -368,15 +360,15 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     let live = Live::new(notebook.branch.clone());
     let mut standing = live.standing(notebook.select(select)?)?;
     let env = notebook.operator.clone();
-    notebook.submit(r#"(assert (xyz.p x:1 n: "a"))"#).await?;
-    notebook.submit(r#"(assert (xyz.p x:1 n: "b"))"#).await?;
-    notebook.submit(r#"(assert (xyz.p x:2 n: "kept"))"#).await?;
+    notebook.submit(r#"(assert (x:1 :p/n "a"))"#).await?;
+    notebook.submit(r#"(assert (x:1 :p/n "b"))"#).await?;
+    notebook.submit(r#"(assert (x:2 :p/n "kept"))"#).await?;
     let answers = standing.poll(&env).await?.unwrap_or_default();
     let mut selected = notebook.submit(select).await?.0;
     selected.sort();
     assert_eq!(sorted(answers), selected);
     assert_eq!(selected.len(), 2, "{selected:?}");
-    notebook.submit("(retract (p x:1))").await?;
+    notebook.submit(r#"(retract (x:1 :p/n "b"))"#).await?;
     let answers = standing
         .poll(&env)
         .await?
@@ -386,6 +378,61 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     assert_eq!(sorted(answers), selected);
     assert_eq!(selected.len(), 1, "{selected:?}");
     assert!(selected[0].contains("kept"), "{selected:?}");
+    Ok(())
+}
+
+/// A concept whose premise elects a claim of a listed type, `(?a
+/// :account/status* (min ?s))`, kept standing, follows the claims it
+/// elects among: each poll after a write or a retract answers what a
+/// select asked once answers, one row an account. The concept was
+/// refused at the check before (`Error::Mistyped`); what is accepted
+/// runs through a standing select as through a select asked once.
+#[dialog_common::test]
+async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -> Result<()> {
+    let select = "(select (?a :account/standing {:status ?s}))";
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:account/status* [:suspended :active :registered :archived])
+               :xyz.account/status)
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let live = Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.select(select)?)?;
+    let env = notebook.operator.clone();
+    let mut answers = standing.poll(&env).await?.unwrap_or_default();
+    for change in [
+        "(assert (acct:1 :account/status* :registered))",
+        "(assert (acct:1 :account/status* :active))",
+        "(assert (acct:2 :account/status* :archived))",
+        "(retract (acct:1 :account/status* :active))",
+    ] {
+        notebook.submit(change).await?;
+        if let Some(now) = standing.poll(&env).await? {
+            answers = now;
+        }
+        let mut selected = notebook.submit(select).await?.0;
+        selected.sort();
+        assert_eq!(sorted(answers.clone()), selected, "after {change}");
+        let accounts = selected
+            .iter()
+            .map(|row| row.split_whitespace().next().unwrap_or_default())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            accounts.len(),
+            selected.len(),
+            "one row an account: {selected:?}"
+        );
+    }
+    assert_eq!(
+        sorted(answers),
+        vec![
+            "(acct:1 :account/standing {:status :registered})",
+            "(acct:2 :account/standing {:status :archived})",
+        ]
+    );
     Ok(())
 }
 
@@ -699,46 +746,5 @@ async fn it_answers_after_a_poll_failed_putting_the_answers_together() -> Result
         sorted(now),
         sorted(live.select(&select, &notebook.operator).await?)
     );
-    Ok(())
-}
-
-/// What Dialog-DB says when it fails to evaluate is its own text, which
-/// may name a derived attribute by its hash; a standing select says it
-/// in the author's terms, from the names of what it holds.
-#[dialog_common::test]
-async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
-    let notebook = Notebook::open().await?;
-    let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        "(concept (list ?l name: ?n)
-           (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-         (rule (list/label ?l ?n) (list ?l name: ?n))
-         (select (list/label ?l ?n) (list ?l name: ?n))",
-    );
-    let select = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            Step::Query(query) => Some((**query).clone()),
-            _ => None,
-        })
-        .ok_or_else(|| anyhow::anyhow!("a select: {:?}", checked.diagnostics()))?;
-    let hash = format!("{:?}", checked.steps())
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
-        .find(|part| part.starts_with("dialog.n.c."))
-        .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("no derived relation"))?;
-    let live = Live::new(notebook.branch.clone());
-    let standing = live.standing(select)?;
-    let error = dialog_notation::live::LiveError::Evaluation(
-        dialog_query::EvaluationError::UnboundVariable {
-            variable_name: format!("{hash}/is"),
-        },
-    );
-    // Display is Dialog-DB's text, the hash in it.
-    assert!(error.to_string().contains(&hash), "{error}");
-    let told = standing.told(&error);
-    assert!(told.contains("list/label"), "{told}");
-    assert!(!told.contains("dialog.n.c."), "{told}");
     Ok(())
 }

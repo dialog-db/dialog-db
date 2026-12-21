@@ -37,6 +37,7 @@
 //! premise writes its layer in its wire form, under `in`, and so always
 //! had it in its reference.
 
+use crate::rule::canonical::Label;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
 
@@ -130,6 +131,7 @@ pub(crate) fn writes_rule(
     writes: &Writes,
     premises: &[Premise],
     needs: &[String],
+    label: &Label,
 ) -> Option<Reference> {
     let mut when = Vec::new();
     let mut unless = Vec::new();
@@ -168,6 +170,14 @@ pub(crate) fn writes_rule(
             text("needs"),
             Type::SET.set(needs.iter().map(|need| text(need)).collect::<Vec<_>>()),
         ));
+    }
+    // So is what it is called and what fires it, where it is written
+    // with them: a rule written without them has the reference it had.
+    if let Some(name) = &label.name {
+        entries.push((text("name"), text(name)));
+    }
+    if let Some(trigger) = &label.trigger {
+        entries.push((text("trigger"), text(trigger)));
     }
     Some(RULE.map(entries))
 }
@@ -657,6 +667,9 @@ fn constant(tag: &str, payload: &Node) -> Option<Reference> {
         ("entity:", Node::Text(value)) => ENTITY.reference_of(value.as_bytes()),
         ("symbol:", Node::Text(value)) => SYMBOL.reference_of(value.as_bytes()),
         ("boolean:", Node::Bool(value)) => BOOLEAN.reference_of(&[u8::from(*value)]),
+        ("decimal:", Node::Text(text)) => {
+            NUMBER.reference_of(&text.parse::<dialog_number::Number>().ok()?.to_bytes())
+        }
         ("natural:" | "integer:" | "float:", Node::Number(content)) => NUMBER.reference_of(content),
         ("bytes:", payload) => Reference::hash(&bytes_of(payload)?),
         ("record:", payload) => RECORD.reference_of(&bytes_of(payload)?),

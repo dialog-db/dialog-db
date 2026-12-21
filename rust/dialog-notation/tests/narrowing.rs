@@ -29,12 +29,12 @@ const HELD: &str = r#"
 (claim (:app/page {:html any}) :demo.app/page)
 (claim (:got/v any) :demo.got/v)
 (claim (:seen/v any) :demo.seen/v)
-(command (:app/t! {:v text}) :demo.app/t)
-(command (:app/n! {:v natural}) :demo.app/n)
-(command (:app/i! {:v integer}) :demo.app/i)
-(command (:app/f! {:v float}) :demo.app/f)
-(command (:app/e! {:v entity}) :demo.app/e)
-(command (:app/r! {:v text :at natural}) :demo.app/r)
+(claim (:app/t {:v text}) :demo.app/t)
+(claim (:app/n {:v natural}) :demo.app/n)
+(claim (:app/i {:v integer}) :demo.app/i)
+(claim (:app/f {:v float}) :demo.app/f)
+(claim (:app/e {:v entity}) :demo.app/e)
+(claim (:app/r {:v text :at natural}) :demo.app/r)
 (claim (:board/txt text) :demo.board/txt)
 (claim (:board/num natural) :demo.board/num)
 (claim (:board/ded text) :demo.board/ded)
@@ -130,7 +130,10 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
         );
         // A command is kept in the channel for its tick only: a rule
         // receiving it keeps what it was sent.
-        let received = format!("(assert (?i :seen/v ?v) (?i {})", &send[1..]);
+        let received = format!(
+            "(induce {{:when #{{(?i {}}} :assert #{{(?i :seen/v ?v)}}}})",
+            &send[1..]
+        );
         let (_, said) = notebook.submit(&received).await?;
         assert!(
             said.iter().all(|said| said.refusal.is_none()),
@@ -196,7 +199,8 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
 async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
     for (rule, read, expected) in [
         (
-            "(assert (?p :board/txt ?v) (?p :got/v ?v))",
+            "(induce {:when   #{(?p :got/v ?v)}
+                      :assert #{(?p :board/txt ?v)}})",
             "(select (?p :board/txt ?v))",
             vec![r#"(x:1 :board/txt "hello")"#],
         ),
@@ -211,7 +215,8 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
-            "(assert (?p :board/flt ?v) (?p :got/v ?v))",
+            "(induce {:when   #{(?p :got/v ?v)}
+                      :assert #{(?p :board/flt ?v)}})",
             "(select (?p :board/flt ?v))",
             vec![
                 "(x:2 :board/flt 5.0)",
@@ -295,7 +300,10 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
-            "(assert (?p :board/txt ?w) (?p :got/v ?v) (?v = ?u) (?w = ?u))",
+            "(induce {:when   #{(?p :got/v ?v)
+                                (?v = ?u)
+                                (?w = ?u)}
+                      :assert #{(?p :board/txt ?w)}})",
             "(select (?p :board/txt ?v))",
             vec![r#"(x:1 :board/txt "hello")"#],
         ),

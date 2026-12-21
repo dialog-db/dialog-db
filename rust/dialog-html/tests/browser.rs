@@ -887,11 +887,11 @@ fn it_moves_a_focused_button_keeping_its_focus() -> Result<(), JsValue> {
 const RATED: &str = r#"
     (claim (:card/title text) :xyz.card/title)
     (claim (:card/item {:html any}) :xyz.card/item)
-    (command (:card/rate {:card entity :title text :stars natural :said text}) :xyz.card/rate)
+    (claim (:card/rate {:card entity :title text :stars natural :said text}) :xyz.card/rate)
     (view/html (?c :card/item ?item)
       (?c :card/title ?title)
       (?item = [:button {:title ?title
-                         :onclick (:card/rate {:card ?c :title ?title :stars 3
+                         :onclick (:card/rate! {:card ?c :title ?title :stars 3
                                                :said .target.value})}
                  ?title]))"#;
 

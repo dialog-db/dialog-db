@@ -8,6 +8,10 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
+serde.workspace = true
+num-bigint.workspace = true
+num-integer.workspace = true
+thiserror.workspace = true
 zmij = { workspace = true }
 
 [dev-dependencies]

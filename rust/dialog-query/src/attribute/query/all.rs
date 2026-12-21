@@ -590,11 +590,22 @@ impl AttributeQueryAll {
             // The key records the stored type; only the number band, which
             // does not record which number wrote it, is read to tell.
             Some(kind @ Kind::Primitive(primitive)) => {
+                // A stored decimal under a kind that reads numbers only as
+                // decimals or integers is read through the view, which
+                // omits one past the place limit, a peer's (#1159).
+                let decimal_only = !primitive.contains(Type::Float);
                 let admitted = match row.stored_type().map(Type::storage) {
+                    Some(Type::Decimal) if decimal_only => false,
                     Some(stored) if stored != Type::Number => primitive.contains(stored),
-                    _ => row
-                        .value_view()
-                        .map_or(true, |view| primitive.contains(view.data_type())),
+                    _ => row.value_view().map_or(true, |view| {
+                        primitive.contains(view.data_type())
+                            && !(decimal_only
+                                && matches!(
+                                    &view,
+                                    dialog_corpus::ValueView::Decimal(n)
+                                        if n.exceeds_decimal_places()
+                                ))
+                    }),
                 };
                 if !admitted {
                     // A number the kind reads through its view (a natural
@@ -1474,7 +1485,9 @@ pub(crate) fn pushes_interval(is: &Term<Any>) -> bool {
     let primitive = kind.primitive_part().required();
     !viewed
         && primitive != Primitive::from(Type::Float)
-        && (primitive == Primitive::NUMERIC || single_comparable_type(primitive).is_some())
+        && (primitive == Primitive::NUMERIC
+            || primitive == Primitive::NUMBERS
+            || single_comparable_type(primitive).is_some())
 }
 
 /// The type an interval bound is pushed as, if it can be, and whether it
@@ -1488,8 +1501,8 @@ fn pushable_type(primitive: Primitive, literal: Type) -> Option<(Type, bool)> {
         return Some((single, false));
     }
     let numbers = !primitive.is_empty()
-        && primitive.intersect(Primitive::NUMERIC) == Some(primitive)
-        && Primitive::NUMERIC.contains(literal);
+        && primitive.intersect(Primitive::NUMBERS) == Some(primitive)
+        && Primitive::NUMBERS.contains(literal);
     numbers.then_some((literal, true))
 }
 
@@ -1502,6 +1515,7 @@ fn single_comparable_type(primitive: Primitive) -> Option<Type> {
         Type::UnsignedInt,
         Type::SignedInt,
         Type::Float,
+        Type::Decimal,
         Type::String,
         Type::Symbol,
         Type::Entity,
@@ -1525,6 +1539,9 @@ fn adapt_bound(literal_type: Type, encoded: &[u8], data_type: Type) -> Option<Va
     }
     if literal_type == data_type {
         return Some(value);
+    }
+    if data_type == Type::Decimal && literal_type.is_number() {
+        return value.viewed_as(data_type);
     }
     Numeric::try_from(value)
         .ok()?

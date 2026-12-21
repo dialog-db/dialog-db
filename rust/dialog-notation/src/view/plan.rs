@@ -104,9 +104,9 @@ fn optional_only(conditions: &[Condition]) -> BTreeSet<String> {
         .collect();
     let mut found = Vec::new();
     for premise in &premises {
-        crate::expand::optional_fields(premise, &mut found);
+        crate::phase::closure::optional_fields(premise, &mut found);
     }
-    crate::expand::optional_only(&premises, &found)
+    crate::phase::closure::optional_only(&premises, &found)
 }
 
 /// What the queries of a shape's layers are made of: its name, the

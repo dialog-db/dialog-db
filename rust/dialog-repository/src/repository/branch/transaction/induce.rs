@@ -102,6 +102,7 @@ use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::archive::erased;
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
@@ -109,7 +110,8 @@ use crate::rules::error::{Held, set_aside_cell};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, RuleCache, Staged};
+use crate::{CommitError, RemoteSite, Revision, Staged};
+use dormancy::Dormancy;
 use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
@@ -160,6 +162,7 @@ pub(crate) async fn induce<Env>(
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
+    declarations: &Declarations,
     env: &Env,
 ) -> Result<Induced, CommitError>
 where
@@ -182,8 +185,6 @@ where
         + ConditionalSync
         + 'static,
 {
-    // The line's rule cache, which judges what the rounds derive.
-    let rule_cache = view.rule_cache();
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -251,6 +252,9 @@ where
     // is dispatched as the primary's is, and what the session layers
     // hold is scanned once here.
     let dispatch = Dispatch::over(view.clone(), composite, env).await?;
+    // Which effects sleep, their triggers revoked: read once a trigger,
+    // and only for a rule that has one.
+    let mut dormancy = Dormancy::new(declarations);
 
     // The identity is resolved once: it only feeds the schema-metadata
     // overlay of the round view, which does not change across rounds.
@@ -487,6 +491,11 @@ where
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
+            // An effect whose trigger's claim is revoked is dormant: kept,
+            // and firing on nothing (`dialog.rule/dormant` reports it).
+            if dormancy.sleeps(&rule, &dispatch.view, env).await? {
+                continue;
+            }
             // A rule needing a relation derived that no rule here
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
@@ -542,10 +551,7 @@ where
             // set aside with the rule named, and the commit lands; what
             // the store fails with fails it (see [`Judge`]).
             let mut reasons = Vec::new();
-            let judge = Judge {
-                held: layers,
-                cache: &rule_cache,
-            };
+            let judge = Judge { held: layers };
             // A firing in full reads the whole body, and a premise over a
             // command with no row this round ends it with nothing: skip it.
             if full
@@ -1708,8 +1714,6 @@ struct Emits<'e> {
 struct Judge<'c> {
     /// The layers the commit holds.
     held: Option<Held<'c>>,
-    /// The line's rule cache.
-    cache: &'c RuleCache,
 }
 
 /// The reason `rule` is set aside where evaluating it raised `error`,
@@ -2349,7 +2353,6 @@ async fn emit_matches<'a>(
                 value,
                 layer,
                 emits.judge.held,
-                emits.judge.cache,
             ) {
                 // A cell the view already says writes nothing (an
                 // assertion it holds, a retraction of what it lacks), so a
@@ -2919,6 +2922,8 @@ mod oracle {
         Ok(())
     }
 }
+
+mod dormancy;
 
 #[cfg(test)]
 mod subject_tests;
@@ -4991,6 +4996,9 @@ mod tests {
         let old: Entity = "doc:old".parse()?;
         branch
             .commit(install.into_stream())
+            // Landed as a replica wrote it: no application writes a rule's
+            // storage (R39).
+            .machinery()
             .perform(&operator)
             .await?;
         branch.refresh(&operator).await?;
@@ -5357,6 +5365,7 @@ mod tests {
             &mut changes,
             transients,
             None,
+            &super::Declarations::none(),
             &operator,
         )
         .await?;

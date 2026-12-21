@@ -1647,60 +1647,119 @@ pub fn selector_range(
 }
 
 /// The attributes a rule is stored as: the body and the indexes its
-/// resolution and dispatch probe (`dialog_query::rule::statement`). What
-/// an application may write under `dialog.rule/`, and nothing else is:
-/// `dialog.rule/invalid`, `dialog.rule/quarantined` and
-/// `dialog.rule/error` are answered from the rules a branch holds and
-/// never stored, and `dialog.rule/set-aside` is the report a commit
-/// lands in a session store.
-const RULE_STORAGE: [&str; 6] = [
+/// resolution and dispatch probe (`dialog_query::rule::statement`). The
+/// engine writes them when a rule is installed through its API
+/// ([`Update::record`](crate::Update::record)); no application does
+/// ([`is_reserved`]). The other attributes under `dialog.rule/`
+/// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// are reports the engine
+/// answers or writes of the rules a branch holds.
+pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
     "dialog.rule/derives",
     "dialog.rule/reads",
     "dialog.rule/induces",
     "dialog.rule/on",
+    "dialog.rule/name",
+    "dialog.rule/trigger",
 ];
 
-/// Whether `the` is an attribute an application may not write: one under
-/// `dialog.`, the namespace reserved for machinery (revision records,
-/// see `history::RevisionRecord`, and delegation records), written through
-/// [`CorpusExt::record`] or a [`WriteScope::Machinery`] stream. An
+/// Whether `the` is one of the attributes a rule is stored as
+/// ([`RULE_STORAGE`]).
+pub fn is_rule_storage(the: &str) -> bool {
+    RULE_STORAGE.contains(&the)
+}
+
+/// The names under `dialog.` outside rule storage that the engine writes
+/// as its own through a statement ([`Update::record`](crate::Update::record)):
+/// a command's marker, a rule's set-aside report, a command's lifecycle
+/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// pointer is none of them: the stack writes it through its machinery
+/// stream alone, and no statement marks it.
+const ENGINE_WRITTEN: [&str; 9] = [
+    "dialog.concept/transient",
+    "dialog.rule/set-aside",
+    "dialog.command/invoked",
+    "dialog.command/answered",
+    "dialog.command/failed",
+    "dialog.command/unhandled",
+    "dialog.command/progress",
+    "dialog.provider/command",
+    "dialog.layer/type",
+];
+
+/// The attributes an attribute's declaration is stored as, on the
+/// attribute's entity (`the:<reference>`): its identifier (the relation,
+/// or a collection's domain and key kind), its type, its cardinality,
+/// the values it lists, and its description. The engine writes them as
+/// machinery, past every statement, when an attribute is declared through
+/// its API (`Transaction::declare` in `dialog-repository`): no statement
+/// writes them as the engine's own ([`is_engine_written`]), so an
+/// application's write of one, plain or recorded, is refused
+/// ([`is_reserved`]). An attribute whose claim is revoked holds
+/// `dialog.attribute/revoked` on its entity instead, written the same
+/// way: no part of a declaration, so not among these.
+pub const ATTRIBUTE_STORAGE: [&str; 5] = [
+    "dialog.attribute/identifier",
+    "dialog.attribute/type",
+    "dialog.attribute/cardinality",
+    "dialog.attribute/among",
+    "dialog.attribute/description",
+];
+
+/// Whether `the` is one of the attributes an attribute's declaration is
+/// stored as ([`ATTRIBUTE_STORAGE`]).
+pub fn is_attribute_storage(the: &str) -> bool {
+    ATTRIBUTE_STORAGE.contains(&the)
+}
+
+/// Whether a statement may write `the` as the engine's own
+/// ([`Update::record`](crate::Update::record)): a rule's storage
+/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
+/// writes it, and the engine writes it as machinery alone. A cell of any other
+/// attribute a statement records is the application's, and refused where
+/// its attribute is reserved: a mark does not carry a durable layer's
+/// pointer, or any other name, past the gate.
+pub fn is_engine_written(the: &str) -> bool {
+    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
+}
+
+/// The names under `dialog.` an application still writes, each a
+/// declaration the engine reads rather than machinery it keeps: a
+/// durable memory layer's declaration (`dialog.layer/type`), what a
+/// command ended as (`dialog.command/status`), and what the parts of a
+/// page's path captured (`dialog.site.param/*`). Each is to move to a
+/// command the engine answers and writes itself (R39, the decision of
+/// 2026-12-19 recorded in `design/notation-handoff/2026-12-19-m1.2-prefixes/`),
+/// at which point it leaves this list.
+const DECLARED: [&str; 2] = ["dialog.layer/type", "dialog.command/status"];
+
+/// The domain of [`DECLARED`]'s page parameters.
+const DECLARED_DOMAIN: &str = "dialog.site.param/";
+
+/// Whether `the` is an attribute an application may not write: any under
+/// `dialog.`, the namespace the engine keeps for what it writes itself
+/// (rule storage and the reports of rules, attribute declarations,
+/// concept markers, layers and
+/// their pointers, command and provider rows, revision and delegation
+/// records). The engine writes them through [`CorpusExt::record`], a
+/// [`WriteScope::Machinery`] stream, or a statement that writes them as
+/// its own ([`Update::record`](crate::Update::record)); an
 /// [`Application`](WriteScope::Application) write of one is refused with
-/// [`DialogCorpusError::ReservedRelation`], so such facts cannot be
-/// corrupted through the ordinary write path. A checker that refuses a
+/// [`DialogCorpusError::ReservedRelation`]. A checker that refuses a
 /// write before it reaches a commit asks this, so the two cannot part,
 /// and a rule's head is refused or set aside for what a commit refuses,
-/// by this same test.
+/// by this same test (R39: nothing an application or a rule writes
+/// names a `dialog.` relation).
 ///
-/// Carved out of it, whose integrity is semantic rather than positional:
-///
-/// - the attributes a rule is stored as ([`RULE_STORAGE`]): rules are
-///   content-addressed, so a forged rule fact fails the hydration check
-///   upstream and is inert. Any other attribute under `dialog.rule/` is
-///   reserved: the reports a branch answers of the rules it holds are
-///   not an application's to forge;
-/// - `dialog.concept/*` (concept markers) and `dialog.layer/*` (the layers
-///   a schema declares): a marker or a declaration only ever selects a
-///   behaviour for facts the writer could have written anyway;
-/// - `dialog.command/*`, the rows a stack writes of a command's life
-///   (invoked, answered, failed, unhandled, progress), and
-///   `dialog.provider/*`, the commands a stack's providers serve: they
-///   record what this process did and can do, and a rule copies them
-///   where they should stay, so they claim nothing the writer could not
-///   have claimed anyway;
-/// - `dialog.site.param/*`, what the parts of a page's path captured,
-///   which the page's own reader writes for the tab it shows and a page's
-///   query reads (`(?site :site/param {:todo ?todo})`): it says which page
-///   is shown, and claims nothing else.
+/// Not reserved, until each moves to a command the engine answers: the
+/// declarations in [`DECLARED`] and the page parameters under
+/// `dialog.site.param/`.
 pub fn is_reserved(the: &str) -> bool {
-    the.starts_with("dialog.")
-        && !RULE_STORAGE.contains(&the)
-        && !the.starts_with("dialog.concept/")
-        && !the.starts_with("dialog.layer/")
-        && !the.starts_with("dialog.command/")
-        && !the.starts_with("dialog.provider/")
-        && !the.starts_with("dialog.site.param/")
+    the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
 }
 
 /// Which attribute namespaces an instruction stream may write.

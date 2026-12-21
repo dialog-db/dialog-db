@@ -14,31 +14,31 @@
 ; says.
 
 ; Adding a to-do, to a list.
-(command (:todo/add! {:list entity :text text}) :xyz.todo/add)
+(claim (:todo/add {:list entity :text text}) :xyz.todo/add)
 
 ; Completing one, found by its list and its text.
-(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)
+(claim (:todo/complete {:list entity :text text}) :xyz.todo/complete)
 
 ; Archiving a list.
-(command (:list/archive! {:list entity}) :xyz.list/archive)
+(claim (:list/archive {:list entity}) :xyz.list/archive)
 
 ; Adding a to-do opens it. Its entity is the one its list and its text
 ; identify, so the same list and text make one to-do on every device.
-(assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-  (_ :todo/add! {:list ?l :text ?x})
-  ({:list ?l :text ?x} entity/from ?t))
+(induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
+                   ({:list ?l :text ?x} entity/from ?t)}
+         :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
 
 ; Completing one changes its state alone.
-(assert (?t :todo/state :done)
-  (_ :todo/complete! {:list ?l :text ?x})
-  (?t :todo/list ?l :todo/text ?x))
+(induce {:when   #{(_ :todo/complete! {:list ?l :text ?x})
+                   (?t :todo/list ?l :todo/text ?x)}
+         :assert #{(?t :todo/state :done)}})
 
 ; A rule may send a command, which is read in the tick after.
 
 ; Archiving a list completes what is on it.
-(assert (:todo/complete! {:list ?l :text ?x})
-  (_ :list/archive! {:list ?l})
-  (?t :todo/list ?l :todo/text ?x))
+(induce {:when   #{(_ :list/archive! {:list ?l})
+                   (?t :todo/list ?l :todo/text ?x)}
+         :assert #{(:todo/complete! {:list ?l :text ?x})}})
 
 ; What is left to do, derived and never stored.
 (concept (?t :todo/pending {:text ?x})

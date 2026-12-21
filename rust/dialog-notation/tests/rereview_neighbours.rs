@@ -28,7 +28,7 @@ const CLAIMS: &str = r#"
 (claim (:x/pair {:a any :b any}) :xyz.x/pair)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/f32! {:n float32}) :xyz.app/f32)"#;
+(claim (:app/f32 {:n float32}) :xyz.app/f32)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new()
@@ -137,12 +137,15 @@ async fn it_keeps_a_number_written_into_a_float32_field_as_its_nearest_float32_h
             data,
         ],
         vec![
-            "(assert (?p :dst/f32 16777217) (?p :src/n 1))",
-            "(assert (?p :dst/f32 0.1) (?p :src/n 2))",
+            "(induce {:when   #{(?p :src/n 1)}
+                      :assert #{(?p :dst/f32 16777217)}})",
+            "(induce {:when   #{(?p :src/n 2)}
+                      :assert #{(?p :dst/f32 0.1)}})",
             data,
         ],
         vec![
-            "(assert (?i :dst/f32 ?n) (?i :app/f32! {:n ?n}))",
+            "(induce {:when   #{(?i :app/f32! {:n ?n})}
+                      :assert #{(?i :dst/f32 ?n)}})",
             "(:app/f32! {:n 16777217})",
             "(:app/f32! {:n 0.1})",
         ],
@@ -188,7 +191,8 @@ async fn it_posts_a_handlers_float32_literal_as_its_nearest_float32() -> Result<
         ),
     ] {
         let mut notebook = notebook(&[
-            "(assert (?i :dst/f32 ?n) (?i :app/f32! {:n ?n}))",
+            "(induce {:when   #{(?i :app/f32! {:n ?n})}
+                      :assert #{(?i :dst/f32 ?n)}})",
             &format!(
                 "(view/html (?p :app/page [:button {{:onclick (:app/f32! {{:n {literal}}})}} \
                  \"go\"]) (?p :app/title ?t))"
@@ -265,7 +269,10 @@ async fn it_compares_a_float32_read_with_a_numbers_nearest_float32_in_a_rule() -
         assert_eq!(rows, ["(e:1 :dst/n 1)"], "{rule}");
     }
     let mut notebook = notebook(&[
-        "(assert (?p :dst/n ?x) (?p :src/f32 ?v) (?p :src/n ?x) (?v <= 0.1))",
+        "(induce {:when   #{(?p :src/f32 ?v)
+                            (?p :src/n ?x)
+                            (?v <= 0.1)}
+                  :assert #{(?p :dst/n ?x)}})",
         data,
     ])
     .await?;
@@ -334,7 +341,11 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     for premises in natural {
         for document in [
             format!("(deduce (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
-            format!("(assert (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
+            format!(
+                "(induce {{:when   #{{(?p :src/n ?x)
+                                          {premises}}}
+                              :assert #{{(?p :dst/any ?r)}}}})"
+            ),
             format!("(concept (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
             format!("(select (?p :src/n ?x) {premises})"),
             format!("(view/html (?p :app/page [:h1 ?r]) (?p :src/n ?x) {premises})"),
@@ -549,6 +560,57 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
         "{refused:#}"
     );
     notebook.submit(&format!("(retract {})", rules[0])).await?;
+    notebook
+        .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .await?;
+    let (rows, _) = notebook.submit(CIRCLE).await?;
+    assert_eq!(rows, ["(p:2 :x/pair {:a 5 :b 5})"]);
+    Ok(())
+}
+
+/// A concept's rule retracted and the concept defined anew in one
+/// document leaves the relation a concept's: a write of it in a later
+/// document is refused, `Error::Derived`, and nothing of that document
+/// is kept. The retract frees the attribute only where nothing defines
+/// it any more (`it_reads_a_retracted_concepts_relation_through_a_branch`).
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concept_retracted_and_defined_anew() -> Result<()> {
+    let mut notebook = notebook(&[]).await?;
+    notebook.submit(PAIR).await?;
+    let rules = identities(PAIR);
+    notebook
+        .submit(&format!(
+            "(retract {})\n(concept (?p :x/pair {{:a ?t :b ?t}}) (?p :app/title ?t))",
+            rules[0]
+        ))
+        .await?;
+    let refused = notebook
+        .submit("(assert (e:9 :app/title \"kept?\"))\n(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":x/pair"
+        ),
+        "{refused:?}"
+    );
+    let (rows, _) = notebook.submit("(select (e:9 :app/title ?t))").await?;
+    assert!(rows.is_empty(), "nothing of the document is kept: {rows:?}");
+    Ok(())
+}
+
+/// A concept defined and its rule retracted in one document leaves no
+/// concept: a write of the relation in a later document is accepted, a
+/// plain claim's.
+#[dialog_common::test]
+async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -> Result<()> {
+    let mut notebook = notebook(&[]).await?;
+    let rules = identities(PAIR);
+    notebook
+        .submit(&format!("{PAIR}\n(retract {})", rules[0]))
+        .await?;
     notebook
         .submit("(assert (p:2 :x/pair {:a 5 :b 5}))")
         .await?;

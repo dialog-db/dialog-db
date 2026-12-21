@@ -196,8 +196,8 @@ async fn no_select_with_an_unbound_relation_answers_a_peers_report_fact() -> Res
 async fn no_document_names_a_laid_relation_for_a_command_or_a_claim() -> Result<()> {
     let mut accepted = Vec::new();
     for document in [
-        "(command (:t/evil! {:a text}) :dialog.n.report.qabc123/c0)",
-        "(command (:t/evil! {:a text}) :dialog.n.view.layer/row)",
+        "(claim (:t/evil {:a text}) :dialog.n.report.qabc123/c0)",
+        "(claim (:t/evil {:a text}) :dialog.n.view.layer/row)",
         "(claim (:t/evil text) :dialog.n.report.qabc123/c0)",
         "(claim (:t/evil text) :dialog.n.live/holder)",
     ] {

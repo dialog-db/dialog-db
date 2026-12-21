@@ -145,7 +145,7 @@ pub(crate) fn invoked(transients: &Changes, tick: u32) -> Changes {
             && !is_tick(of)
             && commands.insert(of)
         {
-            marked.associate(
+            marked.record(
                 invoked_attr(),
                 of.clone(),
                 Value::UnsignedInt(tick.into()),
@@ -436,7 +436,7 @@ impl Command {
     /// on it copies it where it should stay.
     pub fn progress(&self, value: Value) -> Invocation {
         let mut row = Changes::new();
-        row.associate(
+        row.record(
             progress_attr(),
             self.entity.clone(),
             value,
@@ -481,7 +481,7 @@ impl Stack {
         if wrote {
             let mut rows = Changes::new();
             for concept in fresh {
-                rows.associate(
+                rows.record(
                     provided_attr(),
                     session_layer(),
                     Value::Entity(concept),
@@ -622,7 +622,7 @@ impl Effect {
                 match (provider.handler)(command).await {
                     Ok(answer) => {
                         answers.merge(answer);
-                        lifecycle.associate(
+                        lifecycle.record(
                             answered_attr(),
                             entity.clone(),
                             Value::Entity(concept.clone()),
@@ -631,7 +631,7 @@ impl Effect {
                         answered.push(entity.clone());
                     }
                     Err(failure) => {
-                        lifecycle.associate(
+                        lifecycle.record(
                             failed_attr(),
                             entity.clone(),
                             Value::String(failure.reason.clone()),
@@ -642,7 +642,7 @@ impl Effect {
                 }
             }
             if !claimed {
-                lifecycle.associate(
+                lifecycle.record(
                     unhandled_attr(),
                     entity.clone(),
                     Value::Boolean(true),

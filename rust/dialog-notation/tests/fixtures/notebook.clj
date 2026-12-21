@@ -270,8 +270,8 @@
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
 ; wins over `/{*model}` under the router's specificity rules.
-(assert (?r :route/path "/notebook" :route/concept tonk:notebook/index-route)
-  ({:path "/notebook" :concept tonk:notebook/index-route} entity/from ?r))
+(induce {:when   #{({:path "/notebook" :concept tonk:notebook/index-route} entity/from ?r)}
+         :assert #{(?r :route/path "/notebook" :route/concept tonk:notebook/index-route)}})
 
 ; Both notebook route models are pinned, as every route model should be. A
 ; concept's identity comes from its fields alone, and a route model's fields
@@ -301,8 +301,8 @@
 ; GAP: a concept named by an entity, `tonk:notebook/route`, as above. YAML 439.
 
 ; One notebook, `/space/{repo}/notebook/{entity}`.
-(assert (?r :route/path "/notebook/{*entity}" :route/concept tonk:notebook/route)
-  ({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity/from ?r))
+(induce {:when   #{({:path "/notebook/{*entity}" :concept tonk:notebook/route} entity/from ?r)}
+         :assert #{(?r :route/path "/notebook/{*entity}" :route/concept tonk:notebook/route)}})
 
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/route`. YAML 442.
 
@@ -330,7 +330,7 @@
 ; follows, or `tonk:notebook/edge` at the document head. Only the chain's
 ; last block consults `prev`; the others take their bound from their
 ; successor.
-(command (:block/insert! {:notebook entity :source text :next entity :prev entity})
+(claim (:block/insert {:notebook entity :source text :next entity :prev entity})
   :xyz.example.notebook.command/insert)
 
 ; Create a notebook from the index's heading switcher: the switcher's create
@@ -366,7 +366,7 @@
 
 ; Set a notebook's title from its leading heading: the notebook entity,
 ; and the heading text, without its `#` markers.
-(command (:notebook/retitle! {:subject entity :title text})
+(claim (:notebook/retitle {:subject entity :title text})
   :xyz.example.notebook.command/retitle)
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
@@ -399,20 +399,20 @@
 
 ; The notebook a followed retitle renamed, as its invocation's output, kept
 ; in `session:`.
-(claim (:notebook/retitled entity :in :session) :xyz.tonk.invocation/output)
+(claim (:notebook/retitled entity) :xyz.tonk.invocation/output)
 
 ; A followed retitle produces the notebook it renamed: the premise names
 ; the invocation, which core's stamp is on. YAML 870.
-(assert (?r :notebook/retitled ?output)
-  (?r :notebook/retitle! {:subject ?output})
-  (?r :command/invoked-at ?at :command/concept ?concept))
+(induce {:when   #{(?r :notebook/retitle! {:subject ?output})
+                   (?r :command/invoked-at ?at :command/concept ?concept)}
+         :assert #{(?r :notebook/retitled ?output :in :session)}})
 
 ; Write one notebook block's source: the block entity, stamped on the
 ; element's data-subject; the block's new markdown source; and the
 ; notebook the block belongs to. The notebook is carried on every edit: a
 ; block written with only its source has no `:block/notebook`, so it
 ; renders no row. Re-asserting it on an existing block changes nothing.
-(command (:block/edit! {:subject entity :source text :notebook entity})
+(claim (:block/edit {:subject entity :source text :notebook entity})
   :xyz.tonk.block/edit)
 
 ; Placement is per block: put this block into its notebook's sequence under a
@@ -421,7 +421,7 @@
 
 ; Place one block in its notebook's sequence: the block entity, the
 ; notebook whose sequence the block joins, and the block's position in it.
-(command (:block/place! {:subject entity :notebook entity :key text})
+(claim (:block/place {:subject entity :notebook entity :key text})
   :xyz.tonk.block/place)
 
 ; A move re-keys a block that already has an entry: its entries go and one
@@ -432,13 +432,13 @@
 ; Move one block to another position in its notebook's sequence: the block
 ; entity, the notebook whose sequence it moves in, the position it held
 ; and the position it moves to.
-(command (:block/move! {:subject entity :notebook entity :from text :key text})
+(claim (:block/move {:subject entity :notebook entity :from text :key text})
   :xyz.tonk.block/move)
 
 ; Take one block out of its notebook's sequence: the block entity, the
 ; notebook whose sequence it leaves, and the position it held. Its own
 ; relation: two commands of one shape would both decode from one event.
-(command (:block/remove! {:subject entity :notebook entity :key text})
+(claim (:block/remove {:subject entity :notebook entity :key text})
   :xyz.tonk.block/remove)
 
 ; An inserted block exists. Its entity is the insert's own: the premise
@@ -446,8 +446,8 @@
 ; ?this`, and makes it the block's. YAML 704.
 
 ; Persist an inserted block.
-(assert (?b :block/notebook ?n :block/source ?s)
-  (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p}))
+(induce {:when   #{(?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})}
+         :assert #{(?b :block/notebook ?n :block/source ?s)}})
 
 ; A block already in the sequence is at the position it is stored under, the
 ; first when it is stored under several (see `:block/stray-at*`). This gives
@@ -540,9 +540,9 @@
 ; The derived position becomes the block's entry in the sequence. YAML 835.
 
 ; Place an inserted block.
-(assert (?n :notebook/at* {?k ?b})
-  (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})
-  (?b :block/inserted-at* ?k))
+(induce {:when   #{(?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})
+                   (?b :block/inserted-at* ?k)}
+         :assert #{(?n :notebook/at* {?k ?b})}})
 
 ; An inserted block that already holds a position is entered under it too,
 ; as it was when one relation held both kinds of position. Its identity
@@ -551,23 +551,23 @@
 ; it already holds, which is the entry the first insert wrote.
 
 ; Place an inserted block at a position it already holds.
-(assert (?n :notebook/at* {?k ?b})
-  (?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})
-  (?b :block/at* ?k))
+(induce {:when   #{(?b :block/insert! {:notebook ?n :source ?s :next ?x :prev ?p})
+                   (?b :block/at* ?k)}
+         :assert #{(?n :notebook/at* {?k ?b})}})
 
 ; Retitle a notebook from its heading.
-(assert (?n :notebook/title ?title)
-  (_ :notebook/retitle! {:subject ?n :title ?title}))
+(induce {:when   #{(_ :notebook/retitle! {:subject ?n :title ?title})}
+         :assert #{(?n :notebook/title ?title)}})
 
 ; Persist a block edit onto its block.
-(assert (?b :block/notebook ?n :block/source ?s)
-  (_ :block/edit! {:subject ?b :source ?s :notebook ?n}))
+(induce {:when   #{(_ :block/edit! {:subject ?b :source ?s :notebook ?n})}
+         :assert #{(?b :block/notebook ?n :block/source ?s)}})
 
 ; The entry lands under `xyz.example.notebook/<key>`.
 
 ; Persist a placement into the notebook's sequence.
-(assert (?n :notebook/at* {?k ?b})
-  (_ :block/place! {:subject ?b :notebook ?n :key ?k}))
+(induce {:when   #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})}
+         :assert #{(?n :notebook/at* {?k ?b})}})
 
 ; A placement leaves the block with one entry, the placed one. The element can
 ; read a block as unplaced while an entry exists, so the rule retracts every
@@ -575,40 +575,40 @@
 ; placed key is left alone. YAML 885.
 
 ; A placed block leaves every other entry it held.
-(retract (?n :notebook/at* {?old ?b})
-  (_ :block/place! {:subject ?b :notebook ?n :key ?k})
-  (?n :notebook/at* {?old ?b})
-  (?old != ?k))
+(induce {:when    #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})
+                    (?n :notebook/at* {?old ?b})
+                    (unless (?old = ?k))}
+         :retract #{(?n :notebook/at* {?old ?b})}})
 
 ; Enter a moved block under its new position.
-(assert (?n :notebook/at* {?k ?b})
-  (_ :block/move! {:subject ?b :notebook ?n :key ?k}))
+(induce {:when   #{(_ :block/move! {:subject ?b :notebook ?n :key ?k})}
+         :assert #{(?n :notebook/at* {?k ?b})}})
 
 ; Every entry the block held goes, not just `from`: a block entered twice is
 ; repaired by its next move. YAML 916.
 
 ; A moved block leaves every other entry it held.
-(retract (?n :notebook/at* {?old ?b})
-  (_ :block/move! {:subject ?b :notebook ?n :key ?k})
-  (?n :notebook/at* {?old ?b})
-  (?old != ?k))
+(induce {:when    #{(_ :block/move! {:subject ?b :notebook ?n :key ?k})
+                    (?n :notebook/at* {?old ?b})
+                    (unless (?old = ?k))}
+         :retract #{(?n :notebook/at* {?old ?b})}})
 
 ; Every entry the block holds, read from the sequence rather than the key the
 ; element names: a stray entry would bring the block back. YAML 937.
 
 ; Retract a removed block's every entry from the notebook's sequence.
-(retract (?n :notebook/at* {?k ?b})
-  (_ :block/remove! {:subject ?b :notebook ?n})
-  (?n :notebook/at* {?k ?b}))
+(induce {:when    #{(_ :block/remove! {:subject ?b :notebook ?n})
+                    (?n :notebook/at* {?k ?b})}
+         :retract #{(?n :notebook/at* {?k ?b})}})
 
 ; The block's own facts go too. A block with a source and no entry is what
 ; the element treats as a placement that never landed, so a deleted block
 ; would come back.
 
 ; Retract a removed block's own facts.
-(retract (?b :block/notebook ?n :block/source ?s)
-  (_ :block/remove! {:subject ?b :notebook ?n})
-  (?b :block/notebook ?n :block/source ?s))
+(induce {:when    #{(_ :block/remove! {:subject ?b :notebook ?n})
+                    (?b :block/notebook ?n :block/source ?s)}
+         :retract #{(?b :block/notebook ?n :block/source ?s)}})
 
 ; Seed.
 

@@ -284,7 +284,10 @@ impl RuleRegistry {
     pub fn acquire(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         let analysis = self.analysis()?;
         analysis.check(predicate)?;
-        let rules = self.bundle(predicate)?.without(analysis.quarantined());
+        let rules = self
+            .bundle(predicate)?
+            .without(analysis.quarantined())
+            .with_program(analysis.clone());
         Ok(
             if analysis.is_recursive(&ProgramAnalysis::node(predicate)) {
                 rules.with_recursion(analysis)

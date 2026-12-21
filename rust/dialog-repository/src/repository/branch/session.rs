@@ -3,7 +3,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
@@ -13,8 +13,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
-    Statement, sort_key,
+    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -62,8 +62,8 @@ use crate::rules::is_rule_attribute;
 use crate::rules::{
     Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
     builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
-    derives_keys, derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr,
-    rule_entities, source_attr, source_bytes, source_selector,
+    derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
+    quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -253,7 +253,10 @@ impl<'a> QueryLayer<'a> {
     /// into the overlay — the query resolves it as a transient rule
     /// without persisting it.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
-        statement.assert(&mut self.changes);
+        // Laid over the read and never committed: nothing in it is kept
+        // apart as the engine's (R39), so a copy of it committed is the
+        // application's write.
+        statement.assert(&mut Overlaid(&mut self.changes));
         self
     }
 
@@ -269,7 +272,7 @@ impl<'a> QueryLayer<'a> {
             ours.memories.extend(theirs.memories);
             ours.layout = ours.layout.or(theirs.layout);
         }
-        other.changes.assert(&mut self.changes);
+        other.changes.assert(&mut Overlaid(&mut self.changes));
         self
     }
 
@@ -1754,6 +1757,10 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_error(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
+            if input.attribute() == Some(&*DORMANT) {
+                let rows = Box::pin(self.select_dormant(input)).await?;
+                return Ok(A::rows(in_order(rows, order).await?));
+            }
             // A relation only the notation's laid rules conclude answers
             // what those rules derive and no stored fact, in any layer: a
             // fact a peer wrote under a select's report changes nothing it
@@ -3108,7 +3115,7 @@ impl QueryEnv<'_> {
                 });
             }
         }
-        let bundle = bundle.without(&learned);
+        let bundle = bundle.without(&learned).with_program(analysis.clone());
         let bundle = if analysis.is_recursive(&ProgramAnalysis::node(input)) {
             bundle.with_recursion(analysis)
         } else {
@@ -3176,6 +3183,9 @@ static INVALID: LazyLock<CorpusRelation> = LazyLock::new(invalid_attr);
 
 /// The `dialog.rule/error` attribute, compared on every select.
 static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
+
+/// The `dialog.rule/dormant` attribute, compared on every select.
+static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.
@@ -3302,6 +3312,143 @@ impl<'a> QueryEnv<'a> {
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
         )))
+    }
+
+    /// `dialog.rule/dormant` rows: one per effect the layers hold whose
+    /// trigger's claim is revoked, of the rule's entity and valued with
+    /// the trigger, narrowed by the selector's entity and value. Nothing
+    /// stored under the attribute is read (see [`dormant`](Self::dormant)).
+    async fn select_dormant(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let dormant = self
+            .dormant()
+            .await
+            .map_err(|error| DialogCorpusError::Storage(format!("dormant effects: {error}")))?;
+        let rows: Vec<Fact> = dormant
+            .into_iter()
+            .map(|(rule, trigger)| Fact {
+                the: DORMANT.clone(),
+                of: rule,
+                is: Value::Symbol(trigger),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
+    }
+
+    /// Every effect the layers hold that is dormant, with its trigger,
+    /// sorted by rule: an inductive rule whose body fires on an
+    /// identifier the primary holds revoked (`dialog.attribute/revoked`)
+    /// with no declaration under it standing, as commit-time dispatch
+    /// skips it. A revocation that names no identifier, and a
+    /// declaration that does not decode, count for nothing, as dispatch
+    /// counts them; a rule told by its decoded body alone, never by the
+    /// `dialog.rule/trigger` index fact beside it, which a peer may have
+    /// written. A branch holding no revocation reads one empty range.
+    pub(crate) async fn dormant(&self) -> Result<Vec<(Entity, CorpusRelation)>, EvaluationError> {
+        use dialog_corpus::tree::ATTRIBUTE_STORAGE;
+        use dialog_query::attribute::Declaration;
+        use dialog_query::attribute::declaration::{
+            identifier_attr, revocation, revoked_attr, trigger_identifier,
+        };
+        let Some(primary) = self.sources.first() else {
+            return Ok(Vec::new());
+        };
+        let store = |error: DialogCorpusError| EvaluationError::Store(format!("{error:?}"));
+        let mut revoked: BTreeSet<String> = BTreeSet::new();
+        for fact in self
+            .select_declared(primary, Selector::new().the(revoked_attr()))
+            .await
+            .map_err(store)?
+        {
+            if let Ok(identifier) = revocation(&fact.is) {
+                revoked.insert(identifier.to_string());
+            }
+        }
+        let mut sleeping: BTreeSet<String> = BTreeSet::new();
+        for identifier in revoked {
+            let mut declared = false;
+            for fact in self
+                .select_declared(
+                    primary,
+                    Selector::new()
+                        .the(identifier_attr())
+                        .is(Value::String(identifier.clone())),
+                )
+                .await
+                .map_err(store)?
+            {
+                let held = self
+                    .select_declared(primary, Selector::new().of(fact.of.clone()))
+                    .await
+                    .map_err(store)?;
+                let facts = held
+                    .iter()
+                    .filter(|held| ATTRIBUTE_STORAGE.contains(&held.the.as_str()))
+                    .map(|held| (&held.the, &held.is));
+                if Declaration::read(&fact.of, facts).is_ok() {
+                    declared = true;
+                    break;
+                }
+            }
+            if !declared {
+                sleeping.insert(identifier);
+            }
+        }
+        if sleeping.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen: HashSet<Entity> = HashSet::new();
+        let mut dormant: Vec<(Entity, CorpusRelation)> = Vec::new();
+        for (entity, bytes, held) in self.rule_bodies_held().await? {
+            if !seen.insert(entity.clone()) {
+                continue;
+            }
+            let Ok(Hydrated::Inductive(rule)) = self.stored_judged(&entity, &bytes, held) else {
+                continue;
+            };
+            // Read as dispatch reads it (`trigger_identifier`), so the
+            // two agree on every effect.
+            let Some(trigger) = &rule.label().trigger else {
+                continue;
+            };
+            if let Some(identifier) = trigger_identifier(trigger)
+                && sleeping.contains(&identifier)
+                && let Ok(trigger) = trigger.parse::<CorpusRelation>()
+            {
+                dormant.push((entity, trigger));
+            }
+        }
+        dormant.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(dormant)
+    }
+
+    /// The facts `selector` reads of `source`'s committed tree, recorded
+    /// as demand, so a subscription re-evaluates when one arrives or
+    /// goes: what dormancy reads of revocations and declarations, which
+    /// are no rule facts.
+    async fn select_declared(
+        &self,
+        source: &Source,
+        selector: Selector<Constrained>,
+    ) -> Result<Vec<Fact>, DialogCorpusError> {
+        let manifest = self.format().await?.manifest.clone();
+        self.record_demand(&selector, &manifest);
+        let rows = select_from_source(source, self.env, selector)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.to_owned().ok())
+            .collect())
     }
 
     /// Every rule the layers hold that this release does not evaluate,
@@ -5278,6 +5425,9 @@ mod rule_tests {
         rule_with_person_attr("org/contractor-name").assert(&mut changes);
         branch
             .commit(stream::iter(changes.into_instructions()))
+            // Landed as a replica wrote it: no application writes a rule's
+            // storage (R39).
+            .machinery()
             .perform(&operator)
             .await?;
         let employees = query_employees(&branch, &operator).await?;

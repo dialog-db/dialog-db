@@ -1,7 +1,7 @@
-//! `in:` on a line names a layer by its name (`:memory`, `:session`,
-//! `:channel`, or a name under one), or a variable: a write lands in the
-//! layer it names, one naming none in the primary, and a read with a variable binds
-//! the layer each row is in. A write's layer variable must be bound by
+//! `:in` on a fact or a claim names a layer by its name (`:memory`,
+//! `:session`, `:channel`, or a name under one), or a variable: a write
+//! lands in the layer it names, one naming none in the primary, and a
+//! read with a variable binds the layer each row is in. A write's layer variable must be bound by
 //! what the write reads, and one nothing binds is refused when the
 //! document is checked.
 
@@ -16,11 +16,16 @@ use dialog_repository::{Branch, Stack};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+/// Notes, in the layer a write names, drafts, and the layer a row was
+/// seen in, of the layers `:seen/layer*` lists. A draft is kept in the
+/// session: each fact of one says `:in :session`, as a claim says no
+/// layer (decision A', 2026-12-20; the claim said `:in :session`, and a
+/// second claim of the attribute, `:draft/any`, read it in other layers).
 const CONCEPTS: &str = r#"
-    (concept (note ?t text: ?x)
-      (xyz.note/text of: ?t is: ?x as: :text cardinality: :one))
-    (concept (draft ?t text: ?x)
-      (xyz.draft/text of: ?t is: ?x as: :text cardinality: :one in: :session))"#;
+    (claim (:note/text text) :xyz.note/text)
+    (claim (:draft/text text) :xyz.draft/text)
+    (claim (:seen/layer* entity) :xyz.seen/layer)
+    (claim (:seen/in entity) :xyz.seen/in)"#;
 
 /// Every row the selects of `text` answer on `branch`, as text, sorted.
 async fn answers<E: Writer>(
@@ -58,11 +63,11 @@ async fn staged<E: Writer>(
     Ok(())
 }
 
-/// A write `in: :session`, a line's and a concept line's, lands in the
-/// stack's session layer and not in the primary: the primary's read
-/// finds neither, and a read binding `in: ?layer` over the stack finds
-/// each in `session:`, beside the note written with no layer, in the
-/// primary, `memory:`.
+/// A write into the session, a fact's `:in :session` and a write of a
+/// claim kept there, lands in the stack's session layer and not in the
+/// primary: the primary's read finds neither, and a read binding
+/// `:in ?layer` over the stack finds each in `session:`, beside the note
+/// written with no layer, in the primary, `memory:`.
 async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -78,9 +83,9 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         branch,
         &stack,
         operator,
-        r#"(assert (note x:1 text: "kept"))
-           (assert (xyz.note/text of: x:2 is: "for now" in: :session))
-           (assert (draft x:3 text: "a draft"))"#,
+        r#"(assert (x:1 :note/text "kept"))
+           (assert (x:2 :note/text "for now" :in :session))
+           (assert (x:3 :draft/text "a draft" :in :session))"#,
     )
     .await?;
 
@@ -89,10 +94,10 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
             &mut analyzer,
             branch,
             operator,
-            "(select (xyz.note/text of: ?t is: ?x))"
+            "(select (?t :note/text ?x))"
         )
         .await?,
-        vec![r#"(xyz.note x:1 text: "kept")"#],
+        vec![r#"(x:1 :note/text "kept")"#],
         "the primary holds the note written with no layer, and not the session's"
     );
     assert_eq!(
@@ -100,11 +105,11 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
             &mut analyzer,
             branch,
             operator,
-            "(select (xyz.draft/text of: ?t is: ?x))"
+            "(select (?t :draft/text ?x))"
         )
         .await?,
         Vec::<String>::new(),
-        "a concept line in: :session writes nothing into the primary"
+        "a draft written into the session writes nothing into the primary"
     );
 
     // What each row was read from, recorded in the primary, where the
@@ -114,24 +119,24 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
         branch,
         &stack,
         operator,
-        "(assert (xyz.seen/in of: ?t is: ?l) (xyz.note/text of: ?t is: ?x in: ?l))
-         (assert (xyz.seen/in of: ?t is: ?l) (xyz.draft/text of: ?t is: ?x in: ?l))",
+        "(assert (cfg:seen :seen/layer* :memory))
+         (assert (cfg:seen :seen/layer* :session))
+         (induce {:when   #{(cfg:seen :seen/layer* ?l)
+                            (?t :note/text ?x :in ?l)}
+                  :assert #{(?t :seen/in ?l)}})
+         (induce {:when   #{(cfg:seen :seen/layer* ?l)
+                            (?t :draft/text ?x :in ?l)}
+                  :assert #{(?t :seen/in ?l)}})",
     )
     .await?;
     assert_eq!(
-        answers(
-            &mut analyzer,
-            branch,
-            operator,
-            "(select (xyz.seen/in of: ?t is: ?l))"
-        )
-        .await?,
+        answers(&mut analyzer, branch, operator, "(select (?t :seen/in ?l))").await?,
         vec![
-            "(xyz.seen x:1 in: :memory)".to_string(),
-            "(xyz.seen x:2 in: :session)".to_string(),
-            "(xyz.seen x:3 in: :session)".to_string(),
+            "(x:1 :seen/in :memory)".to_string(),
+            "(x:2 :seen/in :session)".to_string(),
+            "(x:3 :seen/in :session)".to_string(),
         ],
-        "each row's layer, bound by in: ?l"
+        "each row's layer, bound by :in ?l"
     );
     Ok(())
 }
@@ -159,21 +164,18 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
     writes_into_a_named_layer_and_reads_the_layer_back(&branch, &operator).await
 }
 
-/// A view of a draft, for what the live driver shows of one.
-///
-/// A view reads the agreed spelling, so the draft's text is claimed
-/// there too, of the same attribute, in the same layer.
+/// A view of a draft, for what the live driver shows of one, over the
+/// draft's claim in `CONCEPTS`.
 const DRAFT_VIEW: &str = r#"
-    (claim (:draft/text text :in :session) :xyz.draft/text)
     (claim (:draft/line {:html any}) :xyz.draft/line)
     (view/html (?d :draft/line ?line)
-      (?d :draft/text ?x)
+      (?d :draft/text ?x :in :session)
       (?line = [:p ?x]))"#;
 
-/// A write `in: :session` through a bare branch, with no stack, lands in
+/// A write into the session through a bare branch, with no stack, lands in
 /// the branch's own overlay. The maintainer decided on 2026-12-01 that
 /// this is intended, and not refused. The overlay's sequence moves and
-/// the branch's revision does not. A read of the primary, `in: :memory`,
+/// the branch's revision does not. A read of the primary, `:in :memory`,
 /// finds nothing. The live driver, which subscribes through the branch,
 /// shows the draft.
 async fn writes_into_session_through_a_bare_branch<E>(branch: &Branch, operator: &E) -> Result<()>
@@ -188,7 +190,7 @@ where
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (draft draft:1 text: "hi"))"#,
+        r#"(assert (draft:1 :draft/text "hi" :in :session))"#,
     )
     .await?;
     assert!(
@@ -201,7 +203,7 @@ where
             &mut analyzer,
             branch,
             operator,
-            "(select (xyz.draft/text of: ?d is: ?x cardinality: :one in: :memory))",
+            "(select (?d :draft/text ?x :in :memory))",
         )
         .await?,
         Vec::<String>::new(),
@@ -263,13 +265,13 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 /// The claims and the toggle of [`writes_back_into_the_layer_it_read`],
 /// in the generic form: the command names the layer `?layer`, and the
 /// toggle reads the item's state there and writes the flipped state into
-/// that same layer. The command binds the layer: a single-valued read
-/// whose layer only the head names is refused at check
-/// (`Error::EveryLayer`), since it would read every layer's value.
+/// that same layer. The command binds the layer, so the read is the one
+/// layer's value; one whose layer only the head names would read every
+/// layer's, one value a layer (R45).
 const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
-(command (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
-(induce {:when   #{(_ :grocery/toggle {:item ?item :layer ?layer})
+(claim (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
+(induce {:when   #{(_ :grocery/toggle! {:item ?item :layer ?layer})
                    (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
                    (?done boolean/not ?flipped)}
          :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
@@ -321,7 +323,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         branch,
         &stack,
         operator,
-        "(:grocery/toggle {:item item:1 :layer session:})",
+        "(:grocery/toggle! {:item item:1 :layer session:})",
     )
     .await?;
     assert_eq!(
@@ -376,7 +378,7 @@ mod filesystem;
 #[path = "layers/end_to_end.rs"]
 mod end_to_end;
 
-/// Claims in short names, none naming a layer, and a short-form rule
+/// Claims in short names, none naming a layer, and a rule in short names
 /// whose head names none either and whose premise reads a title in any
 /// layer: each title is echoed. A second rule, of the generic form,
 /// pins its head to the primary, `:memory`.
@@ -385,7 +387,8 @@ const NOTES: &str = r#"
 (claim (:note/title text) {:the :xyz.note/title :cardinality :one})
 (claim (:note/echo text) {:the :xyz.note/echo :cardinality :one})
 (claim (:note/kept text) {:the :xyz.note/kept :cardinality :one})
-(assert (?n :note/echo ?t) (?n :note/title ?t))
+(induce {:when   #{(?n :note/title ?t)}
+         :assert #{(?n :note/echo ?t)}})
 (induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
          :assert #{(:memory claim/one {:the :xyz.note/kept :of ?n :is ?t})}})"#;
 
@@ -433,15 +436,15 @@ async fn in_primary<E: Writer>(
         analyzer,
         branch,
         operator,
-        &format!("(select (xyz.note/{name} of: {of} is: ?x cardinality: :one in: :memory))"),
+        &format!("(select ({of} :note/{name} ?x :in :memory))"),
     )
     .await
 }
 
 /// A short-form write names no layer, and lands in the primary,
 /// `:memory`, where the engine puts a write that names no layer: a plain
-/// asserted fact, `(n:1 :note/draft "primary")`, and the head of a
-/// short-form rule each land there. There is no selected layer to land
+/// asserted fact, `(assert (n:1 :note/draft "primary"))`, and the head of a
+/// rule in short names each land there. There is no selected layer to land
 /// in. A write naming a session layer, `session:notes`, lands there and
 /// creates it, and not in the primary.
 async fn lands_a_short_form_write_in_the_primary<E: Writer>(
@@ -460,7 +463,7 @@ async fn lands_a_short_form_write_in_the_primary<E: Writer>(
         &stack,
         operator,
         &format!(
-            r#"(n:1 :note/draft "primary") {}
+            r#"(assert (n:1 :note/draft "primary")) {}
                (induce {{:assert #{{(session:notes claim/one {{:the :xyz.note/draft :of n:2 :is "noted"}})}}}})"#,
             title("n:1", "one")
         ),
@@ -648,9 +651,9 @@ async fn it_refuses_a_write_into_a_layer_nothing_binds() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, &branch, &operator, CONCEPTS).await?;
     for text in [
-        r#"(assert (xyz.note/text of: x:1 is: "x" in: ?l))"#,
-        r#"(assert (xyz.note/text of: ?t is: ?x in: ?l) (note ?t text: ?x))"#,
-        r#"(rule (assert (xyz.note/text of: ?t is: ?x in: ?l)) (note ?t text: ?x))"#,
+        r#"(assert (x:1 :note/text "x" :in ?l))"#,
+        r#"(induce {:when   #{(?t :draft/text ?x)}
+                    :assert #{(?t :note/text ?x :in ?l)}})"#,
     ] {
         let checked = check(&mut analyzer, text);
         let refused: Vec<_> = checked.refusals().collect();

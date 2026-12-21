@@ -1399,11 +1399,12 @@ mod tests {
         Ok(())
     }
 
-    /// Application instructions may write a command's lifecycle rows
-    /// (`dialog.command/*`) and the commands a provider serves
-    /// (`dialog.provider/*`), and still not the rest of `dialog.`.
+    /// Application instructions may write what a command ended as
+    /// (`dialog.command/status`), until it moves to a command the engine
+    /// answers, and no other row of a command or a provider: the stack
+    /// writes those as machinery (R39). Machinery may write them.
     #[dialog_common::test]
-    async fn it_admits_command_and_provider_rows_from_an_application() -> Result<()> {
+    async fn it_admits_only_a_commands_status_among_command_and_provider_rows() -> Result<()> {
         let store = store();
         let fact = |the: &str| -> Result<crate::Fact> {
             Ok(crate::Fact {
@@ -1412,35 +1413,50 @@ mod tests {
                 is: crate::Value::Boolean(true),
             })
         };
-        for the in ["dialog.command/unhandled", "dialog.provider/command"] {
-            let batch = BufferedBatch::apply(
-                &Corpus::empty_in(test_subject()),
-                &store,
-                Some(asset_version()),
-                stream::iter(vec![Instruction::Assert(
-                    fact(the)?,
-                    crate::Cardinality::Many,
-                )]),
-                WriteScope::Application,
-            )
-            .await?;
-            assert!(batch.changed(), "{the} is admitted");
+        let apply = |the: &'static str, scope: WriteScope| {
+            let store = store.clone();
+            async move {
+                BufferedBatch::apply(
+                    &Corpus::empty_in(test_subject()),
+                    &store,
+                    Some(asset_version()),
+                    stream::iter(vec![Instruction::Assert(
+                        fact(the)?,
+                        crate::Cardinality::Many,
+                    )]),
+                    scope,
+                )
+                .await
+                .map_err(anyhow::Error::from)
+            }
+        };
+        assert!(
+            apply("dialog.command/status", WriteScope::Application)
+                .await?
+                .changed(),
+            "dialog.command/status is admitted"
+        );
+        for the in [
+            "dialog.command/invoked",
+            "dialog.command/answered",
+            "dialog.command/failed",
+            "dialog.command/unhandled",
+            "dialog.command/progress",
+            "dialog.provider/command",
+            "dialog.commands/unhandled",
+        ] {
+            let refused = apply(the, WriteScope::Application)
+                .await
+                .map_err(|error| error.downcast::<DialogCorpusError>());
+            assert!(
+                matches!(refused, Err(Ok(DialogCorpusError::ReservedRelation(_)))),
+                "{the} is refused"
+            );
+            assert!(
+                apply(the, WriteScope::Machinery).await?.changed(),
+                "{the} is machinery's"
+            );
         }
-        let refused = BufferedBatch::apply(
-            &Corpus::empty_in(test_subject()),
-            &store,
-            Some(asset_version()),
-            stream::iter(vec![Instruction::Assert(
-                fact("dialog.commands/unhandled")?,
-                crate::Cardinality::Many,
-            )]),
-            WriteScope::Application,
-        )
-        .await;
-        assert!(matches!(
-            refused,
-            Err(DialogCorpusError::ReservedRelation(_))
-        ));
         Ok(())
     }
 
@@ -1488,14 +1504,14 @@ mod tests {
         Ok(())
     }
 
-    /// Application instructions may write the attributes a rule is stored
-    /// as, its body and its indexes, and nothing else under
-    /// `dialog.rule/`: not a name of their own, `dialog.rule/x`, nor the
-    /// reports a branch answers of the rules it holds, which are not an
-    /// application's to forge. Nothing of a refused batch is written.
+    /// Application instructions write nothing under `dialog.rule/`: not
+    /// the attributes a rule is stored as, which the engine writes when
+    /// a rule is installed through its API, as machinery; not a name of
+    /// their own, `dialog.rule/x`; nor the reports a branch answers of
+    /// the rules it holds (R39). Nothing of a refused batch is written.
     #[dialog_common::test]
-    async fn it_admits_only_a_rules_storage_under_dialog_rule_from_an_application() -> Result<()> {
-        use crate::tree::is_reserved;
+    async fn it_admits_nothing_under_dialog_rule_from_an_application() -> Result<()> {
+        use crate::tree::{RULE_STORAGE, is_reserved, is_rule_storage};
         let store = store();
         let fact = |the: &str| -> Result<crate::Fact> {
             Ok(crate::Fact {
@@ -1533,6 +1549,9 @@ mod tests {
                 .map_err(anyhow::Error::from)
             }
         };
+        for the in RULE_STORAGE {
+            assert!(is_rule_storage(the), "{the}");
+        }
         for the in [
             "dialog.rule/source",
             "dialog.rule/conclusion",
@@ -1540,16 +1559,13 @@ mod tests {
             "dialog.rule/reads",
             "dialog.rule/induces",
             "dialog.rule/on",
-        ] {
-            assert!(!is_reserved(the), "{the}");
-            assert!(apply(the).await?.changed(), "{the} is admitted");
-        }
-        for the in [
             "dialog.rule/x",
             "dialog.rule/invalid",
             "dialog.rule/quarantined",
             "dialog.rule/error",
+            "dialog.rule/dormant",
             "dialog.rule/set-aside",
+            "dialog.attribute/revoked",
             "dialog.rulex/source",
         ] {
             assert!(is_reserved(the), "{the}");

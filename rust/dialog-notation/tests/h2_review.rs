@@ -240,7 +240,7 @@ async fn it_keeps_a_whole_number_float32_cannot_hold_out_of_the_join() -> Result
 
 /// Criterion 3. Disjoint number types tied by `=` still compare by value
 /// (a natural `3` equals an integer `3`), and a negated or unequal tie
-/// narrows nothing: `!=` and `unless` of a `float32` read keep every
+/// narrows nothing: `(unless (?v = ?w))` and `unless` of a `float32` read keep every
 /// row of the undeclared relation that is not the `float32` value.
 #[dialog_common::test]
 async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
@@ -251,10 +251,10 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
     let mut notebook = notebook(&facts).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        // The text rows are no float32: a `!=` against a float32 row
+        // The text rows are no float32: an `(unless (?v = ?w))` against a float32 row
         // keeps them, as before any tie.
         (
-            "(select (?p :a/any ?v) (y:2 :r/f32 ?w) (?v != ?w))",
+            "(select (?p :a/any ?v) (y:2 :r/f32 ?w) (unless (?v = ?w)))",
             vec!["x:1", "x:2", "x:3"],
         ),
         (

@@ -314,9 +314,9 @@ fn word(error: &Error) -> &str {
         Error::Concluded(_) => "concluded",
         Error::Placed(..) => "placed",
         Error::Subjectless(_) => "subjectless",
-        Error::Ambiguous(..) => "ambiguous",
         Error::Refused(_) => "refused",
         Error::Unplaced(_) => "unplaced",
+        Error::Sent(_) => "sent",
         Error::UnknownLayer(..) => "unknown-layer",
         Error::Unkeyed(..) => "unkeyed",
         Error::Unpositioned(..) => "unpositioned",
@@ -327,7 +327,6 @@ fn word(error: &Error) -> &str {
         Error::Clash(..) => "clash",
         Error::Unsafe(_) => "unsafe",
         Error::Unchecked(_) => "unchecked",
-        Error::Twice(..) => "twice",
         Error::Several(..) => "several",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
@@ -339,12 +338,12 @@ fn word(error: &Error) -> &str {
         Error::CollectionAttribute(..) => "collection-attribute",
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
-        Error::Layered(..) => "layered",
+        Error::ClaimLayer(..) => "claim-layer",
+        Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
-        Error::EveryLayer(..) => "every-layer",
         Error::StarredView(_) => "starred-view",
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
@@ -352,6 +351,7 @@ fn word(error: &Error) -> &str {
         Error::Unbuilt(..) => "unbuilt",
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
+        Error::Derived(_) => "derived",
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",
         Error::Builtin(..) => "builtin",
@@ -361,6 +361,12 @@ fn word(error: &Error) -> &str {
         Error::Unsubstituted(..) => "unsubstituted",
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
+        Error::Untriggered(_) => "untriggered",
+        Error::Unnamed(..) => "unnamed",
+        Error::Untriggerable(_) => "untriggerable",
+        Error::Ambiguous(..) => "ambiguous",
+        Error::Unruled(..) => "unruled",
+        Error::PremisedWrite(_) => "premised-write",
     }
 }
 
@@ -467,8 +473,8 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(concept (t ?x name: ?n) (xyz.t/name of: ?x is: ?n as: :text cardinality: :one))
-             (select (t ?x name: ?n))",
+            "(claim (:t/name text) :xyz.t/name)
+             (select (?x :t/name ?n))",
         )?
         .iter()
         .map(Syntax::value)

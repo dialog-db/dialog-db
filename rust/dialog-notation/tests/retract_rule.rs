@@ -28,15 +28,18 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// To-dos, a deductive rule that derives each one's loud title, and an
 /// inductive rule that marks each one seen when its title comes.
 const CONCEPTS: &str = r#"
-    (concept (todo ?t title: ?x)
-      (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))
-    (concept (todo/loud ?t title: ?x)
-      (xyz.todo.loud/title of: ?t is: ?x as: :text cardinality: :one))
-    (concept (todo/seen ?t title: ?x)
-      (xyz.todo.seen/title of: ?t is: ?x as: :text cardinality: :one))"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/loud text) :xyz.todo.loud/title)
+    (claim (:todo/seen text) :xyz.todo.seen/title)"#;
 
-const DEDUCE: &str = "(rule (todo/loud ?t title: ?x) (todo ?t title: ?x))";
-const INDUCE: &str = "(rule (assert (todo/seen ?t title: ?x)) (todo ?t title: ?x))";
+const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
+                               :assert #{(?t :todo/seen ?x)}})";
+
+/// The claim that reads the rule index `attribute`, every value of it.
+fn index_claim(attribute: &str) -> String {
+    format!("(claim (:rule/{attribute}* any) :dialog.rule/{attribute})")
+}
 
 /// Every attribute a rule is stored under.
 const RULE_ATTRIBUTES: [&str; 6] = ["source", "conclusion", "induces", "reads", "derives", "on"];
@@ -72,13 +75,14 @@ async fn rule_of<E: Writer>(
         analyzer,
         branch,
         operator,
-        &format!("(select (dialog.rule/{index} of: ?r is: ?v))"),
+        &format!("{} (select (?r :rule/{index}* ?v))", index_claim(index)),
     )
     .await?;
     let mut rules: Vec<String> = rows
         .iter()
         .filter_map(|row| {
             row.split_whitespace()
+                .map(|word| word.trim_start_matches('('))
                 .find(|word| word.starts_with("rule:"))
         })
         .map(str::to_string)
@@ -103,7 +107,10 @@ async fn stored<E: Writer>(
             analyzer,
             branch,
             operator,
-            &format!("(select (dialog.rule/{attribute} of: {rule} is: ?v))"),
+            &format!(
+                "{} (select ({rule} :rule/{attribute}* ?v))",
+                index_claim(attribute)
+            ),
         )
         .await?
         {
@@ -118,13 +125,7 @@ async fn loud<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<Vec<String>> {
-    Ok(submit(
-        analyzer,
-        branch,
-        operator,
-        "(select (todo/loud ?t title: ?x))",
-    )
-    .await?)
+    Ok(submit(analyzer, branch, operator, "(select (?t :todo/loud ?x))").await?)
 }
 
 async fn seen<E: Writer>(
@@ -132,13 +133,7 @@ async fn seen<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<Vec<String>> {
-    Ok(submit(
-        analyzer,
-        branch,
-        operator,
-        "(select (todo/seen ?t title: ?x))",
-    )
-    .await?)
+    Ok(submit(analyzer, branch, operator, "(select (?t :todo/seen ?x))").await?)
 }
 
 /// The analyzer of a branch that holds the concepts and `rules`.
@@ -163,7 +158,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     assert_eq!(
@@ -201,7 +196,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:2 title: "eggs"))"#,
+        r#"(assert (todo:2 :todo/title "eggs"))"#,
     )
     .await?;
     assert_eq!(
@@ -239,7 +234,7 @@ async fn retracts_an_inductive_rule<E: Writer>(branch: &Branch, operator: &E) ->
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     assert_eq!(
@@ -264,12 +259,12 @@ async fn retracts_an_inductive_rule<E: Writer>(branch: &Branch, operator: &E) ->
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:2 title: "eggs"))"#,
+        r#"(assert (todo:2 :todo/title "eggs"))"#,
     )
     .await?;
     assert_eq!(
         seen(&mut analyzer, branch, operator).await?,
-        vec![r#"(xyz.todo.seen todo:1 title: "milk")"#],
+        vec![r#"(todo:1 :todo/seen "milk")"#],
         "what it wrote stays, and it writes nothing more"
     );
     Ok(())
@@ -304,7 +299,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     let asked = "(claim (:todo/loud-title text) :xyz.todo.loud/title)\n\
@@ -358,10 +353,10 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let checked = check(&mut analyzer.clone(), "(select (todo/loud ?t title: ?x))");
+    let checked = check(&mut analyzer.clone(), "(select (?t :todo/loud ?x))");
     let query = checked
         .steps()
         .iter()
@@ -375,7 +370,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
     let first = standing.poll(&operator).await?.unwrap_or_default();
     assert_eq!(
         first.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        [r#"(xyz.todo.loud todo:1 title: "milk")"#]
+        [r#"(todo:1 :todo/loud "milk")"#]
     );
 
     let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
@@ -415,7 +410,7 @@ async fn it_stops_a_rule_on_a_branch_that_pulls_its_retraction() -> Result<()> {
         &mut analyzer,
         &here,
         &operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     pull().await?;
@@ -491,11 +486,12 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     let current = compiled.encode();
     let earlier = in_format_4(&compiled)?;
     assert_ne!(earlier, current);
-    let source = |bytes: Vec<u8>| dialog_query::AttributeStatement {
-        the: dialog_query::attribute::Relation::from(dialog_query::rule::statement::source_attr()),
+    // The body as the earlier release's engine stored it: no application
+    // writes a rule's storage (R39).
+    let source = |bytes: Vec<u8>| dialog_query::rule::statement::RuleFact {
+        the: dialog_query::rule::statement::source_attr(),
         of: compiled.this(),
         is: Value::Bytes(bytes),
-        cardinality: Some(dialog_query::Cardinality::Many),
     };
     branch
         .transact(|transaction| {
@@ -570,7 +566,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:7 title: "after"))"#,
+        r#"(assert (todo:7 :todo/title "after"))"#,
     )
     .await?;
     assert_eq!(
@@ -608,7 +604,7 @@ async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Re
         &mut analyzer,
         branch,
         operator,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     let rule = rule_of(&mut analyzer, branch, operator, "derives").await?;
@@ -625,7 +621,7 @@ async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Re
             &mut analyzer,
             branch,
             operator,
-            &format!(r#"(assert (todo todo:9 title: "kept out")) (retract {gone})"#),
+            &format!(r#"(assert (todo:9 :todo/title "kept out")) (retract {gone})"#),
         )
         .await;
         let entity: Entity = gone.parse()?;
@@ -639,10 +635,10 @@ async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Re
             &mut analyzer,
             branch,
             operator,
-            "(select (todo ?t title: ?x))"
+            "(select (?t :todo/title ?x))"
         )
         .await?,
-        vec![r#"(xyz.todo todo:1 title: "milk")"#],
+        vec![r#"(todo:1 :todo/title "milk")"#],
         "nothing of either document is written, and todo:1 is untouched"
     );
     Ok(())
@@ -686,7 +682,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
         &mut analyzer,
         &here,
         &writer,
-        r#"(assert (todo todo:1 title: "milk"))"#,
+        r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
     here.push().perform(&writer).await?;
