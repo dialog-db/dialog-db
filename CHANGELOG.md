@@ -36,6 +36,16 @@ What this changes for you:
   stall it.
 - No rule's identity or canonical spelling changes: the search visits
   the same branches in the same order.
+- Whether a rule is too symmetric to name no longer depends on the
+  order its premises are written in or the names of its variables. The
+  search stopped after a number of leaves, and how many it visits
+  depends on the written order. It now refuses only past 1024 distinct
+  spellings, a count every spelling of the rule reaches alike. No rule
+  accepted before is refused now. A refused rule fails at its author's
+  compile or commit with `TypeError::Unlabellable`, and a peer's is set
+  aside under `dialog.rule/invalid` and `dialog.rule/error`.
+- `dialog_query::rule::canonical::SEARCH_LIMIT` is removed;
+  `SEARCH_BOUND` is the one budget.
 
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.

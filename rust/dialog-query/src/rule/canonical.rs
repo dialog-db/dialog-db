@@ -28,10 +28,12 @@
 //! beside until the partition stops splitting. Variables that still
 //! share a colour are interchangeable as far as refinement can tell;
 //! each is tried first in turn, refined again, and the spelling with
-//! the smallest encoding wins. The search is exhaustive up to a bound
-//! on its leaves, so the result is the same for every spelling of a
-//! rule within that bound, and deterministic for a given spelling
-//! beyond it.
+//! the smallest encoding wins. The search tells apart at most
+//! [`SEARCH_BOUND`] spellings among its leaves, and refuses a rule whose
+//! leaves spell more ways. The spellings it finds are those of every
+//! leaf, whichever it skipped, so whether a rule is refused, and the
+//! labelling it gets when it is not, are the same for every spelling of
+//! it: no name and no order the rule was written in reaches either.
 //!
 //! The rule evaluates under a working spelling that keeps the head's
 //! field names as given, since a caller's query binds the head by
@@ -1026,9 +1028,17 @@ fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
 ///
 /// None when the leaves spell more than [`SEARCH_BOUND`] ways: the
 /// spellings a search finds are those of every leaf, whichever it
-/// skipped, so every search of the same atoms, whatever their names,
-/// finds as many and is refused alike. None too, as a last resort, past
-/// [`SEARCH_LIMIT`] leaves however few spellings they hold.
+/// skipped, so every search of the same atoms, whatever their names and
+/// order, finds as many and is refused alike.
+///
+/// The bound on spellings bounds the leaves too, so no count that the
+/// order of the atoms could move is needed beside it. A leaf spelled as
+/// one before it gives a symmetry taking its member at the level where
+/// their branches part to a member tried there, which closes that
+/// member's branch at its first leaf. So every leaf but those of the
+/// spellings found first closes a branch, and the search visits at most
+/// [`SEARCH_BOUND`] times its depth times its widest class leaves, each
+/// at most the locals.
 pub fn labelling<E>(
     locals: &[String],
     atoms: &[Atom],
@@ -1046,7 +1056,6 @@ pub fn labelling<E>(
         name: &mut name,
         spell: &mut spell,
         best: None,
-        leaves: 0,
         seen: BTreeMap::new(),
         symmetries: Vec::new(),
         cliques: Vec::new(),
@@ -1063,15 +1072,9 @@ pub fn labelling<E>(
     Ok(Some(walk.best.map(|(_, names)| names).unwrap_or_default()))
 }
 
-/// The most leaves a search visits, however few spellings they hold: a
-/// guard against a search that would not end, not a limit a rule meets.
-/// The symmetries a search finds keep it to a leaf or two per spelling
-/// on every rule it was measured on.
-pub const SEARCH_LIMIT: usize = SEARCH_BOUND * 64;
-
 /// What the search carries down: the variables it labels and where they
 /// occur, the caller's naming and spelling, the best spelling found so
-/// far, how many leaves it has visited, the naming of the first leaf of
+/// far, the naming of the first leaf of
 /// each spelling, the symmetries found, each a permutation of the
 /// places of `locals` given by the places it moves, the alike branches
 /// any two of which swap (see [`alike`]), the orbits of each
@@ -1084,7 +1087,6 @@ struct Walk<'w, N, S> {
     name: &'w mut N,
     spell: &'w mut S,
     best: Option<(Vec<u8>, Rename)>,
-    leaves: usize,
     seen: BTreeMap<Vec<u8>, Rename>,
     symmetries: Vec<Moved>,
     cliques: Vec<Vec<Vec<usize>>>,
@@ -1155,11 +1157,6 @@ where
     N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
     S: FnMut(&Rename) -> Result<Vec<u8>, E>,
 {
-    walk.leaves += 1;
-    if walk.leaves > SEARCH_LIMIT {
-        walk.refused = true;
-        return Ok(());
-    }
     let names = (walk.name)(classes)?;
     // A search that never branched has this one leaf, and nothing to
     // compare it with: it wins unspelled, so a rule with no tie is
@@ -1177,6 +1174,10 @@ where
                     let member = walk.path[level].member;
                     orbit(walk, level, member)
                 });
+                #[cfg(test)]
+                if walk.abort.is_some() {
+                    ABORTS.with(|aborts| aborts.set(aborts.get() + 1));
+                }
             }
         }
         None if walk.seen.len() >= SEARCH_BOUND => {
@@ -1232,17 +1233,24 @@ impl Orbits {
         at
     }
 
+    /// One orbit of the orbits of `one` and `other`.
+    fn union(&mut self, one: usize, other: usize) {
+        let (one, other) = (self.find(one), self.find(other));
+        if one != other {
+            self.parent[one.max(other)] = one.min(other);
+        }
+    }
+
     fn join(&mut self, symmetry: &Moved) {
         for &(from, to) in symmetry {
-            let (one, other) = (self.find(from), self.find(to));
-            if one != other {
-                self.parent[one.max(other)] = one.min(other);
-            }
+            self.union(from, to);
         }
     }
 }
 
-/// Whether `symmetry` fixes every member individualised above `level`.
+/// Whether `symmetry` fixes every member individualised above `level`:
+/// what the reference [`reached_by_search`] follows.
+#[cfg(test)]
 fn fixes_above(symmetry: &Moved, path: &[Level], level: usize) -> bool {
     symmetry
         .iter()
@@ -1252,12 +1260,18 @@ fn fixes_above(symmetry: &Moved, path: &[Level], level: usize) -> bool {
 /// Keep a symmetry found, and join it into the orbits of every level
 /// already asked whose members above it fixes.
 fn found<N, S>(walk: &mut Walk<'_, N, S>, symmetry: Moved) {
-    for (level, orbits) in walk.orbits.iter_mut().enumerate() {
-        if let Some(orbits) = orbits
-            && fixes_above(&symmetry, &walk.path, level)
-        {
-            orbits.join(&symmetry);
-        }
+    #[cfg(test)]
+    FOUND.with(|found| found.set(found.get() + 1));
+    // It fixes every member above a level exactly when the level is at
+    // or above the first whose member it moves.
+    let moves: BTreeSet<usize> = symmetry.iter().map(|&(from, _)| from).collect();
+    let cut = walk
+        .path
+        .iter()
+        .position(|level| moves.contains(&level.member))
+        .unwrap_or(walk.path.len());
+    for orbits in walk.orbits.iter_mut().take(cut + 1).flatten() {
+        orbits.join(&symmetry);
     }
     walk.symmetries.push(symmetry);
 }
@@ -1310,9 +1324,9 @@ fn orbit<N, S>(walk: &mut Walk<'_, N, S>, level: usize, at: usize) -> bool {
                 match first {
                     None => first = Some(branch),
                     Some(first) => {
-                        let swap: Moved =
-                            first.iter().copied().zip(branch.iter().copied()).collect();
-                        orbits.join(&swap);
+                        for (&one, &other) in first.iter().zip(branch) {
+                            orbits.union(one, other);
+                        }
                     }
                 }
             }
@@ -1342,9 +1356,16 @@ use std::cell::Cell;
 
 #[cfg(test)]
 thread_local! {
-    /// The symmetries [`orbit`] has examined, which a test of how the
-    /// work grows reads.
+    /// The symmetries and clique branches [`orbit`] has examined taking
+    /// a level's orbits, which a test of how the work grows reads; the
+    /// union-find steps after are not counted.
     static ORBIT_WORK: Cell<usize> = const { Cell::new(0) };
+    /// The cliques [`alike`] has kept, the symmetries [`found`] at a leaf,
+    /// and the branches a found symmetry closed: what a test reads to see
+    /// that it reached each.
+    static CLIQUES: Cell<usize> = const { Cell::new(0) };
+    static FOUND: Cell<usize> = const { Cell::new(0) };
+    static ABORTS: Cell<usize> = const { Cell::new(0) };
     /// Whether [`orbit`] checks each answer against
     /// [`reached_by_search`]: on, but for a test of how the work grows,
     /// where that check would cost what the orbits save.
@@ -1506,6 +1527,8 @@ where
         // The first swaps with each of these, and so any two of them
         // swap: one clique, each branch its places in colour order.
         if !swapping.is_empty() {
+            #[cfg(test)]
+            CLIQUES.with(|cliques| cliques.set(cliques.get() + 1));
             walk.cliques.push(
                 [first]
                     .into_iter()
@@ -2761,7 +2784,8 @@ mod tests {
 
     use serde_json::{Value, json};
     use std::cell::Cell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::mem;
     #[cfg(not(target_arch = "wasm32"))]
     use std::time::{Duration, Instant};
 
@@ -3602,24 +3626,105 @@ mod tests {
                 .map(|(at, local)| (local.clone(), format!("v{at:04}")))
                 .collect())
         };
-        let spell = |names: &BTreeMap<String, String>| -> Result<Vec<u8>, ()> {
-            let mut spelled: Vec<Vec<u8>> = atoms
-                .iter()
-                .map(|atom| {
-                    let mut bytes = atom.shape.clone();
-                    for (key, local) in &atom.slots {
-                        bytes.push(b'|');
-                        bytes.extend_from_slice(key.as_bytes());
-                        bytes.push(b'=');
-                        bytes.extend_from_slice(names[local].as_bytes());
-                    }
-                    bytes
-                })
-                .collect();
-            spelled.sort();
-            Ok(spelled.join(&b';'))
-        };
+        let spell = |names: &BTreeMap<String, String>| Ok(spell_atoms(atoms, names));
         super::labelling(locals, atoms, name, spell).expect("no error")
+    }
+
+    /// The sorted atoms spelled under `names`.
+    fn spell_atoms(atoms: &[super::Atom], names: &BTreeMap<String, String>) -> Vec<u8> {
+        let mut spelled: Vec<Vec<u8>> = atoms
+            .iter()
+            .map(|atom| {
+                let mut bytes = atom.shape.clone();
+                for (key, local) in &atom.slots {
+                    bytes.push(b'|');
+                    bytes.extend_from_slice(key.as_bytes());
+                    bytes.push(b'=');
+                    bytes.extend_from_slice(names[local].as_bytes());
+                }
+                bytes
+            })
+            .collect();
+        spelled.sort();
+        spelled.join(&b';')
+    }
+
+    /// The canonical spelling of `atoms`, or `None` when they cannot be
+    /// labelled.
+    fn canonical_atoms(locals: &[String], atoms: &[super::Atom]) -> Option<Vec<u8>> {
+        label_atoms(locals, atoms).map(|names| spell_atoms(atoms, &names))
+    }
+
+    /// The same atoms with every local renamed and the atoms in another
+    /// order, drawn from `next`.
+    fn respell_atoms(
+        locals: &[String],
+        atoms: &[super::Atom],
+        next: &mut impl FnMut(usize) -> usize,
+    ) -> (Vec<String>, Vec<super::Atom>) {
+        let mut order: Vec<usize> = (0..locals.len()).collect();
+        for at in (1..order.len()).rev() {
+            order.swap(at, next(at + 1));
+        }
+        let renamed: BTreeMap<&String, String> = locals
+            .iter()
+            .zip(&order)
+            .map(|(local, at)| (local, format!("r{at}")))
+            .collect();
+        let mut respelled: Vec<super::Atom> = atoms
+            .iter()
+            .map(|atom| super::Atom {
+                shape: atom.shape.clone(),
+                slots: atom
+                    .slots
+                    .iter()
+                    .map(|(key, local)| (key.clone(), renamed[local].clone()))
+                    .collect(),
+            })
+            .collect();
+        for at in (1..respelled.len()).rev() {
+            respelled.swap(at, next(at + 1));
+        }
+        let mut locals: Vec<String> = renamed.into_values().collect();
+        locals.sort();
+        (locals, respelled)
+    }
+
+    /// Turns the cross-check of [`orbit`](super::orbit) off until dropped,
+    /// so a panic between does not leave it off for the next test on the
+    /// thread.
+    struct Unchecked;
+
+    impl Unchecked {
+        fn new() -> Self {
+            super::CROSS_CHECK.with(|check| check.set(false));
+            Self
+        }
+    }
+
+    impl Drop for Unchecked {
+        fn drop(&mut self) {
+            super::CROSS_CHECK.with(|check| check.set(true));
+        }
+    }
+
+    /// The atoms `(?from :a ?to)` of each pair.
+    fn arcs(
+        count: usize,
+        pairs: impl IntoIterator<Item = (usize, usize)>,
+    ) -> (Vec<String>, Vec<super::Atom>) {
+        let locals: Vec<String> = (0..count).map(|at| format!("x{at}")).collect();
+        let atoms = pairs
+            .into_iter()
+            .map(|(from, to)| super::Atom {
+                shape: b"a".to_vec(),
+                slots: vec![
+                    ("of".into(), locals[from].clone()),
+                    ("is".into(), locals[to].clone()),
+                ],
+            })
+            .collect();
+        (locals, atoms)
     }
 
     /// Random atoms over a few shapes and variables, many of them alike
@@ -3637,6 +3742,7 @@ mod tests {
             (state % bound as u64) as usize
         };
         let shapes: [&[u8]; 3] = [b"a", b"b", b"c"];
+        let mut cases = Vec::new();
         for _ in 0..300 {
             let count = 2 + next(6);
             let locals: Vec<String> = (0..count).map(|at| format!("x{at}")).collect();
@@ -3663,10 +3769,47 @@ mod tests {
                     ],
                 });
             }
-            let labelled = label_atoms(&locals, &atoms);
-            // One body written in another order is labelled alike.
-            atoms.reverse();
-            assert_eq!(label_atoms(&locals, &atoms).is_some(), labelled.is_some());
+            cases.push((locals, atoms));
+        }
+        // Shapes the random ones may miss: a directed cycle, every arc
+        // between a few variables, and alike branches each symmetric
+        // within.
+        cases.push(arcs(7, (0..7).map(|at| (at, (at + 1) % 7))));
+        cases.push(arcs(
+            5,
+            (0..5).flat_map(|from| {
+                (0..5)
+                    .filter(move |&to| to != from)
+                    .map(move |to| (from, to))
+            }),
+        ));
+        cases.push(arcs(
+            1 + 3 * 4,
+            (0..4).flat_map(|branch| {
+                let x = 1 + 3 * branch;
+                [(0, x), (x, x + 1), (x, x + 2)]
+            }),
+        ));
+        for counter in [&super::CLIQUES, &super::FOUND, &super::ABORTS] {
+            counter.with(|count| count.set(0));
+        }
+        for (locals, atoms) in cases {
+            let canonical = canonical_atoms(&locals, &atoms);
+            // The same body renamed and written in another order spells
+            // the same.
+            for _ in 0..2 {
+                let (locals, atoms) = respell_atoms(&locals, &atoms, &mut next);
+                assert_eq!(canonical_atoms(&locals, &atoms), canonical);
+            }
+        }
+        // Each way the search prunes was taken, so the cross-check above
+        // saw each.
+        for (counter, what) in [
+            (&super::CLIQUES, "cliques"),
+            (&super::FOUND, "symmetries found"),
+            (&super::ABORTS, "branches closed"),
+        ] {
+            assert!(counter.with(Cell::get) > 0, "no {what}");
         }
     }
 
@@ -3679,7 +3822,7 @@ mod tests {
     #[dialog_common::test]
     #[ignore = "a measurement, run by hand"]
     fn measure_compiling_alike_branches() {
-        super::CROSS_CHECK.with(|check| check.set(false));
+        let _unchecked = Unchecked::new();
         for count in [20usize, 40, 80, 160, 320] {
             // The first branch's variable is the head's field.
             let name = |branch: usize| match branch {
@@ -3718,7 +3861,6 @@ mod tests {
                 rule.this()
             );
         }
-        super::CROSS_CHECK.with(|check| check.set(true));
     }
 
     /// The work of the search's symmetry bookkeeping grows about as the
@@ -3726,8 +3868,8 @@ mod tests {
     /// select of 160 concept reads took minutes to label (#1186).
     #[dialog_common::test]
     fn the_orbit_work_of_alike_branches_grows_about_quadratically() {
-        super::CROSS_CHECK.with(|check| check.set(false));
         let mut work = Vec::new();
+        let unchecked = Unchecked::new();
         for groups in [40, 80, 160] {
             let (locals, atoms) = branches(groups);
             super::ORBIT_WORK.with(|work| work.set(0));
@@ -3746,13 +3888,213 @@ mod tests {
             }
             work.push(super::ORBIT_WORK.with(Cell::get));
         }
-        super::CROSS_CHECK.with(|check| check.set(true));
+        drop(unchecked);
         // Doubling the branches at most about quadruples the work, where
         // following each symmetry for each member multiplied it by about
         // forty.
         eprintln!("orbit work at 40, 80 and 160 alike branches: {work:?}");
         for pair in work.windows(2) {
             assert!(pair[1] <= pair[0] * 6, "work {work:?}");
+        }
+    }
+
+    /// A small deterministic generator, so a failure names its case.
+    struct Draw(u64);
+
+    impl Draw {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+
+        /// The items in an order drawn at random.
+        fn shuffled<T>(&mut self, mut items: Vec<T>) -> Vec<T> {
+            for at in (1..items.len()).rev() {
+                items.swap(at, self.next(at + 1));
+            }
+            items
+        }
+    }
+
+    /// `(?from :g/e ?to)`.
+    fn edge(from: &str, to: &str) -> Value {
+        json!({
+            "assert": head("to", "g/e"),
+            "where": {
+                "this": { "?": { "name": from } },
+                "to": { "?": { "name": to } }
+            }
+        })
+    }
+
+    /// The premises of a rule too symmetric to name: two directed graphs
+    /// of `size` variables, each variable with three edges out and three
+    /// in, no loop and no edge twice, drawn apart so that neither has a
+    /// symmetry. Refinement tells no variable from another, telling one
+    /// graph's apart leaves the other's alike, and so the leaves spell
+    /// about `2 * size * size` ways, past [`SEARCH_BOUND`](super::SEARCH_BOUND)
+    /// at 40.
+    fn too_symmetric(size: usize) -> Vec<Value> {
+        let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+        let mut when = vec![json!({
+            "assert": head("n", "g/root"),
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "n": { "?": { "name": "n" } }
+            }
+        })];
+        for graph in ["b", "c"] {
+            let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+            let mut drawn = 0;
+            while drawn < 3 {
+                let image = draw.shuffled((0..size).collect::<Vec<_>>());
+                let fresh = image
+                    .iter()
+                    .enumerate()
+                    .all(|(from, &to)| from != to && !edges.contains(&(from, to)));
+                if fresh {
+                    edges.extend(image.into_iter().enumerate());
+                    drawn += 1;
+                }
+            }
+            for (from, to) in edges {
+                when.push(edge(&format!("{graph}{from}"), &format!("{graph}{to}")));
+            }
+        }
+        when
+    }
+
+    /// `when` in an order drawn by `seed`, its locals renamed: every
+    /// variable but `this` and the head's `n` takes a name drawn apart.
+    fn respelled(when: &[Value], seed: u64) -> Vec<Value> {
+        let mut draw = Draw(seed);
+        let mut locals: BTreeSet<String> = BTreeSet::new();
+        for premise in when {
+            for term in premise["where"]
+                .as_object()
+                .into_iter()
+                .flat_map(|slots| slots.values())
+            {
+                if let Some(name) = term["?"]["name"].as_str()
+                    && name != "this"
+                    && name != "n"
+                {
+                    locals.insert(name.to_string());
+                }
+            }
+        }
+        let names = draw.shuffled(locals.iter().cloned().collect::<Vec<_>>());
+        let rename: BTreeMap<String, String> = locals
+            .into_iter()
+            .zip(names)
+            .map(|(from, to)| (from, format!("r_{to}_{seed}")))
+            .collect();
+        let renamed: Vec<Value> = when
+            .iter()
+            .map(|premise| {
+                let mut premise = premise.clone();
+                if let Some(slots) = premise["where"].as_object_mut() {
+                    for term in slots.values_mut() {
+                        if let Some(name) = term["?"]["name"].as_str()
+                            && let Some(to) = rename.get(name)
+                        {
+                            term["?"]["name"] = json!(to);
+                        }
+                    }
+                }
+                premise
+            })
+            .collect();
+        draw.shuffled(renamed)
+    }
+
+    /// A rule deducing `out/n` from `when`, compiled.
+    fn deducing(when: Vec<Value>) -> Result<DeductiveRule, TypeError> {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": head("n", "out/n"),
+            "when": when,
+        }))
+        .expect("descriptor parses");
+        descriptor.compile()
+    }
+
+    /// A rule too symmetric to name is refused when it compiles, with
+    /// [`TypeError::Unlabellable`], however its premises are ordered and
+    /// its variables named: the bound counts spellings, which no order or
+    /// name moves, not the leaves a search visits in a given order.
+    #[dialog_common::test]
+    fn a_rule_too_symmetric_to_name_is_refused_in_every_spelling() {
+        let when = too_symmetric(40);
+        for seed in [0, 1, 2, 3] {
+            let spelled = match seed {
+                0 => when.clone(),
+                _ => respelled(&when, seed),
+            };
+            let refused = deducing(spelled).err();
+            assert!(
+                matches!(
+                    refused,
+                    Some(TypeError::Unlabellable { bound }) if bound == super::SEARCH_BOUND
+                ),
+                "spelling {seed}: {refused:?}"
+            );
+        }
+    }
+
+    /// Premise order and variable names reach neither a rule's identity
+    /// nor its body: rules of alike branches with some structure drawn
+    /// beside them, each written in several orders under several names,
+    /// compile to one identity and one body.
+    #[dialog_common::test]
+    fn a_rule_is_one_rule_in_every_order_and_naming() {
+        let mut draw = Draw(0x2545_f491_4f6c_dd1d);
+        for case in 0..24 {
+            let branches = 2 + draw.next(6);
+            let mut when = vec![json!({
+                "assert": head("n", "g/root"),
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "n": { "?": { "name": "n" } }
+                }
+            })];
+            for branch in 0..branches {
+                // `this` reaches each branch's variable, which reaches
+                // one of its own.
+                when.push(edge("this", &format!("x{branch}")));
+                when.push(edge(&format!("x{branch}"), &format!("y{branch}")));
+                if case % 2 == 0 {
+                    when.push(edge(&format!("y{branch}"), &format!("x{branch}")));
+                }
+            }
+            for _ in 0..draw.next(4) {
+                let from = format!("x{}", draw.next(branches));
+                let to = format!("y{}", draw.next(branches));
+                when.push(edge(&from, &to));
+            }
+            let first = deducing(when.clone());
+            for seed in 1..4 {
+                let again = deducing(respelled(&when, seed * 7919 + case as u64));
+                match (&first, &again) {
+                    (Ok(first), Ok(again)) => {
+                        assert_eq!(first.this(), again.this(), "case {case}, spelling {seed}");
+                        assert_eq!(
+                            first.encode(),
+                            again.encode(),
+                            "case {case}, spelling {seed}"
+                        );
+                    }
+                    (Err(first), Err(again)) => {
+                        assert_eq!(
+                            mem::discriminant(first),
+                            mem::discriminant(again),
+                            "case {case}, spelling {seed}"
+                        );
+                    }
+                    _ => panic!("case {case}, spelling {seed}: {first:?} against {again:?}"),
+                }
+            }
         }
     }
 }

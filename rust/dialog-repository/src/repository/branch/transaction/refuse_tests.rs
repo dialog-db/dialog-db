@@ -18,6 +18,7 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
+use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -448,5 +449,157 @@ async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         matches!(&reasons[0].is, Value::String(why) if why.contains(&planted.to_string())),
         "{reasons:?}"
     );
+    Ok(())
+}
+
+/// A body too symmetric to name canonically: `out/n(this) := n` from
+/// `g/root(this) = n` beside two directed graphs of 40 variables each,
+/// three edges out and three in of every variable, drawn apart so that
+/// neither has a symmetry. Telling its variables apart takes more
+/// spellings than the canonical labelling tries (#1186).
+fn too_symmetric() -> Result<Vec<u8>> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as usize
+    };
+    let premise = |the: &str, field: &str, this: String, value: String| {
+        json!({
+            "assert": { "with": { field: { "the": the, "as": "entity:" } } },
+            "where": {
+                "this": { "?": { "name": this } },
+                field: { "?": { "name": value } }
+            }
+        })
+    };
+    let mut when = vec![premise("g/root", "n", "this".into(), "n".into())];
+    for graph in ["b", "c"] {
+        let mut edges = std::collections::BTreeSet::new();
+        let mut drawn = 0;
+        while drawn < 3 {
+            let mut image: Vec<usize> = (0..40).collect();
+            for at in (1..image.len()).rev() {
+                image.swap(at, next(at + 1));
+            }
+            let fresh = image
+                .iter()
+                .enumerate()
+                .all(|(from, &to)| from != to && !edges.contains(&(from, to)));
+            if fresh {
+                edges.extend(image.into_iter().enumerate());
+                drawn += 1;
+            }
+        }
+        for (from, to) in edges {
+            when.push(premise(
+                "g/e",
+                "to",
+                format!("{graph}{from}"),
+                format!("{graph}{to}"),
+            ));
+        }
+    }
+    Ok(serde_ipld_dagcbor::to_vec(&json!({
+        "format": TERMS_FORMAT,
+        "rule": {
+            "deduce": { "with": { "n": { "the": "out/n", "as": "entity:" } } },
+            "when": when
+        }
+    }))?)
+}
+
+/// What `branch` answers under the rule report `attribute`: each rule's
+/// entity and its text.
+async fn reported(
+    branch: &Branch,
+    operator: &Operator,
+    attribute: &str,
+) -> Result<Vec<(Entity, String)>> {
+    let mut terms = dialog_query::Parameters::new();
+    terms.insert("this".into(), dialog_query::Term::var("this"));
+    terms.insert("text".into(), dialog_query::Term::var("text"));
+    let rows = branch
+        .query()
+        .select(dialog_query::ConceptQuery {
+            predicate: serde_json::from_value(json!({ "with": {
+                "text": { "the": attribute, "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A body too symmetric to name is refused at its writer's commit as
+/// ill-typed, saying so, and nothing of the commit is written. The same
+/// body arriving from a peer, already written, is set aside: the branch
+/// opens, the body is reported under `dialog.rule/invalid` and
+/// `dialog.rule/error`, and the fact beside it reads as before.
+#[dialog_common::test]
+async fn it_refuses_a_rule_too_symmetric_to_name_and_sets_aside_a_peers() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    let rule: Entity = "rule:too-symmetric".parse()?;
+    let refused = write(&branch, &operator, &rule, too_symmetric()?).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule {
+                rule: refused,
+                reason: RuleError::IllTyped { reason },
+            }) if *refused == rule && reason.contains("too symmetric")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (0, false),
+        "nothing is written"
+    );
+
+    let mut changes = Changes::new();
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.clone(),
+        Value::Bytes(too_symmetric()?),
+        Cardinality::Many,
+    );
+    arrive(&branch, &operator, changes).await?;
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (1, false),
+        "the peer's body is held"
+    );
+    let invalid = reported(&branch, &operator, "dialog.rule/invalid").await?;
+    assert!(
+        invalid
+            .iter()
+            .any(|(entity, why)| *entity == rule && why.contains("too symmetric")),
+        "{invalid:?}"
+    );
+    let error = reported(&branch, &operator, "dialog.rule/error").await?;
+    assert!(
+        error.iter().any(|(entity, why)| *entity == rule
+            && why.starts_with("ill-typed:")
+            && why.contains("too symmetric")),
+        "{error:?}"
+    );
+    let label: Vec<_> = branch
+        .claims()
+        .select(Selector::new().of("doc:1".parse()?))
+        .perform(&operator)
+        .await?
+        .collect()
+        .await;
+    assert_eq!(label.len(), 1, "the fact beside it reads as before");
     Ok(())
 }
