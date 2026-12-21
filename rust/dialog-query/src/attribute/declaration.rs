@@ -134,7 +134,7 @@ impl Declaration {
         let mut facts = Vec::with_capacity(4);
         facts.push((identifier_attr(), Value::String(identifier)));
         if let Some(kind) = attribute.content_type() {
-            facts.push((type_attr(), Value::String(kind.uri().to_owned())));
+            facts.push((type_attr(), Value::String(kind.uri().into_owned())));
         }
         facts.push((
             cardinality_attr(),
@@ -245,7 +245,7 @@ impl Declaration {
             } else if *the == kind {
                 let word = text(the, value)?;
                 let named = Type::named(&word).ok_or(DeclarationError::Type(word))?;
-                kinds.insert(named.uri().to_owned());
+                kinds.insert(named.uri().into_owned());
             } else if *the == cardinality {
                 cardinalities.insert(text(the, value)?);
             } else if *the == among {

@@ -55,6 +55,10 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 
 ## Topics
 
+- [When a computed number misses the fact it should match](decimal-arithmetic.md)
+  **Building.** Exact arithmetic and local precision checks are in progress.
+  The [comparison](decimal-arithmetic/direction.md) explains the choice.
+
 - [A composite value that holds a syntax tree and is read in place](composite-value.md):
   **Building.** A map, a record (the map whose keys are attributes) or a
   list, one canonical encoding with keys once, a size on every nested
