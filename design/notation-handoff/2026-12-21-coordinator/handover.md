@@ -81,6 +81,45 @@ All of these are in the decisions table (commits 8ffebbaa4 to 7b300e855).
    their type's view, rounding down, in every order. The sized-float
    exception goes away with R78.6, which drops `float:32` and `float:64`.
 
+## Coherence (the maintainer's ask, 2026-12-21)
+
+He asked us to aim for coherence and avoid decoherence, after "The
+Decoherence Trap" (https://maevyn.codes/decoherence). The article defines
+decoherence as "the accumulation of locally valid but mutually
+incompatible or redundant models within a system", where "the cost of
+change is dominated by translating among those models". Redundant models
+count, not only incompatible ones. Among its causes are starting a second
+transition before finishing the first, stopping early under pressure, and
+optimisation that leaves "a hidden connection that nobody wrote down".
+How it applies here is the coordinator's reading, not the article's:
+
+1. **One model per concept.**
+   - Election: macros elect with the same machinery and meaning as
+     concepts (§3 A1, A2), not a parallel version in the expander.
+   - Identity: one canonical spelling, shared by rules and macros.
+   - "Everything is a relation" (2026-12-16) is the dominant paradigm.
+     A new mechanism that duplicates an existing one is a must-fix
+     unless the design says why.
+2. **Finish a transition before starting the next.** A PR that adds the
+   new path deletes the old one in the same PR (as #1179 deletes the flat
+   first-match list). No old spelling and new spelling side by side on
+   integration.
+   - Open transitions: macros (#1179, then #1127, then #1189), sized
+     floats (R78.6), legacy spellings, and the older macro pipeline.
+   - Don't open a new one until these close, unless he says so.
+3. **One source of truth for decisions.** That is
+   `design/notation-requirements.md`, with its table.
+   - A superseded call is marked "withdrawn" or "superseded" in place,
+     never left beside the new one.
+   - Handoff notes and PR bodies cite it rather than restating it.
+4. **No hidden assumptions from perf work.** A perf fix may not rely on
+   written order, iteration order or one caller's shape. Any assumption
+   it makes is pinned by a test, the permutation harness (#1193) included.
+5. **No shortcuts under pressure.**
+   - "Don't block" means decide from the design and record the call. It
+     never means invent.
+   - A call the design doesn't support is labelled a proposal.
+
 ## Ghosts: prior versions that must not come back
 
 Reject any of these in review, whoever proposes them:
