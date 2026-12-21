@@ -1075,9 +1075,20 @@ impl Type {
     /// numbers only as decimals or integers, which omit it on every peer.
     /// No commit writes one, so it is a peer's; a type that also reads
     /// floats sees it. TODO(#1159): report it as set aside, not only omit it.
+    #[inline]
     pub(crate) fn omits_past_place_limit(&self, value: &Value) -> bool {
-        matches!(value, Value::Decimal(n) if n.exceeds_decimal_places())
-            && !self.primitive_part().contains(ValueType::Float)
+        match value {
+            Value::Decimal(decimal) => self.omits_decimal(decimal),
+            _ => false,
+        }
+    }
+
+    // Out of line and cold: a decimal is rare on a read, and keeping the
+    // check out of `view` and `admits` keeps them small enough to inline.
+    #[cold]
+    #[inline(never)]
+    fn omits_decimal(&self, decimal: &dialog_number::Number) -> bool {
+        decimal.exceeds_decimal_places() && !self.primitive_part().contains(ValueType::Float)
     }
 
     /// Whether a variable of this type reads `value` at all: as it is,

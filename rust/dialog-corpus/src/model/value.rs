@@ -375,9 +375,6 @@ impl Value {
             Some(whole.number()?.cmp(&Number::from(float)))
         };
         match (self, other) {
-            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => {
-                Some(self.number()?.cmp(&other.number()?))
-            }
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => Some(a.cmp(b)),
             (Value::SignedInt(a), Value::SignedInt(b)) => Some(a.cmp(b)),
             (Value::UnsignedInt(a), Value::SignedInt(b)) => Some(match u128::try_from(*b) {
@@ -400,6 +397,9 @@ impl Value {
             (Value::Float(_), Value::UnsignedInt(_) | Value::SignedInt(_)) => {
                 other.cmp_number(self).map(Ordering::reverse)
             }
+            // Last and out of line: a decimal is rare, and keeping its
+            // order out of this match keeps the common numbers' order small.
+            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => decimal_order(self, other),
             _ => None,
         }
     }
@@ -827,6 +827,13 @@ impl Hash for Value {
             Value::Composite(c) => c.hash(state),
         }
     }
+}
+
+/// The order of two numbers, one of them a decimal, by value.
+#[cold]
+#[inline(never)]
+fn decimal_order(a: &Value, b: &Value) -> Option<Ordering> {
+    Some(a.number()?.cmp(&b.number()?))
 }
 
 impl PartialEq for Value {
