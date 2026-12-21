@@ -22,6 +22,7 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 Decided by Irakli:
 - Relations about whole forms; a form stays one value, as decided 2026-11-11 (option 1, "I meant 1st").
 - "If form is in two places that is separate relation representing a location of the form and rest should be shared." A form is named by its content; where it was written is a relation of its own.
+- `:syntax/at` points into `source:H`, an entity named by the hash of the text ("a"). A span is exact for that text and never goes stale; an edit gives a new `source:` and new `at` facts, and every form not touched keeps its entity. Whether the text itself is stored is the next question.
 
 The tree is the one decided 2026-11-11 (`design-forms.md`, "The syntax tree"). `(app/greet person:ada "Hello")` is
 
@@ -41,7 +42,7 @@ The pipeline, step by step (the agent's draft over the three phases decided 2026
 | 3. verdict | the relations of step 2 | a form is refused where a `fail` holds, where two expansions differ, or where nothing applies | rules over step 2's relations |
 | 4. compile | a core form | what dialog runs, with its sites back to the form (#1185) | a formula; its result recorded, so later macros change nothing compiled |
 
-Open, one at a time: what `:syntax/at` points into (a `source:` entity named by the text's hash, or no entity); whether the text is stored; how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
+Open, one at a time: whether the text is stored; how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
 
