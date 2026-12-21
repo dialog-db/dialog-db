@@ -397,7 +397,7 @@ fn admitted_placed(
     };
     // A constant value admits the winner that is its number, in whatever
     // type, as the scan's own exact bound does (#1145).
-    if !constraint.is_none_or(|constraint| winner.is.same_number(constraint)) {
+    if !constraint.is_none_or(|constraint| winner.is.reads_as(constraint)) {
         return Ok(None);
     }
     let mut extension = base.clone();
@@ -517,7 +517,7 @@ where
         // that number, in whatever type, as the scan that found the
         // candidate did (#1145).
         if let Some(winner) = winner
-            && winner.value()?.same_number(&value)
+            && winner.value()?.reads_as(&value)
             && cause
         {
             yield candidate;

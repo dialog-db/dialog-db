@@ -656,6 +656,9 @@ impl Match {
     /// - existing `Absent` conflicts with an incoming `Present`.
     ///
     /// Constants and blanks are no-ops.
+    // Always inlined: a scan binds every row through it, and it stopped
+    // being inlined once the decimal reads (#1050) grew what it calls.
+    #[inline(always)]
     pub fn bind(&mut self, term: &Term<Any>, value: Value) -> Result<(), EvaluationError> {
         match term {
             Term::Variable {
@@ -726,7 +729,10 @@ impl Match {
                 // variable holds the narrowest, whichever premise bound it
                 // first.
                 Binding::Present(existing_value) => {
-                    if *existing_value != value && !value.same_number(existing_value) {
+                    if *existing_value != value
+                        && !value.reads_as(existing_value)
+                        && !existing_value.reads_as(&value)
+                    {
                         Err(EvaluationError::Assignment {
                             reason: format!(
                                 "Can not set {:?} to {:?} because it is already set to {:?}.",

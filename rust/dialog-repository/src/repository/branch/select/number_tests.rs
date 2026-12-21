@@ -1119,6 +1119,124 @@ async fn it_refuses_a_commit_that_would_write_nan() -> Result<()> {
     Ok(())
 }
 
+/// A decimal with more than [`dialog_corpus::MAX_DECIMAL_PLACES`] places,
+/// which a decimal or integer read omits, is refused at the commit with
+/// [`CommitError::Fact`] (`InvalidValue`, naming the limit), through a
+/// branch, through a snapshot and placed in the `session:` layer, and
+/// nothing lands. One at the limit
+/// lands and reads back with every digit.
+#[dialog_common::test]
+async fn it_refuses_a_commit_that_would_write_a_decimal_past_the_place_limit() -> Result<()> {
+    let (operator, _repo, branch) = open().await?;
+    let item = Entity::new()?;
+    let limit = usize::try_from(dialog_corpus::MAX_DECIMAL_PLACES)?;
+    let decimal = |places: usize| -> Result<Value> {
+        Ok(Value::Decimal(
+            format!("-0.4{}1", "0".repeat(places - 2)).parse()?,
+        ))
+    };
+    let refusal = branch
+        .transaction()
+        .assert(dialog_query::AttributeStatement {
+            the: the!("item/size"),
+            of: item.clone(),
+            is: decimal(limit + 1)?,
+            cardinality: None,
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await
+        .err();
+    let expected = format!(
+        "a decimal has at most {} places after the point",
+        dialog_corpus::MAX_DECIMAL_PLACES
+    );
+    assert!(
+        matches!(
+            &refusal,
+            Some(CommitError::Fact(DialogCorpusError::InvalidValue(reason)))
+                if *reason == expected
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(branch.revision(), None, "nothing landed");
+    assert!(facts(&branch, "item/size", &operator).await?.is_empty());
+
+    let at = decimal(limit)?;
+    branch
+        .transaction()
+        .assert(dialog_query::AttributeStatement {
+            the: the!("item/size"),
+            of: item.clone(),
+            is: at.clone(),
+            cardinality: None,
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let landed = facts(&branch, "item/size", &operator).await?;
+    assert_eq!(landed.len(), 1);
+    assert!(landed[0].1.same_number(&at));
+
+    // A snapshot's commit refuses it the same way, and does not advance.
+    let snapshot = branch.snapshot().expect("a committed branch snapshots");
+    let base = snapshot.revision();
+    let refusal = snapshot
+        .transaction()
+        .assert(dialog_query::AttributeStatement {
+            the: the!("item/size"),
+            of: Entity::new()?,
+            is: decimal(limit + 1)?,
+            cardinality: None,
+        })
+        .commit()
+        .perform(&operator)
+        .await
+        .err();
+    assert!(
+        matches!(
+            &refusal,
+            Some(CommitError::Fact(DialogCorpusError::InvalidValue(reason)))
+                if *reason == expected
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(snapshot.revision(), base, "the snapshot did not advance");
+
+    // A write placed in the `session:` layer is refused the same way, and
+    // the branch's head does not move.
+    use crate::placement::session_layer;
+    use dialog_corpus::Update as _;
+    let head = branch.revision();
+    let mut placed = dialog_corpus::Changes::new();
+    placed.associate(
+        "item/size".parse()?,
+        Entity::new()?,
+        decimal(limit + 1)?,
+        dialog_corpus::Cardinality::Many,
+    );
+    let refusal = branch
+        .transaction()
+        .assert(placed.into_layer(session_layer()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await
+        .err();
+    assert!(
+        matches!(
+            &refusal,
+            Some(CommitError::Fact(DialogCorpusError::InvalidValue(reason)))
+                if *reason == expected
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(branch.revision(), head, "nothing landed");
+    Ok(())
+}
+
 /// A write through a typed concept takes only what the type holds: a
 /// fraction into a natural, `256` into `natural:8`, a negative into a
 /// natural, `2^40` into `integer:32` and `f64::MAX` into `float:32` are

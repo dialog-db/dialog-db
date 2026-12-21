@@ -686,7 +686,7 @@ impl Cell {
                 // writes (#1145). An overlay row or a derived candidate of
                 // the value is not a claim, and the write lands beside it.
                 if let Some((elected, true)) = &elected
-                    && elected.same_number(value)
+                    && elected.reads_as(value)
                 {
                     if !self.kept.contains(elected) {
                         self.kept.push(elected.clone());

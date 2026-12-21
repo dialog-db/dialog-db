@@ -6,7 +6,8 @@
 //! and a fold's count, `dialog.n.f.<hash>`, each concluded by a rule it
 //! stores on the branch. Every other relation under `dialog.n` is laid:
 //! concluded only by a rule laid over one query or on a session overlay
-//! (a select's report, `dialog.n.report.q<site>`), or not concluded by a
+//! (a select's report, `dialog.n.report.q<site>`, a select's head fold,
+//! `dialog.n.h.<hash>`), or not concluded by a
 //! rule at all (what the notation writes on the overlay, the words of its
 //! expansions). A stored rule concluding one of those would change what
 //! the notation's own answers say, so it is no rule there: the repository
@@ -31,6 +32,12 @@ pub const DERIVED_READ: &str = "dialog.n.c/";
 /// The prefix of the domain of a fold's count,
 /// `dialog.n.f.<hash>/count`: a family a stored rule concludes.
 pub const FOLDED: &str = "dialog.n.f";
+
+/// The prefix of the domain of a select's head fold,
+/// `dialog.n.h.<hash>/max`: the rows the select's premises bind, which
+/// it elects among by its head's `max` or `min`. Laid over its query, so
+/// it answers what the laid rule derives and no stored fact.
+pub const HEAD_FOLDED: &str = "dialog.n.h";
 
 /// The namespace of the relations a select's report derives, each named
 /// by a hash of its site, `dialog.n.report.q<site>`: laid over its query.
@@ -86,12 +93,20 @@ pub const ALL: &str = "dialog.n.all";
 pub const STORED: &[&str] = &[DERIVED, FOLDED];
 
 /// The families of the notation's relations no stored rule concludes: a
-/// select's report and row, what a write that runs once reads, a view
+/// select's report, row and head fold, what a write that runs once reads, a view
 /// layer's rows, what `Live` writes on the session overlay, and the words
 /// of its expansions. A family not in [`STORED`] is laid whether listed
 /// here or not.
 pub const LAID: &[&str] = &[
-    REPORTED, ROW, ONCE_WRITE, VIEW_LAYER, LIVE, UNRULED, SEVERAL, ALL,
+    REPORTED,
+    ROW,
+    HEAD_FOLDED,
+    ONCE_WRITE,
+    VIEW_LAYER,
+    LIVE,
+    UNRULED,
+    SEVERAL,
+    ALL,
 ];
 
 /// Whether `attribute`, a relation as `domain/name`, is one of the
@@ -123,6 +138,7 @@ mod tests {
         for laid in [
             "dialog.n.report.qe4f4398bcd3a/c1",
             "dialog.n.query.row/r0",
+            "dialog.n.h.abc/max",
             "dialog.n.once.write/is",
             "dialog.n.view.layer/row",
             "dialog.n.live/holder",

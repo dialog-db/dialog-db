@@ -556,6 +556,7 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
                     variable: format!("?{name}"),
                     declared: declared.form().to_string(),
                     bound: unfit,
+                    folds: false,
                 })),
             ));
         }
@@ -871,6 +872,7 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
             variable: format!("?{name}"),
             declared: word.to_string(),
             bound: format!("{held}, as {by} takes it"),
+            folds: false,
         })));
     }
     Ok(narrowest.map(|(word, _)| word.to_string()))

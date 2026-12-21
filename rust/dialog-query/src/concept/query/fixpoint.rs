@@ -433,7 +433,7 @@ pub fn rank_successions(rows: &mut [Answer], field: &str) {
 /// and a stored scan for the constant finds it (#1145); a value that is
 /// not a number agrees only with an equal one.
 pub(crate) fn agree(expected: &Value, actual: &Value) -> bool {
-    expected == actual || expected.same_number(actual)
+    expected == actual || actual.reads_as(expected) || expected.reads_as(actual)
 }
 
 /// Join one caller row against one derived row: bind the caller's

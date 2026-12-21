@@ -631,7 +631,7 @@ fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
         return false;
     }
     match term {
-        Term::Constant(constant) => value == constant || value.same_number(constant),
+        Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
             .kind()
             .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
@@ -851,7 +851,7 @@ impl serde::Serialize for Tagged<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut written = serializer.serialize_map(Some(1))?;
-        written.serialize_entry(self.0.data_type().uri(), &self.0.untagged())?;
+        written.serialize_entry(&self.0.data_type().uri(), &self.0.untagged())?;
         written.end()
     }
 }

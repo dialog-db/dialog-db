@@ -22,7 +22,9 @@
 use super::induce::{induce, succession_in_own};
 use super::succession;
 use super::withdraw;
-use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
+use super::{
+    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
+};
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
@@ -1400,15 +1402,33 @@ fn unbound(layer: &Entity, share: &Changes) -> CommitError {
 
 /// NaN is not a value: a commit that would write one is refused before
 /// anything lands, as deserialization and the rule compiler refuse it.
-fn refuse_nan<'a>(changes: impl Iterator<Item = &'a Change>) -> Result<(), CommitError> {
+/// So is a decimal with more than [`MAX_DECIMAL_PLACES`] places, which a
+/// read through a decimal or integer type omits: a commit's own writes
+/// never land a number those reads drop. What its rules derive is not
+/// checked (see [`mint_link`]).
+///
+/// [`MAX_DECIMAL_PLACES`]: dialog_corpus::MAX_DECIMAL_PLACES
+pub(super) fn refuse_unwritable<'a>(
+    changes: impl Iterator<Item = &'a Change>,
+) -> Result<(), CommitError> {
     for change in changes {
-        if let Change::Assert(dialog_corpus::Value::Float(float), _) = change
-            && float.is_nan()
-        {
-            return Err(dialog_corpus::DialogCorpusError::InvalidValue(
-                "NaN is not a value".into(),
-            )
-            .into());
+        match change {
+            Change::Assert(dialog_corpus::Value::Float(float), _) if float.is_nan() => {
+                return Err(dialog_corpus::DialogCorpusError::InvalidValue(
+                    "NaN is not a value".into(),
+                )
+                .into());
+            }
+            Change::Assert(dialog_corpus::Value::Decimal(decimal), _)
+                if decimal.exceeds_decimal_places() =>
+            {
+                return Err(dialog_corpus::DialogCorpusError::InvalidValue(format!(
+                    "a decimal has at most {} places after the point",
+                    dialog_corpus::MAX_DECIMAL_PLACES
+                ))
+                .into());
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -1466,7 +1486,15 @@ where
         + ConditionalSync
         + 'static,
 {
-    refuse_nan(changes.log().iter().map(|(_, _, change)| change))?;
+    // The commit's own writes, into the primary and into each layer.
+    refuse_unwritable(changes.log().iter().map(|(_, _, change)| change).chain(
+        changes.shares().iter().flat_map(|(_, share)| {
+            share
+                .iter()
+                .map(|(_, _, change)| change)
+                .chain(share.iter_in().map(|(_, _, _, change)| change))
+        }),
+    ))?;
     // A discovery record written through a stack into its own layer is
     // no declaration: it opens the layer it names (see
     // [`refuse_layered_declarations`]).
@@ -1638,9 +1666,15 @@ where
             layers: &held,
             creates: through_stack,
         }),
+        written.declarations(),
         env,
     )
     .await?;
+    // What the rules derived is not checked against the place limit. A
+    // rule can copy a peer's decimal past it, and refusing the commit
+    // would refuse every later one too, since the fact stays in the
+    // induction lag. It lands as a peer's would, and every read through a
+    // decimal or integer type omits it (#1159).
     // The link's own writes into layers are its first tick; what the
     // rules derived into a layer follows, one tick per round that wrote
     // one, routed the same way. Induction left every round's writes in
@@ -1747,6 +1781,14 @@ where
     // writes, machinery past the refusal of a `dialog.` relation the
     // link's own writes meet: no statement can write them.
     // A link that declares nothing builds no source for it.
+    // The identifiers the link revokes, which the revocations cached at
+    // the head it mints hold beside those carried (see
+    // `carry_revocations`).
+    let revoked: Vec<String> = written
+        .declarations()
+        .revoked()
+        .map(str::to_owned)
+        .collect();
     if !written.declarations().is_empty() {
         let declarations = written.declarations().clone();
         machinery.extend(Box::pin(declarations.instructions(&view.to_source(), env)).await?);
@@ -1792,6 +1834,12 @@ where
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
         }
+        carry_revocations(
+            &rule_cache,
+            previous.as_ref(),
+            &minted.revision,
+            revoked.iter().map(String::as_str),
+        );
         if !touches_rule_facts {
             rule_cache.carry_rules_root(
                 previous.as_ref().map(|revision| *revision.tree.hash()),

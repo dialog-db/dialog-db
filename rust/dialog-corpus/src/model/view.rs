@@ -30,6 +30,8 @@ pub enum ValueView<'a> {
     SignedInt(i128),
     /// A floating point number.
     Float(f64),
+    /// A finite decimal.
+    Decimal(crate::Decimal),
     /// A record's bytes.
     Record(Cow<'a, [u8]>),
     /// A symbol (an attribute used as a value), as its name.
@@ -48,6 +50,7 @@ impl<'a> From<&'a Value> for ValueView<'a> {
             Value::UnsignedInt(number) => ValueView::UnsignedInt(*number),
             Value::SignedInt(number) => ValueView::SignedInt(*number),
             Value::Float(number) => ValueView::Float(*number),
+            Value::Decimal(n) => ValueView::Decimal(n.clone()),
             Value::Record(bytes) => ValueView::Record(Cow::Borrowed(bytes)),
             Value::Symbol(relation) => ValueView::Symbol(Cow::Borrowed(relation.as_str())),
             Value::Composite(composite) => ValueView::Composite(composite.clone()),
@@ -66,6 +69,7 @@ impl ValueView<'_> {
             ValueView::UnsignedInt(_) => ValueDataType::UnsignedInt,
             ValueView::SignedInt(_) => ValueDataType::SignedInt,
             ValueView::Float(_) => ValueDataType::Float,
+            ValueView::Decimal(_) => ValueDataType::Decimal,
             ValueView::Record(_) => ValueDataType::Record,
             ValueView::Symbol(_) => ValueDataType::Symbol,
             ValueView::Composite(_) => ValueDataType::Composite,
@@ -84,6 +88,7 @@ impl ValueView<'_> {
             ValueView::UnsignedInt(number) => Value::UnsignedInt(*number),
             ValueView::SignedInt(number) => Value::SignedInt(*number),
             ValueView::Float(number) => Value::Float(*number),
+            ValueView::Decimal(n) => Value::Decimal(n.clone()),
             ValueView::Record(bytes) => Value::Record(bytes.to_vec()),
             ValueView::Symbol(name) => Value::Symbol(name.to_string().try_into()?),
             ValueView::Composite(composite) => Value::Composite(composite.clone()),
@@ -168,6 +173,7 @@ pub fn decode_value_view(
                 Value::UnsignedInt(number) => ValueView::UnsignedInt(number),
                 Value::SignedInt(number) => ValueView::SignedInt(number),
                 Value::Float(number) => ValueView::Float(number),
+                Value::Decimal(n) => ValueView::Decimal(n),
                 Value::Boolean(boolean) => ValueView::Boolean(boolean),
                 Value::Composite(composite) => ValueView::Composite(composite),
                 other => {
@@ -214,6 +220,7 @@ pub fn spilled_value_view(
                 Value::UnsignedInt(number) => ValueView::UnsignedInt(number),
                 Value::SignedInt(number) => ValueView::SignedInt(number),
                 Value::Float(number) => ValueView::Float(number),
+                Value::Decimal(n) => ValueView::Decimal(n),
                 Value::Boolean(boolean) => ValueView::Boolean(boolean),
                 Value::String(string) => ValueView::String(Cow::Owned(string)),
                 Value::Bytes(bytes) => ValueView::Bytes(Cow::Owned(bytes)),

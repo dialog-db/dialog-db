@@ -233,7 +233,8 @@ fn it_identifies_a_rule_by_its_type_names_however_spelled() {
     assert_eq!(derived.this(), named.this());
     assert_eq!(derived.encode(), named.encode());
 
-    let numeric = demanding(&Kind::from(Primitive::NUMERIC));
+    // `number:` is every number, decimals among them (#1050).
+    let numeric = demanding(&Kind::from(Primitive::NUMBERS));
     let by_number = demanding(&Kind::from(Type::Number));
     assert_eq!(numeric.this(), by_number.this(), "one set, one identity");
     let text = demanding(&Kind::from(Type::String));
