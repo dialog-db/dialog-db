@@ -150,6 +150,10 @@ macro_rules! define_formulas {
 }
 
 define_formulas! {
+    "decimal/sum" => DecimalSum(super::decimal::Sum, super::decimal::Sum),
+    "decimal/difference" => DecimalDifference(super::decimal::Difference, super::decimal::Difference),
+    "decimal/product" => DecimalProduct(super::decimal::Product, super::decimal::Product),
+    "decimal/quotient" => DecimalQuotient(super::decimal::Quotient, super::decimal::Quotient),
     "math/sum"                => Sum(Sum, super::math::SumQuery),
     "math/difference"         => Difference(Difference, super::math::DifferenceQuery),
     "math/product"            => Product(Product, super::math::ProductQuery),

@@ -130,6 +130,9 @@ pub mod tree;
 pub use dialog_capability::identity::{
     ENTITY_LENGTH, Entity, IdentityError, Revision, TreeReference, Uri,
 };
+/// The most places a decimal may have: a commit refuses more, and a read
+/// through a decimal or integer type omits a stored number with more.
+pub use dialog_number::MAX_DECIMAL_PLACES;
 
 /// Test helpers for generating deterministic test data.
 #[cfg(any(test, feature = "helpers"))]

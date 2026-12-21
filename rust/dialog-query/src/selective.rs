@@ -151,6 +151,9 @@ fn last(listed: &[Value], value: &Value) -> usize {
 /// 2), which an attribute's identity takes as one value
 /// ([`Value::reference`]). A claim of a number read back as another type
 /// than the list holds it ranks where the list places it.
+// Always inlined: `pick` and the cardinality-one election call it per
+// candidate, and it is cheap enough that the call costs more than it does.
+#[inline(always)]
 fn is_listed_as(listed: &Value, value: &Value) -> bool {
     listed == value
         || (listed.data_type() != value.data_type()

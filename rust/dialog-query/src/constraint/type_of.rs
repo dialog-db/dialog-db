@@ -150,6 +150,11 @@ impl Term<Any> {
         self.typed_as(Kind::from(Primitive::NUMERIC))
     }
 
+    /// Read a finite number at full decimal precision.
+    pub fn decimal(self) -> Premise {
+        self.typed_as(Kind::from(ValueType::Decimal))
+    }
+
     /// `?x` is an entity.
     pub fn entity(self) -> Premise {
         self.typed_as(Kind::from(ValueType::Entity))

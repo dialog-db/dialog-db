@@ -1678,13 +1678,22 @@ fn it_refuses_a_constant_inside_a_pattern_that_no_stored_body_carries() {
         Value::UnsignedInt(u128::from(u64::MAX) + 1),
         Value::SignedInt(i128::from(i64::MIN) - 1),
         Value::Float(f64::INFINITY),
+        Value::Decimal(
+            format!(
+                "0.4{}1",
+                "0".repeat(usize::try_from(dialog_number::MAX_DECIMAL_PLACES).unwrap())
+            )
+            .parse()
+            .unwrap(),
+        ),
     ] {
         assert!(
             matches!(
                 holding(constant.clone()),
                 Err(TypeError::UnencodableConstant { .. })
             ),
-            "{constant:?}"
+            "{:?}",
+            constant.data_type()
         );
     }
     let kept = holding(Value::UnsignedInt(u128::from(u64::MAX))).expect("compiles");
