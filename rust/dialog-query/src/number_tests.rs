@@ -2325,3 +2325,58 @@ async fn decimal_write_back_preserves_digits_only_the_wider_reader_sees() -> any
     }
     Ok(())
 }
+
+/// A constant in a `decimal:2` field is read in that field's places, as a
+/// variable there is (R69): over a stored `4.369`, which the field reads
+/// as `4.36`, the constant `4.36` finds the entity, and so does a variable
+/// another premise binds to `4.36`, in either premise order. Writing the
+/// number into the read and binding it elsewhere answer alike.
+#[dialog_common::test]
+async fn a_decimal_field_reads_a_constant_as_a_variable_bound_to_it() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+    let held = store(&branch, &operator, &the!("cell/value"), &[decimal("4.369")]).await?;
+    store(&branch, &operator, &the!("probe/value"), &[decimal("4.36")]).await?;
+    let cents = field_concept("cell/value", Some("decimal:2"), None);
+    let cell = serde_json::json!({
+        "assert": { "with": { "v": { "the": "cell/value", "as": "decimal:2" } } },
+        "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
+    });
+    let probe = serde_json::json!({
+        "assert": { "with": { "v": { "the": "probe/value", "as": "decimal:", "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": "probe" } }, "v": { "?": { "name": "v" } } }
+    });
+    let joined = |head: &str, when: Vec<serde_json::Value>| {
+        compile(serde_json::json!({
+            "deduce": { "with": { "v": { "the": head, "cardinality": "many" } } },
+            "when": when
+        }))
+    };
+    let mut registry = RuleRegistry::new();
+    registry.register(joined(
+        "joined/cell-first",
+        vec![cell.clone(), probe.clone()],
+    )?)?;
+    registry.register(joined("joined/probe-first", vec![probe, cell])?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    assert_eq!(field_matches(&source, &cents, decimal("4.36")).await?, 1);
+    for head in ["joined/cell-first", "joined/probe-first"] {
+        let concept = field_concept(head, None, Some("many"));
+        let values = field_values(&source, &concept).await?;
+        assert_eq!(values.len(), 1, "{head}: {values:?}");
+        assert!(
+            values[0].same_number(&decimal("4.36")),
+            "{head}: {values:?}"
+        );
+        assert_eq!(
+            field_matches(&source, &concept, decimal("4.36")).await?,
+            1,
+            "{head} of {:?}",
+            held[0]
+        );
+    }
+    Ok(())
+}
