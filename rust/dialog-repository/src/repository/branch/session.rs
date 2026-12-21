@@ -59,6 +59,7 @@ use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
+use crate::rules::source;
 use crate::rules::{
     Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
     builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
@@ -72,6 +73,7 @@ use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
+use dialog_query::rule::source::{SourceMapError, body_variables};
 use std::future::ready;
 use std::str::from_utf8;
 
@@ -1757,6 +1759,10 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_error(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
+            if input.attribute() == Some(&*SOURCE_INVALID) {
+                let rows = Box::pin(self.select_source_invalid(input)).await?;
+                return Ok(A::rows(in_order(rows, order).await?));
+            }
             // A relation only the notation's laid rules conclude answers
             // what those rules derive and no stored fact, in any layer: a
             // fact a peer wrote under a select's report changes nothing it
@@ -3180,6 +3186,10 @@ static INVALID: LazyLock<CorpusRelation> = LazyLock::new(invalid_attr);
 /// The `dialog.rule/error` attribute, compared on every select.
 static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
 
+/// The `dialog.source/invalid` attribute, compared on every select.
+static SOURCE_INVALID: LazyLock<CorpusRelation> =
+    LazyLock::new(dialog_query::rule::source::invalid_attr);
+
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.
     fn rule_key(&self) -> RuleKey {
@@ -3254,22 +3264,33 @@ impl<'a> QueryEnv<'a> {
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut seen: HashSet<Entity> = HashSet::new();
-        let mut rows: Vec<Fact> = bodies
-            .into_iter()
-            .filter(|(entity, _, _)| seen.insert(entity.clone()))
-            .filter_map(|(entity, bytes, held)| {
-                let judged = self.stored_judged(&entity, &bytes, held);
-                Some(Fact {
-                    the: INVALID.clone(),
-                    is: Value::String(judged.err()?.invalid_reason()?),
-                    of: entity,
-                })
-            })
-            .filter(|row| {
-                input.entity().is_none_or(|of| *of == row.of)
-                    && input.value().is_none_or(|is| *is == row.is)
-            })
-            .collect();
+        let mut rows: Vec<Fact> = Vec::new();
+        for (entity, bytes, held) in bodies {
+            if !seen.insert(entity.clone()) {
+                continue;
+            }
+            let Err(error) = self.stored_judged(&entity, &bytes, held) else {
+                continue;
+            };
+            // A variable it names is said as its author wrote it.
+            let error = self
+                .said_boxed(&entity, error, Some(&bytes))
+                .await
+                .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
+            let Some(reason) = error.invalid_reason() else {
+                continue;
+            };
+            let row = Fact {
+                the: INVALID.clone(),
+                is: Value::String(reason),
+                of: entity,
+            };
+            if input.entity().is_none_or(|of| *of == row.of)
+                && input.value().is_none_or(|is| *is == row.is)
+            {
+                rows.push(row);
+            }
+        }
         rows.sort_by(|a, b| a.of.cmp(&b.of));
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
@@ -3321,7 +3342,10 @@ impl<'a> QueryEnv<'a> {
             }
             let judged = self.stored_judged(&entity, &bytes, held);
             match judged {
-                Err(error) => errors.push((entity, error)),
+                Err(error) => {
+                    let error = self.said_boxed(&entity, error, Some(&bytes)).await?;
+                    errors.push((entity, error))
+                }
                 Ok(Hydrated::Deductive(rule)) => {
                     if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
                         errors.push((entity, RuleError::Needs { relation }));
@@ -3500,6 +3524,185 @@ impl<'a> QueryEnv<'a> {
         take(self.overlay.scan(&selector), false);
         Ok(bodies)
     }
+
+    /// Every fact `selector` reads from the layers this query reads rules
+    /// from, as [`rule_bodies_held`](Self::rule_bodies_held) reads bodies:
+    /// each line's tree and overlay, the session layers, the staged
+    /// layers and this query's overlay. Read only on the way to a person
+    /// (a source map, [`said_as_written`](Self::said_as_written)), never
+    /// while a rule is resolved.
+    async fn held_facts(
+        &self,
+        selector: Selector<Constrained>,
+    ) -> Result<Vec<Fact>, EvaluationError> {
+        let mut facts: Vec<Fact> = Vec::new();
+        // Read past the rule discovery's own reads: a map is no rule
+        // fact, and no rule set is assembled from it.
+        for (index, source) in self.sources.iter().enumerate() {
+            let rows = select_from_source(source, self.env, selector.clone())
+                .await
+                .map_err(|e| EvaluationError::Store(format!("source map scan: {e:?}")))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|e| EvaluationError::Store(format!("source map scan: {e:?}")))?;
+            for row in rows {
+                match row.to_owned() {
+                    Ok(fact) => facts.push(fact),
+                    Err(DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(row.key(), reason);
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!(
+                            "source map scan: {error:?}"
+                        )));
+                    }
+                }
+            }
+            facts.extend(self.line_overlay(index).scan(&selector));
+        }
+        for (_, memory) in self.memories() {
+            facts.extend(memory.scan(&selector));
+        }
+        for layer in self.rule_layers() {
+            facts.extend(layer.scan(&selector));
+        }
+        facts.extend(self.overlay.scan(&selector));
+        Ok(facts)
+    }
+
+    /// The source maps the layers hold of `subject`, each map entity with
+    /// its names, sorted by entity.
+    async fn maps_held(
+        &self,
+        subject: &Entity,
+    ) -> Result<Vec<(Entity, Vec<Value>)>, EvaluationError> {
+        let mut maps = Vec::new();
+        for map in source::map_entities(self.held_facts(source::maps_of(subject)).await?) {
+            let names = source::names_values(self.held_facts(source::names_of(&map)).await?);
+            maps.push((map, names));
+        }
+        Ok(maps)
+    }
+
+    /// `error`, refusing the rule stored under `rule`, with the variable
+    /// it names said as the rule's author wrote it: read from the first
+    /// source map the layers hold of the rule that reads against its
+    /// body ([`crate::rules::source`]). An error naming no variable, or a
+    /// rule with no map that reads, is given back as it is. `body` is the
+    /// rule's stored body where the caller has it; otherwise it is read.
+    pub(crate) async fn said_as_written(
+        &self,
+        rule: &Entity,
+        error: RuleError,
+        body: Option<&[u8]>,
+    ) -> Result<RuleError, EvaluationError> {
+        if error.stored_variable().is_none() {
+            return Ok(error);
+        }
+        let maps = self.maps_held(rule).await?;
+        if maps.is_empty() {
+            return Ok(error);
+        }
+        let variables = match body {
+            Some(body) => body_variables(body),
+            None => source_bytes(self.held_facts(source_selector(rule)).await?)
+                .and_then(|body| body_variables(&body)),
+        };
+        Ok(match source::pick(rule, maps, variables.as_ref()).map {
+            Some(map) => error.written(&map),
+            None => error,
+        })
+    }
+
+    /// [`said_as_written`](Self::said_as_written), boxed and asked only
+    /// of an error naming a variable: a rule resolution awaits it on
+    /// every rule it sets aside, and awaited in place its reads would
+    /// size every future that resolves rules for an error nearly no rule
+    /// has.
+    pub(crate) async fn said_boxed(
+        &self,
+        rule: &Entity,
+        error: RuleError,
+        body: Option<&[u8]>,
+    ) -> Result<RuleError, EvaluationError> {
+        match error.stored_variable() {
+            None => Ok(error),
+            Some(_) => Box::pin(self.said_as_written(rule, error, body)).await,
+        }
+    }
+
+    /// Every source map the layers hold that this release does not read,
+    /// with why, sorted by map: one whose names do not decode, that is
+    /// stored under an entity its subject and names do not hash to, or
+    /// that names a variable the rule it describes does not hold. Such a
+    /// map is passed over where a refusal is said, and the rule runs as
+    /// before; this is where an application learns of it.
+    pub(crate) async fn source_errors(
+        &self,
+    ) -> Result<Vec<(Entity, SourceMapError)>, EvaluationError> {
+        let mut subjects: Vec<(Entity, Entity)> = Vec::new();
+        for fact in self.held_facts(source::every_map()).await? {
+            if let Value::Entity(subject) = fact.is {
+                let held = (fact.of, subject);
+                if !subjects.contains(&held) {
+                    subjects.push(held);
+                }
+            }
+        }
+        subjects.sort();
+        let mut errors: Vec<(Entity, SourceMapError)> = Vec::new();
+        let mut at = 0;
+        while at < subjects.len() {
+            let map = subjects[at].0.clone();
+            let of: Vec<Entity> = subjects[at..]
+                .iter()
+                .take_while(|(held, _)| *held == map)
+                .map(|(_, subject)| subject.clone())
+                .collect();
+            at += of.len();
+            let [subject] = of.as_slice() else {
+                errors.push((map, SourceMapError::Ambiguous));
+                continue;
+            };
+            let names = source::names_values(self.held_facts(source::names_of(&map)).await?);
+            let variables = source_bytes(self.held_facts(source_selector(subject)).await?)
+                .and_then(|body| body_variables(&body));
+            if let Err(error) = source::read_map(&map, subject, &names, variables.as_ref()) {
+                errors.push((map, error));
+            }
+        }
+        Ok(errors)
+    }
+
+    /// `dialog.source/invalid` rows: one per source map the layers hold
+    /// and this release does not read ([`source_errors`](Self::source_errors)),
+    /// of the map's entity and valued with why, narrowed by the
+    /// selector's entity and value. Nothing stored under the attribute is
+    /// read.
+    async fn select_source_invalid(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let errors = self
+            .source_errors()
+            .await
+            .map_err(|error| DialogCorpusError::Storage(format!("source maps: {error}")))?;
+        let rows: Vec<Fact> = errors
+            .into_iter()
+            .map(|(map, error)| Fact {
+                the: SOURCE_INVALID.clone(),
+                of: map,
+                is: Value::String(error.to_string()),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
+    }
 }
 
 impl BodyMemo for QueryEnv<'_> {
@@ -3635,6 +3838,9 @@ impl<'a> QueryEnv<'a> {
                         | RuleError::Reserved { .. }
                 )
             {
+                // Said as the caller wrote it: the map is laid with the
+                // rule.
+                let reason = self.said_boxed(rule, reason.clone(), None).await?;
                 return Err(EvaluationError::RefusedRule {
                     rule: rule.to_string(),
                     reason: reason.to_string(),
@@ -3649,11 +3855,16 @@ impl<'a> QueryEnv<'a> {
         for rule in rules {
             match rule {
                 Ok(rule) => resolved.push(rule),
-                Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
-                    rule,
-                    concludes: key.clone(),
-                    reason,
-                }),
+                Err((rule, reason)) => {
+                    // A variable it names is said as its author wrote it;
+                    // an error naming none reads nothing more.
+                    let reason = self.said_boxed(&rule, reason, None).await?;
+                    skipped.push(Entry::RuleSkipped {
+                        rule,
+                        concludes: key.clone(),
+                        reason,
+                    })
+                }
             }
         }
         Ok(resolved)

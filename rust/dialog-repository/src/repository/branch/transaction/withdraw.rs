@@ -54,8 +54,9 @@ use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::is_rule_storage;
+use dialog_corpus::tree::{is_rule_storage, is_source_storage};
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
+use dialog_query::rule::source::of_attr;
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
@@ -238,6 +239,53 @@ pub(crate) async fn settle_retracted_rules(
     Ok(())
 }
 
+/// Withdraw every source map stored of the rule at `place`
+/// ([`dialog_query::rule::source`]), which no body is left at: a map
+/// says how a rule was written, and outlives no rule. A map the commit
+/// writes itself, as a rule's retraction through its statement
+/// withdraws its own, is left to that write.
+async fn withdraw_maps(
+    source: &Source,
+    env: &Erased,
+    changes: &mut Changes,
+    place: &Entity,
+) -> Result<(), CommitError> {
+    let mut maps: Vec<Entity> = stored(
+        source,
+        env,
+        Selector::new()
+            .the(of_attr())
+            .is(Value::Entity(place.clone())),
+    )
+    .await?
+    .into_iter()
+    .map(|(_, map, _)| map)
+    .collect();
+    maps.sort();
+    maps.dedup();
+    for map in maps {
+        if changes.iter().any(|(at, _, _)| *at == map) {
+            continue;
+        }
+        let mut cells: Vec<(Relation, Vec<Change>)> = Vec::new();
+        for (the, _, is) in stored(source, env, Selector::new().of(map.clone())).await? {
+            if !is_source_storage(the.as_str()) {
+                continue;
+            }
+            match cells.iter_mut().find(|(held, _)| *held == the) {
+                Some((_, cell)) => cell.push(Change::Retract(is)),
+                None => cells.push((the, vec![Change::Retract(is)])),
+            }
+        }
+        for (the, cell) in cells {
+            // The engine's own retraction, written as machinery.
+            changes.mark_recorded(None, &the, &map);
+            changes.put_cell(the, map.clone(), cell);
+        }
+    }
+    Ok(())
+}
+
 /// Settle the index facts under `place` by the bodies left there once
 /// every write is in: those a readable body left writes are kept, the
 /// commit's retractions of them dropped, and, unless a body this release
@@ -268,6 +316,10 @@ async fn settle_at(
             Read::Rule(decoded) => left.push(decoded),
             Read::Unmapped(_) | Read::Undecodable => opaque = true,
         }
+    }
+    // No body is left: the rule is gone, and its source maps with it.
+    if left.is_empty() && !opaque {
+        withdraw_maps(source, env, changes, place).await?;
     }
     // The index facts a body left under the entity writes, which stay.
     let mut kept: HashSet<(Relation, Value)> = HashSet::new();

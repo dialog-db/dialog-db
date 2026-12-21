@@ -241,6 +241,22 @@ fn standing(overlay: &Ephemeral, entity: &Entity) -> (bool, bool, usize) {
     (rule, laid, holders)
 }
 
+/// `rules`, with the entities of the source maps `overlay` holds of them
+/// ([`dialog_query::rule::source`]): laid with a rule, a map is taken off
+/// with it.
+fn with_maps(overlay: &Ephemeral, rules: Vec<Entity>) -> Vec<Entity> {
+    let mut entities = rules.clone();
+    for rule in rules {
+        let maps = overlay.scan(
+            &Selector::new()
+                .the(dialog_query::rule::source::of_attr())
+                .is(Value::Entity(rule)),
+        );
+        entities.extend(maps.into_iter().map(|fact| fact.of));
+    }
+    entities
+}
+
 /// The rules a selection kept standing or a view watched holds on the
 /// overlay: its holds are let go when it is dropped, and a rule the
 /// notation laid and no one holds is taken off.
@@ -271,7 +287,9 @@ impl Drop for Lease {
             }
         }
         if !gone.is_empty() {
-            // Dropped outright, so nothing beneath the overlay is hidden.
+            // Dropped outright, so nothing beneath the overlay is hidden,
+            // each rule's source map with it.
+            let gone = with_maps(&self.overlay, gone);
             self.overlay
                 .retain_entities(|entity| !gone.contains(entity));
         }
@@ -426,7 +444,8 @@ impl Live {
             })();
             if let Err(error) = laid {
                 if !there {
-                    overlay.retain_entities(|other| *other != entity);
+                    let gone = with_maps(overlay, vec![entity.clone()]);
+                    overlay.retain_entities(|other| !gone.contains(other));
                 }
                 return Err(error);
             }

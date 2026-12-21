@@ -52,6 +52,7 @@
 
 pub(crate) mod error;
 pub(crate) mod layer_names;
+pub(crate) mod source;
 
 use crate::report::Entry;
 
