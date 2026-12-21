@@ -1791,6 +1791,7 @@ until he says so; each names who took it and where. Scan and overrule.
 
 | Taken by, date | The call | Where |
 |---|---|---|
+| Follow-ups session and coordinator, 2026-12-21 | #1180 is widened from concepts to every claim. A claim that would re-point a short name and value to a different attribute is refused with `Error::Supplants`, whether the claim it replaces was inferred by a concept, declared earlier (in this document or an earlier one), or held by a macro. Re-declaring the same attribute is still accepted. Why: a plain re-pointing claim (`:xyz.k/n` then `:abc.k/n`) silently stops `(c:1 :k/n 5)` from answering, just like the concept case, and "what is accepted runs" covers both. Accepted because a refusal can be lifted later without breaking anything. To confirm with the maintainer: whether re-pointing a short name should become an explicit, supported operation (for example, migrating to a new attribute) rather than being refused. No peer path exists (claims live only in a session's analyzer); a peer-fact test pins this. | #1180 |
 | Macros session, 2026-12-21 | The feat/macros → integration merge (wip/macros-into-integration):
 (1) All of dialog-remote-fs takes integration's version (#1164 replaces #1104), and #1104's CHANGELOG entry is dropped. That is the only Unreleased entry not kept from both sides.
 (2) #1108's per-form accounting lives in `phase::expand` around m1.2's `State::check`, with no port needed. The twin rerun is gone, since nothing raises `Twice` after #1097.
