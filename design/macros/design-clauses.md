@@ -4,6 +4,9 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 
 ## Decided (Irakli, 2026-12-21)
 
+- **Everything is expressed as relations** (Irakli: "I also think everything expressed as relation is the coherent approach we should take"). A form is an entity with facts about it, and an expansion and a diagnostic are relations rules deduce; `(expand P)` and `(syntax T)`, if kept, are spellings of those relations. Builds on the forms already kept as `syntax.form` records (`design-forms.md`).
+- **Macros are to be aligned slowly, one question at a time** (Irakli: "I think we need to consider macros slowly and align, I feel like lot has just came without much deliberation and seems like a mess"). Much of today's prelude vocabulary, the shape tests such as `(:map ?m)` and `(:send ?s)` and the `send` rule among them, came with agent-written changes (last moved in #1097, 2026-12-19) and was not decided by him. The section "Can the prelude be written so?" below takes that vocabulary as given, and so is not an argument for anything until the vocabulary is reviewed.
+
 > I think perhaps we run all matches and if there are multiple conflicting expansions we raise it at the expansion and allow user to handle either by defining precedence or by retracting one of them.
 
 - Every clause that matches a form is applied. Written order decides nothing.
@@ -126,6 +129,8 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 3. Who may add clauses to a word: only its owner, anyone with a grant, or anyone?
 
 ## History
+
+- 2026-12-21, latest. Irakli did not recognise `(:map ?value)` or `send`, both from the prelude as agents wrote it, and asked to slow down and align. Decided: everything as relations. The probe of the prelude is dropped until the vocabulary it rests on is reviewed.
 
 - 2026-12-21, later still. Irakli confirmed compile-time expansion and `fail`/`warn` as conclusions, and made the decision conditional on the prelude being expressible under it. The agent's word-by-word check of the prelude is the section "Can the prelude be written so?".
 
