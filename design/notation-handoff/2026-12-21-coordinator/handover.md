@@ -7,6 +7,43 @@ the requirements in `design/notation-requirements.md` (this branch,
 `docs/notation-requirements`), then `design/updates/target-notation.md`
 on `design/target-notation`.
 
+## State at stop (2026-12-21, 17:10 UTC)
+
+The maintainer asked the coordinator to save everything and stop. Every
+worker session stopped between 12:27 and 14:03 UTC with "You've hit your
+weekly limit · resets Dec 26". Nothing has been pushed since then. The
+coordinator's scheduled check (trig_019PvcedNG1NccQ7zxPY4GbP) is disabled,
+and no merge watcher is armed.
+
+Integration (`feat/notation-integration`) is at 1093c9396. #1181, #1182 and
+#1184 have merged; feat/macros is done.
+
+Below, "local" means the work exists only in that session's container. If the
+container was reclaimed, it is gone: resume the session to check, or redo the
+work from the PR's pushed head.
+
+| PR / issue | Pushed head | Local, not pushed | Next step |
+|---|---|---|---|
+| #1199 (fixes #1186), decimals | a0c1c95c3 | the SEARCH_LIMIT order-independence PR was started (a canonical.rs test) | Check CI, the Perf gate and the independent review; squash when clean. Then SEARCH_LIMIT plus the doc fix, then #1190 |
+| #1120, M1.1 | ae9ef794d (conflicts) | integration merged at 1093c9396, #1175 folded in, the decimal equivalence test | Push, mark ready, squash when green. Then #1191, R78.6 |
+| #1176, M3 | be398066f (conflicts) | the integration merge and the perf-fix comparison | Push, merge commit when green |
+| C5-2a, M3 | none | d52c42aa9 and 76ab1d23f (TypedRecursion); four perf deltas still to recover | PR naming #1200; then C5-2b |
+| #1185, M1.2 | 403dc9efc | unknown whether the three must-fixes are all in | A fresh review, merge integration, green. Then #1198, #1055 |
+| #1179, macros | 1928500cb (conflicts with integration) | unknown | Merge integration; then #1127, #1195, #1167, #1189 |
+| #1194, follow-ups | 24fdbe0e0 | 87a3796 (the `Bound::All` sort only, with `merged` taken out) | Push, review, squash |
+| #1201 (#1180), follow-ups | 6c0dfeea7 (review READY) | none known | A short review of the should-fix delta, then squash |
+| #1187, follow-ups | none | uncommitted: option A through `conflict()`, keyword and keyed fixes, tests; uncardinal still to add | Commit, CHANGELOG, suite, PR stacked on #1201 |
+| #1192 / #1196, follow-ups | none | 535ddf3 (repeats by identity alone); 14ad786 (`Error::Redescribed`) | Push both as PRs |
+| #1202, #1197, #1198, #1200 | issues | | Owners in the worker table |
+| #1193 | 103ce0890 (draft) | | Lands last |
+
+A new coordinator: read this section, the decisions table and the Ghosts
+list first. Resume each worker session (they keep their IDs) or start new
+ones from the pushed heads. Re-create a scheduled check, and arm watchers
+with `automerge.sh` (squash) or `METHOD=merge` (merge commit) on each head
+once its review is READY. Release test jobs take about two hours, so a
+watcher that times out at 115 minutes (exit 2) needs re-arming.
+
 ## The goal
 
 Reach the agreed notation (`design/updates/target-notation.md`). All
