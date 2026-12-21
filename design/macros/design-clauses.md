@@ -14,6 +14,24 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 - Expansion happens at compile time, so a macro added or changed later, a peer's included, does not change forms already compiled (Irakli: "we expand at compile time so more macros or changes in them don't affect compiled forms").
 - The prelude has to be written under this rule. If it cannot be, cleanly, the decision is revisited (Irakli).
 
+## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
+
+What a clause can say today: tests `(:keyword ?x)` and its kin in `:when` and `:unless`, formulas over syntax in `:when` that bind or give nothing (and may refuse), and patterns. `:unless` takes tests only: no formula, no pattern. `:name` is already optional: without it, a clause is named by its pattern's word (`Rule::from`).
+
+| Word | Overlap today (first match settles it) | Under the decision |
+|---|---|---|
+| `assert*`, `retract*`, `deduce*` | none: a list against a fact | disjoint as written |
+| `send` inside a core form | a record payload, a variable payload, any payload | the third clause gains `:unless #{(:map ?value) (:variable ?value)}`: existing tests |
+| `send` and `unless` on one core form | both rewrite the same form; today one step, then the other | **not alternatives but two steps toward one result.** Compared one step at a time they conflict. Compared once each candidate is fully expanded, they agree. Needs the decision's "different" to mean different complete expansions, compared by canonical rule identity. |
+| `concept`, `:bound` against the plain clause | both match a head whose field an `=` binds to a list | agree under canonical identity, which already closes a rule over its equalities (`closure.rs`) |
+| `concept`, `:max-field`/`:min-field` against the plain clause | the plain clause matches every keyword head | different results. Needs "the plain clause unless a max/min field", a negated formula `:unless` cannot say. Clean fix: one formula classifying a concept's head (`:max`, `:min`, `:plain`), each clause matching its constant, which makes them disjoint by a constant |
+| `concept` "no head of a concept" | matches every fact head | guard by tests on the head's relation; existing tests |
+| `effect`, "writes nothing" | matches every correct effect | `syntax/effect` fails itself when there is nothing to write (a formula can already refuse) |
+| `effect`, ":name is no keyword" | matches every correct effect | `:unless #{(:keyword ?name)}`: existing test |
+| `effect`, "no :name", "no head" | fallbacks, matching every effect | no clause applies, so the form is unhandled. Either the unhandled report names what each clause expected (syntax-parse's furthest progress, new work), or a test for a labelled part the form leaves out (small), so the two stay `fail` clauses |
+
+So the prelude needs three things beyond the decision as worded: (1) "different expansions" means different complete expansions by canonical rule identity; (2) a formula that classifies a concept's head; (3) a test for an absent labelled part, or the furthest-progress report. To be confirmed by a probe: the prelude rewritten so, and the notation suite passing with the prelude's clauses in reverse order.
+
 The proposal below is kept as the record of what was weighed.
 
 ## The four questions
@@ -109,7 +127,7 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 
 ## History
 
-- 2026-12-21, later still. Irakli confirmed compile-time expansion and `fail`/`warn` as conclusions, and made the decision conditional on the prelude being expressible under it. The agent's word-by-word check of the prelude is in the conversation's next answer and goes here once settled.
+- 2026-12-21, later still. Irakli confirmed compile-time expansion and `fail`/`warn` as conclusions, and made the decision conditional on the prelude being expressible under it. The agent's word-by-word check of the prelude is the section "Can the prelude be written so?".
 
 - 2026-12-21, later. Irakli found the per-word combining declarations and `syntax`/`syntax*` too complicated to ship, and decided: run all matches, raise conflicting expansions at the form, resolve by precedence or retraction (above). Supersedes the proposal's points 3 and 6 for now; #1206's tie question is answered by it, and the sentinel spelling is deferred with precedence.
 
