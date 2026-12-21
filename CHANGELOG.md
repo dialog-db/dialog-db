@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A test can hold a remote-fs GET after its read, behind the `helpers` feature
+
+[#1164](https://github.com/dialog-db/dialog-db/pull/1164), replacing
+[#1104](https://github.com/dialog-db/dialog-db/pull/1104) when
+feat/m1.2 was consolidated into the integration branch (#1172).
+
+`dialog_remote_fs::simulation::hold_get(digest)` returns a `GetHold`.
+The next `archive.get` of that block reads as usual, reports what it
+found to the hold, and waits in flight until the hold is released or
+dropped. Only the next GET is held.
+
+What this changes for you:
+
+- New, behind the `helpers` feature: `simulation::hold_get` and
+  `simulation::GetHold`. A build without the feature compiles the GET
+  path as before, with no hold code in it.
+- Gone: #1104's `simulation::hold_gets` and `simulation::Hold` (with
+  `Hold::reached`), which held every GET of a block and cost one atomic
+  load per GET in every build.
+- `it_does_not_answer_an_abandoned_get_after_an_upload` parks its GET
+  with the hold instead of racing the filesystem, so it no longer fails
+  on fast runners.
+
+Why: the test needs a GET that has read and not answered, and it used to
+win that moment only by chance (#1103, #1146). Keeping the hold behind a
+feature keeps it out of the read path of every build that ships.
+
 ### Breaking: a read naming no layer reads where it is evaluated, and a claim says no layer
 
 Milestone 1.2, C1 part 4 (decision A'). This decision was taken by
