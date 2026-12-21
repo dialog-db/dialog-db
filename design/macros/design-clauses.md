@@ -17,6 +17,26 @@ An implementation decision of the macros topic ([macros.md](../macros.md)). Phas
 - Expansion happens at compile time, so a macro added or changed later, a peer's included, does not change forms already compiled (Irakli: "we expand at compile time so more macros or changes in them don't affect compiled forms").
 - The prelude has to be written under this rule. If it cannot be, cleanly, the decision is revisited (Irakli).
 
+## Working model, from source text (Irakli, 2026-12-21; being worked out)
+
+Irakli chose relations about whole forms, keeping the 2026-11-11 decision that a form is one record: "I meant 1st. And I imagine starting with source text which reader turns into syntax/source relation. Maybe entity is something like source:{hash} and we then create relation to it's from:.. that is read from that has syntax/source not sure it all makes sense but lets consider and figure out".
+
+The agent's reading, to confirm:
+
+```clj
+source:H  :syntax/source  "(app/greet person:ada \"Hello\")"   ; the text, under the entity its hash names
+form:F    :syntax/form    {head: app/greet parts: [person:ada "Hello"]}   ; what the reader read, one record
+form:F    :syntax/from    source:H                                     ; where it was read from
+form:F    :syntax/expansion  {…}                                       ; deduced by macros
+?part     :syntax/fail    "why"                                        ; deduced by macros
+```
+
+Agenda, one at a time:
+1. What names a form: its content (`form:` and the hash of its tree, as `syntax.form` does today), or its occurrence (a source and a place in it)?
+2. Is `:syntax/expansion` a live relation, which changes when macros change, or what the compile recorded? Irakli said compiled forms are not affected by later macros, and a deduced relation is live.
+3. How a subform of an expansion that still needs expanding gets its entity.
+4. What a macro reads, and the shape tests and the rest of today's vocabulary, reviewed one by one.
+
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
 
 What a clause can say today: tests `(:keyword ?x)` and its kin in `:when` and `:unless`, formulas over syntax in `:when` that bind or give nothing (and may refuse), and patterns. `:unless` takes tests only: no formula, no pattern. `:name` is already optional: without it, a clause is named by its pattern's word (`Rule::from`).
