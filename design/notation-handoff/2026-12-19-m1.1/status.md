@@ -91,3 +91,14 @@ M1.1 session 2026-12-19, to confirm".
   - #1144: a head from an optional read;
   - #1145: identity.
 - **Next after #1120**, in this order: #1144, #1143, #1142.
+
+## 2026-12-21
+
+- **#1114 (#1078)** landed on `feat/m1.1` (1f5d28355).
+- **#1168** merged `feat/m1.1` into `feat/m1.2`. The review found that the select fix missed the select's own fact, which counts as a read. With that fixed, the select == deduce assertion is kept, so nothing was dropped.
+  - A number a read under `unless` cannot hold, tied to a variable a positive read also reads, is answered as on `feat/m1.1` (x:3 for `(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)`). The coordinator first chose to refuse it, then reversed that, because refusing would narrow what `feat/m1.1`'s deduce answered correctly. Whether every spelling should accept such an `unless` is #1171.
+- **Branches.** As the maintainer's words are relayed by the coordinator, notation work now collects on `feat/notation-integration` (#1172) and lands on `main` as one squash (#1022). The coordinator retargets this milestone's PRs there; M1.1 does not touch that branch.
+- **#1120 rework** (decided by the coordinator, to confirm). The engine compares a number in a read by its value (`same_number`), not through the constant's type (#1145, option 1). This covers written constants, joins across number types, the point scan, the cardinality-one no-op and induce. `Value::reads_as` is removed.
+  - Out of scope, filed as follow-ups: comparison bounds (#1174), and the planner's now-redundant `exact` flag (#1175).
+  - Accepted divergence: a peer's `4.3` under an `integer` claim is missed by `(?p :a/i 4)` but read as `4` by a variable.
+  - "`any` beside `float` accepted" is no longer part of #1120.
