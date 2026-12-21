@@ -995,7 +995,8 @@ fn encodable(value: &Value) -> Result<(), TypeError> {
 /// Refuse a constant no stored body can carry, before the rule is
 /// analysed: a body holds integers of at most 64 bits (a natural up to
 /// `u64::MAX`, an integer in `i64`'s range, which is what the reader's
-/// JSON detour admits) and finite floats, and NaN is not a value.
+/// JSON detour admits), finite floats and decimals within the place
+/// limit, and NaN is not a value.
 /// Checked here so a rule that compiles always stores, where the
 /// storage path cannot report an error.
 fn encodable_constants(
@@ -1005,11 +1006,16 @@ fn encodable_constants(
 ) -> Result<(), TypeError> {
     fn unencodable(value: &Value) -> Option<&'static str> {
         const INTEGERS: &str = "a stored rule holds integers of at most 64 bits";
+        const PLACES: &str = "a decimal has at most 271291 places after the point";
+        const _: () = assert!(dialog_number::MAX_DECIMAL_PLACES == 271_291);
         match value {
             Value::Float(float) if float.is_nan() => Some("NaN is not a value"),
             Value::Float(float) if float.is_infinite() => Some("a stored rule holds finite floats"),
             Value::UnsignedInt(natural) if *natural > u128::from(u64::MAX) => Some(INTEGERS),
             Value::SignedInt(integer) if i64::try_from(*integer).is_err() => Some(INTEGERS),
+            // A rule's constant past the place limit would be refused by
+            // every commit that fires it, and no decimal read sees it.
+            Value::Decimal(decimal) if decimal.exceeds_decimal_places() => Some(PLACES),
             _ => None,
         }
     }

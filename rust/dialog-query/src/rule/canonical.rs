@@ -663,7 +663,9 @@ pub(crate) fn canonicalize_writes(
 fn numeric(term: &Term<Any>) -> bool {
     matches!(
         term,
-        Term::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+        Term::Constant(
+            Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_)
+        )
     )
 }
 

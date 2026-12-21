@@ -509,6 +509,7 @@ fn render_value(value: &Value) -> String {
         Value::Boolean(boolean) => boolean.to_string(),
         Value::UnsignedInt(number) => number.to_string(),
         Value::SignedInt(number) => format!("{number:+}"),
+        Value::Decimal(number) => number.to_string(),
         Value::Float(number) => format!("{number:?}"),
         Value::Bytes(bytes) => hex(bytes),
         Value::Record(bytes) => format!("record:{}", hex(bytes)),
@@ -567,7 +568,7 @@ fn fact_fields<V: KeyView>(view: &V) -> [KeyComponent; 4] {
             String::from_utf8_lossy(attribute.raw()).into_owned(),
             attribute.raw().to_vec(),
         ),
-        KeyComponent::new("vtype", vtype.to_string(), vec![vtype as u8]),
+        KeyComponent::new("vtype", vtype.to_string(), vec![vtype.byte()]),
         value,
     ]
 }

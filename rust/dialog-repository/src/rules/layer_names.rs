@@ -55,6 +55,8 @@
 //! | `math/quotient` | `is` | `of` (`by` 1), `by` (`of` the square of `by`) |
 //! | `math/modulo` | `is` | `of` (`of` below `by`) |
 //! | `math/floor`, `math/round`, `math/truncate` | `is` | `of` (a signed integer) |
+//! | `decimal/sum`, `decimal/difference`, `decimal/product`, `decimal/quotient` | `is` | as their `math/` forms |
+//! | the `decimal/` formulas | `round`, `places` | nothing: optional constants |
 //! | `text/concatenate` | `is` | `first` (`second` empty), `second` (`first` empty) |
 //! | `text/length` | `is` | nothing: a number of a text |
 //! | `text/upper-case`, `text/lower-case` | `is` | `of` (already in that case) |
@@ -1620,6 +1622,24 @@ mod tests {
         ("math/floor", &[("is", &["of"])]),
         ("math/round", &[("is", &["of"])]),
         ("math/truncate", &[("is", &["of"])]),
+        // The exact decimal formulas (#1050), as their machine forms above.
+        // `round` and `places` are optional constants, equal to no input.
+        (
+            "decimal/sum",
+            &[("is", &["of", "with"]), ("places", &[]), ("round", &[])],
+        ),
+        (
+            "decimal/difference",
+            &[("is", &["of"]), ("places", &[]), ("round", &[])],
+        ),
+        (
+            "decimal/product",
+            &[("is", &["of", "times"]), ("places", &[]), ("round", &[])],
+        ),
+        (
+            "decimal/quotient",
+            &[("is", &["of", "by"]), ("places", &[]), ("round", &[])],
+        ),
         ("text/concatenate", &[("is", &["first", "second"])]),
         ("text/length", &[("is", &[])]),
         ("text/upper-case", &[("is", &["of"])]),
