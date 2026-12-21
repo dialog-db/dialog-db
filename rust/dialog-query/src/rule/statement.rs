@@ -465,7 +465,9 @@ impl Statement for &DeductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        self.analysis().written.record(&rule_entity, update);
+        if let Some(map) = self.source_map() {
+            map.record(&rule_entity, update);
+        }
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -486,7 +488,9 @@ impl Statement for &DeductiveRule {
         for derives in derives_entities(self) {
             update.unrecord(derives_attr(), rule_entity.clone(), Value::Entity(derives));
         }
-        self.analysis().written.unrecord(&rule_entity, update);
+        if let Some(map) = self.source_map() {
+            map.unrecord(&rule_entity, update);
+        }
     }
 }
 
@@ -502,9 +506,9 @@ impl Statement for DeductiveRule {
 
 /// Asserting an [`InductiveRule`] installs it as `dialog.rule/*` facts:
 /// the `source` body (shared attribute with deductive rules — hydration
-/// dispatches on the head field), the `induces` head index, the `on`
-/// trigger index dispatch probes by touched attribute, and the rule's
-/// source map where it has one. Retracting
+/// dispatches on the head field), the `induces` head index, and the `on`
+/// trigger index dispatch probes by touched attribute. No report prints
+/// an induction's variables, so it writes no source map. Retracting
 /// the same rule erases those facts, uninstalling it. A rule that holds
 /// a pattern is stored in format 5.
 impl Statement for &InductiveRule {
@@ -540,7 +544,6 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        self.analysis().written.record(&rule_entity, update);
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -559,7 +562,6 @@ impl Statement for &InductiveRule {
         for (the, is) in labels(self) {
             update.unrecord(the, rule_entity.clone(), is);
         }
-        self.analysis().written.unrecord(&rule_entity, update);
     }
 }
 

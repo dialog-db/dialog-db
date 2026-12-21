@@ -29,7 +29,6 @@ use crate::rule::body;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
-use crate::rule::source::{SourceMap, Written};
 use crate::rule::statement;
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
@@ -291,22 +290,10 @@ impl InductiveRule {
                 .map_err(body::BodyError::Undecodable)?;
             descriptor.compile()
         };
-        let mut rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
+        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
         body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
             .map_err(body::BodyError::Undecodable)?;
-        // A stored body holds no name its author wrote: a rule decoded
-        // from one has no source map, so installing it again (an
-        // upgrade) writes none.
-        rule.analysis.written = Written::default();
         Ok(rule)
-    }
-
-    /// This rule's source map: each variable its stored body renames, as
-    /// its author wrote it (see [`source`](crate::rule::source)). `None`
-    /// for a rule decoded from a stored body, and for one whose stored
-    /// body names every variable as it was written.
-    pub fn source_map(&self) -> Option<SourceMap> {
-        self.analysis.written.map()
     }
 
     /// This rule's canonical spelling: the variables named as its stored

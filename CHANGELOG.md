@@ -68,10 +68,10 @@ What this changes for you:
   refused, `CommitError::Fact(ReservedRelation)`.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`
-  and `invalid_attr`; `DeductiveRule::source_map` and
-  `InductiveRule::source_map`; in `dialog_corpus::tree`,
-  `SOURCE_STORAGE` and `is_source_storage`. `AnalyzedRule` has a new
-  public field, `written`.
+  and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's
+  written spelling (`Authored`) and its canonical labelling, which is
+  taken again when it is asked for rather than kept; in
+  `dialog_corpus::tree`, `SOURCE_STORAGE` and `is_source_storage`.
 
 #### Compatibility and migration
 

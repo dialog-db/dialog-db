@@ -136,7 +136,15 @@ pub struct QueryLayer<'a> {
     /// The source maps of the rules laid over the read, each by the rule
     /// it describes: kept beside the overlay, not written into it, and
     /// read only to say a refusal of a laid rule as written
-    /// ([`Ephemeral::laid_maps`]).
+    /// ([`Ephemeral::laid_maps`]). No second model of a rule's names: each
+    /// is the stored projection of the laid rule's own written spelling,
+    /// made by the one encoder ([`SourceMap::encode`]) as the rule's
+    /// statement writes it, and read by the one decoder. It is the
+    /// transport because [`with`](Self::with) takes any [`Statement`]:
+    /// the rule is known only by the writes it makes by the time they
+    /// reach the layer, and its refusal is found from those writes.
+    ///
+    /// [`SourceMap::encode`]: dialog_query::rule::source::SourceMap::encode
     laid: Vec<(Entity, Value)>,
 }
 

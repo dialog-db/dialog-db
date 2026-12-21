@@ -876,14 +876,6 @@ fn compile_rule_as<T: Compile>(
     // premises before a shaped one was lowered, and the writes before one
     // holding a pattern was.
     let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
-    // The names a report about the stored rule may print, as written
-    // (see [`source::printed`]): what its source map holds.
-    let printed = match spelling {
-        Spelling::Stored if T::KIND == RuleKind::Deductive => {
-            source::printed(&conclusion, writes.as_ref())
-        }
-        _ => BTreeSet::new(),
-    };
     let canonical = match &writes {
         // A folding write's fold reads only variables its write names,
         // which the working spelling keeps as given.
@@ -964,10 +956,6 @@ fn compile_rule_as<T: Compile>(
     analysis.shaped = shaped;
     analysis.writes = run_writes.or(writes).map(Arc::new);
     analysis.canonical = Some(Arc::new(canonical.identity));
-    // A rule whose reports print no variable writes no map.
-    if !printed.is_empty() {
-        analysis.written = source::Written::of(canonical.labels, &printed);
-    }
 
     Ok(T::from_analysis(analysis))
 }

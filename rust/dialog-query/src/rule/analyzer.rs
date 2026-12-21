@@ -42,7 +42,6 @@ use crate::reduce::{Aggregator, ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label};
-use crate::rule::source::Written;
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ};
@@ -224,14 +223,6 @@ pub struct AnalyzedRule {
     /// compiles. `None` for a rule the engine writes for itself, which takes
     /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
-    /// The labelling the canonical spelling was made by, each variable
-    /// as its author wrote it to its stored name: what the rule's source
-    /// map is read from ([`crate::rule::source`]). Set for a rule its
-    /// writer compiles; empty for one decoded from a stored body, which
-    /// holds no name its author wrote, and for one the engine writes for
-    /// itself. No part of what the rule is: rules differing in it alone
-    /// are equal.
-    pub written: Written,
     /// The rule's head as a set of writes, over the working spelling's
     /// variables: what it asserts and retracts. `None` for a folding
     /// rule, whose head is `conclusion` and its folds.
@@ -352,7 +343,6 @@ impl AnalyzedRule {
             graph: DependencyGraph::default(),
             reduce: Vec::new(),
             authored: None,
-            written: Written::default(),
             canonical: None,
             writes: None,
             shaped: true,
@@ -980,7 +970,6 @@ pub(crate) fn analyze_head(
         graph,
         reduce: entries,
         authored: None,
-        written: Written::default(),
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),

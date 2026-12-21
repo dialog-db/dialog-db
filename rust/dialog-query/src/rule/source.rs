@@ -39,7 +39,6 @@ use crate::rule::canonical::Identity;
 use crate::term::Term;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
-use std::sync::{Arc, OnceLock};
 
 use crate::corpus::{Entity, Value};
 use crate::rule::deductive::rename::{Rename, variables};
@@ -112,16 +111,20 @@ impl Error for SourceMapError {}
 
 impl SourceMap {
     /// The map of the labelling `labels` a rule's canonical spelling was
-    /// made by, each variable as given to its name in the identity:
-    /// every name the labelling changed, but one the engine made up for
-    /// itself (beginning with a NUL) or one already in the canonical
-    /// spelling (beginning with `~`), which tells a reader nothing the
-    /// stored body does not. `None` when no name is left.
-    pub(crate) fn of_labels(labels: &Rename) -> Option<SourceMap> {
+    /// made by, each variable as given to its name in the identity, of
+    /// the names in `printed` alone ([`printed`]): every such name the
+    /// labelling changed, but one the engine made up for itself
+    /// (beginning with a NUL) or one already in the canonical spelling
+    /// (beginning with `~`), which tells a reader nothing the stored body
+    /// does not. `None` when no name is left.
+    pub(crate) fn of_labels(labels: &Rename, printed: &BTreeSet<String>) -> Option<SourceMap> {
         let mut names: Vec<Name> = labels
             .iter()
             .filter(|(written, stored)| {
-                written != stored && !written.starts_with('\u{0}') && !written.starts_with('~')
+                printed.contains(*written)
+                    && written != stored
+                    && !written.starts_with('\u{0}')
+                    && !written.starts_with('~')
             })
             .map(|(written, stored)| Name {
                 stored: stored.clone(),
@@ -133,6 +136,23 @@ impl SourceMap {
         }
         names.sort();
         Some(SourceMap { names })
+    }
+
+    /// Record this map of `subject` into `update` as the engine's own: its
+    /// one `dialog.source/names` fact, on `subject`, encoded by
+    /// [`encode`](Self::encode).
+    pub(crate) fn record(&self, subject: &Entity, update: &mut impl Update) {
+        update.record(
+            names_attr(),
+            subject.clone(),
+            self.encode(),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+
+    /// Withdraw this map of `subject` from `update` as the engine's own.
+    pub(crate) fn unrecord(&self, subject: &Entity, update: &mut impl Update) {
+        update.unrecord(names_attr(), subject.clone(), self.encode());
     }
 
     /// The names, sorted by their stored spelling.
@@ -316,107 +336,13 @@ fn stored_variables(spelling: &Identity) -> BTreeSet<String> {
     names
 }
 
-/// A source map carried by a compiled rule: display only, so it is no
-/// part of what the rule is, and two rules differing in it alone are
-/// equal. Holds the labelling the rule's canonical spelling was made by,
-/// and the map's facts once they are first asked for: a rule laid over
-/// every read of a query writes them each time.
-#[derive(Debug, Clone, Default)]
-pub struct Written(Option<Arc<Labelled>>);
-
-/// A labelling and the map's facts made from it.
-#[derive(Debug)]
-struct Labelled {
-    /// Each variable as given, to its stored name.
-    labels: Rename,
-    /// The map and its facts, made on first ask.
-    facts: OnceLock<Option<Facts>>,
-}
-
-/// A map and its facts, of one subject.
-#[derive(Debug)]
-struct Facts {
-    /// The entity the map describes.
-    subject: Entity,
-    /// The map.
-    map: SourceMap,
-    /// Its names, encoded.
-    names: Value,
-}
-
-impl PartialEq for Written {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Written {
-    /// The map of the labelling `labels`, of the names in `printed`
-    /// alone ([`printed`]).
-    pub(crate) fn of(mut labels: Rename, printed: &BTreeSet<String>) -> Self {
-        labels.retain(|written, _| printed.contains(written));
-        if labels.is_empty() {
-            return Written::default();
-        }
-        Written(Some(Arc::new(Labelled {
-            labels,
-            facts: OnceLock::new(),
-        })))
-    }
-
-    /// The map the labelling holds, as [`SourceMap::of_labels`] reads it.
-    pub fn map(&self) -> Option<SourceMap> {
-        let labelled = self.0.as_deref()?;
-        match labelled.facts.get() {
-            Some(facts) => facts.as_ref().map(|facts| facts.map.clone()),
-            None => SourceMap::of_labels(&labelled.labels),
-        }
-    }
-
-    /// The map's facts as `subject`'s, made once.
-    fn facts(&self, subject: &Entity) -> Option<&Facts> {
-        let labelled = self.0.as_deref()?;
-        let made = labelled
-            .facts
-            .get_or_init(|| {
-                SourceMap::of_labels(&labelled.labels).map(|map| Facts {
-                    subject: subject.clone(),
-                    names: map.encode(),
-                    map,
-                })
-            })
-            .as_ref()?;
-        // A labelling is one rule's, whose identity does not change.
-        (made.subject == *subject).then_some(made)
-    }
-
-    /// Record the map of `subject` into `update` as the engine's own:
-    /// its `dialog.source/names`, on `subject`.
-    pub(crate) fn record(&self, subject: &Entity, update: &mut impl Update) {
-        if let Some(facts) = self.facts(subject) {
-            update.record(
-                names_attr(),
-                subject.clone(),
-                facts.names.clone(),
-                dialog_corpus::Cardinality::Many,
-            );
-        }
-    }
-
-    /// Withdraw the map of `subject` from `update` as the engine's own.
-    pub(crate) fn unrecord(&self, subject: &Entity, update: &mut impl Update) {
-        if let Some(facts) = self.facts(subject) {
-            update.unrecord(names_attr(), subject.clone(), facts.names.clone());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::{SourceMap, SourceMapError, body_variables};
+    use crate::Statement as _;
     use crate::corpus::Value;
     use crate::rule::deductive::rename::Rename;
     use crate::rule::{DeductiveRule, InductiveRule};
@@ -431,7 +357,9 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        SourceMap::of_labels(&labels).expect("a map")
+        let printed: BTreeSet<String> =
+            ["layer", "text", "this", "\u{0}0"].map(String::from).into();
+        SourceMap::of_labels(&labels, &printed).expect("a map")
     }
 
     /// A map holds every name the labelling changed and none it made up;
@@ -579,7 +507,14 @@ mod tests {
             "assert!": { "with": body["with"] }, "when": body["when"]
         }))
         .expect("an induction");
-        assert!(induction.source_map().is_none());
+        let mut installed = crate::Changes::new();
+        induction.assert(&mut installed);
+        assert!(
+            installed
+                .iter()
+                .all(|(_, the, _)| the.as_str() != "dialog.source/names"),
+            "an induction writes no map"
+        );
     }
 
     /// A rule decoded from its stored body has no map, so installing it
@@ -590,5 +525,62 @@ mod tests {
         let decoded = DeductiveRule::decode(&rule.encode()).expect("it decodes");
         assert!(decoded.source_map().is_none());
         assert_eq!(decoded.this(), rule.this());
+    }
+
+    /// Two deductions differing in their variables' names and in the
+    /// order of their premises are one rule: one identity, one body. Each
+    /// keeps its own map, of its own written name.
+    #[dialog_common::test]
+    fn it_keeps_each_spelling_its_map_under_one_identity() {
+        let spelled = |layer: &str, text: &str, reversed: bool| -> DeductiveRule {
+            let mut when = vec![
+                serde_json::json!({
+                    "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                    "where": { "this": var("this"), "title": var(text) }
+                }),
+                serde_json::json!({
+                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+                    "where": { "this": var("this"), "layer": var(layer) }
+                }),
+            ];
+            if reversed {
+                when.reverse();
+            }
+            // A head field is the variable of its name: the head names
+            // the title as the body does.
+            let mut head = serde_json::Map::new();
+            head.insert(
+                text.to_string(),
+                serde_json::json!({ "the": "mail/body", "as": "text:", "in": var(layer) }),
+            );
+            serde_json::from_value(serde_json::json!({
+                "deduce": { "with": head },
+                "when": when
+            }))
+            .expect("a deduction")
+        };
+        let (one, two) = (
+            spelled("layer", "text", false),
+            spelled("place", "words", true),
+        );
+        assert_eq!(one.this(), two.this(), "one identity");
+        assert_eq!(one.encode(), two.encode(), "one body");
+        let written = |rule: &DeductiveRule| -> Vec<String> {
+            rule.source_map()
+                .expect("a map")
+                .names()
+                .iter()
+                .map(|name| name.written.clone())
+                .collect()
+        };
+        assert_eq!(written(&one), vec!["layer"]);
+        assert_eq!(written(&two), vec!["place"]);
+        let stored =
+            |rule: &DeductiveRule| rule.source_map().expect("a map").names()[0].stored.clone();
+        assert_eq!(
+            stored(&one),
+            stored(&two),
+            "both name the one stored variable"
+        );
     }
 }
