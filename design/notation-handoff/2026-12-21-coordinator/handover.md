@@ -49,6 +49,9 @@ don't change.
   first-match macro order the design had ruled out. He had to correct
   both, and it cost his trust.
 
+- Workers clean disk only inside their own worktree. Deleting another
+  worktree's target dir killed a running suite on 2026-12-21.
+
 ## Decided on 2026-12-21
 
 All of these are in the decisions table (commits 8ffebbaa4 to 7b300e855).
