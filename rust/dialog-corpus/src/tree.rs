@@ -1671,6 +1671,22 @@ pub fn is_rule_storage(the: &str) -> bool {
     RULE_STORAGE.contains(&the)
 }
 
+/// The attributes a source map is stored as: the entity it describes
+/// (`dialog.source/of`, a rule's today) and the names it holds
+/// (`dialog.source/names`, each name as stored and as written). A map is
+/// an entity of its own, `source:<hash>`, beside its subject and no part
+/// of it: the engine writes it when a rule is installed through its API
+/// ([`Update::record`](crate::Update::record)), and reads it only to say
+/// a stored name as its author wrote it. No application writes one
+/// ([`is_reserved`]).
+pub const SOURCE_STORAGE: [&str; 2] = ["dialog.source/of", "dialog.source/names"];
+
+/// Whether `the` is one of the attributes a source map is stored as
+/// ([`SOURCE_STORAGE`]).
+pub fn is_source_storage(the: &str) -> bool {
+    SOURCE_STORAGE.contains(&the)
+}
+
 /// The names under `dialog.` outside rule storage that the engine writes
 /// as its own through a statement ([`Update::record`](crate::Update::record)):
 /// a command's marker, a rule's set-aside report, a command's lifecycle
@@ -1714,14 +1730,15 @@ pub fn is_attribute_storage(the: &str) -> bool {
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]) or one of
+/// [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
 pub fn is_engine_written(the: &str) -> bool {
-    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
+    is_rule_storage(the) || is_source_storage(the) || ENGINE_WRITTEN.contains(&the)
 }
 
 /// The names under `dialog.` an application still writes, each a

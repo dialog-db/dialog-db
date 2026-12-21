@@ -27,7 +27,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::is_rule_storage;
+use dialog_corpus::tree::{is_rule_storage, is_source_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -368,7 +368,8 @@ fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
 }
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
-/// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
+/// beside it, [`dialog_corpus::tree::RULE_STORAGE`]) or of its source
+/// map ([`dialog_corpus::tree::SOURCE_STORAGE`]), written as the
 /// engine's own ([`Update::record`]): what an upgrade or a `(retract
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
 /// A fact under any other attribute is written as an application's, so a
@@ -385,7 +386,7 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) || is_source_storage(self.the.as_str()) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
@@ -393,7 +394,7 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) || is_source_storage(self.the.as_str()) {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
@@ -406,8 +407,11 @@ impl Statement for RuleFact {
 /// resolution looks the rule up by, the `conclusion` concept it was
 /// written against, the `source` body, and the `reads` reverse index
 /// over the body's attributes that lets commit-time dispatch close its
-/// trigger footprint over derivation. Retracting the same rule erases
-/// those facts, uninstalling it.
+/// trigger footprint over derivation. Beside them, the rule's source
+/// map, where it has one ([`SourceMap`](crate::rule::source::SourceMap)):
+/// its variables as its author wrote them, an entity of its own that is
+/// no part of the rule's identity. Retracting the same rule erases those
+/// facts, uninstalling it.
 ///
 /// A rule that holds a pattern is stored as any other, its body in
 /// format 5 (see [`body`](crate::rule::body)).
@@ -451,6 +455,7 @@ impl Statement for &DeductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
+        self.analysis().written.record(&rule_entity, update);
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -471,6 +476,7 @@ impl Statement for &DeductiveRule {
         for derives in derives_entities(self) {
             update.unrecord(derives_attr(), rule_entity.clone(), Value::Entity(derives));
         }
+        self.analysis().written.unrecord(&rule_entity, update);
     }
 }
 
@@ -486,8 +492,9 @@ impl Statement for DeductiveRule {
 
 /// Asserting an [`InductiveRule`] installs it as `dialog.rule/*` facts:
 /// the `source` body (shared attribute with deductive rules — hydration
-/// dispatches on the head field), the `induces` head index, and the
-/// `on` trigger index dispatch probes by touched attribute. Retracting
+/// dispatches on the head field), the `induces` head index, the `on`
+/// trigger index dispatch probes by touched attribute, and the rule's
+/// source map where it has one. Retracting
 /// the same rule erases those facts, uninstalling it. A rule that holds
 /// a pattern is stored in format 5.
 impl Statement for &InductiveRule {
@@ -523,6 +530,7 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
+        self.analysis().written.record(&rule_entity, update);
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -541,6 +549,7 @@ impl Statement for &InductiveRule {
         for (the, is) in labels(self) {
             update.unrecord(the, rule_entity.clone(), is);
         }
+        self.analysis().written.unrecord(&rule_entity, update);
     }
 }
 

@@ -52,6 +52,8 @@ pub mod premises;
 mod strict_tests;
 
 pub(crate) mod reference;
+/// A rule's source map: its variables as its author wrote them.
+pub mod source;
 /// Rules as statements: `dialog.rule/*` vocabulary and install-by-assert.
 pub mod statement;
 /// Type inference over a rule's premises.
@@ -954,6 +956,9 @@ fn compile_rule_as<T: Compile>(
     analysis.shaped = shaped;
     analysis.writes = run_writes.or(writes).map(Arc::new);
     analysis.canonical = Some(Arc::new(canonical.identity));
+    if spelling == Spelling::Stored {
+        analysis.written = source::Written::of(canonical.labels);
+    }
 
     Ok(T::from_analysis(analysis))
 }

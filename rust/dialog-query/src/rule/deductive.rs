@@ -915,10 +915,31 @@ impl DeductiveRule {
                 .map_err(body::BodyError::Undecodable)?;
             descriptor.compile()
         };
-        let rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
+        let mut rule = compiled.map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
         body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
             .map_err(body::BodyError::Undecodable)?;
+        // A stored body holds no name its author wrote: a rule decoded
+        // from one has no source map, so installing it again (an
+        // upgrade) writes none. The analysis was made here, and is the
+        // rule's alone.
+        if let Some(analysis) = Arc::get_mut(&mut rule.analysis) {
+            analysis.written = Default::default();
+        }
         Ok(rule)
+    }
+
+    /// This rule's source map: each variable its stored body renames, as
+    /// its author wrote it (see [`source`](crate::rule::source)). `None`
+    /// for a rule decoded from a stored body, and for one whose stored
+    /// body names every variable as it was written.
+    pub fn source_map(&self) -> Option<crate::rule::source::SourceMap> {
+        self.analysis.written.map()
+    }
+
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.canonical_spelling()
     }
 }
 
