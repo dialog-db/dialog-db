@@ -329,7 +329,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
-    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&asked, relations) {
+    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
         let at = core
             .when
             .iter()
@@ -2657,7 +2657,8 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
 /// equality as written (`closed_deduce`), so it is refused here alike,
 /// never answered through the read's type (#1078), and so is a select,
 /// which keeps a tie to a number its read reads (`closed_select`). A read
-/// under `unless` counts, as the number written into it is refused.
+/// under `unless` does not count: a number it cannot hold makes it
+/// exclude nothing, and the body still holds (#1171).
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
@@ -2687,35 +2688,11 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         return None;
     }
     let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
-    // What must hold, and what reads under `unless`: the number written
-    // into a negated read is refused as the claim compiles it, so the
-    // number tied to it is refused alike, though that `unless` only
-    // excludes nothing.
-    let mut written: Vec<Member> = Vec::new();
-    let mut negated: Vec<Member> = Vec::new();
-    let mut pending: Vec<(&Syntax, bool)> = premises
+    let written: Vec<Member> = premises
         .iter()
-        .rev()
-        .map(|premise| (premise, false))
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
-    while let Some((premise, under)) = pending.pop() {
-        match (premise.applies(), premise) {
-            (Some("unless"), Syntax::Application(_, operand)) => {
-                pending.extend(operand.items.iter().rev().map(|item| (item, true)));
-            }
-            _ if under => negated.push(Member::at(premise.clone(), Vec::new())),
-            _ => written.push(Member::at(premise.clone(), Vec::new())),
-        }
-    }
-    let reads: Vec<(String, String, bool)> = typed_reads(&written, relations)
-        .into_iter()
-        .map(|(name, word, _)| (name, word, false))
-        .chain(
-            typed_reads(&negated, relations)
-                .into_iter()
-                .map(|(name, word, _)| (name, word, true)),
-        )
-        .collect();
+    let reads = typed_reads(&written, relations);
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
         let mut class: Vec<&str> = vec![variable];
@@ -2736,23 +2713,18 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 && super::claim::number(word)
                 && super::claim::as_number(word, &value).is_none()
         });
-        if let Some((name, word, under)) = misread {
+        if let Some((name, word, _)) = misread {
             let tied = match name == variable {
                 true => String::new(),
                 false => format!(", which ?{variable} is tied to,"),
             };
-            let why = match under {
-                false => format!(
+            return Some((
+                premise.clone(),
+                Error::Refused(format!(
                     "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
                      {word}: `{constant}` is no {word}, so the body holds of nothing"
-                ),
-                true => format!(
-                    "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
-                     {word} under `unless`: `{constant}` is no {word}, so that `unless` \
-                     excludes nothing, as `{constant}` written into the read is refused (#1171)"
-                ),
-            };
-            return Some((premise.clone(), Error::Refused(why)));
+                )),
+            ));
         }
     }
     None

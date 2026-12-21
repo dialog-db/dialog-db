@@ -234,14 +234,19 @@ fn closed_keeping(
     Ok((head, body))
 }
 
-/// The variables the reads in `tree` read, within `unless` and other
-/// nesting as well.
+/// The variables the reads in `tree` read where they must hold, within
+/// `or` and other nesting as well. A read under `unless` is left out: a
+/// variable only it reads takes the number, as on `feat/m1.2`, which the
+/// claim refuses where the read cannot hold it (#1171).
 fn read_variables(tree: &Syntax, found: &mut Vec<String>) {
-    if crate::phase::formula_parts(tree).is_some() || crate::phase::typed(tree).is_some() {
+    if crate::phase::formula_parts(tree).is_some()
+        || crate::phase::typed(tree).is_some()
+        || tree.applies() == Some("unless")
+    {
         return;
     }
     match tree {
-        // `unless`, `or` and the like: what they hold is read.
+        // `or` and the like: what they hold is read.
         Syntax::Application(operator, operand)
             if !tree.is_read() && matches!(&**operator, Syntax::Reference(_)) =>
         {

@@ -735,16 +735,52 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
     Ok(())
 }
 
+/// A number tied to a variable read where the body must hold and under
+/// `unless` by a type that cannot hold it is answered, not refused: the
+/// `unless` excludes nothing for that number, so the body holds of each
+/// row its positive read matches. The integers that are no natural `-3`
+/// are x:3, and the floats `3.5` that are no integer are x:4, in the
+/// select and the deduce alike. Whether a number written into such a read
+/// is accepted too is #1171.
+#[dialog_common::test]
+async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (at, (body, expected)) in [
+        ("(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)", "x:3"),
+        ("(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)", "x:4"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut notebook = notebook(&facts()).await?;
+        let (_, said) = notebook
+            .submit(&format!("(claim (:u{at}/v any) :xyz.u{at}/v)"))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
+        let document = format!("(deduce (?p :u{at}/v ?x) {body})");
+        match notebook.submit(&document).await {
+            Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
+            other => {
+                wrong.push(format!("{document}: {:?}", other.map(|(_, said)| said)));
+                continue;
+            }
+        }
+        let concluded = answered(&mut notebook, &format!("(select (?p :u{at}/v ?v))")).await?;
+        if selected != set(&[expected]) || concluded != selected {
+            wrong.push(format!("{body}: select {selected:?}, deduce {concluded:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// A number tied to a read whose number type does not hold it, a
 /// fraction tied to an integer or a natural or a negative tied to a
 /// natural, is refused as `Refused` in every form, however the tie is
 /// spelled, and so is a number past a sized type's range: each form
 /// keeps the tie as written, so it is refused at the check, not answered
-/// through the read's type (3.5 matching the integer 3). A number tied to
-/// a variable a read under `unless` cannot hold is refused too, read
-/// positively as well or not, as the same number written into that read
-/// is: that `unless` excludes nothing, which is almost certainly a
-/// mistake (whether to accept it is #1171).
+/// through the read's type (3.5 matching the integer 3).
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() -> Result<()> {
     let mut notebook = notebook(&facts()).await?;
@@ -762,10 +798,6 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :a/n ?x) (?x = 2.5)",
         "(?p :a/n ?x) (?x = -3)",
         "(?p :s/n8 ?x) (?x = 300)",
-        "(?p :a/f ?f) (unless (?p :a/i ?x)) (?x = 3.5)",
-        "(?p :a/f ?f) (unless (?p :a/i ?y)) (?x = 3.5) (?x = ?y)",
-        "(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)",
-        "(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)",
     ]
     .into_iter()
     .enumerate()
