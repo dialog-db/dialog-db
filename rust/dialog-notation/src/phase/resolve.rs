@@ -220,6 +220,22 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     let forms = |members: &[Member]| -> Vec<Syntax> {
         members.iter().map(|member| member.form.clone()).collect()
     };
+    // A read of no declared type whose variable a number written out is
+    // tied to is read through the type the variable's other reads give
+    // it (#1071), as Dialog-DB reads it where no number is tied.
+    let lensed: Vec<Member> = core
+        .when
+        .iter()
+        .zip(hole_lenses(&forms(&core.when), relations))
+        .map(|(member, form)| Member {
+            form,
+            ..member.clone()
+        })
+        .collect();
+    let core = &Core {
+        when: lensed,
+        ..core.clone()
+    };
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
         || super::view::compares_a_number(&forms(&core.unless))
@@ -289,7 +305,31 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             .unwrap_or_default();
         return Err((at, error));
     }
-    if let Some((tie, error)) = tied_across_number_types(&premises, relations) {
+    // What must not hold is asked too: a hole read under `unless` is one
+    // a tied number cannot be read through (`tied_across_number_types`).
+    let asked: Vec<Syntax> = premises
+        .iter()
+        .cloned()
+        .chain(core.unless.iter().map(|member| {
+            Syntax::Application(
+                Box::new(Syntax::Reference("unless".into())),
+                crate::syntax::Parameters {
+                    items: vec![member.form.clone()],
+                    terms: Default::default(),
+                },
+            )
+        }))
+        .collect();
+    if let Some((tie, error)) = tied_across_number_types(&asked, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == tie)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
         let at = core
             .when
             .iter()
@@ -506,6 +546,9 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let Some(unfit) = super::view::unfit(&declared, bound) else {
                 continue;
             };
+            if let Some(error) = met_into(&member.form, name, &declared, &unfit, when, relations) {
+                return Some((member.written(&[]), error));
+            }
             return Some((
                 member.written(&[]),
                 Error::Mistyped(Box::new(crate::Mistyped {
@@ -518,6 +561,61 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         }
     }
     None
+}
+
+/// The refusal of `write`, which concludes `?name` into a `float` claim,
+/// where the premises read `?name`, or a variable `=` ties to it, as
+/// `float` and as a whole-number type, so that it holds the whole
+/// numbers both hold, `bound` (#1078). Such a value is
+/// read from a claim of the type it is written into, so telling the
+/// author to bind it from one says nothing; a whole number concluded
+/// into a `float` claim waits for widening (R78), so it is
+/// [`Error::Unsupported`]. None where no read of `?name` is of
+/// `declared`.
+fn met_into(
+    write: &Syntax,
+    name: &str,
+    declared: &Type,
+    bound: &str,
+    when: &[Member],
+    relations: &Relations,
+) -> Option<Error> {
+    let word = declared.word()?;
+    let whole = |word: &str| matches!(word, "natural" | "integer");
+    // `float64` is the same 64-bit float (R78(6) drops the word).
+    if !matches!(word, "float" | "float64") || !whole(bound) {
+        return None;
+    }
+    let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
+    let mut class: std::collections::BTreeSet<String> = [name.to_string()].into();
+    loop {
+        let before = class.len();
+        for (this, is) in premises.iter().filter_map(tied_variables) {
+            if class.contains(this) || class.contains(is) {
+                class.insert(this.to_string());
+                class.insert(is.to_string());
+            }
+        }
+        if class.len() == before {
+            break;
+        }
+    }
+    let reads = typed_reads(when, relations);
+    let read_as = |wanted: &dyn Fn(&str) -> bool| {
+        reads
+            .iter()
+            .find(|(variable, read, _)| class.contains(variable) && wanted(read))
+            .map(|(variable, read, _)| (variable.clone(), read.clone()))
+    };
+    let float = |read: &str| matches!(read, "float" | "float64");
+    let (through, read) = read_as(&|read| float(read))?;
+    let (other, narrower) = read_as(&|read| whole(read))?;
+    Some(Error::Unsupported(format!(
+        "{write} writes ?{name}, which is read as {read} (?{through}) and as {narrower} \
+         (?{other}), so it holds the numbers both hold, {bound}: a value of {bound} concluded \
+         into a claim of {word} is not widened yet; read ?{name} through the claim of {read} \
+         alone, or write it into a claim of {bound}"
+    )))
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
@@ -1795,18 +1893,28 @@ pub(crate) fn members_read_as(
                 Syntax::Variable(variable) => variable,
                 _ => return None,
             };
-            let kinds = reads.get(variable).filter(|kinds| kinds.len() > 1)?;
-            Some((name.to_string(), kinds.clone()))
+            // A field read as `any` and one sized float is that float: a
+            // number written into it is read through the float (#1071).
+            // Beside any other type, `any` stays one more type, refused.
+            let kinds = reads.get(variable).map(|kinds| {
+                let narrowed = held(kinds.clone());
+                match narrowed.as_slice() {
+                    [Type::Word(word)] if sized_float(word) => narrowed,
+                    _ => kinds.clone(),
+                }
+            });
+            let kinds = kinds.filter(|kinds| kinds.len() > 1)?;
+            Some((name.to_string(), kinds))
         })
         .collect()
 }
 
-/// The number types, `any` among them, the facts of `written` read each
-/// variable as, by the claim each fact fits in `relations`, each type
-/// once and in the order first read: a member of a concept read as two
-/// or more gives each ([`Claim::read_as`]). Unlike [`variable_types`],
-/// `any` beside another type is kept, since arithmetic and a number
-/// tied to the variable are told by every read.
+/// The number types the facts of `written` read each variable as, by
+/// the claim each fact fits in `relations`, each type once and in the
+/// order first read: a member of a concept read as two or more gives each
+/// ([`Claim::read_as`]), `any` among them: each check that reads a hole
+/// through the type the variable's other reads give it does so itself,
+/// where Dialog-DB does (#1071).
 pub(crate) fn number_reads(
     written: &[Member],
     relations: &Relations,
@@ -1825,6 +1933,37 @@ pub(crate) fn number_reads(
     }
     reads.retain(|_, kinds| !kinds.is_empty());
     reads
+}
+
+/// The variables a read of a relation claimed as `any` reads among
+/// `premises` as a fact's own value, `(?p :a/any ?v)` or one already
+/// written through a type, `(?p :a/any (float32 ?v))`: holes Dialog-DB
+/// reads through the type the variable's other reads give it. A hole
+/// read as a record's member or a concept's field is not among them.
+pub(crate) fn plain_holes(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    premises
+        .iter()
+        .filter_map(|premise| {
+            let (Some(subject), relation, value) = fact_parts(premise)? else {
+                return None;
+            };
+            let name = match typed(&value) {
+                Some((_, Syntax::Variable(name))) => name.clone(),
+                _ => match &value {
+                    Syntax::Variable(name) => name.clone(),
+                    _ => return None,
+                },
+            };
+            relation
+                .as_label()
+                .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+                .filter(|claim| matches!(claim.value, Type::Any))
+                .map(|_| name)
+        })
+        .collect()
 }
 
 /// The types the facts among `premises` give each variable they read, by
@@ -1848,7 +1987,198 @@ pub(crate) fn variable_types(
     }
     claimed_kinds
         .into_iter()
-        .map(|(name, kinds)| (name, held(kinds)))
+        .map(|(name, kinds)| (name, narrowest_numbers(held(kinds))))
+        .collect()
+}
+
+/// `kinds`, the types of the reads of one value, with the number types
+/// `natural`, `integer` and `float` it is read as kept to the narrowest of
+/// them: a value read as two holds what both hold (#1078), so one a
+/// natural and an integer read is a natural, and one an integer and a
+/// float read is an integer.
+fn narrowest_numbers(mut kinds: Vec<Type>) -> Vec<Type> {
+    const RANKED: [&str; 3] = ["natural", "integer", "float"];
+    let rank = |kind: &Type| match kind {
+        Type::Word(word) => RANKED.iter().position(|number| number == word),
+        _ => None,
+    };
+    if let Some(narrowest) = kinds.iter().filter_map(rank).min() {
+        kinds.retain(|kind| rank(kind).is_none_or(|at| at == narrowest));
+    }
+    kinds
+}
+
+/// `premises` with each read of a relation claimed as `any` whose value
+/// is a variable tied, by positive `=` alone or along a chain of them, to
+/// a number written out, and which the other reads of `premises` read as
+/// one sized float type, written as a read through that type:
+/// `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` reads `(?p :a/any (float32
+/// ?v))`. The undeclared read is a hole the other reads fill (#1071):
+/// Dialog-DB reads it through the inferred type where the variable stays
+/// a variable, but a variable tied to a number is that number in every
+/// read of it ([`crate::expand::closure`]), which a read of `any` would
+/// compare exactly. Every other premise is as it is.
+pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
+    let numeric = |value: &Syntax| {
+        matches!(
+            value,
+            Syntax::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+        )
+    };
+    let mut root: std::collections::BTreeMap<String, String> = Default::default();
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let mut constants: Vec<String> = Vec::new();
+    for premise in premises {
+        match formula_parts(premise) {
+            Some((Syntax::Variable(a), "=", Syntax::Variable(b))) => {
+                let (a, b) = (find(&root, a), find(&root, b));
+                if a != b {
+                    root.insert(a, b);
+                }
+            }
+            Some(
+                (Syntax::Variable(this), "=", constant) | (constant, "=", Syntax::Variable(this)),
+            ) if numeric(constant) => {
+                constants.push(this.clone());
+            }
+            _ => {}
+        }
+    }
+    if constants.is_empty() {
+        return premises.to_vec();
+    }
+    let tied: std::collections::BTreeSet<String> =
+        constants.iter().map(|name| find(&root, name)).collect();
+    // What must hold types the variable; a read under `unless` does not.
+    let written: Vec<Member> = premises
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let reads = number_reads(&written, relations);
+    // The one declared number type each class of tied variables is read as.
+    let mut lens: std::collections::BTreeMap<String, Option<String>> = Default::default();
+    for (name, kinds) in &reads {
+        let class = find(&root, name);
+        if !tied.contains(&class) {
+            continue;
+        }
+        for kind in kinds {
+            let Type::Word(word) = kind else {
+                continue;
+            };
+            lens.entry(class.clone())
+                .and_modify(|held| {
+                    if held.as_deref() != Some(word.as_str()) {
+                        *held = None;
+                    }
+                })
+                .or_insert_with(|| Some(word.clone()));
+        }
+    }
+    premises
+        .iter()
+        .map(|premise| lensed(premise, &lens, &root, relations))
+        .collect()
+}
+
+/// `premise` with a read of a relation claimed as `any` whose variable's
+/// class `lens` names a sized float type written as a read through it
+/// ([`hole_lenses`]). A read under `unless` is left as it is: Dialog-DB
+/// does not narrow what must not hold, so a number tied to such a hole is
+/// refused instead ([`tied_across_number_types`]).
+fn lensed(
+    premise: &Syntax,
+    lens: &std::collections::BTreeMap<String, Option<String>>,
+    root: &std::collections::BTreeMap<String, String>,
+    relations: &Relations,
+) -> Syntax {
+    fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let Some((Some(subject), relation, value)) = fact_parts(premise) else {
+        return premise.clone();
+    };
+    let Syntax::Variable(name) = &value else {
+        return premise.clone();
+    };
+    // Only a sized float has a lens a number written out can be read
+    // through, `(float32 0.1)` (`super::typed_number`); a natural or an
+    // integer holds a whole number as it is written.
+    let Some(Some(word)) = lens.get(&find(root, name)) else {
+        return premise.clone();
+    };
+    if !sized_float(word) {
+        return premise.clone();
+    }
+    let hole = relation
+        .as_label()
+        .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+        .is_some_and(|claim| matches!(claim.value, Type::Any));
+    match premise {
+        Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
+            let mut operand = operand.clone();
+            operand.items[1] = Syntax::Application(
+                Box::new(Syntax::Reference(word.as_str().into())),
+                crate::syntax::Parameters {
+                    items: vec![value.clone()],
+                    terms: Default::default(),
+                },
+            );
+            Syntax::Application(operator.clone(), operand)
+        }
+        _ => premise.clone(),
+    }
+}
+
+/// The variables a read of a relation claimed as `any` reads under
+/// `unless`, among `premises` (each `(unless …)` looked into) and
+/// `unless` (what must not hold, given apart): holes Dialog-DB does not
+/// narrow, since it narrows nothing that must not hold (#1073).
+pub(crate) fn unless_holes(
+    premises: &[Syntax],
+    unless: &[Syntax],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    let mut negated: Vec<Member> = unless
+        .iter()
+        .map(|form| Member::at(form.clone(), Vec::new()))
+        .collect();
+    for premise in premises {
+        if premise.applies() == Some("unless")
+            && let Syntax::Application(_, operand) = premise
+        {
+            negated.extend(
+                operand
+                    .items
+                    .iter()
+                    .map(|item| Member::at(item.clone(), Vec::new())),
+            );
+        }
+    }
+    any_reads(&negated, relations)
+}
+
+/// The variables a read of a relation claimed as `any` reads among
+/// `written`: holes.
+pub(crate) fn any_reads(
+    written: &[Member],
+    relations: &Relations,
+) -> std::collections::BTreeSet<String> {
+    claimed(written, relations)
+        .into_iter()
+        .filter(|(_, kind, _)| matches!(kind, Type::Any))
+        .map(|(name, _, _)| name)
         .collect()
 }
 
@@ -1927,6 +2257,70 @@ pub(crate) fn tied_across_number_types(
         return None;
     }
     let kinds = number_reads(&written, relations);
+    // The variables a read of a relation claimed as `any` reads: holes.
+    let holes: std::collections::BTreeSet<String> = claimed(&written, relations)
+        .into_iter()
+        .filter(|(_, kind, _)| matches!(kind, Type::Any))
+        .map(|(name, _, _)| name)
+        .collect();
+    // The holes a tied number can be read through: a fact's value read as
+    // a bare variable, which `hole_lenses` writes through the narrowed
+    // type. One read as a record's member or a concept's field, or read
+    // under `unless`, which Dialog-DB does not narrow, cannot be: a number
+    // tied to it is refused as before (#1071).
+    let hole_value = |premise: &Syntax| -> Option<String> {
+        let (Some(subject), relation, value) = fact_parts(premise)? else {
+            return None;
+        };
+        // A read `hole_lenses` already wrote through its type is one too.
+        let name = match typed(&value) {
+            Some((_, Syntax::Variable(name))) => name.clone(),
+            _ => match &value {
+                Syntax::Variable(name) => name.clone(),
+                _ => return None,
+            },
+        };
+        relation
+            .as_label()
+            .and_then(|label| relations.fitting(label, subject, &value, false).ok())
+            .filter(|claim| matches!(claim.value, Type::Any))
+            .map(|_| name)
+    };
+    let plain: std::collections::BTreeSet<String> =
+        premises.iter().filter_map(&hole_value).collect();
+    // Decided read by read: a variable some read takes as a member or a
+    // concept's field is such a hole, though another reads it plainly.
+    let members_of: std::collections::BTreeSet<String> = premises
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .flat_map(|premise| {
+            let read = [Member::at(premise.clone(), Vec::new())];
+            let as_plain: Option<String> = hole_value(premise);
+            any_reads(&read, relations)
+                .into_iter()
+                .filter(move |name| as_plain.as_deref() != Some(name.as_str()))
+        })
+        .collect();
+    let mut unlensed: std::collections::BTreeSet<String> = Default::default();
+    for premise in premises {
+        if premise.applies() != Some("unless") {
+            continue;
+        }
+        if let Syntax::Application(_, operand) = premise {
+            let inner: Vec<Member> = operand
+                .items
+                .iter()
+                .map(|item| Member::at(item.clone(), Vec::new()))
+                .collect();
+            unlensed.extend(
+                claimed(&inner, relations)
+                    .into_iter()
+                    .filter(|(_, kind, _)| matches!(kind, Type::Any))
+                    .map(|(name, _, _)| name),
+            );
+        }
+    }
+    let any = Type::Any;
     // The classes the equalities of two variables tie, each by a root.
     let mut root: std::collections::BTreeMap<String, String> = Default::default();
     fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
@@ -1962,6 +2356,56 @@ pub(crate) fn tied_across_number_types(
                 }
             }
         }
+        let in_class = |set: &std::collections::BTreeSet<String>| {
+            set.iter().any(|name| find(&root, name) == class)
+        };
+        // A hole tied to a typed read takes that type (#1071).
+        let narrowed: Vec<&Type> = match read.len() > 1 {
+            true => read
+                .iter()
+                .copied()
+                .filter(|kind| !matches!(kind, Type::Any))
+                .collect(),
+            false => read.clone(),
+        };
+        // The number must be one that type holds: `0.1` tied to a variable
+        // `any` and `natural` read is no value of both.
+        if let ([Type::Word(word)], Syntax::Constant(value)) = (narrowed.as_slice(), constant)
+            && members.iter().any(|name| holes.contains(name.as_str()))
+            && super::claim::number(word)
+            && super::claim::as_number(word, value).is_none()
+        {
+            return Some((
+                (*premise).clone(),
+                Error::Refused(format!(
+                    "{premise} ties {constant} to ?{this}, which a claim of {word} reads, and \
+                     {constant} is no {word}: no value is both, so the premises would match \
+                     nothing. Write a number {word} holds, or read ?{this} through a claim \
+                     that holds {constant}"
+                )),
+            ));
+        }
+        // A tied number is read through the narrowed type only where the
+        // check can write every hole read through it: plain reads of a
+        // fact's value, none under `unless` beside one that must hold
+        // (Dialog-DB narrows neither a concept's field nor what must not
+        // hold), and a sized float type, `float32` or `float64`, which
+        // `hole_lenses` writes the hole through; through `integer` or
+        // `natural` a stored fraction reads rounded down while the number
+        // matches it exactly, and through an unsized `float` a rule or a
+        // concept compares the number exactly with the hole.
+        // Any other is refused as before.
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if sized_float(word));
+        let member_hole = in_class(&members_of);
+        let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
+        if lensable {
+            read = narrowed;
+        } else if in_class(&holes)
+            && !read.iter().any(|kind| matches!(kind, Type::Any))
+            && read.iter().any(|kind| matches!(kind, Type::Word(_)))
+        {
+            read.push(&any);
+        }
         if read.len() > 1 {
             let read: Vec<Type> = read.into_iter().cloned().collect();
             return Some((
@@ -1983,12 +2427,18 @@ pub(crate) fn tied_across_number_types(
 /// every read of it holds, the meet of them ([`primitives`]), so the reads
 /// it refuses are those Dialog-DB's inference refuses, here where the
 /// author can act on it and named in the author's terms ([`typed_reads`]).
-/// `any`, and a fact whose value may be missing, take nothing away; a
-/// sized number, `float32` among them, reads every number, so it narrows
-/// nothing, while a natural and an integer read beside it still contradict.
-/// Two number types are compared only through one in milestone 1, as
-/// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
-/// them by exact value (#1078).
+/// `any` takes nothing away. A fact whose value may be missing, `(?p :a/n
+/// (option ?y))`, is typed as its claim reads it, as a record's member
+/// that may be missing is (#1077). Beside a read that requires the value,
+/// a fact that must be there or a `=` tying it, a missing value matches
+/// nothing, so what the fact holds where it is there must agree with that
+/// read. Reads that all may be missing are not compared: they match where
+/// every one is missing. A sized number, `float32` among them, reads every
+/// number, so it narrows nothing, while a natural and an integer read
+/// beside it still contradict.
+/// Two number types meet as the numbers both hold ([`meet_values`]):
+/// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
+/// by exact value (#1078).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -2007,35 +2457,103 @@ pub(crate) fn read_as_disjoint_types(
             root.insert(this, is);
         }
     }
+    // A value only facts whose value may be missing read, and no `=`
+    // ties, may be missing in every read: missing matches missing, so
+    // reads of it of no common type still answer where all are missing
+    // (#1077). A value some read requires is there, and each read of it
+    // must hold it.
+    let mut required: std::collections::BTreeSet<String> = premises
+        .iter()
+        .filter_map(tied_variables)
+        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
+        .collect();
+    for premise in premises {
+        let members = super::read::split(premise, &Vec::new())
+            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        for (name, _, optional) in typed_reads(&members, relations) {
+            if !optional {
+                required.insert(find(&root, &name));
+            }
+        }
+    }
     // What each value may be so far, and each read of it: its variable,
     // its type word, what that type reads and the premise reading it.
-    type Read = (String, String, u8, usize);
+    type Read = (String, String, u8, usize, bool);
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
-        for (name, word) in typed_reads(&members, relations) {
+        // `optional`: the fact's whole value may be missing, however the
+        // option is written, `(option ?y)`, `(option (float ?y))` or
+        // `(option (option ?y))`; a record's member that may be missing
+        // is read as its type and joins as any read does.
+        for (name, word, optional) in typed_reads(&members, relations) {
+            // A value only facts that may be missing read is compared only
+            // for number types: reads of no common type match where all
+            // are missing (#1077), but two number types would meet through
+            // a lens (below).
+            let must = required.contains(&find(&root, &name));
+            if !must && !optional {
+                continue;
+            }
             let Some(read) = primitives(&word) else {
                 continue;
             };
             let (may, reads) = met
                 .entry(find(&root, &name))
                 .or_insert_with(|| (read, Vec::new()));
-            if *may & read == 0 {
+            let Some(both) = meet_values(*may, read) else {
+                if !must {
+                    continue;
+                }
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
-                let (first, was, _, there) = reads
+                let (first, was, _, there, _) = reads
                     .iter()
-                    .find(|(_, _, earlier, _)| earlier & read == 0)
+                    .find(|(_, _, earlier, _, _)| meet_values(*earlier, read).is_none())
                     .or(reads.last())?;
                 let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
                 return Some((premise.clone(), error));
+            };
+            // A fact whose value may be missing, read as a number type
+            // another read of the value does not hold, meets it only where
+            // Dialog-DB reads the fact as it reads a join of the two, which
+            // it does not yet do: it reads the fact through the other read's
+            // type. Refused, as before #1078 met number types.
+            let crossed = |a: u8, b: u8| a & b & 0b111 == 0 && a & 0b111 != 0 && b & 0b111 != 0;
+            // Tied by `=` alike: a rule's closure makes the two one
+            // variable, so its reads would meet as above.
+            if let Some((first, was, _, there, _)) =
+                reads.iter().find(|(_, _, earlier, _, earlier_optional)| {
+                    (optional || *earlier_optional) && crossed(*earlier, read)
+                })
+            {
+                let error =
+                    optional_across_refused(premise, &name, &word, first, was, *there == at);
+                return Some((premise.clone(), error));
             }
-            *may &= read;
-            reads.push((name, word, read, at));
+            *may = both;
+            reads.push((name, word, read, at, optional));
         }
     }
     None
+}
+
+/// Whether a fact's value as written may be missing: an `option` at any
+/// depth of the wrapping around it, `(option ?y)`, `(option (float ?y))`,
+/// `(option (option ?y))`. A record's member that may be missing is not
+/// its fact's value.
+fn may_be_missing(value: &Syntax) -> bool {
+    let mut at = value;
+    loop {
+        if option(at).is_some() {
+            return true;
+        }
+        match typed(at) {
+            Some((_, inner)) => at = inner,
+            None => return false,
+        }
+    }
 }
 
 /// Each variable the facts of `written` read and the type word the read
@@ -2045,9 +2563,9 @@ pub(crate) fn read_as_disjoint_types(
 /// a type, `(natural ?x)`, that type as well; and a concept's member read
 /// as several number types each of them ([`Claim::read_as`]). A record's
 /// member that may be missing is read as its type, which a value it holds
-/// is; a fact whose whole value may be missing, `(?p :a/i (option ?y))`,
-/// types nothing, since Dialog-DB does not type it.
-fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String)> {
+/// is, and so is a fact whose whole value may be missing, `(?p :a/i
+/// (option ?y))`, which the compile types as Dialog-DB reads it (#1077).
+fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String, bool)> {
     fn word(kind: &Type) -> Option<String> {
         match kind {
             Type::Word(word) => Some(word.clone()),
@@ -2093,16 +2611,13 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
             _ => {}
         }
     }
-    let mut known = Vec::new();
+    let mut known: Vec<(String, String, bool)> = Vec::new();
     for member in written {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
         };
         if let (Syntax::Variable(name), Some(_)) = (subject, relation.as_label()) {
-            known.push((name.clone(), "entity".to_string()));
-        }
-        if option(&value).is_some() {
-            continue;
+            known.push((name.clone(), "entity".to_string(), false));
         }
         let Some(claim) = relation
             .as_label()
@@ -2110,7 +2625,12 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         else {
             continue;
         };
-        bind(&value, &claim.value, &mut known);
+        let mut bound = Vec::new();
+        bind(&value, &claim.value, &mut bound);
+        // A fact whose whole value may be missing reads its value only
+        // where it is there ([`read_as_disjoint_types`]).
+        let optional = may_be_missing(&value);
+        known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
         if let Syntax::Map(entries) = &value {
             for (key, value) in entries {
                 let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
@@ -2120,13 +2640,94 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
                         kinds
                             .iter()
                             .filter_map(word)
-                            .map(|word| (name.clone(), word)),
+                            .map(|word| (name.clone(), word, false)),
                     );
                 }
             }
         }
     }
     known
+}
+
+/// The first positive `=` tying a variable, directly or through other
+/// variables it is tied to, to a number that a number type it is read as
+/// does not hold: `(?p :a/i ?x) (?x = 3.5)`, or a negative tied to a
+/// natural, or a number past a sized type's range. A rule writes the
+/// number into the read, which the claim refuses; a deduce keeps the
+/// equality as written (`closed_deduce`), so it is refused here alike,
+/// never answered through the read's type (#1078), and so is a select,
+/// which keeps a tie to a number its read reads (`closed_select`). A read
+/// under `unless` does not count: a number it cannot hold makes it
+/// exclude nothing, and the body still holds (#1171).
+pub(crate) fn tied_to_what_its_read_cannot_hold(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    let number = |value: &Syntax| match value {
+        Syntax::Constant(
+            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+        ) => Some(value.clone()),
+        _ => None,
+    };
+    let pinned: Vec<(&Syntax, &str, &Syntax, Value)> = premises
+        .iter()
+        .filter_map(|premise| {
+            let (left, name, right) = formula_parts(premise)?;
+            if name != "=" {
+                return None;
+            }
+            match (left, right) {
+                (Syntax::Variable(this), constant) | (constant, Syntax::Variable(this)) => {
+                    number(constant).map(|value| (premise, this.as_str(), constant, value))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if pinned.is_empty() {
+        return None;
+    }
+    let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let reads = typed_reads(&written, relations);
+    for (premise, variable, constant, value) in pinned {
+        // The variables tied to `variable`.
+        let mut class: Vec<&str> = vec![variable];
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for (this, is) in &ties {
+                for (from, to) in [(this, is), (is, this)] {
+                    if class.contains(from) && !class.contains(to) {
+                        class.push(to);
+                        grown = true;
+                    }
+                }
+            }
+        }
+        let misread = reads.iter().find(|(name, word, _)| {
+            class.contains(&name.as_str())
+                && super::claim::number(word)
+                && super::claim::as_number(word, &value).is_none()
+        });
+        if let Some((name, word, _)) = misread {
+            let tied = match name == variable {
+                true => String::new(),
+                false => format!(", which ?{variable} is tied to,"),
+            };
+            return Some((
+                premise.clone(),
+                Error::Refused(format!(
+                    "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
+                     {word}: `{constant}` is no {word}, so the body holds of nothing"
+                )),
+            ));
+        }
+    }
+    None
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
@@ -2177,6 +2778,66 @@ fn primitives(word: &str) -> Option<u8> {
     })
 }
 
+/// The kinds of value both `a` and `b` hold ([`primitives`]), where a number
+/// type is the set of numbers it holds: a natural is an integer and a whole
+/// float is an integer, so a natural and an integer meet at the naturals,
+/// and a float and a whole number at the whole number (the maintainer,
+/// 2026-12-18; #1078). Dialog-DB's inference meets them alike
+/// (`Primitive::meet_values`). `None` where no value is of both.
+fn meet_values(a: u8, b: u8) -> Option<u8> {
+    const NUMBERS: u8 = 0b111;
+    let (left, right) = (a & NUMBERS, b & NUMBERS);
+    let mut both = a & b;
+    if left != 0 && right != 0 && left & right == 0 {
+        // Narrowest first: a number type of one side is in the meet when
+        // the other side holds it or a wider type.
+        for rank in 0..3 {
+            let bit = 1 << rank;
+            let other = if left & bit != 0 {
+                right
+            } else if right & bit != 0 {
+                left
+            } else {
+                continue;
+            };
+            if other >> rank != 0 {
+                both |= bit;
+            }
+        }
+    }
+    (both != 0).then_some(both)
+}
+
+/// The refusal of `premise`, which reads `?this` as `word` where `?first` is
+/// read as `was`, another number type, and one of the two reads is of a
+/// fact whose value may be missing (`(option …)`), with `itself` as in
+/// [`disjoint_refused`]: Dialog-DB reads such a fact through the type of
+/// the read beside it, a stored `4.3` as the natural `4`, so it would match
+/// where the two are not one number.
+fn optional_across_refused(
+    premise: &Syntax,
+    this: &str,
+    word: &str,
+    first: &str,
+    was: &str,
+    itself: bool,
+) -> Error {
+    let read = match (this == first, itself) {
+        (true, false) => {
+            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
+        }
+        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
+        (false, _) => format!(
+            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
+        ),
+    };
+    Error::Unsupported(format!(
+        "{read}, one of them a fact that may be missing: a value read through a fact that may \
+         be missing and through a claim of another number type is not matched by its exact \
+         value yet (#1078); read it through claims of one number type"
+    ))
+}
+
 /// The refusal of `premise`, which reads `?this` as `word` where `?first`,
 /// the same variable or one a `=` ties to it, is read as `was`, a type no
 /// value is of as well, by `premise` `itself` or another
@@ -2198,21 +2859,6 @@ fn disjoint_refused(
             "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
         ),
     };
-    if super::claim::number(word) && super::claim::number(was) {
-        // A number type is the set of numbers it holds, and a value read as
-        // two holds what both do, matched by its exact value as a read of
-        // `any` is: a natural and an integer meet at the naturals, a float
-        // and a whole number at the whole floats. Dialog-DB does not infer
-        // that meet yet (the maintainer, 2026-12-18; #1078, milestone 1.1).
-        return Error::Unsupported(format!(
-            "{read}: two number types are not compared with one another yet. Matching them \
-             by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
-             at the naturals, and a float matches a natural or an integer where it is a \
-             whole number equal to it. Until then, read the value through claims of one number \
-             type, or declare one of the claims with a type that holds them both (a sized type, \
-             float32 or any)"
-        ));
-    }
     Error::Refused(format!(
         "{read}: no value is both, so the premises would match nothing"
     ))
@@ -2363,14 +3009,16 @@ fn typed_members(
             // variable, as a variable read by several claims holds a value
             // of each ([`variable_types`]): the one of them that holds
             // every other, `float` of a `float` and an `any` read, so a
-            // write of the member is checked against each.
+            // write of the member is checked against each. Of the number
+            // types, the narrowest: a natural and an integer read meet at
+            // the naturals (#1078).
             let found = variable.and_then(|variable| {
-                let kinds: Vec<Type> = held(
+                let kinds: Vec<Type> = narrowest_numbers(held(
                     known
                         .iter()
                         .filter(|(name, _, _)| name == variable)
                         .map(|(_, kind, _)| kind.clone()),
-                );
+                ));
                 known.iter().find(|(name, _, _)| name == variable).map(
                     |(_, kind, bound_optional)| {
                         let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());

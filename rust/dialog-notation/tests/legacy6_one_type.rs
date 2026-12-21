@@ -181,7 +181,9 @@ async fn it_rounds_a_float32_sum_alike_under_unless() -> Result<()> {
 
 /// Every mix of number types in arithmetic, written by name, infix,
 /// nested, under `unless` and in `!=`, is refused at the check as
-/// `Error::Unsupported`: two number types, `any`, a quotient (a float)
+/// `Error::Unsupported`: two number types, `any` that no other read
+/// narrows (one a `float32` read narrows is a `float32`, #1071,
+/// `type_hole.rs`), a quotient (a float)
 /// into a natural, a difference of naturals (an integer) into a natural,
 /// a floor (an integer) into a float, and a number written out that the
 /// type does not hold, `1e39` past `float32`'s range.
@@ -196,7 +198,6 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
         "(?p :a/n ?x) (?p :r/f32 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
         "(?p :a/f ?x) (?p :a/f32 ?y) ({:of ?x :with ?y} math/sum ?r)",
         "(?p :a/any ?x) (?p :r/any ?r) ({:of ?x :times 2} math/product ?r)",
-        "(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)",
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math/quotient ?r)",
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :subtract 1} math/difference ?r)",
         "(?p :a/f ?x) (?p :r/f ?r) ({:of ?x} math/floor ?r)",
@@ -310,32 +311,43 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
 }
 
 /// A number tied to a concept's field whose variable the concept's body
-/// reads as two number types is refused at the check as `Unsupported`,
-/// as one tied to the variable is: written in the field or tied to it by
-/// `=`, in either order of the body's reads. A concept whose field is
-/// read as one type is not.
+/// reads as two declared number types, `float` and `float32`, is refused
+/// at the check as `Unsupported`, as one tied to the variable is: written
+/// in the field or tied to it by `=`, in either order of the body's
+/// reads. A field read from a relation of no declared type and from a
+/// `float32` one is a `float32`: the undeclared read is a hole the other
+/// fills (#1071), so a number tied to it is accepted, in either order
+/// (`type_hole.rs` checks what it answers). A concept whose field is read
+/// as one type is accepted too.
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_field_read_as_two_number_types() -> Result<()> {
     let mut wrong = Vec::new();
+    let reads = [
+        "(select (?p :c/k {:x 0.1}))",
+        "(select (?p :c/k {:x ?x}) (?x = 0.1))",
+    ];
     for concept in [
-        "(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))",
-        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x) (?p :a/any ?x))",
+        "(concept (?p :c/k {:x ?x}) (?p :a/f ?x) (?p :a/f32 ?x))",
+        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x) (?p :a/f ?x))",
     ] {
-        for read in [
-            "(select (?p :c/k {:x 0.1}))",
-            "(select (?p :c/k {:x ?x}) (?x = 0.1))",
-        ] {
+        for read in reads {
             let refused = refusals(&format!("{concept} {read}"));
             if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
                 wrong.push(format!("{concept} {read}: {refused:?}"));
             }
         }
     }
-    let refused = refusals(
-        "(concept (?p :c/j {:x ?x}) (?p :a/f32 ?x)) (select (?p :c/j {:x ?x}) (?x = 0.1))",
-    );
-    if !refused.is_empty() {
-        wrong.push(format!("one type: {refused:?}"));
+    for concept in [
+        "(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))",
+        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x) (?p :a/any ?x))",
+        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x))",
+    ] {
+        for read in reads {
+            let refused = refusals(&format!("{concept} {read}"));
+            if !refused.is_empty() {
+                wrong.push(format!("{concept} {read}: {refused:?}"));
+            }
+        }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
