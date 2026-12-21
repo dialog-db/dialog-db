@@ -146,7 +146,7 @@ As of 08:30 UTC 2026-12-21, integration head `0a58e560b`.
 |---|---|---|---|
 | #1182 | concept over a macro's claim, read the same in either order | green on d7cb1de47; integration merged in at 4c9c4340a, CI re-running | squash: `fix(notation)!: read a concept over a claim a rule about syntax declares the same in either order (#1182)` |
 | #1181 | carries feat/m1.2 (#1168) | MERGED as 770f23c68 | merge commit: `feat(notation)!: carry feat/m1.2 (#1168 number typing) into feat/notation-integration (#1181)` |
-| #1184 | feat/macros into integration | review READY; conflicts after #1181, macros session merging integration in, then re-arm on its new head | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
+| #1184 | feat/macros into integration | review READY; 1df37849f (integration merged in after #1181), CI running, merge watcher armed | merge commit: `feat(notation)!: merge feat/macros into feat/notation-integration (#1184)` |
 | #1176 | feat/m3 bounded keyed reads | be398066f failed the Perf gate; M3 is pushing the rule-dispatch fix | merge commit: `perf(query): merge feat/m3 bounded keyed reads into feat/notation-integration (#1176)` |
 | #1185 | source maps | cff292bc5, CI and review | squash |
 | #1193 | permutation harness, 252 documents | draft, red on purpose: lands last, after #1190, #1191 and #1192 | squash |
