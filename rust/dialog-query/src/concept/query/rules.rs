@@ -533,6 +533,7 @@ impl ConceptRules {
             binds: binds.clone(),
             env: scope.clone(),
             proved: None,
+            relative: None,
             viewed: None,
             narrowing: None,
         };

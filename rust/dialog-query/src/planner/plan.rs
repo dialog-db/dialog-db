@@ -51,6 +51,15 @@ pub struct Header {
     /// such a variable, since the comparison keeps the answer exact. `None`
     /// when no comparison of the rule proved one, which is most rules.
     pub proved: Option<Arc<Environment>>,
+    /// The comparisons of two variables among the premises of the same
+    /// rule, each read from the side of either variable ([`RelativeBound`]). A
+    /// read of a keyed collection whose key one of them compares with a
+    /// variable bound by an earlier step takes its key range from each
+    /// incoming row: a concept read by its key operand, an attribute read
+    /// of a collection's entries by its attribute variable, over which
+    /// the bound is restated. `None` when the rule compares no two
+    /// variables.
+    pub relative: Option<Arc<[RelativeBound]>>,
     /// Of a formula under `unless`, each output variable the rule reads
     /// through a sized number type ([`Kind::sized_view`]), with its type: the
     /// formula reads the value it makes through the type before it
@@ -63,6 +72,27 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
+}
+
+/// A comparison of two variables, read as a bound of one of them: `key`
+/// is at least (`lower`) or at most the value of `other`, inclusive or
+/// not. A rule's comparison `(< ?k ?hi)` gives two: `?k` is below `?hi`,
+/// and `?hi` is above `?k`.
+///
+/// A constant comparison proves a range at plan time (`Header::proved`).
+/// This one gives a range only at evaluation, from the value an earlier
+/// step bound `other` to, which is how a window whose bounds are facts
+/// narrows the scan of its list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelativeBound {
+    /// The variable the comparison bounds.
+    pub key: String,
+    /// The variable whose value bounds it.
+    pub other: String,
+    /// Whether `other` is a lower bound of `key`, else an upper one.
+    pub lower: bool,
+    /// Whether `key` may equal `other`.
+    pub inclusive: bool,
 }
 
 /// A finalized, ready-to-execute query step produced by the planner.
@@ -242,11 +272,16 @@ impl Plan {
         Env: crate::Scope<'a>,
     {
         match self {
-            Plan::Scan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
             Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
-            Plan::Concept(header, query) => {
-                query.evaluate_proved(selection, env, header.proved, header.narrowing, descent)
-            }
+            Plan::Concept(header, query) => query.evaluate_proved(
+                selection,
+                env,
+                header.proved,
+                header.relative,
+                header.narrowing,
+                descent,
+            ),
             Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -302,7 +337,7 @@ impl Plan {
         match self {
             // A scan boxes its own stream; boxing it again would only add
             // an allocation.
-            Plan::Scan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
             Plan::OptionalScan(_, query) => {
                 Box::pin(query.evaluate_within(env, selection, descent))
             }
@@ -310,6 +345,7 @@ impl Plan {
                 selection,
                 env,
                 header.proved,
+                header.relative,
                 header.narrowing,
                 descent,
             )),
@@ -321,6 +357,30 @@ impl Plan {
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
             Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
         }
+    }
+}
+
+/// The rows of an attribute scan, the step `header` heads. A scan of the
+/// entries of a keyed collection whose key a comparison of the rule bounds
+/// by a variable an earlier step binds ([`Header::relative`]) reads each
+/// row by the key range that row binds
+/// ([`DynamicAttributeQuery::evaluate_each_row`]); every other scan reads
+/// as it is.
+fn scan<'a, Env, M: Selection + 'a>(
+    query: DynamicAttributeQuery,
+    header: Header,
+    selection: M,
+    env: &'a Env,
+    descent: Descent<'a>,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    match header.relative {
+        Some(relative) if query.takes_relative_bound(&header.env, &relative) => {
+            query.evaluate_each_row(env, selection, relative, descent)
+        }
+        _ => query.evaluate_within(env, selection, descent),
     }
 }
 
