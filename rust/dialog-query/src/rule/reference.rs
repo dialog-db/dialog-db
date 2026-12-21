@@ -667,6 +667,9 @@ fn constant(tag: &str, payload: &Node) -> Option<Reference> {
         ("entity:", Node::Text(value)) => ENTITY.reference_of(value.as_bytes()),
         ("symbol:", Node::Text(value)) => SYMBOL.reference_of(value.as_bytes()),
         ("boolean:", Node::Bool(value)) => BOOLEAN.reference_of(&[u8::from(*value)]),
+        ("decimal:", Node::Text(text)) => {
+            NUMBER.reference_of(&text.parse::<dialog_number::Number>().ok()?.to_bytes())
+        }
         ("natural:" | "integer:" | "float:", Node::Number(content)) => NUMBER.reference_of(content),
         ("bytes:", payload) => Reference::hash(&bytes_of(payload)?),
         ("record:", payload) => RECORD.reference_of(&bytes_of(payload)?),

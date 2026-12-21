@@ -1511,6 +1511,7 @@ fn misfit(
             variable,
             declared: declared.to_string(),
             bound,
+            folds: false,
         })))
     };
     // An operand that holds no number is refused, whatever kind of
@@ -2182,6 +2183,7 @@ fn posted(
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
+                                folds: false,
                             }))));
                         }
                         continue;

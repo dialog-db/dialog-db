@@ -27,6 +27,8 @@ pub use query::*;
 
 /// Type conversion formulas (to_string, parse_number)
 pub mod conversions;
+/// Exact decimal formulas and their precision checks.
+pub mod decimal;
 /// Deriving an entity (entity/derive, entity/from)
 pub mod entity;
 /// Boolean logic formulas (and, or, not)

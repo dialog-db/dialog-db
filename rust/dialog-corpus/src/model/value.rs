@@ -9,7 +9,6 @@ use std::{
     fmt::{Debug, Display, Formatter, Result as FmtResult},
     hash::{Hash, Hasher},
     marker::PhantomData,
-    mem,
     str::FromStr,
 };
 
@@ -18,8 +17,64 @@ use crate::{
     Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
 };
 use base58::{FromBase58, ToBase58};
-use dialog_number::Number;
+use dialog_number::{Number, Rounding};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use std::borrow::Cow;
+use std::ops::Deref;
+
+/// A finite number. A read through a scaled attribute remembers the
+/// view for cardinality-one write-back. Only the number enters identity.
+#[derive(Clone, Debug)]
+pub struct Decimal {
+    number: Box<Number>,
+    places: Option<u32>,
+}
+
+impl Deref for Decimal {
+    type Target = Number;
+    fn deref(&self) -> &Number {
+        &self.number
+    }
+}
+
+impl PartialEq for Decimal {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+impl PartialOrd for Decimal {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        self.number.partial_cmp(&other.number)
+    }
+}
+impl Display for Decimal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        Display::fmt(&self.number, f)
+    }
+}
+
+impl FromStr for Decimal {
+    type Err = dialog_number::DecimalError;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self {
+            number: Box::new(text.parse()?),
+            places: None,
+        })
+    }
+}
+
+impl Value {
+    /// Construct an exact decimal, rejecting infinities and NaN.
+    pub fn decimal(number: Number) -> Result<Self, dialog_number::DecimalError> {
+        number
+            .decimal_scale()
+            .ok_or(dialog_number::DecimalError::NonFinite)?;
+        Ok(Self::Decimal(Decimal {
+            number: Box::new(number),
+            places: None,
+        }))
+    }
+}
 
 /// All value type representations a [`Fact`](crate::Fact) may carry
 ///
@@ -58,6 +113,8 @@ pub enum Value {
     SignedInt(i128),
     /// A floating point number
     Float(f64),
+    /// An exact decimal, encoded in the shared number band.
+    Decimal(Decimal),
     /// TBD structured data (flatbuffers?)
     Record(Vec<u8>),
     /// A symbol type, used to distinguish attributes from other strings
@@ -80,6 +137,7 @@ enum Bare<'a> {
     UnsignedInt(u128),
     SignedInt(i128),
     Float(f64),
+    Decimal(String),
     Record(&'a Vec<u8>),
     Symbol(&'a Relation),
     Composite(&'a Composite),
@@ -95,6 +153,7 @@ impl Value {
             Value::UnsignedInt(natural) => Bare::UnsignedInt(*natural),
             Value::SignedInt(integer) => Bare::SignedInt(*integer),
             Value::Float(float) => Bare::Float(*float),
+            Value::Decimal(n) => Bare::Decimal(n.to_string()),
             Value::Record(record) => Bare::Record(record),
             Value::Symbol(relation) => Bare::Symbol(relation),
             Value::Composite(composite) => Bare::Composite(composite),
@@ -119,7 +178,28 @@ impl Value {
         if kind.is_view() {
             return self.viewed_through(kind);
         }
+        if self.data_type().is_number() && kind == ValueDataType::Decimal {
+            let n = self.number()?;
+            n.decimal_scale()?;
+            // No commit writes a number past the place limit, so one here
+            // is a peer's. Every decimal and integer read omits it (the
+            // integer arms and `decimal:N` through `decimal_round`, which
+            // refuses it), so no peer reads it as a different number.
+            // TODO(#1159): report such a row as set aside once replicas
+            // report data set aside, instead of omitting it silently.
+            if n.exceeds_decimal_places() {
+                return None;
+            }
+            return Value::decimal(n).ok();
+        }
         Some(match (self, kind) {
+            (Value::Decimal(n), ValueDataType::Float) => Value::Float(n.to_f64()),
+            (Value::Decimal(n), ValueDataType::SignedInt) => {
+                Value::SignedInt(n.decimal_round(0, Rounding::Floor).ok()?.to_i128()?)
+            }
+            (Value::Decimal(n), ValueDataType::UnsignedInt) => {
+                Value::UnsignedInt(n.decimal_round(0, Rounding::Floor).ok()?.to_u128()?)
+            }
             (Value::UnsignedInt(natural), ValueDataType::SignedInt) => {
                 Value::SignedInt(i128::try_from(natural).ok()?)
             }
@@ -180,6 +260,10 @@ impl Value {
             return None;
         }
         Some(match (viewed, view) {
+            (Value::Decimal(n), ValueDataType::DecimalPlaces(scale)) => Value::Decimal(Decimal {
+                number: Box::new(n.decimal_round(scale, Rounding::Floor).ok()?),
+                places: Some(scale),
+            }),
             // NaN is one value: narrowing it may keep or drop its payload
             // depending on the target, so it reads as the canonical NaN on
             // every target.
@@ -187,6 +271,16 @@ impl Value {
             (Value::Float(float), ValueDataType::F32) => Value::Float(f64::from(float as f32)),
             (viewed, _) => viewed,
         })
+    }
+
+    /// The view through which a constant or write observes stored numbers.
+    pub(crate) fn lens(&self) -> ValueDataType {
+        match self {
+            Self::Decimal(Decimal {
+                places: Some(n), ..
+            }) => ValueDataType::DecimalPlaces(*n),
+            _ => self.data_type(),
+        }
     }
 
     /// Whether a reader of `asserted`'s type observes this stored value as
@@ -200,7 +294,7 @@ impl Value {
         if self.data_type().is_number() && asserted.data_type().is_number() {
             return self
                 .clone()
-                .viewed_as(asserted.data_type())
+                .viewed_as(asserted.lens())
                 .is_some_and(|viewed| viewed.same_number(asserted));
         }
         self == asserted
@@ -216,6 +310,7 @@ impl Value {
             match value {
                 Value::UnsignedInt(_) => 0,
                 Value::SignedInt(_) => 1,
+                Value::Decimal(_) => 3,
                 _ => 2,
             }
         }
@@ -302,17 +397,21 @@ impl Value {
             (Value::Float(_), Value::UnsignedInt(_) | Value::SignedInt(_)) => {
                 other.cmp_number(self).map(Ordering::reverse)
             }
+            // Last and out of line: a decimal is rare, and keeping its
+            // order out of this match keeps the common numbers' order small.
+            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => decimal_order(self, other),
             _ => None,
         }
     }
 
     /// The number this value is, when it is one: the identity the band keys
     /// it by.
-    fn number(&self) -> Option<Number> {
+    pub fn number(&self) -> Option<Number> {
         Some(match self {
             Value::UnsignedInt(natural) => Number::from(*natural),
             Value::SignedInt(integer) => Number::from(*integer),
             Value::Float(float) => Number::from(*float),
+            Value::Decimal(n) => (**n).clone(),
             _ => return None,
         })
     }
@@ -328,6 +427,18 @@ impl Value {
     /// were tagged) may name the right value under the wrong type; a slot
     /// that declares its type conforms it.
     pub fn conform(self, kind: ValueDataType) -> Value {
+        // A decimal the view holds, read through it. One it does not hold,
+        // such as a peer's past the place limit, is left as it is.
+        if matches!(
+            kind,
+            ValueDataType::Decimal | ValueDataType::DecimalPlaces(_)
+        ) && let Some(viewed) = self
+            .clone()
+            .viewed_as(kind)
+            .filter(|viewed| self.data_type().is_number() && viewed.same_number(&self))
+        {
+            return viewed;
+        }
         match (self, kind.storage()) {
             (Value::Entity(entity), ValueDataType::String) => Value::String(entity.to_string()),
             (Value::String(text), ValueDataType::Entity) => match Entity::from_str(&text) {
@@ -380,7 +491,7 @@ impl Value {
         match self {
             Value::String(text) => Entity::from_str(text).is_err(),
             Value::SignedInt(integer) => *integer < 0,
-            Value::Symbol(_) | Value::Record(_) | Value::Composite(_) => false,
+            Value::Decimal(_) | Value::Symbol(_) | Value::Record(_) | Value::Composite(_) => false,
             Value::Bytes(_)
             | Value::Entity(_)
             | Value::Boolean(_)
@@ -397,7 +508,7 @@ impl Serialize for Value {
         }
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry(self.data_type().uri(), &self.bare())?;
+        map.serialize_entry(&self.data_type().uri(), &self.bare())?;
         map.end()
     }
 }
@@ -480,6 +591,11 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                     let Integral(integer) = map.next_value()?;
                     Value::SignedInt(integer)
                 }
+                ValueDataType::Decimal => Value::Decimal(
+                    map.next_value::<String>()?
+                        .parse()
+                        .map_err(de::Error::custom)?,
+                ),
                 ValueDataType::Float => {
                     let float: f64 = map.next_value()?;
                     if float.is_nan() {
@@ -583,6 +699,7 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
 
 impl Value {
     /// Get the [`ValueDataType`] that corresponds to this variant of [`Value`]
+    #[inline]
     pub fn data_type(&self) -> ValueDataType {
         match self {
             Value::Bytes(_) => ValueDataType::Bytes,
@@ -592,6 +709,7 @@ impl Value {
             Value::UnsignedInt(_) => ValueDataType::UnsignedInt,
             Value::SignedInt(_) => ValueDataType::SignedInt,
             Value::Float(_) => ValueDataType::Float,
+            Value::Decimal(_) => ValueDataType::Decimal,
             Value::Record(_) => ValueDataType::Record,
             Value::Symbol(_) => ValueDataType::Symbol,
             Value::Composite(composite) => match composite.kind() {
@@ -611,23 +729,19 @@ impl Value {
     /// reference, for keying rows in memory.
     pub fn identity_key(&self) -> Vec<u8> {
         let mut key = Vec::with_capacity(17);
+        key.push(self.data_type().band(NUMBER_BAND).byte());
+        // Append borrowed payloads directly, without an intermediate Vec.
         match self {
-            Value::UnsignedInt(natural) => {
-                key.push(ValueDataType::Number as u8);
-                dialog_number::encode_u128(*natural, &mut key);
-            }
-            Value::SignedInt(integer) => {
-                key.push(ValueDataType::Number as u8);
-                dialog_number::encode_i128(*integer, &mut key);
-            }
-            Value::Float(float) => {
-                key.push(ValueDataType::Number as u8);
-                dialog_number::encode_f64(*float, &mut key);
-            }
-            other => {
-                key.push(other.data_type().band(NUMBER_BAND) as u8);
-                key.extend_from_slice(&other.to_bytes());
-            }
+            Value::UnsignedInt(natural) => dialog_number::encode_u128(*natural, &mut key),
+            Value::SignedInt(integer) => dialog_number::encode_i128(*integer, &mut key),
+            Value::Float(float) => dialog_number::encode_f64(*float, &mut key),
+            Value::Decimal(number) => key.extend_from_slice(&number.to_bytes()),
+            Value::Entity(entity) => key.extend_from_slice(entity.as_str().as_bytes()),
+            Value::String(text) => key.extend_from_slice(text.as_bytes()),
+            Value::Bytes(bytes) | Value::Record(bytes) => key.extend_from_slice(bytes),
+            Value::Symbol(attribute) => key.extend_from_slice(attribute.key_bytes()),
+            Value::Boolean(value) => key.push(u8::from(*value)),
+            Value::Composite(value) => key.extend_from_slice(&value.to_bytes()),
         }
         key
     }
@@ -642,6 +756,7 @@ impl Value {
             Value::UnsignedInt(value) => value.to_le_bytes().to_vec(),
             Value::SignedInt(value) => value.to_le_bytes().to_vec(),
             Value::Float(value) => value.to_le_bytes().to_vec(),
+            Value::Decimal(n) => n.to_bytes(),
             Value::Record(value) => value.to_owned(),
             // TODO: Change this to bytes of string representation
             Value::Symbol(value) => value.key_bytes().to_vec(),
@@ -659,6 +774,7 @@ impl Value {
             Value::UnsignedInt(number) => format!("uint:{}", number),
             Value::SignedInt(number) => format!("sint:{}", number),
             Value::Float(number) => format!("float:{}", number),
+            Value::Decimal(n) => format!("decimal:{n}"),
             Value::Record(record) => format!("record:{}", record.to_base58()),
             Value::Symbol(attribute) => format!("attribute:{}", attribute),
             Value::Composite(composite) => {
@@ -699,6 +815,7 @@ impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
             Value::Float(f) => f.to_le_bytes().hash(state),
+            Value::Decimal(n) => n.hash(state),
             Value::Bytes(b) => b.hash(state),
             Value::Entity(e) => e.hash(state),
             Value::Boolean(b) => b.hash(state),
@@ -712,6 +829,13 @@ impl Hash for Value {
     }
 }
 
+/// The order of two numbers, one of them a decimal, by value.
+#[cold]
+#[inline(never)]
+fn decimal_order(a: &Value, b: &Value) -> Option<Ordering> {
+    Some(a.number()?.cmp(&b.number()?))
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -721,6 +845,7 @@ impl PartialEq for Value {
             (Value::String(a), Value::String(b)) => a == b,
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
             (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
+            (Value::Decimal(a), Value::Decimal(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a.to_le_bytes() == b.to_le_bytes(),
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
@@ -781,6 +906,7 @@ impl FromStr for Value {
             "string" => Value::String(value.to_owned()),
             "uint" => Value::UnsignedInt(value.parse().map_err(to_dialog_error)?),
             "sint" => Value::SignedInt(value.parse().map_err(to_dialog_error)?),
+            "decimal" => Value::Decimal(value.parse().map_err(to_dialog_error)?),
             "float" => {
                 let float: f64 = value.parse().map_err(to_dialog_error)?;
                 if float.is_nan() {
@@ -826,6 +952,24 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
                 return Err(DialogCorpusError::InvalidValue(
                     "`number:` is not the type of a stored value".to_string(),
                 ));
+            }
+            ValueDataType::Decimal | ValueDataType::DecimalPlaces(_) => {
+                let n = Number::decode(&value)
+                    .map_err(|e| DialogCorpusError::InvalidValue(e.to_string()))?;
+                let decimal = Value::decimal(n)
+                    .map_err(|e| DialogCorpusError::InvalidValue(e.to_string()))?;
+                // `Value::decimal` refused a non-finite number. A stored
+                // decimal past the place limit, which no `decimal:` read
+                // holds, is a peer's and still decodes, so the replica
+                // holding it reads the rest (#1159).
+                if matches!(value_data_type, ValueDataType::DecimalPlaces(_))
+                    && !value_data_type.holds(&decimal)
+                {
+                    return Err(DialogCorpusError::InvalidValue(
+                        "invalid decimal payload".into(),
+                    ));
+                }
+                decimal
             }
             ValueDataType::Bytes => Value::Bytes(value),
             ValueDataType::Entity => Value::Entity(Entity::try_from(value)?),
@@ -1567,13 +1711,17 @@ pub enum ValueDataType {
     /// A list: `composite:list`, and a set, a list kept in its members'
     /// order, each once. Types a slot, never a key.
     List = 25,
+    /// Any finite decimal, including whole numbers.
+    Decimal = 27,
+    /// Decimal view with a specified number of fractional places.
+    DecimalPlaces(u32) = 28,
 }
 
 /// No variant takes [`ValueDataType::ATOM_REFERENCE`]'s byte.
 const _: () = {
     let mut at = 0;
     while at < ValueDataType::ALL.len() {
-        assert!(ValueDataType::ALL[at] as u8 != ValueDataType::ATOM_REFERENCE);
+        assert!(ValueDataType::ALL[at].byte() != ValueDataType::ATOM_REFERENCE);
         at += 1;
     }
 };
@@ -1589,8 +1737,42 @@ impl ValueDataType {
     /// not parse.
     pub const ATOM_REFERENCE: u8 = 26;
 
-    /// Every type, in discriminant order.
-    pub const ALL: [ValueDataType; 26] = [
+    /// Stable storage tag. Scaled declarations share their storage tag.
+    #[inline]
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::Bytes => 0,
+            Self::Entity => 1,
+            Self::Boolean => 2,
+            Self::String => 3,
+            Self::UnsignedInt => 4,
+            Self::SignedInt => 5,
+            Self::Float => 6,
+            Self::Record => 7,
+            Self::Symbol => 8,
+            Self::Number => 9,
+            Self::U8 => 10,
+            Self::U16 => 11,
+            Self::U32 => 12,
+            Self::U64 => 13,
+            Self::U128 => 14,
+            Self::I8 => 15,
+            Self::I16 => 16,
+            Self::I32 => 17,
+            Self::I64 => 18,
+            Self::I128 => 19,
+            Self::F32 => 20,
+            Self::F64 => 21,
+            Self::Composite => 22,
+            Self::Map => 23,
+            Self::CompositeRecord => 24,
+            Self::List => 25,
+            Self::Decimal | Self::DecimalPlaces(_) => 27,
+        }
+    }
+
+    /// Every unparameterized type, in discriminant order.
+    pub const ALL: [ValueDataType; 27] = [
         ValueDataType::Bytes,
         ValueDataType::Entity,
         ValueDataType::Boolean,
@@ -1617,11 +1799,14 @@ impl ValueDataType {
         ValueDataType::Map,
         ValueDataType::CompositeRecord,
         ValueDataType::List,
+        ValueDataType::Decimal,
     ];
 
     /// The entity that names this type, such as `text:`.
-    pub fn uri(&self) -> &'static str {
-        match self {
+    pub fn uri(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Decimal => "decimal:",
+            Self::DecimalPlaces(scale) => return Cow::Owned(format!("decimal:{scale}")),
             ValueDataType::Bytes => "bytes:",
             ValueDataType::Entity => "entity:",
             ValueDataType::Boolean => "boolean:",
@@ -1648,13 +1833,15 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
-        }
+        })
     }
 
     /// The name the release before type entities wrote for this type,
     /// which identities it computed hash.
-    pub fn legacy_name(&self) -> &'static str {
-        match self {
+    pub fn legacy_name(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Decimal => "decimal:",
+            Self::DecimalPlaces(scale) => return Cow::Owned(format!("decimal:{scale}")),
             ValueDataType::Bytes => "Bytes",
             ValueDataType::Entity => "Entity",
             ValueDataType::Boolean => "Boolean",
@@ -1681,12 +1868,16 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
-        }
+        })
     }
 
     /// The type `name` names: its entity (`text:`), or the name the
     /// release before type entities wrote (`Text`).
     pub fn named(name: &str) -> Option<Self> {
+        if let Some(text) = name.strip_prefix("decimal:").filter(|s| !s.is_empty()) {
+            let scale = text.parse::<u32>().ok()?;
+            return (text == scale.to_string()).then_some(Self::DecimalPlaces(scale));
+        }
         Self::ALL
             .into_iter()
             .find(|kind| kind.uri() == name || kind.legacy_name() == name)
@@ -1695,7 +1886,7 @@ impl ValueDataType {
 
 impl Serialize for ValueDataType {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.uri())
+        serializer.serialize_str(&self.uri())
     }
 }
 
@@ -1732,6 +1923,7 @@ impl ValueDataType {
             | ValueDataType::I64
             | ValueDataType::I128 => ValueDataType::SignedInt,
             ValueDataType::F32 | ValueDataType::F64 => ValueDataType::Float,
+            Self::DecimalPlaces(_) => Self::Decimal,
             // A record is held as the map it is.
             ValueDataType::CompositeRecord => ValueDataType::Map,
             other => other,
@@ -1754,6 +1946,9 @@ impl ValueDataType {
         if self == other {
             return true;
         }
+        if let (Self::DecimalPlaces(a), Self::DecimalPlaces(b)) = (self, other) {
+            return a <= b;
+        }
         match (self.storage(), other.storage()) {
             (UnsignedInt, UnsignedInt) | (SignedInt, SignedInt) => bits(self) <= bits(other),
             (UnsignedInt, SignedInt) => bits(self) < bits(other),
@@ -1773,7 +1968,8 @@ impl ValueDataType {
     pub fn is_view(self) -> bool {
         matches!(
             self,
-            ValueDataType::U8
+            Self::DecimalPlaces(_)
+                | ValueDataType::U8
                 | ValueDataType::U16
                 | ValueDataType::U32
                 | ValueDataType::U64
@@ -1846,6 +2042,7 @@ impl ValueDataType {
     }
 
     /// Whether this is one of the number types.
+    #[inline]
     pub fn is_number(self) -> bool {
         matches!(
             self,
@@ -1853,6 +2050,7 @@ impl ValueDataType {
                 | ValueDataType::SignedInt
                 | ValueDataType::Float
                 | ValueDataType::Number
+                | Self::Decimal
         ) || self.is_view()
     }
 
@@ -1862,6 +2060,9 @@ impl ValueDataType {
     /// band. A sized number type is keyed as its storage type's band.
     pub fn band(self, value_encoding: u32) -> Self {
         match self.storage() {
+            // Even in a tree with separate integer and float bands,
+            // decimal keys use the existing self-delimiting number slot.
+            Self::Decimal => Self::Number,
             ValueDataType::UnsignedInt | ValueDataType::SignedInt | ValueDataType::Float
                 if value_encoding == NUMBER_BAND =>
             {
@@ -1896,7 +2097,7 @@ impl ValueDataType {
 
     /// Unifies this type with the other type.
     pub fn unify(&self, other: &ValueDataType) -> Result<ValueDataType, TypeError> {
-        if mem::discriminant(self) != mem::discriminant(other) {
+        if self != other {
             Err(TypeError::TypeMismatch(*self, *other))
         } else {
             Ok(*self)
@@ -1927,12 +2128,14 @@ impl Display for ValueDataType {
 }
 
 impl From<u8> for ValueDataType {
+    #[inline]
     fn from(value: u8) -> Self {
         Self::from(&value)
     }
 }
 
 impl From<&u8> for ValueDataType {
+    #[inline]
     fn from(value: &u8) -> Self {
         match value {
             0 => ValueDataType::Bytes,
@@ -1949,6 +2152,7 @@ impl From<&u8> for ValueDataType {
             23 => ValueDataType::Map,
             24 => ValueDataType::CompositeRecord,
             25 => ValueDataType::List,
+            27 => ValueDataType::Decimal,
             // A lossy fallback for infallible callers; the key-parse path
             // rejects unknown discriminants before reaching this (see
             // `varkey::value_payload_len`), so no persisted-byte path relies
@@ -1959,8 +2163,9 @@ impl From<&u8> for ValueDataType {
 }
 
 impl From<ValueDataType> for u8 {
+    #[inline]
     fn from(value: ValueDataType) -> Self {
-        value as u8
+        value.byte()
     }
 }
 
@@ -2310,6 +2515,98 @@ mod encoding_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+
+    /// A decimal past the place limit, from the bytes a peer stored, still
+    /// decodes. Every decimal and integer view omits it, `decimal:N` with
+    /// room for all its places included, so no view reads it as another
+    /// number, and a float view still sees it. A decimal at the limit reads
+    /// exactly. `place_limit_tests` in dialog-repository pins the same
+    /// through a replica's reads.
+    #[dialog_common::test]
+    fn a_decimal_past_the_place_limit_decodes_and_reads_as_omitted() {
+        let limit = usize::try_from(dialog_number::MAX_DECIMAL_PLACES).unwrap();
+        let stored = |places: usize| {
+            let number: Number = format!("-0.4{}1", "0".repeat(places - 2)).parse().unwrap();
+            Value::try_from((ValueDataType::Decimal, number.to_bytes())).expect("decodes")
+        };
+        let past = stored(limit + 1);
+        for kind in [
+            ValueDataType::Decimal,
+            ValueDataType::DecimalPlaces(2),
+            ValueDataType::DecimalPlaces(u32::MAX),
+            ValueDataType::SignedInt,
+            ValueDataType::UnsignedInt,
+            ValueDataType::I64,
+        ] {
+            assert_eq!(past.clone().viewed_as(kind), None, "{kind:?}");
+        }
+        assert_eq!(
+            past.clone().viewed_as(ValueDataType::Float),
+            Some(Value::Float(-0.4))
+        );
+        let at = stored(limit);
+        assert_eq!(
+            at.clone().viewed_as(ValueDataType::DecimalPlaces(2)),
+            Some(Value::Decimal(Decimal {
+                number: Box::new("-0.41".parse().unwrap()),
+                places: Some(2),
+            }))
+        );
+        assert_eq!(
+            at.clone().viewed_as(ValueDataType::SignedInt),
+            Some(Value::SignedInt(-1))
+        );
+        assert_eq!(at.clone().viewed_as(ValueDataType::Decimal), Some(at));
+        // Conforming one to `decimal:`, as a rule or query constant does,
+        // leaves it as it is rather than failing.
+        assert_eq!(past.clone().conform(ValueDataType::Decimal), past);
+        // Its order-preserving encoding, as a key or a composite holds it,
+        // decodes too.
+        let encoded = crate::encode_value_owned(&past);
+        assert_eq!(
+            crate::decode_value(ValueDataType::Decimal, &encoded).map(|(value, _)| value),
+            Some(past.clone())
+        );
+    }
+
+    #[dialog_common::test]
+    fn decimal_keys_and_wire_values_keep_every_digit() {
+        let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+        for text in [
+            "0.1",
+            "4.369",
+            "-4.369",
+            "100000000000000000000.000000000000000000001",
+            "1e-400",
+        ] {
+            let value = decimal(text);
+            assert_eq!(round_trip(&value), value);
+            assert_eq!(
+                serde_json::from_value::<Value>(serde_json::to_value(&value).unwrap()).unwrap(),
+                value
+            );
+            let bytes = crate::encode_key_value_owned(&value, NUMBER_BAND);
+            let (decoded, rest) = crate::decode_value(ValueDataType::Number, &bytes).unwrap();
+            assert!(rest.is_empty());
+            assert!(decoded.same_number(&value), "{text} decoded to {decoded:?}");
+            assert_eq!(value.identity_key(), decoded.identity_key());
+        }
+        assert_eq!(
+            decimal("0.30").identity_key(),
+            Value::Float(0.3).identity_key()
+        );
+        assert_eq!(
+            decimal("3.0").identity_key(),
+            Value::UnsignedInt(3).identity_key()
+        );
+        let cents = ValueDataType::DecimalPlaces(2);
+        assert_eq!(decimal("-4.369").viewed_as(cents), Some(decimal("-4.37")));
+        assert_eq!(decimal("4.369").viewed_as(cents), Some(decimal("4.36")));
+        assert_eq!(Value::Float(f64::INFINITY).viewed_as(cents), None);
+        for invalid in ["decimal:-1", "decimal:02", "decimal:4294967296"] {
+            assert_eq!(ValueDataType::named(invalid), None);
+        }
+    }
 
     fn cbor(value: &Value) -> Vec<u8> {
         serde_ipld_dagcbor::to_vec(value).expect("encodes")

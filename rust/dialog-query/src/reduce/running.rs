@@ -120,7 +120,8 @@ impl Running {
                     held: 0,
                 }),
                 // A set of values is built whole again, as `avg` is.
-                Aggregator::Avg
+                Aggregator::DecimalAvg { .. }
+                | Aggregator::Avg
                 | Aggregator::Last
                 | Aggregator::Top
                 | Aggregator::Distinct

@@ -149,7 +149,7 @@ fn entry_row(tokens: &mut Draft<'_>, key: &[u8], datum: Option<&State<Datum>>) -
         row[1 + slot] = if Some(slot) == value {
             // Whether the value spilled is read off the key only for a
             // composite, the one value a packed token stands for.
-            let spilled = token.first() == Some(&(ValueDataType::Composite as u8))
+            let spilled = token.first() == Some(&(ValueDataType::Composite.byte()))
                 && key_value_is_spilled(key);
             intern_value(tokens, token, spilled)
         } else {
