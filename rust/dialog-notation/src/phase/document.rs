@@ -463,30 +463,36 @@ fn infer(
     // The head of the first definition of each concept that infers its
     // claim, and the record it gave.
     let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
+    let mut expanded: Vec<(usize, Expanded)> = Vec::new();
     for &at in deriving {
-        let tree = &trees[at];
-        let Expanded { cores, claims } = match rules.expanded_all(tree) {
-            Ok(Some(expanded)) => expanded,
-            Ok(None) => continue,
-            Err(refusal) => {
-                refused.push((at, refusal));
-                continue;
-            }
-        };
-        // A claim no rule of the form is named for is one of a
-        // relation of the expansion's own, declared as written.
+        match rules.expanded_all(&trees[at]) {
+            Ok(Some(found)) => expanded.push((at, found)),
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
+    }
+    // A claim no rule of the form is named for is one of a relation of
+    // the expansion's own, declared as written. Each is declared before
+    // any concept infers a claim, so a concept over it reads as it says
+    // wherever in the document it is written: a concept written before
+    // the form that declares its claim does not infer a second claim of
+    // that name.
+    for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores
                 .iter()
-                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+                .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
                 Ok(declared) => relations.declare(declared),
-                Err((_, error)) => refused.push((at, (vec![Segment::Item(0)], error))),
+                Err((_, error)) => refused.push((*at, (vec![Segment::Item(0)], error))),
             }
         }
-        for core in &cores {
-            let declared = owned(&claims, core);
+    }
+    for (at, Expanded { cores, claims }) in &expanded {
+        let (at, tree) = (*at, &trees[*at]);
+        for core in cores {
+            let declared = owned(claims, core);
             let own = declared.is_none();
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
@@ -1099,7 +1105,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && tree.applies() == Some("concept") {
+        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1127,6 +1133,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 refused.push((at, (path, error)));
                 continue;
             }
+            // A read of no declared type whose variable a number is tied
+            // to is read through the type the other reads give it, before
+            // the closure makes the number its value (#1071).
+            let lensed = super::resolve::hole_lenses(&body, known);
+            if lensed != body
+                && let Syntax::Application(_, operand) = tree
+            {
+                operand.items.truncate(1);
+                operand.items.extend(lensed);
+            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {
@@ -1136,7 +1152,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            match super::closure::closed_definition(tree) {
+            let closing = match tree.applies() {
+                Some("deduce") => super::closure::closed_deduce,
+                _ => super::closure::closed_definition,
+            };
+            match closing(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),

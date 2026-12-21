@@ -745,14 +745,11 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             wrong.push(format!("{document}: {refused:?}"));
         }
     }
-    // Read as a natural and as an integer, the value is refused for its
-    // reads, before what it concludes is (#1074).
+    // Read as a natural and as an integer, the value is a natural (#1078),
+    // which a natural field holds.
     let document = "(deduce (?p :dst/n ?x) (?p :a/any ?x) (?p :a/n ?x) (?p :a/i ?x))";
     let refused = refusals(document);
-    if !matches!(
-        refused.as_slice(),
-        [Error::Unsupported(why)] if why.contains("reads ?x as integer") && why.contains("natural")
-    ) {
+    if !refused.is_empty() {
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
@@ -810,16 +807,18 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
             ));
         }
     }
-    // A number written out tied to a variable read as two number types is
-    // refused at the check (the maintainer, 2026-12-16, "Approve
-    // narrowing").
+    // A number written out tied to a variable read as `any` and
+    // `float32` is the `float32` nearest it in both reads: the read of
+    // `any` is a hole the `float32` read fills (#1071). It was refused at
+    // the check before (the maintainer, 2026-12-16, "Approve narrowing").
     for read in [
         "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
         "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
     ] {
-        let refused = notebook.submit(read).await;
-        if !unsupported(&refused) {
-            wrong.push(format!("{read}: {:?}", refused.map(|(rows, _)| rows)));
+        let (rows, said) = notebook.submit(read).await?;
+        let found: Vec<String> = subjects(&rows).into_iter().collect();
+        if found != ["x:1", "x:2"] || said.iter().any(|said| said.refusal.is_some()) {
+            wrong.push(format!("{read}: {found:?} {said:?}"));
         }
     }
     // A rule concluding such a variable into an `any` field is accepted
@@ -939,7 +938,9 @@ async fn it_refuses_every_operand_that_holds_no_number() -> Result<()> {
         ] {
             let document = format!("(deduce (?p :dst/any ?r) (?p :a/n _) {binding} {formula})");
             let refused = refusals(&document);
-            if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
+            // A deduce is closed over its `=` as a rule is (#1078), so a
+            // refusal of `?o` tied by `=` names what it is tied to (#1147).
+            if !matches!(refused.as_slice(), [Error::Mistyped(_)]) {
                 wrong.push(format!("{document}: {refused:?}"));
             }
         }
