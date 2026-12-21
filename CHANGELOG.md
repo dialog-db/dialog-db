@@ -55,7 +55,9 @@ What this changes for you:
   a word.
 - A document of which one clause of a word is refused, for whatever
   reason (a refusal code without a namespace, a malformed `deduce`, a
-  name the notation keeps, a spelling not built), kept the word's other
+  name the notation keeps, a spelling not built; a form the reader
+  cannot read is no clause, and spoils nothing, `when:` given twice for
+  one), kept the word's other
   clauses when checked form by form, as the whole definition. Every
   clause of the word is now refused, the sound ones saying a definition
   is taken whole, and nothing of the word is kept: an earlier

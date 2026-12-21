@@ -735,27 +735,29 @@ impl Rule {
 /// pattern)` among its `:when` names one, read from the form as written
 /// so that it is found however the rest of the rule is refused: what
 /// tells which word's definition a refused clause spoils. `:when` is
-/// read wherever [`Core::read`] reads it, and further: a key of the map
-/// and a named part alike, and every collection under it, a set, a set
-/// within a set, a vector, searched through. A clause the reader itself
+/// read where [`Core::read`] reads it, a key of the map and a named part
+/// alike, and as it reads it: a premise, the members of a set and of a
+/// set within a set; and a vector of premises besides, which it refuses.
+/// What a premise holds, a record or a vector in it, is no premise, and
+/// an `(expand …)` there names no word. A clause the reader itself
 /// drops, a struct that says `when:` twice, never reaches analysis, and
 /// spoils nothing, as reading it works.
 pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
-    fn gather(written: &Syntax, words: &mut Vec<String>) {
-        match written {
-            Syntax::Map(entries) => entries.iter().for_each(|(_, member)| gather(member, words)),
-            Syntax::Tuple(members) => members.iter().for_each(|member| gather(member, words)),
-            premise if premise.applies() == Some("expand") => {
-                if let Some(word) = premise
-                    .operand()
-                    .and_then(|operand| operand.items.first())
-                    .and_then(Syntax::applies)
-                    .filter(|word| !words.iter().any(|kept| kept == word))
-                {
-                    words.push(word.to_string());
-                }
+    fn premise(written: &Syntax, words: &mut Vec<String>) {
+        if crate::select::is_set(written) {
+            if let Syntax::Map(members) = written {
+                members
+                    .iter()
+                    .for_each(|(_, member)| premise(member, words));
             }
-            _ => {}
+        } else if written.applies() == Some("expand")
+            && let Some(word) = written
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .and_then(Syntax::applies)
+            && !words.iter().any(|kept| kept == word)
+        {
+            words.push(word.to_string());
         }
     }
     let mut words = Vec::new();
@@ -763,7 +765,12 @@ pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
         return words;
     }
     for when in super::core::when_written(form) {
-        gather(when, &mut words);
+        match when {
+            Syntax::Tuple(premises) => premises
+                .iter()
+                .for_each(|written| premise(written, &mut words)),
+            written => premise(written, &mut words),
+        }
     }
     words
 }
