@@ -105,17 +105,32 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
     Ok(())
 }
 
-/// `:in _` elects one value across every layer, the newest write: an
-/// unstarred concept of it answers one record, the session's title.
+/// `:in _` elects one value across every layer, the newest write: a
+/// select of it answers the session's title, and so does an unstarred
+/// concept of it read `:in _`. A member written `:in _` is stored as one
+/// naming no layer (§6 of `design/notation-integration.md`), so the
+/// concept read naming no layer, which reads the primary since decision
+/// A' (taken by agents 2026-12-20, to confirm), answers the primary's.
 #[dialog_common::test]
 async fn it_elects_one_value_across_every_layer() -> Result<()> {
     assert_eq!(
-        answered(
-            "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))
-             (select (?t :todo/any-title {:title ?x}))",
-        )
+        answered("(select (?t :todo/title ?x :in _))").await?,
+        [r#"(todo:1 :todo/title "session")"#]
+    );
+    let any = "(concept (?t :todo/any-title {:title ?x}) (?t :todo/title ?x :in _))";
+    assert_eq!(
+        answered(&format!(
+            "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
+        ))
         .await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
+    );
+    assert_eq!(
+        answered(&format!(
+            "{any} (select (?t :todo/any-title {{:title ?x}}))"
+        ))
+        .await?,
+        [r#"(todo:1 :todo/any-title {:title "memory"})"#]
     );
     Ok(())
 }
