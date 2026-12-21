@@ -410,6 +410,10 @@ pub struct Mistyped {
     pub declared: String,
     /// The type the premises read the variable as, `integer`.
     pub bound: String,
+    /// Whether the write is a select's head that folds the value,
+    /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
+    /// than a rule's write.
+    pub folds: bool,
 }
 
 impl Mistyped {
@@ -421,6 +425,48 @@ impl Mistyped {
             .next()
             .is_some_and(|first| "aeiou".contains(first));
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+
+    /// What is said of the misfit, in the words of what was written: a
+    /// write, or a select's head that folds.
+    fn said(&self) -> String {
+        match self.folds {
+            false => format!(
+                "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \
+                 {} from {}, or declare the claim's type",
+                self.write,
+                self.variable,
+                self.bound,
+                self.declared,
+                self.why(),
+                self.variable,
+                self.a_declared()
+            ),
+            true => format!(
+                "{} folds {}, which the select's premises bind as {}, into a claim of {}: {}; \
+                 bind {} as {}, or declare the claim's type",
+                self.write,
+                self.variable,
+                self.bound,
+                self.declared,
+                self.fold_why(),
+                self.variable,
+                self.a_declared()
+            ),
+        }
+    }
+
+    /// [`why`](Self::why), said of a fold: what the select would answer.
+    fn fold_why(&self) -> String {
+        let number = |word: &str| crate::phase::claim::number(word);
+        match number(&self.bound) && number(&self.declared) {
+            true => format!("a value bound so is not {}", self.a_declared()),
+            false => format!(
+                "no {} is {}, so the select would answer nothing",
+                self.bound,
+                self.a_declared()
+            ),
+        }
     }
 
     /// Why the value does not fit: of two kinds, no value of one is of
@@ -748,11 +794,7 @@ pub enum Error {
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
-    #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind {} from \
-         {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.why(), .0.variable, .0.a_declared()
-    )]
+    #[error("{}", .0.said())]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads
     /// off the event, where the field's type holds no such value: the

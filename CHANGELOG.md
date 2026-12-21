@@ -14,6 +14,125 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `(max ?v)` in a select's head folds the select's rows
+
+[#1151](https://github.com/dialog-db/dialog-db/pull/1151) (milestone 1.2;
+finding 3 of #1097, the coordinator's call on its question 3, to
+confirm).
+
+A select reports its first fact and reads it too. A head whose value
+was `(max ?v)` or `(min ?v)` was read as an election of its own
+relation, so `(select (?t :out/m (max ?v)) (?t :c/v* ?v))` read
+`:out/m` and answered nothing while `:out/m` held nothing. Where another
+premise binds `?v`, the head now folds the select's rows instead, by
+the head's subject, as a concept's head folds a field and as SQL's
+`SELECT max(v) … GROUP BY` does: it answers `(c:1 :out/m 3)`, the
+greatest `?v` the premises bind for `c:1`.
+
+What this changes for you:
+
+- `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
+  binds `?v` (a read, an equality, or a formula's output, not a
+  comparison), answer the greatest or least `?v` of each `S`, reported
+  as `:rel`. The head's relation is not read; its claim gives the
+  answer's type and must be declared, or the select is refused,
+  `Error::Undeclared`. Through a select asked once and a select kept
+  standing alike.
+- The head's relation is not read once a premise binds `?v`: where it
+  held values, their election is no longer joined in, and a head
+  naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
+  (?t :c/name _) (?v = 3))`, answers the fold of the rows: `3` for every
+  named subject, whether or not it holds a `:c/v*`, not the subjects
+  whose greatest value is 3.
+- A head that elects what only it reads, `(select (?t :c/v* (max
+  ?v)))`, answers as before, and so does one whose value only a
+  comparison names, `(0 < ?v)`, only a formula's input, `({:of ?v
+  :with 1} math/sum ?n)`, or only a premise under `unless`: these read
+  `?v` and bind it not. A read, either side of an equality, and a
+  formula's output may bind it: a head beside one folds or is refused.
+  So `(select (?t :c/v* (max ?v)) (?v = ?w))`, which elected `:c/v*`
+  before, is refused now, since `?w` is bound by nothing.
+- Otherwise a head that folds is never read as an election of its own
+  relation instead: what the fold cannot answer is refused at the
+  check, each where the old reading accepted it or refused it in other
+  words. Every premise beside a head fold is plain: a read of one
+  relation, in no layer it names and of no value it may miss, a
+  formula applied by name, or an equality of variables or of a
+  variable and a value written out in full, each reading only what
+  another premise binds (to confirm: widening the fold to more forms,
+  which turns these refusals into answers). Refused:
+  - a premise that is not plain, a fact of several relations, infix
+    arithmetic, `:in`, `(option …)`, `unless`, or a supplied formula,
+    `syntax/read`, `Error::Unsupported`, naming the premise and the
+    plain forms;
+  - a premise reading a variable no other premise binds, a tie of two
+    variables nothing reads, `(?q = ?r)`, or a comparison of them,
+    `Error::Unsupported`, naming the premise;
+  - a value no premise binds by a read, a formula the engine computes
+    or a tie to either, `Error::Unsupported`;
+  - a head typed by a listing, `keyword`, `any`, `boolean`, a record,
+    a keyed collection or a concept's relation, `Error::Unsupported`:
+    only a head typed by a word whose values are ordered, `integer`,
+    `natural`, `float` (of any size), `text` or `entity`, folds (to
+    confirm: folding into the others);
+  - a subject that is neither a variable nor an entity,
+    `Error::Refused`; a subject no read binds, a variable (an equality
+    or a formula does not bind it) or a constant, `Error::Refused`;
+  - a head fold naming a layer, `:in …` or a `!` name, which is the
+    channel's, `Error::Refused`;
+  - a head of several relations, one folding, `(?t :out/m (max ?v)
+    :c/name ?n)`, `Error::Unsupported`;
+  - a value a concept's read binds, or one tied to it, where the
+    concept gives its relation its claim (infers it, or holds it,
+    written with its relation in full), a concept, a view or a named
+    `deduce` of an earlier document or of the same one, however
+    written, `Error::Unsupported` (to confirm: folding it once a rule's
+    write is typed by a concept's read, #1165). A concept over a claim
+    declared apart, or one a rule about syntax declares beside it,
+    reads as the claim says, and a read of the claim's short name
+    folds; a read naming the concept's relation in full is the
+    concept's, and is refused;
+  - a premise relation no claim declares, beside a head fold, is
+    refused as the select refuses it, `Error::Undeclared` or
+    `Error::Misnamed`, as before;
+  - a head fold beside a premise that folds too, `Error::Unsupported`;
+  - a value the head's claim holds none of, `Error::Mistyped`, naming
+    the head and said as its fold. `Mistyped` has a new field, `folds`,
+    true for a head fold's misfit. A value read of `any` is not checked: a row whose value
+    the head's claim does not hold is left out, as a rule writing it
+    leaves it out;
+  - a value arithmetic makes of a class the head's claim does not
+    hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
+    naming the head.
+- Refused as before, in the same words: a head relation no claim
+  declares, `Error::Undeclared`; one naming several claims,
+  `Error::Several`; a head of no subject, `(_ :rel (max ?v))`, as a
+  report of no entity.
+- The claim of a head fold's relation is declared for the document
+  that asks the select alone, and forgotten when the next is read: a
+  session running many distinct selects holds no more for them.
+- A head fold derives its rows into a relation of a family laid over
+  its query alone, `dialog.n.h.<hash>`
+  (`dialog_query::notation::HEAD_FOLDED`): a fact a peer stored under
+  it is no row of the fold. A commit already refused a fact under any
+  such name in `dialog.n`, so nothing a replica holds changes.
+- `sum`, `count` and the other folds in a select's head stay refused,
+  as before.
+
+Why: a fold in a head means the same in a select as in a concept, and
+the old reading answered nothing for the select an author writes to
+ask for a maximum. A head that folds where it can and elects where it
+cannot would mean two things by the shape of its premises, so what it
+cannot fold is refused, never read another way.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A head
+  fold's rule is laid over its select alone, and its relation is in the
+  laid family `dialog.n.h`. A commit already refused a fact under that
+  name, and a read never answers a stored one. An older release reads
+  what this one writes as before.
+
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 
 [#1164](https://github.com/dialog-db/dialog-db/pull/1164), replacing
@@ -3467,6 +3586,69 @@ ranks in the head, so it cannot express this.
   the greatest rank. Read a notebook that uses `max` with this release or
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
+
+### Decimal rules require an explicit choice when precision could be lost
+
+[#1050](https://github.com/dialog-db/dialog-db/pull/1050) · [Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
+
+The compiler checks exact decimal arithmetic against each result's
+scale. Reads through `decimal:2` round down to cents. Writes must already
+fit. A cardinality-one write of the observed amount preserves finer digits.
+
+What this changes for you:
+
+- Write `{"decimal:":"0.10"}` for an exact value. Use `decimal:` for all
+  finite numbers or `decimal:n` for at most n fractional places.
+- Use the four `decimal/` arithmetic formulas and `decimal-avg` for decimal
+  calculations. Specify `floor`, `nearest` or `truncate` when exact fit is
+  unproven. Existing `math/` formulas retain their machine arithmetic.
+- A decimal may have at most 271,291 places after the point
+  (`MAX_DECIMAL_PLACES`) for a decimal or integer read to see it. A
+  commit's own write of a decimal with more is refused, through a branch
+  or a snapshot (`InvalidValue`, or a field type error when written through
+  a typed field), and a rule holding such a constant does not compile.
+  Every read through a decimal or integer type omits such a number, whatever the type's places, so
+  every replica omits the same numbers. A `float:` read, a `number:` read
+  and a read with no type still see it. Infinity, which has no decimal,
+  is the other number a decimal read omits. A decimal formula or a
+  decimal sum or average leaves such an operand out rather than failing,
+  and a decimal formula whose arithmetic passes the work limit gives that
+  row no result. A fact a rule derives is not checked: a rule copying a
+  peer's such number commits it, and reads omit it as they omit a peer's.
+- The notation has no decimal spelling. A decimal it shows or prints is
+  the float that is the same number, which reads back as that number. One
+  no float is (more digits than a float holds) is shown as `…`, and
+  `Syntax::printed` refuses it, as it refuses bytes.
+- Handle the new decimal variants in exhaustive Rust matches. Use
+  `ValueDataType::byte()` in place of an enum cast. Type names now return
+  `Cow<str>` to accommodate a declared scale.
+
+Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
+
+#### Compatibility and migration
+
+- Existing numeric keys retain their encoding. No rewrite or rule migration
+  is required. Upgrade readers before sharing decimal literals, declarations
+  or rules. Older readers do not know these forms and may approximate a
+  high-precision numeric key as a float.
+- `number:` names every number, decimals among them. A field or an
+  attribute declared `number:` is stored by that name: a rule holding one
+  keeps its identity and now reads decimals too. A typed variable or a
+  `type` constraint is stored as the set of types it names, so a rule
+  with a `number:` one written now has a new identity. Such a rule stored
+  before holds the set without decimals: it reads back as it was, keeps
+  its identity and reads no decimal. Resubmitting it stores it a second
+  time, and the two run side by side, the old one answering no decimal,
+  until the old one is retracted. `Branch::upgrade_rules` does not merge
+  them: the old body is stored under its own identity. Nothing is
+  rewritten.
+- A number with more than 271,291 places after the point that a replica
+  already holds stays stored and still decodes, and the replica reads
+  everything else as before. A decimal or integer read omits it (#1159
+  tracks reporting it as set aside). Nothing is rewritten. A release
+  without decimals reads it from the number band as before, possibly
+  approximated as a float.
+
 ### A push refuses to publish a head above content no store holds
 
 Pull request to come (branch `fix/push-closure-sole-remote`).

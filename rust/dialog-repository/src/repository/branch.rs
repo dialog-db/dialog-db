@@ -163,6 +163,8 @@ mod paging_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
 #[cfg(test)]
+mod place_limit_tests;
+#[cfg(test)]
 mod premise_maintenance_tests;
 #[cfg(all(
     test,

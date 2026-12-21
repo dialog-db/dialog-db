@@ -713,6 +713,7 @@ enum Stored {
     UnsignedInt(u128),
     SignedInt(i128),
     Float(f64),
+    Decimal(crate::Decimal),
     Boolean(bool),
     Composite(super::Composite),
 }
@@ -865,6 +866,7 @@ impl Stored {
             super::ValueView::UnsignedInt(n) => Stored::UnsignedInt(n),
             super::ValueView::SignedInt(n) => Stored::SignedInt(n),
             super::ValueView::Float(n) => Stored::Float(n),
+            super::ValueView::Decimal(n) => Stored::Decimal(n),
             super::ValueView::Boolean(b) => Stored::Boolean(b),
             super::ValueView::Composite(composite) => Stored::Composite(composite),
         }
@@ -898,6 +900,7 @@ impl CheckedRow {
             Stored::UnsignedInt(n) => super::ValueView::UnsignedInt(*n),
             Stored::SignedInt(n) => super::ValueView::SignedInt(*n),
             Stored::Float(n) => super::ValueView::Float(*n),
+            Stored::Decimal(n) => super::ValueView::Decimal(n.clone()),
             Stored::Boolean(b) => super::ValueView::Boolean(*b),
             Stored::Composite(composite) => super::ValueView::Composite(composite.clone()),
         }

@@ -160,32 +160,28 @@ pub fn escape_bytes(value: &[u8]) -> Cow<'_, [u8]> {
 /// contain a `0x00` byte, so the escape-free borrow is the norm on the scan
 /// path; the owned branch exists only for correctness on `0x00`-bearing bytes.
 pub fn decode_bytes_cow(bytes: &[u8]) -> Option<(Cow<'_, [u8]>, &[u8])> {
-    let mut at = 0usize;
-    while at < bytes.len() {
-        match bytes[at] {
-            TERMINATOR => match bytes.get(at + 1) {
-                // An escaped zero: fall back to the owned, un-escaping decoder
-                // from the start (rare; only for `0x00`-bearing components).
-                Some(&ESCAPE) => {
-                    let (owned, rest) = decode_bytes(bytes)?;
-                    return Some((Cow::Owned(owned), rest));
-                }
-                // A lone terminator: the component is escape-free, so borrow it.
-                _ => return Some((Cow::Borrowed(&bytes[..at]), &bytes[at + 1..])),
-            },
-            _ => at += 1,
-        }
+    let at = memchr::memchr(TERMINATOR, bytes)?;
+    let rest = &bytes[at + 1..];
+    if rest.first() == Some(&ESCAPE) {
+        let (owned, rest) = decode_escaped(bytes, at)?;
+        Some((Cow::Owned(owned), rest))
+    } else {
+        Some((Cow::Borrowed(&bytes[..at]), rest))
     }
-    // Ran off the end without a terminator.
-    None
 }
 
 /// Decodes a terminated, escaped byte string, returning it and the bytes past
 /// its terminator. Returns `None` if the terminator is missing or an escape
 /// is malformed.
 pub fn decode_bytes(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
+    let (decoded, rest) = decode_bytes_cow(bytes)?;
+    Some((decoded.into_owned(), rest))
+}
+
+// The prefix before the first escape can still be copied as a whole.
+fn decode_escaped(bytes: &[u8], mut at: usize) -> Option<(Vec<u8>, &[u8])> {
+    let mut out = Vec::with_capacity(at + 1);
+    out.extend_from_slice(&bytes[..at]);
     while at < bytes.len() {
         let byte = bytes[at];
         if byte == TERMINATOR {

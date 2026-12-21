@@ -57,6 +57,9 @@ fn ordering(
 ) -> Option<Ordering> {
     let of_type = of.data_type();
     let with_type = with.data_type();
+    if matches!(of, Value::Decimal(_)) || matches!(with, Value::Decimal(_)) {
+        return of.cmp_number(with);
+    }
     if Primitive::NUMERIC.contains(of_type) && Primitive::NUMERIC.contains(with_type) {
         let of = Numeric::try_from(of.clone()).ok()?;
         let with = Numeric::try_from(with.clone()).ok()?;
