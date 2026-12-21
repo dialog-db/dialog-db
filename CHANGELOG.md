@@ -48,16 +48,20 @@ What this changes for you:
   (`EvaluationError::RefusedRule`), `dialog.rule/error` and
   `dialog.rule/invalid` rows, and a read's `Entry::RuleSkipped` (and so
   the notation's `LeftOut::Rule`). Where a rule holds several maps, the
-  smallest value that reads is used; a commit's refusal uses the map the
-  commit itself writes.
+  smallest value that reads is used. A commit's refusal uses the map the
+  commit itself writes, and a laid rule's the map laid with it, so a
+  caller's own spelling wins over any a peer stored.
 - A rule laid over a query (`QueryLayer::with`, a subscription's
-  `with`) keeps its map beside the query's overlay, not in it.
+  `with`) keeps its map beside the query's overlay, not in it, and a
+  subscription's identity leaves maps out: two spellings of one rule laid
+  are one subscription.
 - A rule with no map, one decoded from its stored body or stored by an
   earlier release, is said in its stored names, `?~1`, as before.
   `Branch::upgrade_rules` writes no map.
 - New: `dialog.source/invalid`, answered like `dialog.rule/invalid`: one
   row per map the branch holds and does not read (its names do not
-  decode, or it names a variable the rule's body does not hold), of the
+  decode, it names a variable the rule's body does not hold, or it sits
+  on an entity holding no body that reads, `orphaned`), of the
   entity holding it and valued with why. Such a map is passed over; the
   rule runs as before.
 - Retracting a rule withdraws its maps in the same commit, by its
@@ -65,7 +69,11 @@ What this changes for you:
   body is left under the rule's entity, the commit withdraws every
   `dialog.source/names` value on it.
 - `dialog.source/*` is reserved: an application's own write of one is
-  refused, `CommitError::Fact(ReservedRelation)`.
+  refused, `CommitError::Fact(ReservedRelation)`, through the engine's
+  own path too (a hand-made `RuleFact`, a batch recording one): a commit
+  takes a recorded map only beside the body of the rule it describes,
+  written by the same commit, and only where it reads against that
+  body.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`
   and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's

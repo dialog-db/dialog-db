@@ -34,7 +34,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::source::{Name, SourceMap, SourceMapError};
+use dialog_query::rule::source::{Name, SourceMap, SourceMapError, names_attr};
 use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_query::{DeductiveRule, InductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
@@ -738,4 +738,246 @@ async fn it_writes_no_map_for_a_rule_naming_no_layer_variable_on_a_filesystem_br
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     unprinted_scenario(&session, &peer).await
+}
+
+/// A `dialog.source/names` fact an application writes through the
+/// engine's own path is refused unless it is the map of a rule the same
+/// commit installs: a hand-made `RuleFact` of junk on any entity, and a
+/// batch recording a well-formed map on a rule the branch holds but the
+/// commit does not write a body for. Each is
+/// `CommitError::Fact(ReservedRelation)`, and nothing is written.
+async fn hand_written_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = tag("heading")?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    let refused = |committed: &std::result::Result<crate::Revision, CommitError>| {
+        matches!(
+            committed,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
+                if the.starts_with("dialog.source/names")
+        )
+    };
+
+    let before = branch.revision();
+    let committed = branch
+        .transaction()
+        .assert(RuleFact {
+            the: names_attr(),
+            of: "user:alice".parse()?,
+            is: Value::String("junk".into()),
+        })
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(refused(&committed), "a RuleFact of junk: {committed:?}");
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    let map = placed("layer", "text")?.source_map().expect("a map");
+    let mut recorded = Changes::new();
+    recorded.record(
+        names_attr(),
+        rule.this(),
+        map.encode(),
+        dialog_corpus::Cardinality::Many,
+    );
+    let committed = branch
+        .transaction()
+        .assert(recorded)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(refused(&committed), "a recorded map: {committed:?}");
+    assert_eq!(branch.revision(), before, "nothing is written");
+    assert!(
+        stored(&branch, operator, "dialog.source/names")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_hand_written_map_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    hand_written_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_hand_written_map_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    hand_written_scenario(&session, &peer).await
+}
+
+/// A placed deduction a peer stored under its own spelling, `?aaa`, and
+/// a caller lays under theirs, `?layer`: the caller's refusal names their
+/// own spelling, as a commit's does, and the branch's report names the
+/// peer's.
+async fn caller_spelling_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let (stored_rule, laid) = (placed("aaa", "text")?, placed("layer", "text")?);
+    assert_eq!(stored_rule.this(), laid.this());
+    arrive(&branch, operator, facts_of(&stored_rule)).await?;
+    branch.refresh(operator).await?;
+    let errors = reported(&branch, operator, "dialog.rule/error").await?;
+    assert!(
+        matches!(errors.as_slice(), [(_, why)] if why.contains("?aaa")),
+        "{errors:?}"
+    );
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let read = branch
+        .query()
+        .with(&laid)
+        .select(ConceptQuery {
+            predicate: laid.conclusion().clone(),
+            terms,
+        })
+        .perform(operator)
+        .try_vec()
+        .await;
+    assert!(
+        matches!(
+            &read,
+            Err(dialog_query::EvaluationError::RefusedRule { reason, .. })
+                if reason.contains("?layer") && !reason.contains("?aaa")
+        ),
+        "the caller's spelling: {read:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_a_laid_refusal_in_the_callers_spelling_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    caller_spelling_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_a_laid_refusal_in_the_callers_spelling_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    caller_spelling_scenario(&session, &peer).await
+}
+
+/// Two spellings of one rule laid over a subscription are one
+/// subscription: names never enter its identity.
+async fn subscription_identity_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let (one, two) = (placed("layer", "text")?, placed("place", "text")?);
+    assert_ne!(one.source_map(), two.source_map(), "two spellings");
+    let identity = |rule: &DeductiveRule| -> Result<_> {
+        Ok(branch
+            .subscribe(query_of("doc/title")?)
+            .with(rule)
+            .identity())
+    };
+    let (first, second) = (identity(&one)?, identity(&two)?);
+    assert!(first.is_some());
+    assert_eq!(first, second, "one subscription");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_names_one_subscription_for_two_spellings_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    subscription_identity_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_names_one_subscription_for_two_spellings_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    subscription_identity_scenario(&session, &peer).await
+}
+
+/// A map on an entity that holds no body that reads is reported,
+/// `orphaned`: one a peer wrote beside no rule, and one left where a
+/// peer's commit withdrew the rule's body and left an undecodable body
+/// beside it, which the commit keeps the maps for (what that body needs
+/// is not known).
+async fn orphaned_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = placed("layer", "text")?;
+    let map = rule.source_map().expect("a map").encode();
+    let alone: Entity = "rule:alone".parse()?;
+    let mut changes = facts_of(&rule);
+    changes.associate(
+        "dialog.source/names".parse()?,
+        alone.clone(),
+        map.clone(),
+        dialog_corpus::Cardinality::Many,
+    );
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(vec![0xff, 0x00]),
+        dialog_corpus::Cardinality::Many,
+    );
+    arrive(&branch, operator, changes).await?;
+    branch.refresh(operator).await?;
+    branch
+        .transaction()
+        .retract(RuleFact {
+            the: source_attr(),
+            of: rule.this(),
+            is: Value::Bytes(rule.encode()),
+        })
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        maps(&branch, operator, &rule.this()).await?,
+        vec![map],
+        "an undecodable body is left: the map stays"
+    );
+    let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
+    for of in [&alone, &rule.this()] {
+        assert!(
+            invalid
+                .iter()
+                .any(|(at, why)| at == of && why.starts_with("orphaned:")),
+            "{of}: {invalid:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_a_map_beside_no_body_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    orphaned_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    orphaned_scenario(&session, &peer).await
 }

@@ -91,6 +91,10 @@ pub enum SourceMapError {
         /// The stored name the body does not hold.
         name: String,
     },
+    /// It sits on an entity that holds no rule body that reads: a map
+    /// left where a peer withdrew the body alone, or written beside no
+    /// rule.
+    Orphaned,
 }
 
 impl Display for SourceMapError {
@@ -99,6 +103,10 @@ impl Display for SourceMapError {
             SourceMapError::Undecodable { reason } => {
                 write!(f, "undecodable: the names do not decode: {reason}")
             }
+            SourceMapError::Orphaned => write!(
+                f,
+                "orphaned: the entity holds no rule body the map could describe"
+            ),
             SourceMapError::Unknown { name } => write!(
                 f,
                 "unknown: the map names ?{name}, which the body it describes does not hold"

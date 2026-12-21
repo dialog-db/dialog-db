@@ -69,6 +69,7 @@
 //! [`AnalyzedRule::is_entity_local`]: dialog_query::rule::analyzer::AnalyzedRule::is_entity_local
 
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::is_source_storage;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
@@ -697,11 +698,20 @@ impl<Q: Application> Subscription<Q> {
 /// were made, which is no part of what is laid. `None` when a write has
 /// no such encoding.
 pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
+    // A rule's source map is how it was written, never what it is: two
+    // spellings of one rule laid are one subscription.
+    let names = |relation: &dialog_corpus::Relation| is_source_storage(relation.as_str());
     let mut writes = Vec::new();
     for (entity, relation, change) in laid.iter() {
+        if names(relation) {
+            continue;
+        }
         writes.push(serde_ipld_dagcbor::to_vec(&(None::<&Entity>, entity, relation, change)).ok()?);
     }
     for (layer, entity, relation, change) in laid.iter_in() {
+        if names(relation) {
+            continue;
+        }
         writes.push(serde_ipld_dagcbor::to_vec(&(Some(layer), entity, relation, change)).ok()?);
     }
     for asset in laid.assets() {

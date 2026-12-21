@@ -607,6 +607,67 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
         refuse_body(rule.clone(), &body, cache, written)?;
         refuse_heads(rule, &body, cache)?;
     }
+    refuse_maps(written)
+}
+
+/// Refuse a source map a commit's writes `written` record that is not the
+/// map of a rule the same writes install: one that does not decode, sits
+/// on an entity no body is written to beside it, or names a variable that
+/// body does not hold ([`source::read_map`]). The engine writes a rule's
+/// map with its body, so an install through the API passes; a map written
+/// otherwise, a hand-made [`RuleFact`](dialog_query::rule::statement::RuleFact)
+/// or a batch recording one, is a write into what Dialog-DB keeps, and is
+/// refused as one ([`DialogCorpusError::ReservedRelation`]). A map a peer
+/// writes arrives past this check and is read as data
+/// (`dialog.source/invalid`).
+fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
+    let names = names_attr();
+    let body = source();
+    let refuse = |of: &Entity, reason: String| {
+        Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+            format!("{names} of {of}, which {reason}"),
+        )))
+    };
+    let check = |of: &Entity, map: &Value, bodies: Vec<Value>| {
+        let Some(bytes) = bodies.into_iter().find_map(|body| match body {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }) else {
+            return refuse(of, "holds the map of a rule no body is written for".into());
+        };
+        match source::read_map(map, body_variables(&bytes).as_ref()) {
+            Ok(_) => Ok(()),
+            Err(error) => refuse(of, format!("holds no map of its rule: {error}")),
+        }
+    };
+    if written.holds_attribute(&names) {
+        for fact in written.scan(&Selector::new().the(names.clone())) {
+            let bodies = written
+                .scan(&Selector::new().the(body.clone()).of(fact.of.clone()))
+                .into_iter()
+                .map(|body| body.is)
+                .collect();
+            check(&fact.of, &fact.is, bodies)?;
+        }
+    }
+    for (_, share) in written.shares() {
+        for (of, the, change) in share.iter() {
+            let Change::Assert(map, _) = change else {
+                continue;
+            };
+            if *the != names {
+                continue;
+            }
+            let bodies = share
+                .iter()
+                .filter_map(|(at, the, change)| match change {
+                    Change::Assert(is, _) if at == of && the == body => Some(is.clone()),
+                    _ => None,
+                })
+                .collect();
+            check(of, map, bodies)?;
+        }
+    }
     Ok(())
 }
 
