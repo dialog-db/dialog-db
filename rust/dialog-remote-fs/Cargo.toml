@@ -8,8 +8,12 @@ license.workspace = true
 
 [features]
 default = []
-integration-tests = ["dialog-common/integration-tests"]
-web-integration-tests = ["dialog-common/web-integration-tests"]
+# Test facilities: `simulation::hold_get`, which parks a GET after its read
+# so a test can catch it in flight. Off in normal builds, where the GET
+# carries no hold code at all.
+helpers = []
+integration-tests = ["helpers", "dialog-common/integration-tests"]
+web-integration-tests = ["helpers", "dialog-common/web-integration-tests"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -33,6 +37,9 @@ getrandom = { workspace = true, features = ["js"] }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+# The integration tests use the `helpers` test facilities on every target,
+# including the web archive, which builds with no features.
+dialog-remote-fs = { path = ".", features = ["helpers"] }
 dialog-repository = { workspace = true }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-network = { workspace = true }
@@ -50,6 +57,6 @@ wasm-bindgen-test = { workspace = true }
 [lints.rust]
 unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = [
-  "cfg(feature, values(\"web-integration-tests\"))",
+  "cfg(feature, values(\"web-integration-tests\", \"integration-tests\", \"helpers\"))",
   "cfg(dialog_test_wasm_integration)",
 ] }
