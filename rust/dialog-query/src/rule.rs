@@ -879,7 +879,9 @@ fn compile_rule_as<T: Compile>(
     // The names a report about the stored rule may print, as written
     // (see [`source::printed`]): what its source map holds.
     let printed = match spelling {
-        Spelling::Stored => source::printed(&conclusion, writes.as_ref(), spelled),
+        Spelling::Stored if T::KIND == RuleKind::Deductive => {
+            source::printed(&conclusion, writes.as_ref())
+        }
         _ => BTreeSet::new(),
     };
     let canonical = match &writes {

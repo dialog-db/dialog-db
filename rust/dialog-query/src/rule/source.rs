@@ -19,9 +19,11 @@
 //! So the rule's identity is what it was, and two documents writing one
 //! rule under different names write one rule holding two values of the
 //! attribute. A map carries the names refusals print, names only, for
-//! now: the variables in a layer position, a placed refusal's among them
-//! ([`printed`]). A rule naming no layer variable, or naming each as it
-//! is stored, holds none. A name is a map of its own so that it can carry more later (a
+//! now: the layer variable of a deduction's head, which a placed refusal
+//! names ([`printed`]). Any other rule holds none. A commit refuses such
+//! a deduction, so no rule a commit installs stores a map: the commit and
+//! a query a rule is laid over read the map the rule brings with it, and
+//! a stored map is what a peer or another release wrote. A name is a map of its own so that it can carry more later (a
 //! span in the text it was written in): a reader takes the keys it knows
 //! and passes over the rest. Maps carry names only for now.
 //!
@@ -32,9 +34,6 @@
 use std::error::Error;
 
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::negation::Negation;
-use crate::premise::Premise;
-use crate::proposition::Proposition;
 use crate::rule::Writes;
 use crate::rule::canonical::Identity;
 use crate::term::Term;
@@ -260,20 +259,14 @@ struct DecodedName {
     written: String,
 }
 
-/// The variables, as written, a source map holds: each in a layer
-/// position (`:in ?layer`), in the head or a premise, of either kind of
-/// rule. The one report about a stored rule that prints a variable, a
-/// placed refusal (`RuleError::Placed` in dialog-repository), prints a
-/// deduction's head layer variable; the rest are the layer variables a
-/// report about layers would print, kept so that such a report needs no
-/// new map. No other variable is printed by any report, so a rule naming
-/// no layer variable writes no map, and a report that comes to print
-/// another variable adds it here.
-pub(crate) fn printed(
-    conclusion: &ConceptDescriptor,
-    writes: Option<&Writes>,
-    premises: &[Premise],
-) -> BTreeSet<String> {
+/// The variables, as written, a source map of a deduction holds: those
+/// a report about the stored rule prints. One report prints a variable,
+/// a placed refusal (`RuleError::Placed` in dialog-repository), and it
+/// prints the layer variable of a deduction's head (`:in ?layer`). No
+/// report prints an induction's variables, or a variable in a premise,
+/// so those rules write no map. A report that comes to print another
+/// variable adds it here.
+pub(crate) fn printed(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut layer = |term: Option<&Term<Entity>>| {
         if let Some(name) = term.and_then(Term::name) {
@@ -285,21 +278,6 @@ pub(crate) fn printed(
     }
     for (_, write) in writes.iter().flat_map(|writes| writes.iter()) {
         layer(write.layer());
-    }
-    for premise in premises {
-        let proposition = match premise {
-            Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
-        };
-        match proposition {
-            Proposition::Attribute(query) => layer(Some(query.layer())),
-            Proposition::OptionalAttribute(query) => layer(Some(query.query().layer())),
-            Proposition::Concept(query) => {
-                for (_, field) in query.predicate.with().iter() {
-                    layer(field.descriptor().layer());
-                }
-            }
-            _ => {}
-        }
     }
     names
 }
@@ -438,9 +416,10 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{SourceMap, SourceMapError};
+    use super::{SourceMap, SourceMapError, body_variables};
     use crate::corpus::Value;
     use crate::rule::deductive::rename::Rename;
+    use crate::rule::{DeductiveRule, InductiveRule};
     use std::collections::BTreeSet;
 
     fn map() -> SourceMap {
@@ -521,5 +500,95 @@ mod tests {
             map.check(&lacking),
             Err(SourceMapError::Unknown { name }) if name == "~1"
         ));
+    }
+
+    fn var(name: &str) -> serde_json::Value {
+        serde_json::json!({ "?": { "name": name } })
+    }
+
+    /// `mail/body` of each titled document: the head written `in` `head`
+    /// (a constant, or a variable `doc/layer` binds) where given, and the
+    /// title read `in` the variable `read` where given.
+    fn body(head: Option<serde_json::Value>, read: Option<&str>) -> serde_json::Value {
+        let mut title = serde_json::json!({ "the": "doc/title", "as": "text:" });
+        if let Some(read) = read {
+            title["in"] = var(read);
+        }
+        let mut field = serde_json::json!({ "the": "mail/body", "as": "text:" });
+        let mut when = vec![serde_json::json!({
+            "assert": { "with": { "title": title } },
+            "where": { "this": var("this"), "title": var("text") }
+        })];
+        if let Some(head) = head {
+            if head.is_object() {
+                when.push(serde_json::json!({
+                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+                    "where": { "this": var("this"), "layer": head.clone() }
+                }));
+            }
+            field["in"] = head;
+        }
+        if let Some(read) = read {
+            when.push(serde_json::json!({
+                "assert": "==",
+                "where": { "this": var(read), "is": { "entity:": "session:x" } }
+            }));
+        }
+        serde_json::json!({ "with": { "text": field }, "when": when })
+    }
+
+    fn deduction(head: Option<serde_json::Value>, read: Option<&str>) -> DeductiveRule {
+        let body = body(head, read);
+        serde_json::from_value(serde_json::json!({
+            "deduce": { "with": body["with"] }, "when": body["when"]
+        }))
+        .expect("a deduction")
+    }
+
+    /// A deduction whose head names a layer variable maps that variable
+    /// alone, as written, to the name its stored body holds.
+    #[dialog_common::test]
+    fn it_maps_a_deduction_head_layer_variable_alone() {
+        let rule = deduction(Some(var("layer")), None);
+        let map = rule.source_map().expect("a placed deduction has a map");
+        let written: Vec<&str> = map
+            .names()
+            .iter()
+            .map(|name| name.written.as_str())
+            .collect();
+        assert_eq!(written, vec!["layer"]);
+        let variables = body_variables(&rule.encode()).expect("the body reads");
+        assert_eq!(map.check(&variables), Ok(()));
+        assert!(map.names()[0].stored.starts_with('~'));
+    }
+
+    /// A rule naming no variable a report prints has no map: a deduction
+    /// into no layer or a constant one, one reading in a layer variable,
+    /// and an induction into a layer variable.
+    #[dialog_common::test]
+    fn it_maps_nothing_a_report_does_not_print() {
+        for rule in [
+            deduction(None, None),
+            deduction(Some("session:x".into()), None),
+            deduction(None, Some("at")),
+        ] {
+            assert!(rule.source_map().is_none(), "{rule:?}");
+        }
+        let body = body(Some(var("layer")), None);
+        let induction: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": body["with"] }, "when": body["when"]
+        }))
+        .expect("an induction");
+        assert!(induction.source_map().is_none());
+    }
+
+    /// A rule decoded from its stored body has no map, so installing it
+    /// again writes none.
+    #[dialog_common::test]
+    fn it_maps_nothing_of_a_decoded_body() {
+        let rule = deduction(Some(var("layer")), None);
+        let decoded = DeductiveRule::decode(&rule.encode()).expect("it decodes");
+        assert!(decoded.source_map().is_none());
+        assert_eq!(decoded.this(), rule.this());
     }
 }

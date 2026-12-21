@@ -20,16 +20,20 @@ Draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone 1.2).
 
 A rule is stored in its canonical spelling, which renames every
 variable but `this` to `~N`, so a refusal read from a stored body said
-`?~1` where its author wrote `?layer`. A rule installed through the API
-now writes its source map beside its body: one fact on the rule's own
+`?~1` where its author wrote `?layer`. A rule now carries a source map
+of the names a refusal of it prints, written beside its body: one fact
+on the rule's own
 entity, `dialog.source/names`, whose value is bytes (the dag-cbor a
 rule's body is stored in, of a list of maps, each a name as stored,
 `stored`, and as written, `written`). Maps carry the names refusals
-print, names only, for now: the variables a rule names in a layer
-position (`:in ?layer`), a placed refusal's among them. No other report
-about a stored rule prints a variable, so a rule naming no layer
-variable, or naming each as it is stored, writes no map, and its install
-costs what it did. The map is no part of the rule's identity:
+print, names only, for now: the layer variable of a deduction's head
+(`:in ?layer`), which a placed refusal names. No other report about a
+stored rule prints a variable, so every other rule writes no map, and
+its install costs what it did. A commit refuses such a deduction, so no
+rule installed through this release's API stores a map: a commit's
+refusal reads the map the commit would write, a rule laid over a query
+keeps its map beside the query's overlay, and a stored map is one a peer
+or another release wrote. The map is no part of the rule's identity:
 the rule's `rule:` entity and body are what they were, and two documents
 writing one rule under different names write one rule holding two values
 of the attribute. It is read only where a refusal reaches a person. A name
@@ -71,16 +75,19 @@ What this changes for you:
 
 #### Compatibility and migration
 
-- Additive. A rule installed through the API that names a layer
-  variable writes one more fact, on its own entity; nothing
+- Additive. No rule a commit installs on this release stores a map; one
+  a peer or another release stores is one more fact on the rule's own
+  entity. Nothing
   stored is rewritten, no key changes and no rule's identity moves.
 - An older replica holds no maps and reads as before, its refusals in
   stored names. Nothing to run.
-- An older release syncing what this one writes holds
-  `dialog.source/names` as a fact it never reads: its arrival path
-  neither refuses nor sets aside an unknown `dialog.` attribute, and its
-  rule discovery, rules key and induction read only `dialog.rule/*` on a
-  rule's entity.
+- An older release syncing a stored `dialog.source/names` fact ignores
+  it and nothing breaks: its arrival path neither refuses nor sets aside
+  an unknown `dialog.` attribute, and its rule discovery, rules key and
+  induction read only `dialog.rule/*` on a rule's entity, so the rule
+  derives as before. On this release a map that does not read is passed
+  over and reported under `dialog.source/invalid`, and the rule still
+  derives.
 - Embedders: nothing to run for this change.
 
 Why: a refusal is for the author to act on, and should name what they
