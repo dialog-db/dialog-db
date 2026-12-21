@@ -33,9 +33,9 @@ const CLAIMS: &str = r#"
   {:the :demo.list/title :cardinality :many})
 (claim (:list/slot {text entity})
   {:the :demo.list.slot :cardinality :one})
-(command (:grocery/add {:list entity :title text})
+(claim (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add})
-(command (:grocery/toggle {:item entity})
+(claim (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle})
 "#;
 
@@ -69,14 +69,14 @@ async fn it_keeps_the_record_of_each_command_whole() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            "(assert (?list :list/title* ?title)
-               (_ :grocery/add {:list ?list :title ?title}))",
+            "(induce {:when   #{(_ :grocery/add! {:list ?list :title ?title})}
+                      :assert #{(?list :list/title* ?title)}})",
         )
         .await?;
     notebook
         .submit(
-            r#"(:grocery/add {:list list:a :title "milk"})
-               (:grocery/add {:list list:b :title "eggs"})"#,
+            r#"(:grocery/add! {:list list:a :title "milk"})
+               (:grocery/add! {:list list:b :title "eggs"})"#,
         )
         .await?;
     assert_eq!(
@@ -97,8 +97,8 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
         .submit(
             r#"(claim (:grocery/card {:title text :done boolean})
                  {:the :demo.grocery/card :cardinality :one})
-               (assert (?i :grocery/card {:title ?n :done ?d})
-                 (?i :grocery/name ?n :grocery/done ?d))
+               (induce {:when   #{(?i :grocery/name ?n :grocery/done ?d)}
+                        :assert #{(?i :grocery/card {:title ?n :done ?d})}})
                (assert (item:1 :grocery/name "milk" :grocery/done false))"#,
         )
         .await?;
@@ -109,29 +109,28 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
     Ok(())
 }
 
-/// `assert*` writes several heads over one body, a rule each; `retract*`
-/// takes several back; `retract` with premises is a rule that takes back
-/// what they match.
+/// An effect writes several heads over one body; an `induce` takes
+/// several back, and takes back what its premises match.
 #[dialog_common::test]
 async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(assert* [(?item :grocery/name ?title :grocery/done false)
-                         (?list :list/title* ?title)]
+            r#"(effect (_ :grocery/add! {:list ?list :title ?title})
                  :name :grocery/add
-                 (_ :grocery/add {:list ?list :title ?title})
-                 ({:list ?list :title ?title} entity/from ?item))
-               (retract* [(?item :grocery/done false)
-                          (?item :grocery/note* "new")]
-                 (_ :grocery/toggle {:item ?item}))
-               (retract (?list :list/title* ?title)
-                 (?list :list/title* ?title)
-                 (?item :grocery/name ?title :grocery/done true))"#,
+                 ({:list ?list :title ?title} entity/from ?item)
+                 (assert (?item :grocery/name ?title :grocery/done false))
+                 (assert (?list :list/title* ?title)))
+               (induce {:when    #{(_ :grocery/toggle! {:item ?item})}
+                        :retract #{(?item :grocery/done false)
+                                   (?item :grocery/note* "new")}})
+               (induce {:when    #{(?list :list/title* ?title)
+                                   (?item :grocery/name ?title :grocery/done true)}
+                        :retract #{(?list :list/title* ?title)}})"#,
         )
         .await?;
     notebook
-        .submit(r#"(:grocery/add {:list list:a :title "milk"})"#)
+        .submit(r#"(:grocery/add! {:list list:a :title "milk"})"#)
         .await?;
     let items = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
     assert_eq!(items.len(), 1, "{items:?}");
@@ -152,7 +151,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(assert ({item} :grocery/note* "new"))
-               (:grocery/toggle {{:item {item}}})"#
+               (:grocery/toggle! {{:item {item}}})"#
         ))
         .await?;
     assert_eq!(
@@ -176,12 +175,15 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
 /// `assert*` takes its heads in a list, and each is a fact.
 #[dialog_common::test]
 fn it_refuses_starred_heads_not_in_a_list() -> Result<()> {
-    let refused = refusals("(assert* (?i :grocery/done true) (?i :grocery/name \"x\"))")?;
+    let refused = refusals("(assert* (i:1 :grocery/done true))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("in a list")),
         "{refused:?}"
     );
-    let refused = refusals("(assert* [(xyz.a/b of: ?i is: 1)] (?i :grocery/name \"x\"))")?;
+    let refused = refusals(
+        "(induce {:when   #{(?i :grocery/name \"x\")}
+                                     :assert #{(?i :grocery/done)}})",
+    )?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("is no fact")),
         "{refused:?}"
@@ -212,18 +214,23 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
     Ok((rules, facts))
 }
 
-/// Pairs after a head are about the definition and no part of what it
-/// is: the rule is the one written without them. `:description` is what
-/// the comment above a form is sugar for, so the two say the same, and
-/// `:name` is carried to the compile step's result and stored nowhere
-/// yet (`tests/phases.rs`).
+/// Pairs of a definition are about it and no part of what it is: the
+/// rule is the one written without them. `:description` is what the
+/// comment above a form is sugar for, so the two say the same, and a
+/// `:name` with no `:on` is carried to the compile step's result and
+/// stored nowhere (`tests/phases.rs`); an effect's is part of it
+/// (`tests/effect.rs`).
 #[dialog_common::test]
 fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
-    let bare = "(assert (?l :list/title* ?t) (_ :grocery/add {:list ?l :title ?t}))";
+    let bare = "(induce {:when   #{(_ :grocery/add! {:list ?l :title ?t})}
+                         :assert #{(?l :list/title* ?t)}})";
     let commented = "; Adds a title.
-(assert (?l :list/title* ?t) (_ :grocery/add {:list ?l :title ?t}))";
-    let attributed = "(assert (?l :list/title* ?t) :name :list/add :description \"Adds a title.\"
-       (_ :grocery/add {:list ?l :title ?t}))";
+(induce {:when   #{(_ :grocery/add! {:list ?l :title ?t})}
+         :assert #{(?l :list/title* ?t)}})";
+    let attributed = "(induce {:when   #{(_ :grocery/add! {:list ?l :title ?t})}
+                         :assert #{(?l :list/title* ?t)}
+                         :name   :list/add
+                         :description \"Adds a title.\"})";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
     assert_eq!(facts, 0);
@@ -234,7 +241,7 @@ fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
 }
 
 /// A formula is `(input name output)`: one input bare, several as a
-/// record. A constraint is `(?a = ?b)`, `(?a != ?b)`, `(?a < ?b)`. A
+/// record. A constraint is `(?a = ?b)`, `(unless (?a = ?b))`, `(?a < ?b)`. A
 /// toggle reads the command, the flag, and asserts its negation.
 #[dialog_common::test]
 async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()> {
@@ -243,11 +250,11 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         .submit(
             r#"(assert (item:1 :grocery/name "milk" :grocery/done false :grocery/count 2))
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
-               (assert (?item :grocery/done ?flipped)
+               (effect (_ :grocery/toggle! {:item ?item})
                  :name :grocery/toggle
-                 (_ :grocery/toggle {:item ?item})
                  (?item :grocery/done ?done)
-                 (?done boolean/not ?flipped))"#,
+                 (?done boolean/not ?flipped)
+                 (assert (?item :grocery/done ?flipped)))"#,
         )
         .await?;
     assert_eq!(
@@ -262,7 +269,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
     assert_eq!(
         rows(
             &mut notebook,
-            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n != "milk"))"#
+            r#"(select (?i :grocery/name ?n) (?i :grocery/name ?n) (unless (?n = "milk")))"#
         )
         .await?,
         [r#"(item:2 :grocery/name "eggs")"#]
@@ -275,12 +282,12 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         .await?,
         [r#"(item:1 :grocery/name "milk")"#]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
-    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
@@ -337,13 +344,19 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
         "{refused:?}"
     );
     let refused = refusals(
-        "(assert (?e :grocery/done true) (?i :grocery/name ?n) ({?n ?i} entity/from ?e))",
+        "(induce {:when   #{(?i :grocery/name ?n)
+                            ({?n ?i} entity/from ?e)}
+                  :assert #{(?e :grocery/done true)}})",
     )?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("key is not a name")),
         "{refused:?}"
     );
-    let refused = refusals("(assert (?i :grocery/count ?c) (?i :grocery/name ?n) (?n count ?c))")?;
+    let refused = refusals(
+        "(induce {:when   #{(?i :grocery/name ?n)
+                                               (?n count ?c)}
+                                     :assert #{(?i :grocery/count ?c)}})",
+    )?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a count of rows")),
         "{refused:?}"
@@ -442,8 +455,10 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_relation_named_by_a_variable() -> Result<()> {
     for text in [
-        "(assert (?t :grocery/note* \"invoked\") (:inbox ?command ?payload))",
-        "(assert (?l :list/title* \"done\") (item:1 ?relation ?value))",
+        "(induce {:when   #{(:inbox ?command ?payload)}
+                  :assert #{(?t :grocery/note* \"invoked\")}})",
+        "(induce {:when   #{(item:1 ?relation ?value)}
+                  :assert #{(?l :list/title* \"done\")}})",
     ] {
         let refused = refusals(text)?;
         assert!(
@@ -481,12 +496,12 @@ fn accepted_forms() -> Result<String> {
 }
 
 /// The todo list run on its own data: `:todo/add` makes a todo of each
-/// `:todo/create` invocation, under it, and puts it on the list, its
+/// `:todo/create!` invocation, under it, and puts it on the list, its
 /// concepts answer, and its commands to mark a todo done and to rename
 /// one take effect (`tests/commands.rs` follows each invocation).
 #[dialog_common::test]
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
-    // The todos `:todo/add` derives from the two `:todo/create`
+    // The todos `:todo/add` derives from the two `:todo/create!`
     // invocations.
     const MILK: &str = "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV";
     const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
@@ -546,7 +561,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     );
     // Marking the milk done takes it off what is open.
     notebook
-        .submit(&format!("(:todo/complete {{:todo {MILK}}})"))
+        .submit(&format!("(:todo/complete! {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
@@ -564,7 +579,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     // Renaming is made under its invocation, as adding is.
     notebook
         .submit(&format!(
-            r#"(:todo/rename {{:todo {PLUMBER} :title "Call Mario"}})"#
+            r#"(:todo/rename! {{:todo {PLUMBER} :title "Call Mario"}})"#
         ))
         .await?;
     assert_eq!(

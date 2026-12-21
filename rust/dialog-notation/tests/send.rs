@@ -30,10 +30,12 @@ type Operator = Peer<VolatileSpace, Session>;
 
 /// What a write and a query of it make.
 const DOCUMENT: &str = r#"
-    (assert (xyz.todo/title of: todo:1 is: "Buy milk" as: :text cardinality: :one))
-    (assert (xyz.todo/seen of: ?t is: true as: :boolean)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
-    (select (xyz.todo/seen of: ?t is: ?s as: :boolean))
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/seen boolean) :xyz.todo/seen)
+    (assert (todo:1 :todo/title "Buy milk"))
+    (induce {:when   #{(?t :todo/title ?title)}
+             :assert #{(?t :todo/seen true)}})
+    (select (?t :todo/seen ?s))
 "#;
 
 /// A select of a concept joined to a fact, so it is a `Query` with a
@@ -94,7 +96,7 @@ async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
             Ok(report.forms.len())
         }
     });
-    assert_eq!(joined(staged).await?, 3);
+    assert_eq!(joined(staged).await?, 5);
 
     let staged = tokio::spawn({
         let (session, branch, checked) = (session.clone(), branch.clone(), checked.clone());
@@ -103,7 +105,7 @@ async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
             Ok(report.forms.len())
         }
     });
-    assert_eq!(joined(staged).await?, 3);
+    assert_eq!(joined(staged).await?, 5);
 
     let applied = tokio::spawn({
         let (session, branch, checked) = (session.clone(), branch.clone(), checked.clone());

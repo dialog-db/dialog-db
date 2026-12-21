@@ -31,7 +31,7 @@ const CLAIMS: &str = r#"
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/r! {:r float32 :t text}) :xyz.app/r)"#;
+(claim (:app/r {:r float32 :t text}) :xyz.app/r)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -237,11 +237,6 @@ async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> 
             &["?r", "unsupported", "no form that asks the same"][..],
             &["bind the quotient", "= 0)"][..],
         ),
-        (
-            "(select (?p :src/n ?x) (?p :src/d ?y) (?p :src/f ?r) (?r != (/ ?x : ?y)))",
-            &["?r", "unsupported", "no form that asks the same"][..],
-            &["bind the quotient", "= 0)"][..],
-        ),
     ] {
         let refused = refusals(document);
         let ok = matches!(refused.as_slice(), [Error::Unsupported(message)]
@@ -390,7 +385,7 @@ async fn it_reads_a_negative_zero_as_zero_in_every_comparison() -> Result<()> {
             vec!["x:1"],
         ),
         (
-            "(select (?p :src/f32 ?v) (?w = 0.0) (?v != ?w))",
+            "(select (?p :src/f32 ?v) (?w = 0.0) (unless (?v = ?w)))",
             vec!["x:2"],
         ),
         (
@@ -503,9 +498,10 @@ async fn it_refuses_arithmetic_of_what_holds_no_number() -> Result<()> {
         ] {
             let document = format!("(deduce (?p :dst/any ?r) (?p :src/n _) {binding} {formula})");
             let refused = refusals(&document);
+            // A deduce is closed over its `=` as a rule is (#1078), so the
+            // refusal names what `?o` is tied to, not `?o` (#1147).
             if !matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
-                if mistyped.variable == "?o"
-                    && mistyped.declared == declared
+                if mistyped.declared == declared
                     && mistyped.bound == bound)
             {
                 wrong.push(format!("{document}: {refused:?}"));

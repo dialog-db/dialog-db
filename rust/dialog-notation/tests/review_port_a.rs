@@ -171,9 +171,11 @@ async fn what_a_select_answers_reads_back_as_the_same_tree_and_fact() -> Result<
 
 /// The deduction spellings the slice's own test does not name, each
 /// refused at the check with its variant and the layer as written, and
-/// nothing installed: a named memory, a claim declared in a memory, the
-/// primitive fact in a named layer or a variable one, `deduce*`'s list
-/// of heads, and a record claim's head with `:in`.
+/// nothing installed: a named memory, the primary named, the primitive
+/// fact in a named layer or a variable one, `deduce*`'s list of heads,
+/// and a record claim's head with `:in`. (Two of them named their layer
+/// through a claim declared in it, which a claim no longer says, decision
+/// A' of 2026-12-20: they name it on the head.)
 #[dialog_common::test]
 async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_goes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -182,8 +184,8 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             r#"(claim (:doc/title text) :xyz.doc/title)
         (claim (:doc/layer entity) :xyz.doc/layer)
         (claim (:mail/body text) :xyz.mail/body)
-        (claim (:mail/kept text :in :session) :xyz.mail/kept)
-        (claim (:mail/mem text :in :memory) :xyz.mail/mem)
+        (claim (:mail/kept text) :xyz.mail/kept)
+        (claim (:mail/mem text) :xyz.mail/mem)
         (claim (:mail/card {:text text}) :xyz.mail/card)
         (assert (doc:1 :doc/title "hello"))"#,
         )
@@ -195,7 +197,7 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             Some("memory:x"),
         ),
         (
-            "(deduce (?d :mail/mem ?t) (?d :doc/title ?t))",
+            "(deduce (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
             Some(":memory"),
         ),
         (
@@ -219,7 +221,7 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             None,
         ),
         (
-            "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t)] (?d :doc/title ?t))",
+            "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t :in :session)] (?d :doc/title ?t))",
             Some(":session"),
         ),
         (

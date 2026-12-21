@@ -154,10 +154,10 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
         .submit(
             r#"(claim (:list/item* {position entity}) :app.list.item)
 (claim (:list/note text) :app.list.item/note)
-(command (:list/append! {:list entity :item entity}) :app.list/append)
-(assert (?l :list/item* {?at ?t})
-  (_ :list/append! {:list ?l :item ?t})
-  ({:member ?t :after "" :before ""} dialog/position ?at))"#,
+(claim (:list/append {:list entity :item entity}) :app.list/append)
+(induce {:when   #{(_ :list/append! {:list ?l :item ?t})
+                   ({:member ?t :after "" :before ""} dialog/position ?at)}
+         :assert #{(?l :list/item* {?at ?t})}})"#,
         )
         .await?;
     notebook

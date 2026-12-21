@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_query::rule::canonical::Label;
 
 use crate::Error;
 use crate::compile::Written;
@@ -37,9 +38,11 @@ use super::{keyword, member, option, typed};
 pub struct Compiled {
     /// The rules and facts, in order.
     pub steps: Vec<Step>,
-    /// The `:name` written after the head: a fact about the rule, kept
-    /// out of what it is, for a later step to bind. Nothing stores it
-    /// yet.
+    /// The `:name` written after the head. Of an effect, an `induce`
+    /// written with `:on`, it is part of what the rule is, and stored
+    /// beside it as `dialog.rule/name` ([`label`]); of any other rule it
+    /// is a fact about the rule, kept out of what it is: a concept's
+    /// `deduce` is named by its relation.
     pub name: Option<Syntax>,
     /// The `:description`.
     pub description: Option<String>,
@@ -87,7 +90,10 @@ pub(crate) fn compile_with(
         _ => None,
     };
     let name = definition.key("name").cloned();
-    one_layer(definition, functional)?;
+    // A relation read `:in` a layer nothing else binds is read in every
+    // layer, one value a layer: many a subject, star or none (R45). The
+    // shape's own count of a read (`view::shape::one`) takes the read so,
+    // premise by premise, for a view and for `singular` alike.
     if let Some(shaped) = shaped(definition, shapes, functional)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
@@ -112,122 +118,13 @@ pub(crate) fn compile_with(
     }
     singular(definition, functional)?;
     dialog_owned(definition)?;
-    let steps = rules(&sent(definition)?, description.as_deref())?;
+    let label = label(definition)?;
+    let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     Ok(Compiled {
         steps,
         name,
         description,
     })
-}
-
-/// Refuse a read of a relation holding one value a subject `:in` a layer
-/// variable no premise produces, whatever order the premises are written
-/// in ([`Error::EveryLayer`]): a read without a star is single-valued,
-/// elected across layers, or the value of the one layer something else
-/// names.
-///
-/// A variable is produced by a fact read in any place but its layer (its
-/// subject, its value, a field), by a formula or a resolver whose inputs
-/// are all produced, and by an equality one side of which is produced or
-/// constant. A read is checked against what the other premises produce:
-/// it never binds its own layer, whether it names the layer as its own
-/// value, `(?t :todo/route ?layer :in ?layer)`, or through an equality
-/// leading back to itself, `(?t :todo/route ?r :in ?layer) (?r = ?layer)`.
-/// Nothing else produces one: a value read `(option …)`, which may be
-/// absent; a read's own `:in`, a starred
-/// read's included, ranges over every layer holding a match; a type
-/// premise, an order or inequality, and an equality between two free
-/// variables only check; a premise that must not hold binds nothing; and
-/// a head that names the layer is what the rule concludes, not what it
-/// reads. Accepted, any of these would leave the layer to range over
-/// every layer the stack holds, one row a layer, which is the reading of
-/// "every layer's value of an unstarred claim" that is not built
-/// (`design/notation-integration.md` §3).
-fn one_layer(
-    definition: &Definition,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<(), Error> {
-    use std::collections::BTreeSet;
-    let variables = |form: &Syntax| {
-        let mut found = Vec::new();
-        form.variables(&mut found);
-        found.into_iter().collect::<BTreeSet<String>>()
-    };
-    // The single-valued read `fact` names its layer by.
-    let read_in = |fact: &Fact| match (&fact.layer, &fact.the) {
-        (Syntax::Variable(layer), The::Attribute(relation))
-            if fact.selector == Selector::One || functional.contains(relation) =>
-        {
-            Some((layer.clone(), relation.clone()))
-        }
-        _ => None,
-    };
-    // What a fact read produces: every variable it names but its layer
-    // and what it reads as `(option …)`, which may be absent.
-    let reads: Vec<BTreeSet<String>> = definition
-        .when
-        .iter()
-        .map(|premise| match premise {
-            Premise::Fact(fact) => variables(
-                &Fact {
-                    layer: Syntax::Blank,
-                    is: required(&fact.is),
-                    ..(**fact).clone()
-                }
-                .form(),
-            ),
-            _ => BTreeSet::new(),
-        })
-        .collect();
-    // What the premises but the one at `skipped` produce: what their fact
-    // reads produce, then what formulas, resolvers and equalities produce
-    // from it, until nothing more is. A read is checked against what the
-    // others produce, so it never binds its own layer, directly or through
-    // an equality leading back to itself.
-    let produced_without = |skipped: usize| {
-        let mut produced: BTreeSet<String> = reads
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| *at != skipped)
-            .flat_map(|(_, read)| read.iter().cloned())
-            .collect();
-        loop {
-            let before = produced.len();
-            for premise in &definition.when {
-                match premise {
-                    Premise::Formula { input, output, .. }
-                    | Premise::Resolver { input, output, .. }
-                        if variables(input).is_subset(&produced) =>
-                    {
-                        produced.extend(variables(output));
-                    }
-                    Premise::Constraint { left, name, right } if name == "=" => {
-                        let (left, right) = (variables(left), variables(right));
-                        if left.is_subset(&produced) || right.is_subset(&produced) {
-                            produced.extend(left);
-                            produced.extend(right);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if produced.len() == before {
-                break;
-            }
-        }
-        produced
-    };
-    for (at, premise) in definition.when.iter().enumerate() {
-        let Premise::Fact(fact) = premise else {
-            continue;
-        };
-        if let Some((layer, relation)) = read_in(fact)
-            && !produced_without(at).contains(&layer)
-        {
-            return Err(Error::EveryLayer(relation, layer));
-        }
-    }
-    Ok(())
 }
 
 /// Refuse a write, asserted or retracted by an `induce` or at the top
@@ -266,24 +163,6 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-/// `is`, a fact read's value, with each part read as `(option …)` blanked:
-/// what the read binds whenever it matches. A record's members are
-/// looked at one by one.
-fn required(is: &Syntax) -> Syntax {
-    if super::option(is).is_some() {
-        return Syntax::Blank;
-    }
-    match is {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), required(value)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
 }
 
 /// Refuse a deduction of a relation holding one value a subject whose
@@ -570,7 +449,11 @@ impl Keys {
 /// The one rule of one definition: every fact it writes or concludes a
 /// write of it, over all its premises ([`crate::compile::rule_of`]).
 /// With no premise it is a write made once.
-fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>, Error> {
+fn rules(
+    definition: &Definition,
+    description: Option<&str>,
+    label: Label,
+) -> Result<Vec<Step>, Error> {
     let form = definition.bare().form();
     let mut keys = Keys::default();
     let mut apart = |premise: &Premise| match premise {
@@ -616,7 +499,53 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
         Kind::Deduce => crate::compile::Kind::Deduce,
         Kind::Induce => crate::compile::Kind::Induce,
     };
-    crate::compile::rule_of(kind, description, when, unless, heads, &form)
+    crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
+}
+
+/// What an effect is called and the attribute it fires on, as
+/// `definition` says them, `:name` and `:on`: an `induce` written with
+/// `:on` is an effect, and both are part of what it is
+/// ([`dialog_query::InductiveRule::labeled`]), found again by them to
+/// revoke it (`(retract (effect :todo/toggle! :name :app.todo/flip))`).
+/// A rule written with no `:on` is labeled with nothing, and so is the
+/// rule it was before an effect could be: a `:name` alone is a fact
+/// about the rule, a concept's `deduce` is named by its relation, and
+/// neither is stored.
+///
+/// The trigger is the attribute, as the resolve phase gives it, which a
+/// premise under `:when` reads ([`Error::Untriggered`]); it and the name
+/// are each a relation's name, `domain/name` ([`Error::Unnamed`]); and a
+/// `deduce` fires on nothing ([`Error::Untriggerable`]).
+fn label(definition: &Definition) -> Result<Label, Error> {
+    let Some(on) = definition.key("on") else {
+        return Ok(Label::default());
+    };
+    if definition.kind == Kind::Deduce {
+        return Err(Error::Untriggerable(on.to_string()));
+    }
+    let relation = |key: &str, value: &Syntax| {
+        value
+            .as_label()
+            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+            .map(str::to_string)
+            .ok_or_else(|| Error::Unnamed(key.into(), value.to_string()))
+    };
+    let trigger = relation("on", on)?;
+    let name = definition
+        .key("name")
+        .map(|name| relation("name", name))
+        .transpose()?;
+    let read = definition.when.iter().any(|premise| {
+        matches!(premise, Premise::Fact(fact)
+            if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
+    });
+    if !read {
+        return Err(Error::Untriggered(on.to_string()));
+    }
+    Ok(Label {
+        name,
+        trigger: Some(trigger),
+    })
 }
 
 /// Whether `fact` is on the channel, a command's: the channel or a
@@ -939,11 +868,6 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 vec![left.clone()],
                 BTreeMap::from([("is".into(), super::handler::encoded(right)?)]),
             )),
-            "!=" => Ok(application(
-                Syntax::Reference("!=".into()),
-                vec![left.clone()],
-                BTreeMap::from([("is".into(), right.clone())]),
-            )),
             "<" | "<=" | ">" | ">=" => Ok(application(
                 Syntax::Reference(name.clone()),
                 vec![left.clone()],
@@ -1052,26 +976,17 @@ mod tests {
     use crate::parse::parse;
 
     /// The notation and the engine derive one entity from one record: a
-    /// send's invocation worked out here, `(:id entity.from …)` of the
-    /// same parts, and the engine's `entity/from` a rule runs
-    /// (`dialog_query::formula::entity::record`) name the same entity, so
-    /// a command the host sends and a rule that reads it agree.
+    /// send's invocation worked out here and the engine's `entity/from`
+    /// a rule runs (`dialog_query::formula::entity::record`) name the
+    /// same entity, so a command the host sends and a rule that reads it
+    /// agree.
     #[dialog_common::test]
     fn it_derives_one_entity_in_the_notation_and_the_engine() -> Result<(), Error> {
-        for (record, parts) in [
-            (
-                "{:relation :demo.grocery/toggle :payload {:item item:1}}",
-                "relation: :demo.grocery/toggle payload: {:item item:1}",
-            ),
-            (
-                r#"{:relation :app.todo/create :payload {:title "Buy milk" :position "a"}}"#,
-                r#"payload: {:title "Buy milk" :position "a"} relation: :app.todo/create"#,
-            ),
-            ("{:todo todo:1}", "todo: todo:1"),
-            (
-                r#"{:list list:1 :title "Oats"}"#,
-                r#"title: "Oats" list: list:1"#,
-            ),
+        for record in [
+            "{:relation :demo.grocery/toggle :payload {:item item:1}}",
+            r#"{:relation :app.todo/create :payload {:title "Buy milk" :position "a"}}"#,
+            "{:todo todo:1}",
+            r#"{:list list:1 :title "Oats"}"#,
         ] {
             let premise = Premise::Formula {
                 input: parse(record)?.remove(0),
@@ -1084,12 +999,6 @@ mod tests {
                 .and_then(dialog_query::formula::entity::record)
                 .expect("the engine's entity of a record");
             assert_eq!(sent, engine, "{record}: a send and the engine");
-            let id = parse(&format!("(:id entity.from {parts} is: ?e)"))?.remove(0);
-            let primitive::Premise::Formula(id) = primitive::premise(&id)? else {
-                panic!("{record}: a formula");
-            };
-            let id = crate::compile::derived(&id)?.expect("an entity from constants");
-            assert_eq!(id, engine, "{record}: (:id entity.from …) and the engine");
         }
         Ok(())
     }

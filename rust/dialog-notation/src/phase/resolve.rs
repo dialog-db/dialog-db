@@ -169,6 +169,38 @@ pub(crate) enum Role {
     Conclude,
 }
 
+/// Where a read that names no layer reads (decision A', taken by agents
+/// 2026-12-20, to confirm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unmarked {
+    /// A read evaluated directly, a `select`'s or a premise of an
+    /// `induce`: `:in :memory`, the primary, for a stored relation and a
+    /// deduced one alike.
+    Memory,
+    /// A member of a definition's body, a concept's, a view's or a
+    /// `deduce`'s: the layer the definition is read in, a blank the
+    /// engine fills as it evaluates the definition within that layer.
+    Within,
+}
+
+impl Unmarked {
+    /// Where a body of a rule of `kind` reads what names no layer.
+    pub(crate) fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Deduce => Unmarked::Within,
+            Kind::Induce => Unmarked::Memory,
+        }
+    }
+
+    /// The layer a read naming none is given.
+    fn layer(self) -> Syntax {
+        match self {
+            Unmarked::Memory => keyword(crate::primitive::MEMORY),
+            Unmarked::Within => Syntax::Blank,
+        }
+    }
+}
+
 /// Resolve `core` through the claims `relations` declares.
 pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
@@ -181,6 +213,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         keys: core.keys.clone(),
     };
     let demanded = demands(core, relations);
+    let unmarked = Unmarked::of(core.kind);
     // A number written out that a comparison sets against a variable read
     // as a float is spelled as that float type's nearest value, which is
     // what Dialog-DB compares it as (`super::view::compared_nearest`).
@@ -220,7 +253,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 ..member.clone()
             });
             let member = near.as_ref().unwrap_or(member);
-            let (premise, used) = narrowed_premise(member, relations, &demanded)?;
+            let (premise, used) = narrowed_premise(member, relations, &demanded, unmarked)?;
             if let Some(mut used) = used {
                 used.produced = (set.into(), at);
                 uses.push(used);
@@ -241,6 +274,13 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 uses.push(used);
             }
             into.push(premise);
+        }
+    }
+    if let Some(on) = trigger(core, &primitive.when)? {
+        for (key, value) in &mut primitive.keys {
+            if key == "on" {
+                *value = on.clone();
+            }
         }
     }
     let role = match core.kind {
@@ -281,6 +321,15 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }))
         .collect();
     if let Some((tie, error)) = tied_across_number_types(&asked, relations) {
+        let at = core
+            .when
+            .iter()
+            .find(|member| member.form == tie)
+            .map(|member| member.written(&[]))
+            .unwrap_or_default();
+        return Err((at, error));
+    }
+    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
         let at = core
             .when
             .iter()
@@ -346,6 +395,18 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 if set == "assert" {
                     conclusion_layer(&fact, member, core.kind)?;
                 }
+                // A primitive fact names the attribute it writes in full:
+                // one a concept derives into is refused as a write
+                // through its claim is. Its retract is let through: it is
+                // how a fact an older release stored under the attribute
+                // is taken away.
+                if matches!(role, Role::Write)
+                    && set == "assert"
+                    && let super::primitive::The::Attribute(attribute) = &fact.the
+                    && let Some(error) = relations.derived_write(attribute, &member.form)
+                {
+                    return Err((member.written(&[]), error));
+                }
                 into.push(fact);
                 continue;
             }
@@ -362,7 +423,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role)?;
+            let (fact, mut used) = fact(member, relations, role, unmarked)?;
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -373,6 +434,57 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The trigger `core` is written with, `:on :todo/toggle!`, as the
+/// attribute the premise of `when` reading it reads, `:app.todo/toggle`:
+/// resolved through the claims as that premise's relation is, so an
+/// effect is stored with the attribute it fires on, whatever short name
+/// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
+/// premise a member. A trigger written in full, the attribute, is one a
+/// premise reads by any name. `None` where `core` names no trigger.
+///
+/// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
+/// is no relation is [`Error::Unnamed`], one no premise reads,
+/// [`Error::Untriggered`], and a short name its premises read as two
+/// attributes, [`Error::Ambiguous`].
+fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
+    let Some(on) = core.key("on") else {
+        return Ok(None);
+    };
+    if core.kind == Kind::Deduce {
+        return Err((Vec::new(), Error::Untriggerable(on.to_string())));
+    }
+    let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
+        return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
+    };
+    let mut read: Vec<&str> = Vec::new();
+    for (member, premise) in core.when.iter().zip(when) {
+        let Premise::Fact(fact) = premise else {
+            continue;
+        };
+        let The::Attribute(attribute) = &fact.the else {
+            continue;
+        };
+        let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
+        if (written == Some(name) || attribute == name) && !read.contains(&attribute.as_str()) {
+            read.push(attribute);
+        }
+    }
+    match read.as_slice() {
+        [one] => Ok(Some(keyword(one))),
+        [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
+        several => Err((
+            Vec::new(),
+            Error::Ambiguous(
+                on.to_string(),
+                several
+                    .iter()
+                    .map(|attribute| format!(":{attribute}"))
+                    .collect(),
+            ),
+        )),
+    }
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -434,6 +546,9 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let Some(unfit) = super::view::unfit(&declared, bound) else {
                 continue;
             };
+            if let Some(error) = met_into(&member.form, name, &declared, &unfit, when, relations) {
+                return Some((member.written(&[]), error));
+            }
             return Some((
                 member.written(&[]),
                 Error::Mistyped(Box::new(crate::Mistyped {
@@ -446,6 +561,61 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         }
     }
     None
+}
+
+/// The refusal of `write`, which concludes `?name` into a `float` claim,
+/// where the premises read `?name`, or a variable `=` ties to it, as
+/// `float` and as a whole-number type, so that it holds the whole
+/// numbers both hold, `bound` (#1078). Such a value is
+/// read from a claim of the type it is written into, so telling the
+/// author to bind it from one says nothing; a whole number concluded
+/// into a `float` claim waits for widening (R78), so it is
+/// [`Error::Unsupported`]. None where no read of `?name` is of
+/// `declared`.
+fn met_into(
+    write: &Syntax,
+    name: &str,
+    declared: &Type,
+    bound: &str,
+    when: &[Member],
+    relations: &Relations,
+) -> Option<Error> {
+    let word = declared.word()?;
+    let whole = |word: &str| matches!(word, "natural" | "integer");
+    // `float64` is the same 64-bit float (R78(6) drops the word).
+    if !matches!(word, "float" | "float64") || !whole(bound) {
+        return None;
+    }
+    let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
+    let mut class: std::collections::BTreeSet<String> = [name.to_string()].into();
+    loop {
+        let before = class.len();
+        for (this, is) in premises.iter().filter_map(tied_variables) {
+            if class.contains(this) || class.contains(is) {
+                class.insert(this.to_string());
+                class.insert(is.to_string());
+            }
+        }
+        if class.len() == before {
+            break;
+        }
+    }
+    let reads = typed_reads(when, relations);
+    let read_as = |wanted: &dyn Fn(&str) -> bool| {
+        reads
+            .iter()
+            .find(|(variable, read, _)| class.contains(variable) && wanted(read))
+            .map(|(variable, read, _)| (variable.clone(), read.clone()))
+    };
+    let float = |read: &str| matches!(read, "float" | "float64");
+    let (through, read) = read_as(&|read| float(read))?;
+    let (other, narrower) = read_as(&|read| whole(read))?;
+    Some(Error::Unsupported(format!(
+        "{write} writes ?{name}, which is read as {read} (?{through}) and as {narrower} \
+         (?{other}), so it holds the numbers both hold, {bound}: a value of {bound} concluded \
+         into a claim of {word} is not widened yet; read ?{name} through the claim of {read} \
+         alone, or write it into a claim of {bound}"
+    )))
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
@@ -753,11 +923,12 @@ fn narrowed_premise(
     member: &Member,
     relations: &Relations,
     demanded: &Demands,
+    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if demanded.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
-        return premise(member, relations);
+        return premise(member, relations, unmarked);
     }
-    let (mut fact, used, claim) = resolved(member, relations, Role::Read)?;
+    let (mut fact, used, claim) = resolved(member, relations, Role::Read, unmarked)?;
     placed(&fact, member)?;
     let kind = match &claim.value {
         Type::Keyed { value, .. } => value.as_ref(),
@@ -1034,8 +1205,9 @@ fn within(
                         // {…})`, the expansion made the fact of its
                         // invocation, so its parts are not where the
                         // fact has them.
-                        let (fact, mut used) = fact(&handler, relations, Role::Write)
-                            .map_err(|(_, error)| (member.written(&path), error))?;
+                        let (fact, mut used) =
+                            fact(&handler, relations, Role::Write, Unmarked::Within)
+                                .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
                         sent.push(used);
                         return Ok((key.clone(), fact.form()));
@@ -1061,13 +1233,14 @@ fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
 pub(crate) fn premise(
     member: &Member,
     relations: &Relations,
+    unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), None));
     }
     if is_fact(&member.form) {
-        let (fact, used) = fact(member, relations, Role::Read)?;
+        let (fact, used) = fact(member, relations, Role::Read, unmarked)?;
         placed(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
@@ -1212,8 +1385,9 @@ pub(crate) fn fact(
     member: &Member,
     relations: &Relations,
     role: Role,
+    unmarked: Unmarked,
 ) -> Result<(Fact, Use), Refusal> {
-    resolved(member, relations, role).map(|(fact, used, _)| (fact, used))
+    resolved(member, relations, role, unmarked).map(|(fact, used, _)| (fact, used))
 }
 
 /// [`fact`], and the claim it resolved through.
@@ -1221,6 +1395,7 @@ fn resolved(
     member: &Member,
     relations: &Relations,
     role: Role,
+    unmarked: Unmarked,
 ) -> Result<(Fact, Use, Claim), Refusal> {
     let form = &member.form;
     let Some((subject, relation, value)) = fact_parts(form) else {
@@ -1302,8 +1477,25 @@ fn resolved(
             && matches!(at, Syntax::Constant(Value::Entity(layer))
                 if layer.as_str().strip_prefix("channel:").is_some_and(|name| !name.is_empty()))
     };
+    // `:in _` reads across every layer, the value elected among them
+    // (R45, by R28); `:in ?layer` binds each layer's. A write names one
+    // layer: `_` there is refused, `Error::Unplaced`.
     let layer = if let Some(at) = super::applied_layer(form) {
+        // `!` is the channel (R46): a `!` fact names no layer beside it.
+        if relations.sent(name) {
+            return Err((
+                member.written(&[Segment::Item(3)]),
+                Error::Sent(form.to_string()),
+            ));
+        }
+        if *at == Syntax::Blank && matches!(role, Role::Write | Role::Retract) {
+            return Err((
+                member.written(&[Segment::Item(3)]),
+                Error::Unplaced(form.to_string()),
+            ));
+        }
         if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
+            && !(*at == Syntax::Blank && role == Role::Read)
             || claim
                 .layer
                 .as_ref()
@@ -1321,9 +1513,31 @@ fn resolved(
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
             (None, Role::Write | Role::Retract) => keyword(crate::primitive::MEMORY),
-            (None, _) => Syntax::Blank,
+            // A read naming no layer reads where `unmarked` says: the
+            // primary, read directly, or the layer its definition is
+            // read in.
+            (None, Role::Read) => unmarked.layer(),
+            (None, Role::Conclude) => Syntax::Blank,
         }
     };
+    // A concept is read and never written: a write of the attribute a
+    // concept or a view derives into is refused here, where the author
+    // can act on it, naming the relations it reads, which are what is
+    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // channel:…`, is not refused: a page's host checks a handler's send
+    // again each time it fires, so refusing it would break a handler
+    // accepted before the concept was defined. A read of the relation in
+    // no layer sees the send for the round it holds, a recursive
+    // concept's own premise among them (to confirm: refusing the concept
+    // instead where a handler sends into its claim).
+    let channel = layer.as_label() == Some(crate::primitive::CHANNEL)
+        || matches!(&layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"));
+    if matches!(role, Role::Write | Role::Retract)
+        && !channel
+        && let Some(error) = relations.derived_write(&claim.the, form)
+    {
+        return Err((member.written(&relation_at), error));
+    }
     // A read that elects, `(?t :todo/label* (min ?label))`, reads the
     // relation's least or greatest value of its subject: one value a
     // subject, whatever the claim holds.
@@ -1561,12 +1775,6 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
             match kind.word() {
                 Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
-                // Read through `float`, a whole number written out is the
-                // float nearest it, `1` as `1.0`: a number is matched
-                // through its own type's lens, and a whole number's lens
-                // reads a stored `1.5` as `1` (R78: a read reads through
-                // its claim's type).
-                Some("float") => float_constant(value).unwrap_or_else(|| value.clone()),
                 _ => nearest(value, kind),
             }
         }
@@ -1578,33 +1786,6 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
 /// reading many numbers as one of its own.
 pub(crate) fn sized_float(word: &str) -> bool {
     matches!(crate::primitive::sized(word), ("float", Some(_)))
-}
-
-/// Whether a read of the number type `word` is one a number written out
-/// and tied to it can be read through exactly: a float, sized or not. A
-/// sized float reads the number as its nearest (`float32` reads `0.1` as
-/// `0.10000000149011612`); `float` holds a whole number as the float it
-/// is ([`exact_float`]), so the tie compares it with the stored float as
-/// it is, not through a whole number's lens.
-fn float_lens(word: &str) -> bool {
-    word == "float" || sized_float(word)
-}
-
-/// `constant`, a whole number written out tied to a variable read as
-/// `float`, as the float nearest it: `1` as `1.0`, so a rule's read of it,
-/// once the closure writes the number in the read, compares a stored `1.5`
-/// with `1.0` and not, through the lens of a whole number, with `1`; and
-/// `9007199254740993`, which no float holds, as `9007199254740992.0`, as a
-/// select's read of `float` takes it (`read_literals`).
-fn float_constant(constant: &Syntax) -> Option<Syntax> {
-    let float = match constant {
-        Syntax::Constant(Value::UnsignedInt(natural)) => *natural as f64,
-        Syntax::Constant(Value::SignedInt(integer)) => *integer as f64,
-        _ => return None,
-    };
-    float
-        .is_finite()
-        .then_some(Syntax::Constant(Value::Float(float)))
 }
 
 /// Whether `word` is a sized number type: a sized float, or a sized
@@ -1652,9 +1833,44 @@ pub(crate) fn concept_members(
     written: &[Member],
     relations: &Relations,
 ) -> Vec<(String, Field)> {
-    let mut members = typed_members(head, when, claimed(written, relations));
+    // What the body's reads say first, as before; then what a read that
+    // elects says of its variable, so a member only an election reads is
+    // typed by the claim it elects among, where it was taken for
+    // `entity` (a listed type, `keyword`). A variable read otherwise
+    // keeps what that read says first, its optionality among it.
+    let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
+    let mut known = claimed(written, relations);
+    known.extend(claimed(&elected, relations));
+    let mut members = typed_members(head, when, known);
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
+}
+
+/// `member`, a fact whose value elects, `(?a :account/status* (min ?s))`,
+/// with the variable in the election's place, `(?a :account/status*
+/// ?s)`: a read that elects binds one of the claims the relation holds,
+/// so what it binds is of the claim's type, as a bare read's is. Only the
+/// value itself elects ([`super::elected_variable`]), as the read does;
+/// any other member is none.
+fn unelected(member: &Member) -> Option<Member> {
+    let (Some((Some(_), _, value)), Syntax::Application(head, operand)) =
+        (fact_parts(&member.form), &member.form)
+    else {
+        return None;
+    };
+    let inner = super::elected_variable(&value)?;
+    let mut items = operand.items.clone();
+    items[1] = inner.clone();
+    Some(Member {
+        form: Syntax::Application(
+            head.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: operand.terms.clone(),
+            },
+        ),
+        ..member.clone()
+    })
 }
 
 /// Of the record `head` concludes, each member whose variable the facts
@@ -1771,8 +1987,25 @@ pub(crate) fn variable_types(
     }
     claimed_kinds
         .into_iter()
-        .map(|(name, kinds)| (name, held(kinds)))
+        .map(|(name, kinds)| (name, narrowest_numbers(held(kinds))))
         .collect()
+}
+
+/// `kinds`, the types of the reads of one value, with the number types
+/// `natural`, `integer` and `float` it is read as kept to the narrowest of
+/// them: a value read as two holds what both hold (#1078), so one a
+/// natural and an integer read is a natural, and one an integer and a
+/// float read is an integer.
+fn narrowest_numbers(mut kinds: Vec<Type>) -> Vec<Type> {
+    const RANKED: [&str; 3] = ["natural", "integer", "float"];
+    let rank = |kind: &Type| match kind {
+        Type::Word(word) => RANKED.iter().position(|number| number == word),
+        _ => None,
+    };
+    if let Some(narrowest) = kinds.iter().filter_map(rank).min() {
+        kinds.retain(|kind| rank(kind).is_none_or(|at| at == narrowest));
+    }
+    kinds
 }
 
 /// `premises` with each read of a relation claimed as `any` whose value
@@ -1785,9 +2018,7 @@ pub(crate) fn variable_types(
 /// a variable, but a variable tied to a number is that number in every
 /// read of it ([`crate::expand::closure`]), which a read of `any` would
 /// compare exactly. Every other premise is as it is.
-pub(crate) fn hole_lenses(as_written: &[Syntax], relations: &Relations) -> Vec<Syntax> {
-    let ties: Vec<Syntax> = as_written.iter().map(infix_tie).collect();
-    let premises: &[Syntax] = &ties;
+pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -1851,11 +2082,7 @@ pub(crate) fn hole_lenses(as_written: &[Syntax], relations: &Relations) -> Vec<S
                 .or_insert_with(|| Some(word.clone()));
         }
     }
-    // Only reads are rewritten, each through the lens its tied class
-    // takes; every other premise stays as written. A number tied to a
-    // `float` read is read as the float nearest it where the read is
-    // resolved (`annotate`).
-    as_written
+    premises
         .iter()
         .map(|premise| lensed(premise, &lens, &root, relations))
         .collect()
@@ -1891,17 +2118,9 @@ fn lensed(
     let Some(Some(word)) = lens.get(&find(root, name)) else {
         return premise.clone();
     };
-    // A float, sized or not; `float` is read as `float64`, the float it
-    // holds, so the hole reads a stored natural past 2^53 as the float
-    // nearest it, as the `float` read and the number tied to it do.
-    if !float_lens(word) {
+    if !sized_float(word) {
         return premise.clone();
     }
-    let word = if word == "float" {
-        "float64"
-    } else {
-        word.as_str()
-    };
     let hole = relation
         .as_label()
         .and_then(|label| relations.fitting(label, subject, &value, false).ok())
@@ -1910,7 +2129,7 @@ fn lensed(
         Syntax::Application(operator, operand) if hole && operand.items.len() > 1 => {
             let mut operand = operand.clone();
             operand.items[1] = Syntax::Application(
-                Box::new(Syntax::Reference(word.into())),
+                Box::new(Syntax::Reference(word.as_str().into())),
                 crate::syntax::Parameters {
                     items: vec![value.clone()],
                     terms: Default::default(),
@@ -1977,17 +2196,9 @@ pub(crate) fn any_reads(
 /// variables ties are one; an equality under `unless` is a test of a
 /// row, which compares through the meet as the join does, and is kept.
 pub(crate) fn tied_across_number_types(
-    written: &[Syntax],
+    premises: &[Syntax],
     relations: &Relations,
 ) -> Option<(Syntax, Error)> {
-    let ties: Vec<Syntax> = written.iter().map(infix_tie).collect();
-    // The refusal names the premise as written.
-    let (tie, error) = tied_across(&ties, relations)?;
-    let at = ties.iter().position(|premise| *premise == tie);
-    Some((at.map_or(tie, |at| written[at].clone()), error))
-}
-
-fn tied_across(premises: &[Syntax], relations: &Relations) -> Option<(Syntax, Error)> {
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -2184,7 +2395,7 @@ fn tied_across(premises: &[Syntax], relations: &Relations) -> Option<(Syntax, Er
         // matches it exactly, and through an unsized `float` a rule or a
         // concept compares the number exactly with the hole.
         // Any other is refused as before.
-        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if float_lens(word));
+        let float = matches!(narrowed.as_slice(), [Type::Word(word)] if sized_float(word));
         let member_hole = in_class(&members_of);
         let lensable = !member_hole && !(in_class(&plain) && in_class(&unlensed)) && float;
         if lensable {
@@ -2225,9 +2436,9 @@ fn tied_across(premises: &[Syntax], relations: &Relations) -> Option<(Syntax, Er
 /// every one is missing. A sized number, `float32` among them, reads every
 /// number, so it narrows nothing, while a natural and an integer read
 /// beside it still contradict.
-/// Two number types are compared only through one in milestone 1, as
-/// arithmetic is ([`super::view::arithmetic_mixed`]); milestone 1.1 meets
-/// them by exact value (#1078).
+/// Two number types meet as the numbers both hold ([`meet_values`]):
+/// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
+/// by exact value (#1078).
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -2267,13 +2478,22 @@ pub(crate) fn read_as_disjoint_types(
     }
     // What each value may be so far, and each read of it: its variable,
     // its type word, what that type reads and the premise reading it.
-    type Read = (String, String, u8, usize);
+    type Read = (String, String, u8, usize, bool);
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
-        for (name, word, _) in typed_reads(&members, relations) {
-            if !required.contains(&find(&root, &name)) {
+        // `optional`: the fact's whole value may be missing, however the
+        // option is written, `(option ?y)`, `(option (float ?y))` or
+        // `(option (option ?y))`; a record's member that may be missing
+        // is read as its type and joins as any read does.
+        for (name, word, optional) in typed_reads(&members, relations) {
+            // A value only facts that may be missing read is compared only
+            // for number types: reads of no common type match where all
+            // are missing (#1077), but two number types would meet through
+            // a lens (below).
+            let must = required.contains(&find(&root, &name));
+            if !must && !optional {
                 continue;
             }
             let Some(read) = primitives(&word) else {
@@ -2282,21 +2502,58 @@ pub(crate) fn read_as_disjoint_types(
             let (may, reads) = met
                 .entry(find(&root, &name))
                 .or_insert_with(|| (read, Vec::new()));
-            if *may & read == 0 {
+            let Some(both) = meet_values(*may, read) else {
+                if !must {
+                    continue;
+                }
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
-                let (first, was, _, there) = reads
+                let (first, was, _, there, _) = reads
                     .iter()
-                    .find(|(_, _, earlier, _)| earlier & read == 0)
+                    .find(|(_, _, earlier, _, _)| meet_values(*earlier, read).is_none())
                     .or(reads.last())?;
                 let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
                 return Some((premise.clone(), error));
+            };
+            // A fact whose value may be missing, read as a number type
+            // another read of the value does not hold, meets it only where
+            // Dialog-DB reads the fact as it reads a join of the two, which
+            // it does not yet do: it reads the fact through the other read's
+            // type. Refused, as before #1078 met number types.
+            let crossed = |a: u8, b: u8| a & b & 0b111 == 0 && a & 0b111 != 0 && b & 0b111 != 0;
+            // Tied by `=` alike: a rule's closure makes the two one
+            // variable, so its reads would meet as above.
+            if let Some((first, was, _, there, _)) =
+                reads.iter().find(|(_, _, earlier, _, earlier_optional)| {
+                    (optional || *earlier_optional) && crossed(*earlier, read)
+                })
+            {
+                let error =
+                    optional_across_refused(premise, &name, &word, first, was, *there == at);
+                return Some((premise.clone(), error));
             }
-            *may &= read;
-            reads.push((name, word, read, at));
+            *may = both;
+            reads.push((name, word, read, at, optional));
         }
     }
     None
+}
+
+/// Whether a fact's value as written may be missing: an `option` at any
+/// depth of the wrapping around it, `(option ?y)`, `(option (float ?y))`,
+/// `(option (option ?y))`. A record's member that may be missing is not
+/// its fact's value.
+fn may_be_missing(value: &Syntax) -> bool {
+    let mut at = value;
+    loop {
+        if option(at).is_some() {
+            return true;
+        }
+        match typed(at) {
+            Some((_, inner)) => at = inner,
+            None => return false,
+        }
+    }
 }
 
 /// Each variable the facts of `written` read and the type word the read
@@ -2372,7 +2629,7 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         bind(&value, &claim.value, &mut bound);
         // A fact whose whole value may be missing reads its value only
         // where it is there ([`read_as_disjoint_types`]).
-        let optional = option(&value).is_some();
+        let optional = may_be_missing(&value);
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
         if let Syntax::Map(entries) = &value {
             for (key, value) in entries {
@@ -2392,34 +2649,85 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
     known
 }
 
-/// `premise` with an equality of two terms written by keyword, `(== ?v
-/// is: 1)` or `(== ?v 1)`, as the same equality written infix, `(?v = 1)`:
-/// the one spelling the checks of a tie to a number read
-/// ([`hole_lenses`], [`tied_across_number_types`]), which keep the
-/// premise as written. Every other premise as it is.
-fn infix_tie(premise: &Syntax) -> Syntax {
-    let term = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
-    let Syntax::Application(operator, operand) = premise else {
-        return premise.clone();
-    };
-    if !matches!(&**operator, Syntax::Reference(word) if word == "==") {
-        return premise.clone();
-    }
-    let sides = match (operand.items.as_slice(), operand.terms.get("is")) {
-        ([this], Some(is)) if operand.terms.len() == 1 => Some((this, is)),
-        ([this, is], None) if operand.terms.is_empty() => Some((this, is)),
+/// The first positive `=` tying a variable, directly or through other
+/// variables it is tied to, to a number that a number type it is read as
+/// does not hold: `(?p :a/i ?x) (?x = 3.5)`, or a negative tied to a
+/// natural, or a number past a sized type's range. A rule writes the
+/// number into the read, which the claim refuses; a deduce keeps the
+/// equality as written (`closed_deduce`), so it is refused here alike,
+/// never answered through the read's type (#1078), and so is a select,
+/// which keeps a tie to a number its read reads (`closed_select`). A read
+/// under `unless` does not count: a number it cannot hold makes it
+/// exclude nothing, and the body still holds (#1171).
+pub(crate) fn tied_to_what_its_read_cannot_hold(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<(Syntax, Error)> {
+    let number = |value: &Syntax| match value {
+        Syntax::Constant(
+            value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
+        ) => Some(value.clone()),
         _ => None,
     };
-    match sides {
-        Some((this, is)) if term(this) && term(is) => Syntax::Application(
-            Box::new(this.clone()),
-            crate::syntax::Parameters {
-                items: vec![Syntax::Reference("=".into()), is.clone()],
-                terms: Default::default(),
-            },
-        ),
-        _ => premise.clone(),
+    let pinned: Vec<(&Syntax, &str, &Syntax, Value)> = premises
+        .iter()
+        .filter_map(|premise| {
+            let (left, name, right) = formula_parts(premise)?;
+            if name != "=" {
+                return None;
+            }
+            match (left, right) {
+                (Syntax::Variable(this), constant) | (constant, Syntax::Variable(this)) => {
+                    number(constant).map(|value| (premise, this.as_str(), constant, value))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if pinned.is_empty() {
+        return None;
     }
+    let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let reads = typed_reads(&written, relations);
+    for (premise, variable, constant, value) in pinned {
+        // The variables tied to `variable`.
+        let mut class: Vec<&str> = vec![variable];
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for (this, is) in &ties {
+                for (from, to) in [(this, is), (is, this)] {
+                    if class.contains(from) && !class.contains(to) {
+                        class.push(to);
+                        grown = true;
+                    }
+                }
+            }
+        }
+        let misread = reads.iter().find(|(name, word, _)| {
+            class.contains(&name.as_str())
+                && super::claim::number(word)
+                && super::claim::as_number(word, &value).is_none()
+        });
+        if let Some((name, word, _)) = misread {
+            let tied = match name == variable {
+                true => String::new(),
+                false => format!(", which ?{variable} is tied to,"),
+            };
+            return Some((
+                premise.clone(),
+                Error::Refused(format!(
+                    "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
+                     {word}: `{constant}` is no {word}, so the body holds of nothing"
+                )),
+            ));
+        }
+    }
+    None
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
@@ -2470,6 +2778,66 @@ fn primitives(word: &str) -> Option<u8> {
     })
 }
 
+/// The kinds of value both `a` and `b` hold ([`primitives`]), where a number
+/// type is the set of numbers it holds: a natural is an integer and a whole
+/// float is an integer, so a natural and an integer meet at the naturals,
+/// and a float and a whole number at the whole number (the maintainer,
+/// 2026-12-18; #1078). Dialog-DB's inference meets them alike
+/// (`Primitive::meet_values`). `None` where no value is of both.
+fn meet_values(a: u8, b: u8) -> Option<u8> {
+    const NUMBERS: u8 = 0b111;
+    let (left, right) = (a & NUMBERS, b & NUMBERS);
+    let mut both = a & b;
+    if left != 0 && right != 0 && left & right == 0 {
+        // Narrowest first: a number type of one side is in the meet when
+        // the other side holds it or a wider type.
+        for rank in 0..3 {
+            let bit = 1 << rank;
+            let other = if left & bit != 0 {
+                right
+            } else if right & bit != 0 {
+                left
+            } else {
+                continue;
+            };
+            if other >> rank != 0 {
+                both |= bit;
+            }
+        }
+    }
+    (both != 0).then_some(both)
+}
+
+/// The refusal of `premise`, which reads `?this` as `word` where `?first` is
+/// read as `was`, another number type, and one of the two reads is of a
+/// fact whose value may be missing (`(option …)`), with `itself` as in
+/// [`disjoint_refused`]: Dialog-DB reads such a fact through the type of
+/// the read beside it, a stored `4.3` as the natural `4`, so it would match
+/// where the two are not one number.
+fn optional_across_refused(
+    premise: &Syntax,
+    this: &str,
+    word: &str,
+    first: &str,
+    was: &str,
+    itself: bool,
+) -> Error {
+    let read = match (this == first, itself) {
+        (true, false) => {
+            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
+        }
+        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
+        (false, _) => format!(
+            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
+        ),
+    };
+    Error::Unsupported(format!(
+        "{read}, one of them a fact that may be missing: a value read through a fact that may \
+         be missing and through a claim of another number type is not matched by its exact \
+         value yet (#1078); read it through claims of one number type"
+    ))
+}
+
 /// The refusal of `premise`, which reads `?this` as `word` where `?first`,
 /// the same variable or one a `=` ties to it, is read as `was`, a type no
 /// value is of as well, by `premise` `itself` or another
@@ -2491,21 +2859,6 @@ fn disjoint_refused(
             "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
         ),
     };
-    if super::claim::number(word) && super::claim::number(was) {
-        // A number type is the set of numbers it holds, and a value read as
-        // two holds what both do, matched by its exact value as a read of
-        // `any` is: a natural and an integer meet at the naturals, a float
-        // and a whole number at the whole floats. Dialog-DB does not infer
-        // that meet yet (the maintainer, 2026-12-18; #1078, milestone 1.1).
-        return Error::Unsupported(format!(
-            "{read}: two number types are not compared with one another yet. Matching them \
-             by their exact value is planned for milestone 1.1 (#1078): a natural and an integer meet \
-             at the naturals, and a float matches a natural or an integer where it is a \
-             whole number equal to it. Until then, read the value through claims of one number \
-             type, or declare one of the claims with a type that holds them both (a sized type, \
-             float32 or any)"
-        ));
-    }
     Error::Refused(format!(
         "{read}: no value is both, so the premises would match nothing"
     ))
@@ -2656,14 +3009,16 @@ fn typed_members(
             // variable, as a variable read by several claims holds a value
             // of each ([`variable_types`]): the one of them that holds
             // every other, `float` of a `float` and an `any` read, so a
-            // write of the member is checked against each.
+            // write of the member is checked against each. Of the number
+            // types, the narrowest: a natural and an integer read meet at
+            // the naturals (#1078).
             let found = variable.and_then(|variable| {
-                let kinds: Vec<Type> = held(
+                let kinds: Vec<Type> = narrowest_numbers(held(
                     known
                         .iter()
                         .filter(|(name, _, _)| name == variable)
                         .map(|(_, kind, _)| kind.clone()),
-                );
+                ));
                 known.iter().find(|(name, _, _)| name == variable).map(
                     |(_, kind, bound_optional)| {
                         let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());
@@ -2704,8 +3059,12 @@ pub(crate) fn constant_type(constant: &Value) -> Type {
 
 /// Resolve the facts of a body that is asked, a `select`'s: each
 /// relation of a fact read.
-pub(crate) fn body(member: &Member, relations: &Relations) -> Result<Fact, Refusal> {
-    let (fact, _) = fact(member, relations, Role::Read)?;
+pub(crate) fn body(
+    member: &Member,
+    relations: &Relations,
+    unmarked: Unmarked,
+) -> Result<Fact, Refusal> {
+    let (fact, _) = fact(member, relations, Role::Read, unmarked)?;
     placed(&fact, member)?;
     Ok(fact)
 }

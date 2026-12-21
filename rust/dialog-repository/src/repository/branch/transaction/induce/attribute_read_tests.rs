@@ -318,20 +318,21 @@ async fn it_files_a_rule_stored_without_its_entry_when_asserted_again() -> Resul
     let (session, peer) = test_session_with_peer().await;
     let branch = open(&session, &peer).await?;
     let rule = InductiveRule::new(concept("probe/out"), vec![marker(), color()])?;
+    // As that release's engine wrote it (R39).
     let mut earlier = Changes::new();
-    earlier.associate(
+    earlier.record(
         "dialog.rule/source".parse()?,
         rule.this(),
         Value::Bytes(rule.encode()),
         Cardinality::Many,
     );
-    earlier.associate(
+    earlier.record(
         "dialog.rule/induces".parse()?,
         rule.this(),
         Value::Entity(rule.conclusion().this()),
         Cardinality::Many,
     );
-    earlier.associate(
+    earlier.record(
         "dialog.rule/on".parse()?,
         rule.this(),
         Value::Entity("on:watch/marker".parse()?),

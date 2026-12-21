@@ -27,7 +27,7 @@ const CLAIMS: &str = r#"
 (claim (:seen/c any) :xyz.seen/c)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(command (:app/r! {:r float32 :t text}) :xyz.app/r)"#;
+(claim (:app/r {:r float32 :t text}) :xyz.app/r)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -137,7 +137,7 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
         ] {
             for rule in [
                 format!("(deduce {head} {premises})"),
-                format!("(assert {head} {premises})"),
+                format!("(induce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = notebook(&[&rule, data]).await?;
                 let (rows, _) = notebook.submit(read).await?;
@@ -161,9 +161,11 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
 async fn it_refuses_a_float_read_written_into_a_float32_member() -> Result<()> {
     for document in [
         "(deduce (?p :x/rec {:a ?x :b \"t\"}) (?p :src/f ?x))",
-        "(assert (?p :x/rec {:a ?x :b \"t\"}) (?p :src/f ?x))",
+        "(induce {:when   #{(?p :src/f ?x)}
+                  :assert #{(?p :x/rec {:a ?x :b \"t\"})}})",
         "(deduce (?p :x/keyed {\"k\" ?x}) (?p :src/f ?x))",
-        "(assert (?p :x/keyed {\"k\" ?x}) (?p :src/f ?x))",
+        "(induce {:when   #{(?p :src/f ?x)}
+                  :assert #{(?p :x/keyed {\"k\" ?x})}})",
         "(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?x :t \"x\"})} \"go\"]) \
          (?p :src/f ?x))",
     ] {
@@ -219,7 +221,8 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float32_command_as_its_neare
                 "(view/html (?p :app/page [:button {{:onclick (:app/r! {{:r ?v :t \"x\"}})}} \"go\"]) \
                  {premises})"
             ),
-            "(assert (?i :seen/c ?c) (?i :app/r! ?c))",
+            "(induce {:when   #{(?i :app/r! ?c)}
+                      :assert #{(?i :seen/c ?c)}})",
             "(assert (x:1 :src/f32 0.5)) (assert (x:1 :src/n 1))",
         ])
         .await?;

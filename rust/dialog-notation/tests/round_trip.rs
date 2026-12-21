@@ -50,8 +50,8 @@ const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 /// The toggle written with its retraction.
 const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
 (claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
-(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
-(induce {:when    #{(_ :grocery/toggle {:item ?item})
+(claim (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
+(induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
                     (?done boolean/not ?flipped)}
          :retract #{(?item :grocery/done* ?done)}
@@ -61,19 +61,20 @@ const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :card
 const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinality :many})
 (claim (:pair/right* text) {:the :demo.pair/right :cardinality :many})
 (claim (:pair/with* entity) {:the :demo.pair/with :cardinality :many})
-(assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
-  (?a :pair/with* ?b))"#;
+(induce {:when   #{(?a :pair/with* ?b)}
+         :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
-(command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
-(induce {:when    #{(_ :grocery/clear {:item ?item})}
+(claim (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
+(induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
 (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
-(assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
+(induce {:when   #{(?list :list/item {?position ?todo})}
+         :assert #{(?todo :todo/listed* ?position)}})";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
@@ -97,28 +98,30 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
-const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
+const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
 (claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
 (claim (:demo/go text) {:the :demo.test/go})
 (claim (:demo/button {:html any}) {:the :demo.test/button})
-(assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
-(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))
+(induce {:when   #{(?task :demo/ping! {:n ?n})}
+         :assert #{(?task :demo/heard* ?n)}})
+(induce {:when   #{(?x :demo/go ?n)}
+         :assert #{(:demo/ping! {:n ?n})}})
 (view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
-  (?view = [:button {:onclick (:demo/ping {:n ?n})}]))"#;
+  (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))"#;
 
 /// A command whose payload holds a member that may be missing, sent from
 /// a rule and received under its invocation.
 const SCHEDULE: &str = r#"(claim (:todo/due text) {:the :app.todo/due :cardinality :one})
-(command (:todo/plan {:todo entity}) {:the :app.todo/plan})
-(command (:todo/schedule {:todo entity :due (option text)})
+(claim (:todo/plan {:todo entity}) {:the :app.todo/plan})
+(claim (:todo/schedule {:todo entity :due (option text)})
   {:the :app.todo/schedule})
 (claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
-(assert (:todo/schedule {:todo ?todo :due (option ?due)})
-  (_ :todo/plan {:todo ?todo})
-  (?todo :todo/due (option ?due)))
-(assert (?todo :todo/scheduled* ?task)
-  (?task :todo/schedule {:todo ?todo}))"#;
+(induce {:when   #{(_ :todo/plan! {:todo ?todo})
+                   (?todo :todo/due (option ?due))}
+         :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
+(induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
+         :assert #{(?todo :todo/scheduled* ?task)}})"#;
 
 /// What the round trip found of one fixture: for each rule, a line
 /// naming what it holds.
@@ -158,6 +161,23 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     Ok(found)
 }
 
+/// `shown` with the label `rule` is stored under, its name and the
+/// attribute it fires on, as an effect writes them: `:on` and `:name`,
+/// part of what the rule is, which its body holds beside what it reads
+/// and writes.
+fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
+    let label = rule.label();
+    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
+        if let Some(value) = value {
+            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
+                .try_into()
+                .map_err(|_| anyhow!("one keyword"))?;
+            shown.keys.push((key.into(), keyword));
+        }
+    }
+    Ok(shown)
+}
+
 /// The stored body of `rule`, read back and shown as a primitive form,
 /// beside what it reads back as: its premises, and its writes.
 fn stored(rule: &Step) -> Result<Definition> {
@@ -179,13 +199,16 @@ fn stored(rule: &Step) -> Result<Definition> {
         Step::Induce(rule) => {
             let back = InductiveRule::read(&rule.encode())?;
             let induce = back.descriptor().induce;
-            Ok(engine::shown(
-                Kind::Induce,
-                &induce.when,
-                &induce.unless,
-                &induce.assert,
-                &induce.retract,
-            )?)
+            labeled(
+                engine::shown(
+                    Kind::Induce,
+                    &induce.when,
+                    &induce.unless,
+                    &induce.assert,
+                    &induce.retract,
+                )?,
+                &back,
+            )
         }
         other => bail!("{other:?} is no rule"),
     }
@@ -615,42 +638,19 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
     Ok(())
 }
 
-/// The one normalisation of a claim written: a head in the older
-/// spelling, `(entity :grocery/done boolean)`, is the head in the new one,
-/// `(:grocery/done boolean)`, read again as the reader reads it (a record
-/// the name is applied to, `(:todo/create {:title text})`, the call of
-/// its fields). A claim written in the new head is as written.
-fn in_new_head(claim: &Syntax) -> Result<Syntax> {
-    // legacy-only: goes with the older pipeline
-    let text = claim
-        .to_string()
-        .replacen("(claim (entity :", "(claim (:", 1);
-    dialog_notation::parse(&text)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("{text} is no form"))
-}
-
 /// Every claim a fixture writes, read and shown back
 /// ([`phase::Claim::form`]), is the form written, compared whole: its
-/// name, type, attribute, cardinality, layer and description, but for
-/// the older head shown in the new one ([`in_new_head`]). The toggle is
-/// read in both heads, so the older stays covered.
+/// name, type, attribute, cardinality, layer and description.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
-    // legacy-only: goes with the older pipeline
-    let older = TOGGLE.replace("(claim (:", "(claim (entity :");
-    ensure!(older != TOGGLE);
     for (name, text, claims) in [
-        ("grocery", GROCERY, 5),
-        ("haiku-todo", TODO, 11),
-        ("toggle", TOGGLE, 2),
-        // legacy-only: goes with the older pipeline
-        ("toggle in the older head", older.as_str(), 2),
+        ("grocery", GROCERY, 6),
+        ("haiku-todo", TODO, 14),
+        ("toggle", TOGGLE, 3),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),
-        ("ping", PING, 3),
-        ("schedule", SCHEDULE, 2),
+        ("ping", PING, 4),
+        ("schedule", SCHEDULE, 4),
     ] {
         let mut shown = 0;
         for tree in phase::read(text)?
@@ -661,9 +661,16 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
             let back = claim.form.to_string();
             ensure!(!back.contains("(entity"), "{name}: {back}");
-            let written = in_new_head(tree)?;
+            let reparsed = |form: &Syntax| -> Result<Syntax> {
+                let text = form.to_string();
+                dialog_notation::parse(&text)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow!("{text} is no form"))
+            };
+            let written = reparsed(tree)?;
             ensure!(
-                !same(&written, &in_new_head(&claim.form)?, Renaming::default()).is_empty(),
+                !same(&written, &reparsed(&claim.form)?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
             shown += 1;

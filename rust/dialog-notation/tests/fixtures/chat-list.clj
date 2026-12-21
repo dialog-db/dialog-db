@@ -7,7 +7,7 @@
 ; §2: "say the row's variable"), so the list is of a page, and the page
 ; is its subject.
 ; CHANGED: an item was a view of its own, of the page, and a rule folded
-; the items into a stored list, `(list ?item by: ?name)`; a page's lines
+; the items into a stored list; a page's lines
 ; were folded the same way. The list now spreads its items, and the page
 ; its lines, each kept as the shape of its value.
 
@@ -19,11 +19,11 @@
   {:the :xyz.chat/channels})
 
 (view/html (?p :chat/channels ?view)
-  (?p :page/channel _)
+  (?p :page/channel _ :in :session)
   (?c :channel/name ?name :channel/head ?head)
   (?view = [:ul {:class "chat-channels"}
              ... #{[:li {:class "chat-channel"}
-                     [:a {:onclick (:chat/open {:page ?p :channel ?c})} "#" ?name]
+                     [:a {:onclick (:chat/open! {:page ?p :channel ?c})} "#" ?name]
                      [:span {:class "chat-count"} ?head]]}]))
 
 ; CHANGED: the old page posted from a form whose submit read the text, the
@@ -47,7 +47,8 @@
   {:the :xyz.chat/ui})
 
 (view/html (?p :chat/ui ?view)
-  (?p :page/channel ?c :chat/channels {:html ?channels})
+  (?p :page/channel ?c :in :session)
+  (?p :chat/channels {:html ?channels})
   (?c :channel/name ?name)
   (?c :channel/log {?k ?m})
   (?m :chat/line {:html ?line})

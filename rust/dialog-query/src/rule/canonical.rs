@@ -119,6 +119,29 @@ pub struct Identity {
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
     /// for nearly every rule.
     pub needs: Vec<String>,
+    /// What an inductive rule is called and the attribute that triggers
+    /// it, where its writer says ([`Label`]): part of what it is, so two
+    /// effects of one body under two names are two rules.
+    pub label: Label,
+}
+
+/// What an inductive rule written as an effect is called, `name`, and
+/// the attribute it fires on, `trigger`: what a writer finds it by to
+/// revoke it. Each is a relation's name, `domain/name`; neither is set
+/// for a rule written without them, whose identity is what it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Label {
+    /// The rule's name.
+    pub name: Option<String>,
+    /// The attribute the rule fires on, by its identifier.
+    pub trigger: Option<String>,
+}
+
+impl Label {
+    /// Whether the rule is written with neither.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.trigger.is_none()
+    }
 }
 
 /// One place a variable may occur: a premise, a reduce entry or a
@@ -201,7 +224,8 @@ pub(crate) fn canonicalize(
     let named = loop {
         let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
-        let once = once_used(conclusion, current, reduce, &named);
+        let mut once = once_used(conclusion, current, reduce, &named);
+        once.retain(|name| !reads_each_layer(current, name));
         if once.is_empty() && !repeats(current)? {
             break named;
         }
@@ -448,7 +472,7 @@ pub(crate) fn canonicalize_writes(
         let named = variables(current);
         let once: BTreeSet<String> = once_used_by(current, &named)
             .into_iter()
-            .filter(|name| !in_head.contains(name.as_str()))
+            .filter(|name| !in_head.contains(name.as_str()) && !reads_each_layer(current, name))
             .collect();
         if once.is_empty() && !repeats(current)? {
             break named;
@@ -818,6 +842,7 @@ fn spell_writes(
             premises,
             reduce: Vec::new(),
             needs: Vec::new(),
+            label: Label::default(),
         },
     ))
 }
@@ -1644,6 +1669,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce,
             needs: Vec::new(),
+            label: Label::default(),
         },
     ))
 }
@@ -1873,6 +1899,30 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
     !field.is_optional()
         && field.descriptor().layer().is_some()
         && query.terms.get(name).is_some_and(Term::is_blank)
+}
+
+/// Whether a premise of `premises` reads a relation holding one value a
+/// subject in the layer `name`: such a read binds each layer's value, one
+/// row a layer, where a blank in its place elects one value across every
+/// layer (R45, `:in ?layer` against `:in _`), so the variable is not
+/// spelled as a blank though used once.
+///
+/// Only a premise that must hold binds: under `unless` a variable used
+/// once binds nothing whatever it stands in, and is spelled as a blank.
+/// A concept premise needs no arm here: a layered field it leaves unbound
+/// is given a variable of its own (see [`unjoined`]), which reads
+/// one value a layer already.
+fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
+    premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Attribute(query)) => {
+            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
+        }
+        Premise::Assert(Proposition::OptionalAttribute(query)) => {
+            let query = query.query();
+            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
+        }
+        _ => false,
+    })
 }
 
 /// Whether `premise` is a concept premise binding a required field read
@@ -2605,6 +2655,43 @@ mod tests {
         let unbound = knows_and_seen(seen(json!({ "?": { "name": "s" } })), json!({}));
         assert_eq!(blank.this(), unbound.this(), "one identity");
         assert_eq!(blank.encode(), unbound.encode(), "one body");
+    }
+
+    /// A one-valued attribute read in a layer variable it alone names
+    /// reads one value a layer (R45): the variable is kept, so the rule is
+    /// not the one reading the layer as a blank, which elects across
+    /// every layer. A many-valued read keeps spelling it as a blank. A
+    /// body stored in the blank spelling, as
+    /// every once-used layer was before, decodes under the identity it
+    /// was stored under.
+    #[dialog_common::test]
+    fn it_keeps_the_layer_a_one_valued_read_alone_names() {
+        let read = |cardinality: &str, layer: Value| {
+            json!({
+                "assert": { "the": "social/seen", "cardinality": cardinality },
+                "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
+            })
+        };
+        let free = || json!({ "?": { "name": "layer" } });
+        let blank = || json!({ "?": {} });
+
+        let each = rule(vec![knows("this", "friend"), read("one", free())]);
+        let every = rule(vec![knows("this", "friend"), read("one", blank())]);
+        assert_ne!(each.this(), every.this(), "a layer each, not elected");
+        let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+        assert_eq!(
+            stored.this(),
+            every.this(),
+            "the blank spelling keeps its identity"
+        );
+
+        let many = rule(vec![knows("this", "friend"), read("many", free())]);
+        let many_blank = rule(vec![knows("this", "friend"), read("many", blank())]);
+        assert_eq!(
+            many.this(),
+            many_blank.this(),
+            "a many-valued read blanks it"
+        );
     }
 
     /// An attribute premise written twice, under `when` or under

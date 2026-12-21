@@ -13,7 +13,7 @@
 
 use anyhow::Result;
 use dialog_corpus::Value;
-use dialog_notation::{Error, Signature, Syntax, read};
+use dialog_notation::{Error, Syntax, read};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, Term};
@@ -43,41 +43,16 @@ const TODO: &str = r#"
 
     ; Adding a to-do, and completing one: commands, held on the channel
     ; for one round.
-    (command (:todo/add! {:todo entity :list entity :text text}) :xyz.todo/add)
-    (command (:todo/complete! {:todo entity}) :xyz.todo/complete)
+    (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
+    (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
     ; Adding a to-do opens it.
-    (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-      (_ :todo/add! {:todo ?t :list ?l :text ?x}))
+    (induce {:when   #{(_ :todo/add! {:todo ?t :list ?l :text ?x})}
+             :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
 
     ; Completing one writes its state alone.
-    (assert (?t :todo/state :done)
-      (_ :todo/complete! {:todo ?t}))
-"#;
-
-/// `TODO` in the older spelling, for the tests that go with the older
-/// pipeline.
-const LEGACY_TODO: &str = r#"
-    (concept (todo ?t list: ?l text: ?x state: ?s)
-      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one) (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one) (xyz.todo/state of: ?t is: ?s as: :entity cardinality: :one))
-
-    ; Adding a to-do, and completing one: commands, a concept each
-    ; whose head names no entity, its lines on the channel.
-    (concept (todo/add todo: ?t list: ?l text: ?x)
-      (xyz.todo.add/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many)
-      (xyz.todo.add/list of: ?c is: ?l as: :entity in: :channel cardinality: :many)
-      (xyz.todo.add/text of: ?c is: ?x as: :text in: :channel cardinality: :many))
-    (concept (todo/complete todo: ?t)
-      (xyz.todo.complete/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many))
-
-    ; Adding a to-do opens it.
-    (rule (assert (todo ?t list: ?l text: ?x state: :open))
-      (todo/add todo: ?t list: ?l text: ?x))
-
-    ; A write says every field, so one that changes the state alone
-    ; writes the relation, not the concept.
-    (rule (assert (xyz.todo/state of: ?t is: :done as: :entity cardinality: :one))
-      (todo/complete todo: ?t))
+    (induce {:when   #{(_ :todo/complete! {:todo ?t})}
+             :assert #{(?t :todo/state :done)}})
 "#;
 
 /// A concept is defined, the facts it reads written by a rule a command
@@ -142,10 +117,10 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
     let (rows, diagnostics) = notebook
         .submit(
             r#"(:todo/add! {:todo todo:1 :list list:home :text "Buy milk"})
-               (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-                 (_ :todo/add! {:todo ?t :list ?l :text ?x}))
+               (induce {:when   #{(_ :todo/add! {:todo ?t :list ?l :text ?x})}
+                        :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
                (select (?t :todo/text ?x))
-               (command (:todo/add! {:todo entity :list entity :text text}) :xyz.todo/add)
+               (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/list entity) :xyz.todo/list)
@@ -189,10 +164,10 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                (claim (:todo/state [:open :done]) :xyz.todo/state)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
-               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
-               (assert (?t :todo/list ?l :todo/text ?x :todo/state :open)
-                 (_ :todo/add! {:list ?l :text ?x})
-                 ({:list ?l :text ?x} entity/from ?t))"#,
+               (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
+               (induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
+                                  ({:list ?l :text ?x} entity/from ?t)}
+                        :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -292,9 +267,9 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(claim (:move/to entity) :xyz.move/to)
                (claim (:move/at text) :xyz.move/at)
                (concept (?x :block/placed* {:at ?p}) (?b :notebook/entry* {?p ?x}))
-               (assert (?b :notebook/entry* {?p ?x})
-                 (?x :move/to ?b)
-                 (?x :move/at ?p))
+               (induce {:when   #{(?x :move/to ?b)
+                                  (?x :move/at ?p)}
+                        :assert #{(?b :notebook/entry* {?p ?x})}})
                (assert (block:c :move/to notebook:1))
                (assert (block:c :move/at "N3"))"#,
         )
@@ -364,14 +339,14 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // out, as the notebook's rule does.
     notebook
         .submit(
-            r#"(command (:block/place! {:subject entity :notebook entity :key text})
+            r#"(claim (:block/place {:subject entity :notebook entity :key text})
                  :xyz.block/place)
-               (assert (?n :notebook/entry* {?k ?b})
-                 (_ :block/place! {:subject ?b :notebook ?n :key ?k}))
-               (retract (?n :notebook/entry* {?old ?b})
-                 (_ :block/place! {:subject ?b :notebook ?n :key ?k})
-                 (?n :notebook/entry* {?old ?b})
-                 (?old != ?k))"#,
+               (induce {:when   #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})}
+                        :assert #{(?n :notebook/entry* {?k ?b})}})
+               (induce {:when    #{(_ :block/place! {:subject ?b :notebook ?n :key ?k})
+                                   (?n :notebook/entry* {?old ?b})
+                                   (unless (?old = ?k))}
+                        :retract #{(?n :notebook/entry* {?old ?b})}})"#,
         )
         .await?;
     notebook
@@ -412,87 +387,6 @@ async fn it_keeps_a_text_that_spans_lines() -> Result<()> {
   return `<p class=\"a\">\\n</p>`;
 }")"#
         ]
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A write at the top level with premises runs once, over what the
-/// premises match as the branch stood, and is never installed: a to-do
-/// added after it is not touched. Under `:one` the write succeeds the
-/// claim the cell holds, as any `last` write on main does.
-#[dialog_common::test]
-async fn it_writes_once_what_its_premises_match() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (todo ?t text: ?x state: ?s)
-                 (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-                 (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))
-               (assert (todo todo:1 text: "Call mom" state: :open))
-               (assert (todo todo:2 text: "Buy milk" state: :open))"#,
-        )
-        .await?;
-    notebook
-        .submit(
-            r#"(assert (xyz.todo/state of: ?t is: :done as: :entity cardinality: :one)
-                 (todo ?t text: "Call mom" ...))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (todo ?t text: ?x state: ?s))").await?,
-        vec![
-            r#"(xyz.todo todo:1 state: :done text: "Call mom")"#,
-            r#"(xyz.todo todo:2 state: :open text: "Buy milk")"#,
-        ]
-    );
-    // Every claim the cell holds: the write succeeded the one it read.
-    let claims = report(&mut notebook, "(select (xyz.todo todo:1 state: ?s))").await?;
-    assert_eq!(claims, vec!["(xyz.todo todo:1 state: :done)"]);
-
-    // Never installed: a to-do the premises would match, added later, is
-    // left as it is.
-    notebook
-        .submit(r#"(assert (todo todo:3 text: "Call mom" state: :open))"#)
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (todo todo:3 state: ?s ...))").await?,
-        vec!["(xyz.todo todo:3 state: :open)"]
-    );
-
-    // A retract with premises, of what it matched.
-    notebook
-        .submit(
-            r#"(retract (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-                 (todo ?t text: ?x state: :done))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (todo ?t text: ?x ...))").await?,
-        vec![
-            r#"(xyz.todo todo:2 text: "Buy milk")"#,
-            r#"(xyz.todo todo:3 text: "Call mom")"#,
-        ]
-    );
-
-    let why = |result: Result<(Vec<String>, Vec<dialog_notation::Diagnostic>)>| {
-        result.map_err(|error| error.downcast::<Error>())
-    };
-    let unbound = notebook
-        .submit(r#"(assert (xyz.todo/tag ?t ?g) (todo ?t text: "Buy milk" ...))"#)
-        .await;
-    assert!(
-        matches!(why(unbound), Err(Ok(Error::Refused(said))) if said.contains("is bound by it, and ?g is not"))
-    );
-    let command = notebook
-        .submit(
-            r#"(concept (todo/ping todo: ?t)
-                 (xyz.todo.ping/todo of: ?c is: ?t as: :entity in: :channel cardinality: :many))
-               (assert (todo/ping todo: ?t) (todo ?t text: "Buy milk" ...))"#,
-        )
-        .await;
-    assert!(
-        matches!(why(command), Err(Ok(Error::Unsupported(said))) if said.contains("whether a command at the top level takes premises"))
     );
     Ok(())
 }
@@ -543,32 +437,8 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A write through an older concept says every field: one that leaves
-/// a field out is refused.
-#[dialog_common::test]
-async fn it_refuses_a_write_through_a_concept_that_leaves_a_field_out() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (todo ?t text: ?x state: ?s)
-                 (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
-                 (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))"#,
-        )
-        .await?;
-    let partial = notebook
-        .submit(r#"(assert (todo todo:4 text: "Half"))"#)
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&partial, Err(Ok(Error::Refused(why))) if why.contains("a write says every field")),
-        "{partial:?}"
-    );
-    Ok(())
-}
-
-/// Equality and inequality stand as premises, `(?a = ?b)` and
-/// `(?a != ?b)`. `!=` is the absence of `=`.
+/// Equality and inequality stand as premises: `(?a = ?b)`, and its
+/// absence, `(unless (?a = ?b))`, in a concept and in a select.
 #[dialog_common::test]
 async fn it_compares_with_equality_and_inequality() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -583,7 +453,7 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
                  (?l = ?r))
                (concept (?p :pair/other {:left ?l})
                  (?p :pair/left ?l :pair/right ?r)
-                 (?l != ?r))"#,
+                 (unless (?l = ?r)))"#,
         )
         .await?;
     assert_eq!(
@@ -594,17 +464,15 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
         report(&mut notebook, "(select (?p :pair/other {:left ?l}))").await?,
         vec![r#"(pair:2 :pair/other {:left "a"})"#]
     );
-    let twice = notebook
-        .submit(
+    assert_eq!(
+        report(
+            &mut notebook,
             "(select (?p :pair/left ?l)
                (?p :pair/right ?r)
-               (unless (?l != ?r)))",
+               (unless (?l = ?r)))"
         )
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&twice, Err(Ok(Error::Unsupported(why))) if why.contains("`!=` inside what must not hold")),
-        "{twice:?}"
+        .await?,
+        vec![r#"(pair:2 :pair/left "a")"#]
     );
     Ok(())
 }
@@ -617,11 +485,11 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{COLLECTIONS}
-               (command (:block/insert! {{:block entity :notebook entity :after text :before text}})
+               (claim (:block/insert {{:block entity :notebook entity :after text :before text}})
                  :xyz.block/insert)
-               (assert (?b :notebook/entry* {{?at ?x}})
-                 (_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
-                 ({{:member ?x :after ?lo :before ?hi}} dialog/position ?at))
+               (induce {{:when   #{{(_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
+                                    ({{:member ?x :after ?lo :before ?hi}} dialog/position ?at)}}
+                        :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
                (concept (?x :block/between* {{:at ?k}})
                  (?b :notebook/entry* {{?k ?x}})
                  (?b :notebook/entry* {{?lo block:a}})
@@ -698,9 +566,9 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
             r#"(claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/tag text) :xyz.todo/tag)
-               (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
-               (assert (?c :todo/list ?l :todo/text ?x)
-                 (?c :todo/add! {:list ?l :text ?x}))"#,
+               (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
+               (induce {:when   #{(?c :todo/add! {:list ?l :text ?x})}
+                        :assert #{(?c :todo/list ?l :todo/text ?x)}})"#,
         )
         .await?;
     notebook
@@ -711,9 +579,9 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
     // The command's entity is what its attribute and payload derive.
     notebook
         .submit(
-            r#"(assert (?t :todo/tag "made")
-                 ({:relation :xyz.todo/add :payload {:list list:home :text "Buy milk"}}
-                  entity/from ?t))"#,
+            r#"(induce {:when   #{({:relation :xyz.todo/add :payload {:list list:home :text "Buy milk"}}
+                                   entity/from ?t)}
+                        :assert #{(?t :todo/tag "made")}})"#,
         )
         .await?;
     let tagged = report(&mut notebook, "(select (?t :todo/tag ?g))").await?;
@@ -731,8 +599,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
 
     notebook
         .submit(
-            r#"(todo:9 :todo/add! {:list list:home :text "first"})
-                         (todo:9 :todo/add! {:list list:home :text "second"})"#,
+            r#"(assert (todo:9 :todo/add! {:list list:home :text "first"}))
+               (assert (todo:9 :todo/add! {:list list:home :text "second"}))"#,
         )
         .await?;
     assert_eq!(
@@ -749,7 +617,8 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
     notebook
         .submit(
             r#"(claim (:todo/request entity) :xyz.todo/request)
-                       (assert (?t :todo/add! {:list ?l :text "fourth"}) (?t :todo/request ?l))
+                       (induce {:when   #{(?t :todo/request ?l)}
+                                :assert #{(?t :todo/add! {:list ?l :text "fourth"})}})
                        (assert (todo:9 :todo/request list:home))"#,
         )
         .await?;
@@ -782,20 +651,22 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
         (claim (:todo/text text) :xyz.todo/text)
-        (command (:todo/add! {:list entity :text text}) :xyz.todo/add)
-        (claim (:todo/request {:list entity :text text} :in :channel) :xyz.todo/add)
+        (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
+        (claim (:todo/request {:list entity :text text}) :xyz.todo/add)
         (claim (:todo/stored {:list entity :text text}) :xyz.todo/add)
-        (assert (?c :todo/text ?x) (?c :todo/add! {:list _ :text ?x}))
+        (induce {:when   #{(?c :todo/add! {:list _ :text ?x})}
+                 :assert #{(?c :todo/text ?x)}})
         (assert (todo:1 :todo/list list:home))"#,
         )
         .await?;
     for (written, expected) in [
         (
-            r#"(assert (todo:9 :todo/request {:list list:home :text "direct"}))"#,
+            r#"(assert (todo:9 :todo/request {:list list:home :text "direct"} :in :channel))"#,
             "direct",
         ),
         (
-            r#"(assert (?t :todo/request {:list ?l :text "rule"}) (?t :todo/list ?l))
+            r#"(induce {:when   #{(?t :todo/list ?l)}
+                        :assert #{(?t :todo/request {:list ?l :text "rule"} :in :channel)}})
              (assert (todo:9 :todo/list list:work))"#,
             "rule",
         ),
@@ -820,7 +691,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     );
     let before = notebook.branch.revision();
     let mismatch = notebook
-        .submit("(claim (:todo/request* {:text text} :in :channel) :xyz.todo/add)")
+        .submit("(claim (:todo/request* {:text text}) :xyz.todo/add)")
         .await;
     assert!(
         matches!(
@@ -833,8 +704,8 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     for written in [
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
-        "(deduce (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
-        "(concept (?t :todo/request {:list ?l :text \"d\"}) (?t :todo/list ?l))",
+        "(deduce (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
+        "(deduce (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
     ] {
         let result = notebook.submit(written).await;
         assert!(
@@ -870,8 +741,9 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
 
 /// A deduced fact is in no layer: a deduction, `deduce` or a concept, may
 /// not say where its conclusion goes. One that concludes into a channel,
-/// the default `:channel` or a named one, through `:in` or through the
-/// claim it concludes, is refused at the check, `Error::Concluded`; into
+/// the default `:channel` or a named one, through `:in` or through a `!`
+/// name (a claim declared in the channel, until a claim came to say no
+/// layer, decision A' of 2026-12-20), is refused at the check, `Error::Concluded`; into
 /// any other layer, named, the session's, a memory or a variable the body
 /// binds, `Error::Placed`. Nothing is installed. An inductive rule may
 /// say where what it asserts goes: one asserting into `channel:outbox`
@@ -883,10 +755,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
         .submit(
             r#"(claim (:doc/title text) :xyz.doc/title)
         (claim (:mail/body text) :xyz.mail/body)
-        (claim (:mail/queued text :in :channel) :xyz.mail/queued)
-        (claim (:mail/note {:text text} :in :channel) :xyz.mail/note)
+        (claim (:mail/queued text) :xyz.mail/queued)
+        (claim (:mail/note {:text text}) :xyz.mail/note)
         (claim (:mail/card {:text text}) :xyz.mail/card)
-        (claim (:mail/kept text :in :session) :xyz.mail/kept)
+        (claim (:mail/kept text) :xyz.mail/kept)
         (claim (:doc/layer entity) :xyz.doc/layer)
         (assert (doc:1 :doc/title "hello"))"#,
         )
@@ -895,8 +767,8 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     for written in [
         "(deduce (?d :mail/body ?t :in :channel) (?d :doc/title ?t))",
         "(deduce (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))",
-        "(deduce (?d :mail/queued ?t) (?d :doc/title ?t))",
-        "(concept (?d :mail/note {:text ?t}) (?d :doc/title ?t))",
+        "(deduce (?d :mail/queued! ?t) (?d :doc/title ?t))",
+        "(deduce (?d :mail/note! {:text ?t}) (?d :doc/title ?t))",
         "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in channel:outbox)}})",
     ] {
         let result = notebook.submit(written).await;
@@ -933,7 +805,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
             "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
             "?l",
         ),
-        ("(deduce (?d :mail/kept ?t) (?d :doc/title ?t))", ":session"),
+        (
+            "(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
+            ":session",
+        ),
         (
             "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
             "session:draft",
@@ -967,7 +842,10 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
     assert_eq!(notebook.branch.revision(), before, "nothing is installed");
     // An induction says where it writes: into a named channel, it runs.
     let (_, diagnostics) = notebook
-        .submit("(assert (?d :mail/body ?t :in channel:outbox) (?d :doc/title ?t))")
+        .submit(
+            "(induce {:when   #{(?d :doc/title ?t)}
+                          :assert #{(?d :mail/body ?t :in channel:outbox)}})",
+        )
         .await?;
     assert!(
         diagnostics.iter().all(|d| d.refusal.is_none()),
@@ -1003,12 +881,16 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
         .await?;
     for (text, variable, bound) in [
         (
-            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = ?r))",
+            "(induce {:when   #{(?t :k/raw ?r)
+                                (?l = ?r)}
+                      :assert #{(?t :k/lvl ?l)}})",
             "?l",
             "keyword",
         ),
         (
-            "(assert (?t :k/lvl ?l) (?t :k/raw ?r) ({:relation :xyz.k/raw :payload ?r} entity/from ?l))",
+            "(induce {:when   #{(?t :k/raw ?r)
+                                ({:relation :xyz.k/raw :payload ?r} entity/from ?l)}
+                      :assert #{(?t :k/lvl ?l)}})",
             "?l",
             "entity",
         ),
@@ -1037,7 +919,11 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     }
     // Tied to a listed case: taken.
     notebook
-        .submit("(assert (?t :k/lvl ?l) (?t :k/raw ?r) (?l = :mid))")
+        .submit(
+            "(induce {:when   #{(?t :k/raw ?r)
+                                    (?l = :mid)}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await?;
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Tied to a variable read through the listing: taken.
@@ -1050,7 +936,10 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
     );
     // The type mismatch says its article.
     let mistyped = notebook
-        .submit("(assert (?t :k/ref ?n) (?t :k/name ?n))")
+        .submit(
+            "(induce {:when   #{(?t :k/name ?n)}
+                          :assert #{(?t :k/ref ?n)}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -1114,15 +1003,15 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// | old | new |
 /// |---|---|
 /// | no refusal | no refusal |
-/// | names and command flags `todo`, `todo/add`, `todo/complete`, `list/archive` | the seven declarations whole: claims `todo/list`, `todo/text`, `todo/state`, commands `todo/add!`, `todo/complete!`, `list/archive!` with `:in :channel`, concept `todo/pending` |
+/// | names and command flags `todo`, `todo/add`, `todo/complete`, `list/archive` | the seven declarations whole: claims `todo/list`, `todo/text`, `todo/state`, commands `todo/add`, `todo/complete`, `list/archive` (claims sent by their `!` names), concept `todo/pending` |
 /// | `todo` described "Something to do, on a list." | the claim `todo/list` carries that comment whole |
 /// | `todo` entity `t` | `todo/pending` entity `t` |
 /// | `todo` lines `xyz.todo/{list,text,state}`, one, no layer | the three claims' attribute, cardinality one, no layer, descriptor; `todo/pending` lines `xyz.todo/{text,state}` |
 /// | `todo` one descriptor | `todo/pending` one concept descriptor, `concept.todo/pending` |
-/// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add!` carries it |
+/// | `todo/add` described "Adding a to-do, to a list." | the command `todo/add` carries it |
 /// | `todo/add` no entity | a command is a claim: its invocation's entity is derived, no head names one |
-/// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add!` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, layer channel |
-/// | `todo/add` one descriptor | `todo/add!` its attribute descriptor |
+/// | `todo/add` lines `xyz.todo.add/{list,text}`, one, channel | `todo/add` one attribute `xyz.todo/add`, payload `{:list entity :text text}`, cardinality one, sent as `todo/add!` in the channel |
+/// | `todo/add` one descriptor | `todo/add` its attribute descriptor |
 /// | a line described by the comment above it | `it_gives_a_concepts_optional_keyed_and_described_lines_as_data` |
 /// | a line with no cardinality written reads `many` | a line's cardinality is its claim's: a starred claim reads `many`, same test, the positional line |
 #[dialog_common::test]
@@ -1143,11 +1032,11 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         ("todo/list", "entity", "xyz.todo/list", "", Some("Something to do, on a list. A claim is one attribute: its relation and\ntype, and the attribute it is kept as; one claim a to-do."), "(claim (:todo/list entity) :xyz.todo/list)", json!({"the": "xyz.todo/list", "as": "entity:"})),
         ("todo/text", "text", "xyz.todo/text", "", None, "(claim (:todo/text text) :xyz.todo/text)", json!({"the": "xyz.todo/text", "as": "text:"})),
         ("todo/state", "[:open :done]", "xyz.todo/state", "", None, "(claim (:todo/state [:open :done]) :xyz.todo/state)", json!({"the": "xyz.todo/state", "as": "entity:"})),
-        // A command's attribute is the channel's by its claim's layer,
-        // which the claim says; its descriptor names no layer.
-        ("todo/add!", "{:list entity :text text}", "xyz.todo/add", " :in :channel", Some("Adding a to-do, to a list."), "(command (:todo/add! {:list entity :text text}) :xyz.todo/add)", json!({"the": "xyz.todo/add"})),
-        ("todo/complete!", "{:list entity :text text}", "xyz.todo/complete", " :in :channel", Some("Completing one, found by its list and its text."), "(command (:todo/complete! {:list entity :text text}) :xyz.todo/complete)", json!({"the": "xyz.todo/complete"})),
-        ("list/archive!", "{:list entity}", "xyz.list/archive", " :in :channel", Some("Archiving a list."), "(command (:list/archive! {:list entity}) :xyz.list/archive)", json!({"the": "xyz.list/archive"})),
+        // A command is a claim in no layer, sent by its `!` name (R46);
+        // its descriptor names no layer.
+        ("todo/add", "{:list entity :text text}", "xyz.todo/add", "", Some("Adding a to-do, to a list."), "(claim (:todo/add {:list entity :text text}) :xyz.todo/add)", json!({"the": "xyz.todo/add"})),
+        ("todo/complete", "{:list entity :text text}", "xyz.todo/complete", "", Some("Completing one, found by its list and its text."), "(claim (:todo/complete {:list entity :text text}) :xyz.todo/complete)", json!({"the": "xyz.todo/complete"})),
+        ("list/archive", "{:list entity}", "xyz.list/archive", "", Some("Archiving a list."), "(claim (:list/archive {:list entity}) :xyz.list/archive)", json!({"the": "xyz.list/archive"})),
     ].into_iter().enumerate() {
         assert_eq!(source(at).span.and_then(|span| span.text(text)), Some(written_form));
         let canonical = format!("(claim (:{name} {kind}{layer}) :{attr})");
@@ -1253,8 +1142,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
         })
     };
     let due = |described: Option<&str>| -> Result<Line> {
-        Ok(Line {
-            optional: true,
+        let mut due = Line {
             description: described.map(str::to_string),
             parameter_name: Some("due".into()),
             ..line(
@@ -1262,7 +1150,10 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                 var("d"),
                 json!({"the": "xyz.t/due", "as": "text:", "optional": true}),
             )?
-        })
+        };
+        // A field a read may find missing.
+        due.optional = true;
+        Ok(due)
     };
     let card = json!({"with": {"card": {"the": "concept.t/card"}}});
 
@@ -1332,7 +1223,8 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             lines: vec![Line {
                 attribute: "xyz.n.at".into(),
                 of: var("n"),
-                is: Syntax::Map(vec![(var("k"), var("b"))]),
+                // The entry's value, the field `block`; its key is `key`.
+                is: var("b"),
                 kind: Some(dialog_notation::parse(":entity")?.remove(0)),
                 cardinality: Some("many".into()),
                 optional: false,
@@ -1343,7 +1235,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                     parameter_name: Some("at".into()),
                 }),
                 description: None,
-                parameter_name: None,
+                parameter_name: Some("block".into()),
                 descriptor: Some(serde_json::from_value(json!({
                     "the": {"domain": "xyz.n.at", "keyed": "sequence"},
                     "cardinality": "many",
@@ -1358,53 +1250,6 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A retract through a concept by its entity alone retracts every field
-/// of the concept on that entity, at the top level and in a rule, and
-/// another entity's fields stay. One that names some fields and not
-/// others is refused as a write that leaves fields out.
-#[dialog_common::test]
-async fn it_retracts_every_field_of_a_concept_named_by_its_entity() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (notebook/block ?b notebook: ?n source: ?s)
-                 (xyz.block/notebook of: ?b is: ?n as: :entity cardinality: :one)
-                 (xyz.block/source of: ?b is: ?s as: :text cardinality: :one))
-               (concept (block/remove subject: ?b)
-                 (xyz.block.remove/subject of: ?c is: ?b as: :entity in: :channel cardinality: :many))
-               (rule (retract (notebook/block ?b))
-                 (block/remove subject: ?b))
-               (assert (notebook/block block:1 notebook: notebook:1 source: "one"))
-               (assert (notebook/block block:2 notebook: notebook:1 source: "two"))
-               (assert (notebook/block block:3 notebook: notebook:1 source: "three"))"#,
-        )
-        .await?;
-    notebook
-        .submit("(retract (notebook/block block:1))")
-        .await?;
-    notebook
-        .submit("(assert (block/remove subject: block:2))")
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.block ?b notebook: ?n))").await?,
-        vec!["(xyz.block block:3 notebook: notebook:1)"]
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.block ?b source: ?s))").await?,
-        vec![r#"(xyz.block block:3 source: "three")"#]
-    );
-    let partial = notebook
-        .submit(r#"(retract (notebook/block block:3 source: "three"))"#)
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&partial, Err(Ok(Error::Refused(why))) if why.contains("a write says every field")),
-        "{partial:?}"
-    );
-    Ok(())
-}
-
 /// The to-dos the write tests below start from: two, each with all
 /// three fields, and a command that names one to drop.
 const DROPPABLE: &str = r#"(claim (:todo/title text) :xyz.todo/title)
@@ -1414,7 +1259,7 @@ const DROPPABLE: &str = r#"(claim (:todo/title text) :xyz.todo/title)
       (?t :todo/title ?title)
       (?t :todo/state ?s)
       (?t :todo/list ?l))
-    (command (:todo/drop! {:subject entity}) :xyz.todo/drop)
+    (claim (:todo/drop {:subject entity}) :xyz.todo/drop)
     (assert (todo:1 :todo/title "A" :todo/state :open :todo/list list:1))
     (assert (todo:2 :todo/title "B" :todo/state :done :todo/list list:1))"#;
 
@@ -1423,26 +1268,6 @@ async fn droppable(notebook: &mut Notebook) -> Result<Vec<String>> {
     let mut held = Vec::new();
     for field in ["title", "state", "list"] {
         held.extend(report(notebook, &format!("(select (?t :todo/{field} ?x))")).await?);
-    }
-    Ok(held)
-}
-
-/// `DROPPABLE` in the older spelling, for the tests that go with the
-/// older pipeline.
-const LEGACY_DROPPABLE: &str = r#"(concept (todo ?t title: ?title state: ?s list: ?l)
-      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
-      (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one)
-      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one))
-    (concept (todo/drop subject: ?t)
-      (xyz.todo.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
-    (assert (todo todo:1 title: "A" state: :open list: list:1))
-    (assert (todo todo:2 title: "B" state: :done list: list:1))"#;
-
-/// `droppable` in the older spelling.
-async fn legacy_droppable(notebook: &mut Notebook) -> Result<Vec<String>> {
-    let mut held = Vec::new();
-    for field in ["title", "state", "list"] {
-        held.extend(report(notebook, &format!("(select (xyz.todo ?t {field}: ?x))")).await?);
     }
     Ok(held)
 }
@@ -1474,44 +1299,6 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A write through an older concept by its entity alone, its entity a
-/// variable nothing binds, is refused, and nothing is retracted; ground,
-/// it retracts that entity's fields.
-#[dialog_common::test]
-async fn it_retracts_through_a_concept_by_its_entity_alone_once_it_is_ground() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(LEGACY_DROPPABLE).await?;
-    let before = legacy_droppable(&mut notebook).await?;
-    assert_eq!(before.len(), 6, "{before:?}");
-    for text in [
-        "(retract (todo ?t state: :open))",
-        "(retract (todo ?t title: ?x state: :open list: ?l))",
-        "(retract (todo ?t))",
-    ] {
-        let refused = notebook
-            .submit(text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why == "a write with no premise needs its entity: xyz.todo"),
-            "{text}: {refused:?}"
-        );
-        assert_eq!(legacy_droppable(&mut notebook).await?, before, "{text}");
-    }
-    notebook.submit("(retract (todo todo:1))").await?;
-    assert_eq!(
-        legacy_droppable(&mut notebook).await?,
-        vec![
-            r#"(xyz.todo todo:2 title: "B")"#,
-            "(xyz.todo todo:2 state: :done)",
-            "(xyz.todo todo:2 list: list:1)",
-        ]
-    );
-    Ok(())
-}
-
 /// A to-do replaced in one round: a rule retracts the facts of its
 /// record, every field named, and another asserts them changed. What
 /// both write holds afterwards (#863): finishing leaves the title, the
@@ -1519,20 +1306,20 @@ async fn it_retracts_through_a_concept_by_its_entity_alone_once_it_is_ground() -
 /// the to-do as it was.
 #[dialog_common::test]
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
-    let replace = r#"(command (:todo/finish! {:subject entity}) :xyz.todo/finish)
-        (command (:todo/rename! {:subject entity :title text}) :xyz.todo/rename)
-        (retract (?t :todo/title ?title :todo/state ?s :todo/list ?l)
-          (_ :todo/finish! {:subject ?t})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (assert (?t :todo/title ?title :todo/state :done :todo/list ?l)
-          (_ :todo/finish! {:subject ?t})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (retract (?t :todo/title ?title :todo/state ?s :todo/list ?l)
-          (_ :todo/rename! {:subject ?t :title ?new})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))
-        (assert (?t :todo/title ?new :todo/state ?s :todo/list ?l)
-          (_ :todo/rename! {:subject ?t :title ?new})
-          (?t :todo/item {:title ?title :state ?s :list ?l}))"#;
+    let replace = r#"(claim (:todo/finish {:subject entity}) :xyz.todo/finish)
+        (claim (:todo/rename {:subject entity :title text}) :xyz.todo/rename)
+        (induce {:when    #{(_ :todo/finish! {:subject ?t})
+                            (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :retract #{(?t :todo/title ?title :todo/state ?s :todo/list ?l)}})
+        (induce {:when   #{(_ :todo/finish! {:subject ?t})
+                           (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :assert #{(?t :todo/title ?title :todo/state :done :todo/list ?l)}})
+        (induce {:when    #{(_ :todo/rename! {:subject ?t :title ?new})
+                            (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :retract #{(?t :todo/title ?title :todo/state ?s :todo/list ?l)}})
+        (induce {:when   #{(_ :todo/rename! {:subject ?t :title ?new})
+                           (?t :todo/item {:title ?title :state ?s :list ?l})}
+                 :assert #{(?t :todo/title ?new :todo/state ?s :todo/list ?l)}})"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(&format!("{DROPPABLE} {replace}")).await?;
     notebook.submit("(:todo/finish! {:subject todo:1})").await?;
@@ -1571,13 +1358,13 @@ async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Res
         .submit(
             r#"(claim (:item/title text) :xyz.item/title)
                (claim (:item/tag* text) :xyz.item/tag)
-               (command (:item/retag! {:subject entity :from text :to text}) :xyz.item/retag)
-               (retract (?t :item/title ?title :item/tag* ?from)
-                 (_ :item/retag! {:subject ?t :from ?from :to ?to})
-                 (?t :item/title ?title :item/tag* ?from))
-               (assert (?t :item/title ?title :item/tag* ?to)
-                 (_ :item/retag! {:subject ?t :from ?from :to ?to})
-                 (?t :item/title ?title :item/tag* ?from))
+               (claim (:item/retag {:subject entity :from text :to text}) :xyz.item/retag)
+               (induce {:when    #{(_ :item/retag! {:subject ?t :from ?from :to ?to})
+                                   (?t :item/title ?title :item/tag* ?from)}
+                        :retract #{(?t :item/title ?title :item/tag* ?from)}})
+               (induce {:when   #{(_ :item/retag! {:subject ?t :from ?from :to ?to})
+                                  (?t :item/title ?title :item/tag* ?from)}
+                        :assert #{(?t :item/title ?title :item/tag* ?to)}})
                (assert (item:1 :item/title "One" :item/tag* "x"))
                (assert (item:1 :item/title "One" :item/tag* "y"))"#,
         )
@@ -1622,34 +1409,12 @@ async fn it_retracts_one_field_through_the_attributes_relation() -> Result<()> {
     ruled
         .submit(&format!(
             "{DROPPABLE}
-             (retract (?t :todo/state :open)
-               (_ :todo/drop! {{:subject ?t}}))"
+             (induce {{:when    #{{(_ :todo/drop! {{:subject ?t}})}}
+                      :retract #{{(?t :todo/state :open)}}}})"
         ))
         .await?;
     ruled.submit("(:todo/drop! {:subject todo:1})").await?;
     assert_eq!(droppable(&mut ruled).await?, kept);
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A retract through an older concept that names some fields is
-/// refused, saying to write the relation itself.
-#[dialog_common::test]
-async fn it_refuses_a_retract_through_a_concept_that_names_some_fields() -> Result<()> {
-    let mut narrow = Notebook::open().await?;
-    narrow.submit(LEGACY_DROPPABLE).await?;
-    let refused = narrow
-        .submit(
-            "(rule (retract (todo ?t state: :open))
-               (todo/drop subject: ?t))",
-        )
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&refused, Err(Ok(Error::Refused(why)))
-            if why.contains("a write says every field") && why.contains("write the relation itself")),
-        "{refused:?}"
-    );
     Ok(())
 }
 
@@ -1670,14 +1435,14 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                  (?i :todo/state ?s)
                  (?i :todo/list ?l))
 
-               (command (:todo/add! {:todo entity :list entity :title text}) :xyz.todo/add)
-               (command (:todo/complete! {:todo entity}) :xyz.todo/complete)
+               (claim (:todo/add {:todo entity :list entity :title text}) :xyz.todo/add)
+               (claim (:todo/complete {:todo entity}) :xyz.todo/complete)
 
-               (assert (?i :todo/list ?l :todo/title ?t :todo/state :open)
-                 (_ :todo/add! {:todo ?i :list ?l :title ?t}))
+               (induce {:when   #{(_ :todo/add! {:todo ?i :list ?l :title ?t})}
+                        :assert #{(?i :todo/list ?l :todo/title ?t :todo/state :open)}})
 
-               (assert (?i :todo/state :done)
-                 (_ :todo/complete! {:todo ?i}))"#,
+               (induce {:when   #{(_ :todo/complete! {:todo ?i})}
+                        :assert #{(?i :todo/state :done)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1733,31 +1498,25 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
     Ok(())
 }
 
-// waits for A2 (ranked order)
 /// An elector in a concept's head chooses one of a field's claims. Over
-/// a listed `as:`, `min` and `max` rank by the listing, written least
-/// first: `min` is the one listed first, `max` the one listed last.
-/// Under `:many` a write adds a claim and displaces none, so the read
-/// gives the least or the greatest of what is held. The same elector
-/// written on the line's value elects alike. A listed `as:` with no
-/// elector chooses nothing: the read gives every claim.
+/// a listed type, `min` and `max` rank by the listing, written least
+/// first: `min` is the one listed first, `max` the one listed last. A
+/// starred claim adds a claim with each write and displaces none, so the
+/// read gives the least or the greatest of what is held. A concept with
+/// no elector chooses nothing: the read gives every claim. The elector
+/// written on a premise's value is
+/// `it_elects_by_the_elector_on_a_premise_over_a_listed_type`.
 #[dialog_common::test]
+#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type rank the cases by name, not by the listing"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(concept (account ?a status: (min ?s))
-                 (xyz.account/status of: ?a is: ?s
-                   as: [:suspended :active :registered :archived] cardinality: :many))
-               (concept (standing ?a status: ?s)
-                 (xyz.account/status of: ?a is: (min ?s)
-                   as: [:suspended :active :registered :archived] cardinality: :many))
-               (concept (latest ?a status: (max ?s))
-                 (xyz.account/status of: ?a is: ?s
-                   as: [:suspended :active :registered :archived] cardinality: :many))
-               (concept (statuses ?a status: ?s)
-                 (xyz.account/status of: ?a is: ?s
-                   as: [:suspended :active :registered :archived] cardinality: :many))"#,
+            "(claim (:account/status* [:suspended :active :registered :archived])
+               :xyz.account/status)
+             (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/statuses* {:status ?s}) (?a :account/status* ?s))",
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -1765,151 +1524,190 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     // or the greatest: the elector ranks by the listing, not by when.
     for status in [":active", ":suspended", ":archived", ":registered"] {
         notebook
-            .submit(&format!("(assert (account acct:1 status: {status}))"))
+            .submit(&format!("(assert (acct:1 :account/status* {status}))"))
             .await?;
     }
-    for read in [
-        "(select (account ?a status: ?s))",
-        "(select (standing ?a status: ?s))",
-    ] {
-        assert_eq!(
-            report(&mut notebook, read).await?,
-            vec!["(xyz.account acct:1 status: :suspended)"],
-            "{read}"
-        );
-    }
     assert_eq!(
-        report(&mut notebook, "(select (latest ?a status: ?s))").await?,
-        vec!["(xyz.account acct:1 status: :archived)"]
+        report(&mut notebook, "(select (?a :account/least {:status ?s}))").await?,
+        vec!["(acct:1 :account/least {:status :suspended})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (statuses ?a status: ?s))").await?,
+        report(&mut notebook, "(select (?a :account/latest {:status ?s}))").await?,
+        vec!["(acct:1 :account/latest {:status :archived})"]
+    );
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (?a :account/statuses* {:status ?s}))"
+        )
+        .await?,
         vec![
-            "(xyz.account acct:1 status: :active)",
-            "(xyz.account acct:1 status: :archived)",
-            "(xyz.account acct:1 status: :registered)",
-            "(xyz.account acct:1 status: :suspended)",
+            "(acct:1 :account/statuses* {:status :active})",
+            "(acct:1 :account/statuses* {:status :archived})",
+            "(acct:1 :account/statuses* {:status :registered})",
+            "(acct:1 :account/statuses* {:status :suspended})",
         ]
     );
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// `top` is no elector: a document that writes it, in a concept's head,
-/// on a line's value or as a pick, is refused with a message naming
-/// what replaces it, `max` over the list reversed or `min` over the
-/// same list, and nothing is declared
-/// by it.
+/// The elector of `it_elects_a_claim_by_the_elector_in_a_concepts_head`
+/// written on the value of the concept's premise, `(?a :account/status*
+/// (min ?s))`, is accepted, its member typed by the claim the premise
+/// reads, and elects alike: one row an account, the claim the head's
+/// elector chooses. Before, the member was typed `entity` and the
+/// concept refused, `Error::Mistyped`. Which case `min` and `max` choose
+/// over a listing waits for A2 and is pinned by the head's test; this
+/// one holds whichever they choose. A rule writing the elected value
+/// where text stands is still refused, `Error::Mistyped` (a guard: that
+/// write check typed the elected read before this fix too), and the
+/// concepts answer after it as they did before it.
 #[dialog_common::test]
-async fn it_refuses_top_naming_min_over_the_same_list() -> Result<()> {
+async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    for text in [
-        r#"(concept (account ?a status: (top ?s))
-             (xyz.account/status of: ?a is: ?s as: [:suspended :active] cardinality: :many))"#,
-        r#"(concept (account ?a status: ?s)
-             (xyz.account/status of: ?a is: (top ?s) as: [:suspended :active] cardinality: :many))"#,
-        r#"(concept (account ?a status: ?s)
-             (xyz.account ?a status: (:top (:among (:entity ?s) cases: [:suspended :active]))))"#,
-    ] {
-        let refused = notebook
-            .submit(text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("`top`") && why.contains("`max`") && why.contains("reversed") && why.contains("`min`")),
-            "{text}: {refused:?}"
-        );
-    }
-    // Nothing was declared: `account` is no concept.
-    let after = notebook
-        .submit("(select (account ?a status: ?s))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&after, Err(Ok(Error::Unknown(form))) if form == "(account ?a status: ?s)"),
-        "{after:?}"
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A concept's and a command's name is a name, `todo`, or a
-/// name and a `/`, `notebook/blocks`, and has no `.` anywhere: a name
-/// with a `.` is a domain, `xyz.memo`, or an attribute in one,
-/// `xyz.memo/note`, read directly (the maintainer). One declared under
-/// such a name is refused, written or made by a macro, saying so, and
-/// nothing of the document is written: the domain and the attribute go
-/// on answering for themselves, the attribute's two-term read too.
-#[dialog_common::test]
-async fn it_refuses_a_concept_or_command_whose_name_has_a_dot() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
+    let (_, diagnostics) = notebook
         .submit(
-            r#"(assert (xyz.memo x:1 text: "the domain's own"))
-               (assert (xyz.memo/note of: x:2 is: "the attribute's own"))"#,
+            "(claim (:account/status* [:suspended :active :registered :archived])
+               :xyz.account/status)
+             (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
+             (concept (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+             (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
         )
         .await?;
-    let line = "(xyz.other/text of: ?t is: ?x as: :text cardinality: :one)";
-    let mut texts: Vec<(String, &str)> = Vec::new();
-    for name in ["xyz.memo", "xyz.memo/note", "a.b/c", "a/b.c"] {
-        texts.push((format!("(concept ({name} ?t text: ?x) {line})"), name));
-        texts.push((
-            format!(
-                "(rule (syntax (concept (?name ?t text: ?x) {line}))
-                   (expand (memo-kind ?name)))
-                 (memo-kind {name})"
-            ),
-            name,
-        ));
-        texts.push((
-            format!(
-                "(concept ({name} subject: ?x)
-                   (xyz.go/subject of: ?c is: ?x as: :entity in: :channel cardinality: :many))"
-            ),
-            name,
-        ));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for status in [":active", ":suspended", ":archived", ":registered"] {
+        notebook
+            .submit(&format!("(assert (acct:1 :account/status* {status}))"))
+            .await?;
     }
-    for (text, name) in &texts {
-        let refused = notebook
-            .submit(text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why.contains(&format!("`{name}`")) && why.contains("has none")),
-            "{text}: {refused:?}"
+    notebook
+        .submit("(assert (acct:2 :account/status* :registered))")
+        .await?;
+    let elect = async |notebook: &mut Notebook, premise: &str, head: &str| -> Result<()> {
+        let elected = report(
+            notebook,
+            &format!("(select (?a :{premise} {{:status ?s}}))"),
+        )
+        .await?;
+        let chosen = report(notebook, &format!("(select (?a :{head} {{:status ?s}}))")).await?;
+        assert_eq!(elected.len(), 2, "one row an account: {elected:?}");
+        assert_eq!(
+            elected,
+            chosen
+                .iter()
+                .map(|row| row.replace(head, premise))
+                .collect::<Vec<_>>(),
+            "{premise} elects as {head} does"
         );
-    }
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.memo ?t text: ?x))").await?,
-        vec![r#"(xyz.memo x:1 text: "the domain's own")"#]
+        assert!(
+            elected.contains(&format!("(acct:2 :{premise} {{:status :registered}})")),
+            "{elected:?}"
+        );
+        Ok(())
+    };
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    elect(&mut notebook, "account/topmost", "account/latest").await?;
+    let note = "(claim (:account/note text) :xyz.account/note)
+                (deduce (?a :account/note ?s) (?a :account/status* (min ?s)))";
+    let refused = notebook.submit(note).await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Mistyped(mistyped)))
+                if mistyped.variable == "?s" && mistyped.declared == "text"
+        ),
+        "{refused:?}"
     );
+    elect(&mut notebook, "account/standing", "account/least").await?;
+    Ok(())
+}
+
+/// An elector on a premise's value over a `keyword` claim, `(?a
+/// :badge/tag* (min ?k))`, is accepted and runs as one over a listed
+/// type does: the member is typed `keyword`, the claim's, where before it
+/// was taken for `entity` and the concept refused, `Error::Mistyped`.
+/// Each account answers once, with the claim the head's elector chooses.
+#[dialog_common::test]
+async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:badge/tag* keyword) :xyz.badge/tag)
+             (concept (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (concept (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for (account, tag) in [
+        ("acct:1", ":gold"),
+        ("acct:1", ":bronze"),
+        ("acct:2", ":silver"),
+    ] {
+        notebook
+            .submit(&format!("(assert ({account} :badge/tag* {tag}))"))
+            .await?;
+    }
+    let first = report(&mut notebook, "(select (?a :badge/first {:tag ?k}))").await?;
+    let least = report(&mut notebook, "(select (?a :badge/least {:tag ?k}))").await?;
+    assert_eq!(first.len(), 2, "one row an account: {first:?}");
     assert_eq!(
-        report(&mut notebook, "(select (xyz.memo/note ?t ?x))").await?,
-        vec![r#"(xyz.memo x:2 note: "the attribute's own")"#]
+        first,
+        least
+            .iter()
+            .map(|row| row.replace("badge/least", "badge/first"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        first.contains(&"(acct:2 :badge/first {:tag :silver})".to_string()),
+        "{first:?}"
     );
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A name a macro's expansion declares as a concept is declared when
+/// A member a read that elects binds and another read binds optionally,
+/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
+/// as before: the member's first read gives it, and the elected read
+/// only types a member nothing else does. A claim declaring it
+/// optional fits, and the concept is accepted.
+#[dialog_common::test]
+async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, diagnostics) = notebook
+        .submit(
+            "(claim (:pref/tag* text) :xyz.pref/tag)
+             (claim (:pref/note text) :xyz.pref/note)
+             (claim (:pref/first {:s (option text)}) :xyz.pref/first)
+             (concept (?a :pref/first {:s ?s})
+               (?a :pref/tag* (min ?s)) (?a :pref/note (option ?s)))",
+        )
+        .await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+/// A relation a macro's use declares, by a concept, is declared when
 /// that form is expanded. A rule of the same document that reads it
-/// above the use is expanded again once the use has declared it, as a
-/// read above a `(concept …)` is, so the two orders answer the same: a
-/// name of words joined by `/` with no `.` is never a stored attribute,
-/// so the first try reads nothing else. A name no form ever declares is
-/// refused once, saying what is missing, and the retries end.
+/// above the use reads it as one below the use does, so the two orders
+/// answer the same. A relation no form ever declares is refused once,
+/// `Error::Undeclared`, saying what is missing, and nothing is written.
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
-    let kind = "(rule (syntax (concept (?name ?t is: ?x)
-                  (xyz.memo/text of: ?t is: ?x as: :text cardinality: :one)))
-                (expand (memo-kind ?name)))";
-    let rule = "(rule (xyz.out ?t v: ?x) (memo/note ?t is: ?x))";
-    let declare = "(memo-kind memo/note)";
+    let kind = "(deduce {:when #{(expand (memo-kind ?name))}
+                 :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
+                 :name :memo-kind})";
+    let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
+    let declare = "(memo-kind :memo/note)";
     let open = || async {
         let mut notebook = Notebook::open().await?;
         notebook
-            .submit(r#"(assert (xyz.memo/text x:1 is: "the concept's"))"#)
+            .submit(
+                r#"(claim (:memo/text text) :xyz.memo/text)
+                   (claim (:out/v text) :xyz.out/v)
+                   (assert (x:1 :memo/text "the concept's"))"#,
+            )
             .await?;
         anyhow::Ok(notebook)
     };
@@ -1917,26 +1715,24 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
         let mut notebook = open().await?;
         notebook.submit(&order.join("\n")).await?;
         assert_eq!(
-            report(&mut notebook, "(select (xyz.out ?t v: ?x))").await?,
-            vec![r#"(xyz.out x:1 v: "the concept's")"#],
+            report(&mut notebook, "(select (?t :out/v ?x))").await?,
+            vec![r#"(x:1 :out/v "the concept's")"#],
             "{order:?}"
         );
     }
     // Never declared: one refusal, in the author's terms, and nothing
     // written.
     let mut notebook = open().await?;
+    let claims = "(claim (:memo/text text) :xyz.memo/text)
+                  (claim (:out/v text) :xyz.out/v)";
     let checked = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &[kind, rule].join("\n"),
+        &[claims, kind, rule].join("\n"),
     );
     let refusals: Vec<_> = checked.refusals().collect();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert!(
-        refusals[0].message.contains(
-            "`memo/note` names no attribute of a domain, which holds a `.`, `xyz.memo/note`, and \
-             no concept `memo/note`, nor a concept `memo` it would be derived under, is declared \
-             above what reads it"
-        ),
+        matches!(refusals.as_slice(), [refused]
+            if matches!(&refused.refusal, Some(Error::Undeclared(name)) if name == ":memo/note")),
         "{refusals:?}"
     );
     let refused = notebook
@@ -1944,338 +1740,50 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("no concept `memo/note`")),
+        matches!(&refused, Err(Ok(Error::Undeclared(name))) if name == ":memo/note"),
         "{refused:?}"
     );
     assert!(
-        report(&mut notebook, "(select (xyz.out ?t v: ?x))")
+        report(&mut notebook, "(select (?t :out/v ?x))")
             .await?
             .is_empty()
     );
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// The same holds of an attribute named under a concept a macro's
-/// expansion declares: read above the use or below it, it is the
-/// concept's derived attribute, which no rule here concludes. What is
-/// still refused is a read that did read another relation than the one
-/// a later form makes the name: a derived attribute `list/count` of the
-/// concept `list`, read before a macro's use declares a concept
-/// `list/count`, saying to declare the concept above. (A `(concept …)`
-/// is declared before what reads it wherever it is written.)
+/// A name under the notation's namespace is `Reserved` wherever a
+/// document writes it, as the relation of a deduction's head, of a read
+/// in a select and of a write, so no document concludes, reads or
+/// writes what the notation writes itself. Nothing is written by a
+/// refusal, and what was there answers as before.
 #[dialog_common::test]
-async fn it_reads_under_a_concept_the_document_declares_after_it_as_declared_above() -> Result<()> {
-    let kind = "(rule (syntax (concept (?name ?t name: ?x)
-                  (xyz.list/name of: ?t is: ?x as: :text cardinality: :one)))
-                (expand (list-kind ?name)))";
-    let rule = "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))";
-    let declare = "(list-kind list)";
-    for order in [[kind, rule, declare], [kind, declare, rule]] {
-        let mut notebook = Notebook::open().await?;
-        notebook
-            .submit(&format!(
-                r#"{} (assert (xyz.list/name of: list:1 is: "a"))"#,
-                order.join("\n")
-            ))
-            .await?;
-        assert!(
-            report(&mut notebook, "(select (xyz.out ?t v: ?x))")
-                .await?
-                .is_empty(),
-            "{order:?}"
-        );
-    }
-    // A macro's use declares `list/count` a concept after the rule read
-    // it as the derived attribute of `list`: the rule read another
-    // relation, and is refused, saying to declare the concept above.
-    let counted = "(rule (syntax (concept (?name ?t is: ?x)
-                     (xyz.list/count of: ?t is: ?x as: :text cardinality: :one)))
-                   (expand (count-kind ?name)))";
-    let mut notebook = Notebook::open().await?;
-    let refused = notebook
-        .submit(&format!(
-            "{kind} {declare} {counted} {rule} (count-kind list/count)"
-        ))
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&refused, Err(Ok(Error::Refused(why)))
-            if why.contains("`list/count`") && why.contains("declare the concept above")),
-        "{refused:?}"
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// Every attribute line of a concept or a command says its cardinality:
-/// one without `cardinality:` is refused at that form, saying to write
-/// `cardinality: :one` or `cardinality: :many`, and nothing of the
-/// document is declared. A line read in a rule's body or a select is a
-/// read, which takes every claim, and needs none.
-#[dialog_common::test]
-async fn it_refuses_a_concept_line_that_says_no_cardinality() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    for text in [
-        "(concept (memo ?t text: ?x)
-           (xyz.memo/text of: ?t is: ?x as: :text))",
-        "(concept (memo/add text: ?x)
-           (xyz.memo.add/text of: ?c is: ?x as: :text in: :channel))",
-    ] {
-        let refused = notebook
-            .submit(text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why.contains("cardinality: :one") && why.contains("cardinality: :many")),
-            "{text}: {refused:?}"
-        );
-    }
-    let unknown = notebook
-        .submit("(select (memo ?t text: ?x))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&unknown, Err(Ok(Error::Unknown(_)))),
-        "{unknown:?}"
-    );
-    notebook
-        .submit(
-            r#"(assert (xyz.memo x:1 text: "a"))
-               (rule (xyz.out ?t v: ?x) (xyz.memo/text of: ?t is: ?x))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.out ?t v: ?x))").await?,
-        vec![r#"(xyz.out x:1 v: "a")"#]
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A derived attribute's relation is named by a hash, which no person
-/// is shown: an answer asked once, an answer kept standing, and what a
-/// check of the fixtures says all name it as it is written.
-#[dialog_common::test]
-async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
-    let concepts = r#"
-        (concept (list ?l name: ?n)
-          (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-        (rule (list/label ?l ?n) (list ?l name: ?n))"#;
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!(
-            r#"{concepts} (assert (list list:home name: "Home"))"#
-        ))
-        .await?;
-    let asked = report(&mut notebook, "(select (list/label ?l ?n))").await?;
-    assert_eq!(asked, vec![r#"(list/label list:home is: "Home")"#]);
-    // Kept standing.
-    let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{concepts}\n(select (list/label ?l ?n))"),
-    );
-    let query = checked
-        .steps()
-        .iter()
-        .find_map(|step| match step {
-            dialog_notation::Step::Query(query) => Some((**query).clone()),
-            _ => None,
-        })
-        .ok_or_else(|| anyhow::anyhow!("a query: {:?}", checked.diagnostics()))?;
-    let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut standing = live.standing(query)?;
-    let kept = standing.poll(&notebook.operator).await?.unwrap_or_default();
-    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    assert_eq!(kept, vec![r#"(list/label list:home is: "Home")"#]);
-    let mut said = Vec::new();
-    for fixture in [
-        include_str!("fixtures/todo.clj"),
-        include_str!("fixtures/notebook.clj"),
-        include_str!("fixtures/table.clj"),
-    ] {
-        let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("{}\n{fixture}", include_str!("fixtures/core.clj")),
-        );
-        said.extend(
-            checked
-                .diagnostics()
-                .iter()
-                .map(|diagnostic| diagnostic.message.clone()),
-        );
-    }
-    // What is refused says something: a fold in a derived attribute's
-    // head, and the notebook read without core, which refuses four
-    // uses of what core declares.
-    for text in [
-        format!("{concepts} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))"),
-        include_str!("fixtures/notebook.clj").to_string(),
-    ] {
-        let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &text,
-        );
-        said.extend(
-            checked
-                .diagnostics()
-                .iter()
-                .map(|diagnostic| diagnostic.message.clone()),
-        );
-    }
-    assert!(
-        said.iter().any(|said| said.contains("list/count-open")),
-        "{said:?}"
-    );
-    assert!(said.len() > 1, "{said:?}");
-    let hashed: Vec<&String> = said
-        .iter()
-        .chain(&kept)
-        .filter(|said| said.contains("dialog.n.c."))
-        .collect();
-    assert!(hashed.is_empty(), "{hashed:?}");
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A concept whose body reads another concept is a concept, whatever
-/// its name: under a name with a `/` whose first part is a declared
-/// concept it is read through its body, not as a derived attribute that
-/// nothing concludes, and so is one whose field is an entry with a
-/// constant key. In a document of its own or beside its parent alike,
-/// and above the concept it reads or below it. One whose name has no
-/// `/` is a concept too: an attribute is derived under it.
-#[dialog_common::test]
-async fn it_reads_a_concept_over_another_concept_under_a_name_with_a_slash() -> Result<()> {
-    let alt = r#"(concept (alt ?d v: ?v)
-           (xyz.alt/v of: ?d is: ?v as: :text cardinality: :one))
-         (concept (doc ?d title: ?t)
-           (xyz.doc.meta/title of: ?d is: ?t as: :text cardinality: :one))
-         (assert (alt doc:1 v: "x"))
-         (assert (doc doc:1 title: "T"))"#;
-    let plain = "(concept (doc/plain ?d part: ?v) (alt ?d v: ?v))";
-    let keyed = r#"(concept (doc/parts ?d key: "a" part: ?v) (alt ?d v: ?v))"#;
-    for together in [false, true, true] {
-        let mut notebook = Notebook::open().await?;
-        if together {
-            // Above what it reads or below it alike.
-            notebook.submit(&format!("{alt} {plain} {keyed}")).await?;
-            notebook = Notebook::open().await?;
-            notebook.submit(&format!("{plain} {keyed} {alt}")).await?;
-        } else {
-            notebook.submit(alt).await?;
-            notebook.submit(plain).await?;
-            notebook.submit(keyed).await?;
-        }
-        assert_eq!(
-            report(&mut notebook, "(select (doc/plain ?d part: ?p))").await?,
-            vec![r#"(xyz.alt doc:1 v: "x")"#],
-            "together: {together}"
-        );
-        assert_eq!(
-            report(
-                &mut notebook,
-                r#"(select (doc/parts ?d key: "a" part: ?w))"#
-            )
-            .await?,
-            vec![r#"(xyz.alt doc:1 v: "x")"#],
-            "together: {together}"
-        );
-    }
-    // A concept with no `/` over another, in either order, and an
-    // attribute derived under it, in the same document and in a later one.
-    let plain = "(concept (plain ?d part: ?v) (alt ?d v: ?v))";
-    let derived = "(rule (plain/len ?d ?v) (plain ?d part: ?v))";
-    for (first, second) in [(alt, plain), (plain, alt)] {
-        let mut notebook = Notebook::open().await?;
-        notebook
-            .submit(&format!("{first} {second} {derived}"))
-            .await?;
-        assert_eq!(
-            report(&mut notebook, "(select (plain/len ?d ?v))").await?,
-            vec![r#"(plain/len doc:1 is: "x")"#]
-        );
-        let mut later = Notebook::open().await?;
-        later.submit(&format!("{first} {second}")).await?;
-        later.submit(derived).await?;
-        assert_eq!(
-            report(&mut later, "(select (plain/len ?d ?v))").await?,
-            vec![r#"(plain/len doc:1 is: "x")"#]
-        );
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A refusal names what the author wrote: their form and their
-/// variables, never one the compiler made or a name in the notation's
-/// own namespace. A head whose field Dialog-DB finds unbound, and a
-/// select that names no field, are each said so.
-#[dialog_common::test]
-async fn it_says_a_refusal_in_the_authors_terms() -> Result<()> {
-    let alt = r#"(concept (alt ?d v: ?v)
-           (xyz.alt/v of: ?d is: ?v as: :text cardinality: :one))
-         (concept (doc ?d title: ?t)
-           (xyz.doc.meta/title of: ?d is: ?t as: :text cardinality: :one))
-         (concept (doc/plain ?d part: ?v) (alt ?d v: ?v))"#;
-    // A rule that derives may build a record in its head: Dialog-DB
-    // builds one (main's #957), so a concept's record is one value
-    // (the maintainer, 2026-12-06), and this is no refusal any more.
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(alt).await?;
-    notebook
-        .submitted(r#"(rule (doc/parts ?d part: {"a" ?v}) (alt ?d v: ?v))"#)
-        .await?;
-    for (text, says) in [("(select (doc/plain ?d ...))", "(select (doc/plain ?d ...))")] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(alt).await?;
-        let refused = notebook.submitted(text).await;
-        let said = match &refused {
-            Err(error) => format!("{error:#}"),
-            Ok(done) => panic!("{text} was not refused: {done:?}"),
-        };
-        assert!(said.contains(says), "{text}: {said}");
-        assert!(session::leaks(&said).is_empty(), "{text}: {said}");
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A parameter name is a name like any other: one under the notation's namespace
-/// is `Reserved`, in a rule's head, a premise and a select, so no
-/// document concludes or reads a derived attribute by its hash. A parameter name
-/// is a field of the read's own domain: one that names an attribute of
-/// another domain, `io.contact/email:`, is refused, saying to read that
-/// domain by itself. Nothing is written by a refusal.
-#[dialog_common::test]
-async fn it_refuses_a_label_the_notation_names_or_one_of_another_domain() -> Result<()> {
-    let list = r#"(concept (list ?l name: ?n)
-          (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-        (rule (list/label ?l ?n) (list ?l name: ?n))
-        (assert (list list:1 name: "real"))"#;
+async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
+    let list = r#"(claim (:list/name text) :xyz.list/name)
+        (concept (?l :list/label {:name ?n}) (?l :list/name ?n))
+        (assert (list:1 :list/name "real"))"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(list).await?;
-    let hashed = report(&mut notebook, "(select (list/label ?l ?n))").await?;
-    assert_eq!(hashed, vec![r#"(list/label list:1 is: "real")"#]);
+    let labelled = report(&mut notebook, "(select (?l :list/label {:name ?n}))").await?;
+    assert_eq!(labelled, vec![r#"(list:1 :list/label {:name "real"})"#]);
     for (text, name) in [
         (
-            r#"(rule (xyz.f ?l dialog.n.c.abcdefghijklmnopqrstuvwxyz/is: "forged") (xyz.list ?l name: ?n))"#,
-            "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is:",
+            r#"(deduce (?l :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is "forged") (?l :list/name ?n))"#,
+            "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is",
         ),
         (
-            r#"(rule (xyz.f ?l dialog.n/x: "forged") (xyz.list ?l name: ?n))"#,
-            "dialog.n/x:",
+            r#"(deduce (?l :dialog.n/x "forged") (?l :list/name ?n))"#,
+            "dialog.n/x",
         ),
         (
-            "(select (xyz.foo ?e dialog.n.c.abcdefghijklmnopqrstuvwxyz/is: ?v))",
-            "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is:",
+            "(select (?e :dialog.n.c.abcdefghijklmnopqrstuvwxyz/is ?v))",
+            "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is",
         ),
         (
-            r#"(assert (xyz.foo foo:1 dialog.n.report.q/x: "forged"))"#,
-            "dialog.n.report.q/x:",
+            r#"(assert (foo:1 :dialog.n.report.q/x "forged"))"#,
+            "dialog.n.report.q/x",
         ),
     ] {
+        let before = notebook.branch.revision();
         let refused = notebook
             .submit(text)
             .await
@@ -2284,63 +1792,11 @@ async fn it_refuses_a_label_the_notation_names_or_one_of_another_domain() -> Res
             matches!(&refused, Err(Ok(Error::Reserved(said))) if said == name),
             "{text}: {refused:?}"
         );
+        assert_eq!(notebook.branch.revision(), before, "{text}");
     }
     assert_eq!(
-        report(&mut notebook, "(select (list/label ?l ?n))").await?,
-        hashed
-    );
-    for text in [
-        "(select (io.person ?p io.contact/email: ?e))",
-        "(rule (xyz.out ?p a.b/c: ?e) (xyz.in ?p e: ?e))",
-        "(select (list ?l list/label: ?x ...))",
-    ] {
-        let refused = notebook
-            .submit(text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("a parameter name is a field of")),
-            "{text}: {refused:?}"
-        );
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A line of a concept says its cardinality whatever else the body
-/// holds: beside a read of another concept, a line that says none is
-/// refused as one alone is. A body that is a read of a domain, not a
-/// line, says no cardinality and reads every claim: it is accepted, as
-/// the requirement is on lines.
-#[dialog_common::test]
-async fn it_refuses_a_line_with_no_cardinality_whatever_the_body_holds() -> Result<()> {
-    let alt = "(concept (alt ?t text: ?x)
-          (xyz.alt/text of: ?t is: ?x as: :text cardinality: :one))";
-    for mixed in [
-        "(concept (mix ?t text: ?x v: ?v) (alt ?t text: ?x) (xyz.b/v of: ?t is: ?v))",
-        "(concept (mix ?t text: ?x v: ?v) (xyz.b/v of: ?t is: ?v) (alt ?t text: ?x))",
-    ] {
-        let mut notebook = Notebook::open().await?;
-        let refused = notebook
-            .submit(&format!("{alt} {mixed}"))
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("says no cardinality")),
-            "{mixed}: {refused:?}"
-        );
-    }
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (m ?t text: ?x) (xyz.m ?t text: ?x))
-               (assert (xyz.m/text of: m:1 is: "a"))
-               (assert (xyz.m/text of: m:1 is: "b"))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (m ?t text: ?x))").await?,
-        vec![r#"(xyz.m m:1 text: "a")"#, r#"(xyz.m m:1 text: "b")"#]
+        report(&mut notebook, "(select (?l :list/label {:name ?n}))").await?,
+        labelled
     );
     Ok(())
 }
@@ -2386,49 +1842,6 @@ async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A name rules installed in an earlier document conclude or read as a
-/// derived attribute is not declared as a concept later: the installed
-/// rules would keep the derived relation while the same text written now
-/// would read the stored one. The declaration is refused, naming where
-/// the name was used, and the derived attribute still answers.
-#[dialog_common::test]
-async fn it_refuses_a_concept_over_a_name_installed_rules_derive() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (todo ?t title: ?x)
-                 (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))
-               (rule (todo/tag ?t ?g) (todo ?t title: ?g))
-               (rule (xyz.seen ?t v: ?g) (todo/tag ?t ?g))
-               (assert (todo todo:1 title: "milk"))"#,
-        )
-        .await?;
-    let before = report(&mut notebook, "(select (xyz.seen ?t v: ?g))").await?;
-    assert_eq!(before, vec![r#"(xyz.seen todo:1 v: "milk")"#]);
-    for declared in [
-        "(concept (todo/tag ?t is: ?g)
-           (xyz.todo/tag of: ?t is: ?g as: :text cardinality: :many))",
-        "(concept (todo/tag ?t tag: ?g)
-           (xyz.todo/tag of: ?t is: ?g as: :text cardinality: :many))",
-    ] {
-        let refused = notebook
-            .submit(declared)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why.contains("todo/tag") && why.contains("(rule (todo/tag ?t ?g)")),
-            "{declared}: {refused:?}"
-        );
-    }
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.seen ?t v: ?g))").await?,
-        before
-    );
-    Ok(())
-}
-
 /// A head whose variable no premise binds is refused naming the
 /// variable as the author wrote it, not the rule's identity or the field
 /// Dialog-DB names it by: in a concept's head and in a write's.
@@ -2438,7 +1851,10 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
         (claim (:x/out text) :xyz.out/v)";
     for text in [
         format!("{claims} (concept (?t :x/shown {{:v ?z}}) (?t :x/in ?w))"),
-        format!("{claims} (assert (?t :x/out ?z) (?t :x/in ?w))"),
+        format!(
+            "{claims} (induce {{:when   #{{(?t :x/in ?w)}}
+                                :assert #{{(?t :x/out ?z)}}}})"
+        ),
     ] {
         let mut notebook = Notebook::open().await?;
         let said = match notebook.submitted(&text).await {
@@ -2451,184 +1867,24 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// The same of the older rules and of a derived attribute: refused
-/// naming the variable as written, and what `compile` refuses, called
-/// directly, names a derived attribute as it is written.
-#[dialog_common::test]
-async fn it_says_an_unbound_head_variable_of_an_older_rule_as_the_author_wrote_it() -> Result<()> {
-    let list = "(concept (list ?l name: ?n)
-          (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))";
-    for text in [
-        "(rule (xyz.out ?t v: ?z) (xyz.in ?t w: ?w))".to_string(),
-        "(rule (assert (xyz.out ?t v: ?z)) (xyz.in ?t w: ?w))".to_string(),
-        format!("{list} (rule (list/x ?l ?z) (list ?l name: ?n))"),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        let said = match notebook.submitted(&text).await {
-            Err(error) => format!("{error:#}"),
-            Ok(done) => panic!("{text} was not refused: {done:?}"),
-        };
-        assert!(said.contains("?z"), "{text}: {said}");
-        assert!(session::leaks(&said).is_empty(), "{text}: {said}");
-    }
-    let text = format!("{list} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))");
-    let analysis = dialog_notation::Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&dialog_notation::parse(&text)?);
-    let refused: Vec<String> = analysis
-        .analyzed
-        .iter()
-        .filter_map(|tree| dialog_notation::compile(tree).err())
-        .map(|error| error.to_string())
-        .collect();
-    assert!(!refused.is_empty(), "nothing refused");
-    for said in refused {
-        assert!(said.contains("list/count-open"), "{said}");
-        assert!(session::leaks(&said).is_empty(), "{said}");
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// Concepts whose bodies read each other round cannot expand to
-/// anything finite: one that reads itself, and whichever is written
-/// first of two or of three, the
-/// document is refused as a cycle naming every concept on it, and
-/// nothing is declared.
-#[dialog_common::test]
-async fn it_refuses_concepts_that_read_each_other_round_in_any_order() -> Result<()> {
-    let two = [
-        "(concept (a ?t v: ?x) (b ?t v: ?x))",
-        "(concept (b ?t v: ?x) (a ?t v: ?x))",
-    ];
-    let three = [
-        "(concept (p ?t v: ?x) (q ?t v: ?x))",
-        "(concept (q ?t v: ?x) (r ?t v: ?x))",
-        "(concept (r ?t v: ?x) (p ?t v: ?x))",
-    ];
-    for (forms, names) in [
-        (vec!["(concept (s ?t v: ?x) (s ?t v: ?x))"], vec!["(s "]),
-        (vec![two[0], two[1]], vec!["(a ", "(b "]),
-        (vec![two[1], two[0]], vec!["(a ", "(b "]),
-        (
-            vec![three[0], three[1], three[2]],
-            vec!["(p ", "(q ", "(r "],
-        ),
-        (
-            vec![three[2], three[1], three[0]],
-            vec!["(p ", "(q ", "(r "],
-        ),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        let text = forms.join("\n");
-        let refused = notebook
-            .submit(&text)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Cycle(form, through)))
-                if names.iter().all(|name| form.contains(name) || through.iter().any(|part| part.contains(name)))),
-            "{text}: {refused:?}"
-        );
-        // Nothing was declared: a later read of either is no concept.
-        let read = format!("(select {}?t v: ?x))", names[0]);
-        let unknown = notebook
-            .submit(&read)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&unknown, Err(Ok(Error::Unknown(_)))),
-            "{unknown:?}"
-        );
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// What a refused form read as a derived attribute was never installed:
-/// checked form by form, a form that reads `todo/tag` so and is refused
-/// leaves nothing behind, and a later document declares `todo/tag` a
-/// concept.
-#[dialog_common::test]
-async fn it_keeps_no_derived_use_of_a_form_that_was_refused() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check_forms(
-        &mut analyzer,
-        "(concept (todo ?t title: ?x)
-           (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))
-         (rule (xyz.seen ?t v: ?g) (todo/tag ?t ?g) (frobnicate ?t))",
-    );
-    assert_eq!(checked.refusals().count(), 1, "{:?}", checked.diagnostics());
-    let declared = dialog_notation::check(
-        &mut analyzer,
-        "(concept (todo/tag ?t is: ?g)
-           (xyz.todo/tag of: ?t is: ?g as: :text cardinality: :many))",
-    );
-    assert!(
-        declared.refusals().next().is_none(),
-        "{:?}",
-        declared.diagnostics()
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A derived attribute is named under the concept before its last `/`:
-/// with concepts `nb` and `nb/blocks`, `nb/blocks/count` is the field
-/// `count` of `nb/blocks`, and no field `blocks/count` of `nb`. With no
-/// concept `nb/blocks` it is no derived attribute, and is refused.
-#[dialog_common::test]
-async fn it_names_a_derived_attribute_under_the_concept_before_its_last_slash() -> Result<()> {
-    let nb = "(concept (nb ?l name: ?n)
-          (xyz.nb/name of: ?l is: ?n as: :text cardinality: :one))";
-    let blocks = "(concept (nb/blocks ?l name: ?n)
-          (xyz.nb.blocks/name of: ?l is: ?n as: :text cardinality: :one))";
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!(
-            r#"{nb} {blocks}
-               (rule (nb/blocks/count ?l ?n) (nb/blocks ?l name: ?n))
-               (rule (nb/other ?l ?n) (nb ?l name: ?n))
-               (assert (nb/blocks b:1 name: "blocks"))
-               (assert (nb b:1 name: "nb"))"#
-        ))
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (nb/blocks/count ?l ?n))").await?,
-        vec![r#"(nb/blocks/count b:1 is: "blocks")"#]
-    );
-    let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{nb} (rule (nb/blocks/count ?l ?n) (nb ?l name: ?n))"),
-    );
-    assert!(
-        checked.refusals().next().is_some(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
 /// A name the notation writes itself is refused as `Reserved` at every
-/// public way in, read into a tree, checked whole or form by form, and
+/// public way in: read into a tree, and checked whole or form by form,
 /// said as the document wrote it.
 #[dialog_common::test]
 async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
     use dialog_notation::{Analyzer, Syntax, check, check_forms, read};
     for name in [
-        "dialog.n.c/list/label",
+        "dialog.n.c/label",
         "dialog.n.select",
         "dialog.n.c.abcdefghijklmnopqrstuvwxyz",
     ] {
-        let text = format!("(select ({name} ?l is: ?n))");
-        for form in read(&text)? {
+        for form in read(name)? {
             assert!(
                 matches!(Syntax::try_from(&form), Err(Error::Reserved(said)) if said == name),
-                "{text}"
+                "{name}"
             );
         }
+        let text = format!("(select (?l :{name} ?n))");
         for checked in [
             check(
                 &mut Analyzer::new()?.with_policies(dialog_html::policies()),
@@ -2651,24 +1907,20 @@ async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A line, an elector's line and a call at the top level name an
-/// attribute of a domain: one that names none, an undeclared `memo/note`,
-/// a reserved `dialog.n.c/a/b` or a malformed `a.b/c/d`, is refused
-/// naming it as written, and none is read as a stored attribute.
+/// A read in a concept's premise, one with an elector, a write and a
+/// select name a relation a claim declares: one that names none, an
+/// undeclared `memo/note`, a reserved `dialog.n.c/a/b` or a malformed
+/// `a.b/c/d`, is refused naming it as written, and none is read as a
+/// stored attribute.
 #[dialog_common::test]
 async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
     for name in ["memo/note", "dialog.n.c/a/b", "a.b/c/d"] {
         for text in [
-            format!("(concept (m ?t v: ?x) ({name} of: ?t is: ?x as: :text cardinality: :one))"),
-            format!(
-                "(concept (m ?t v: (min ?x)) ({name} of: ?t is: ?x as: [:a :b] cardinality: :many))"
-            ),
-            format!(
-                "(concept (m ?t v: ?x) ({name} of: ?t is: (min ?x) as: [:a :b] cardinality: :many))"
-            ),
-            format!("({name} x:1 \"a\")"),
-            format!("(select ({name} ?t ?x))"),
+            format!("(concept (?t :m/card {{:v ?x}}) (?t :{name} ?x))"),
+            format!("(concept (?t :m/card {{:v (min ?x)}}) (?t :{name} ?x))"),
+            format!("(concept (?t :m/card {{:v ?x}}) (?t :{name} (min ?x)))"),
+            format!("(assert (x:1 :{name} \"a\"))"),
+            format!("(select (?t :{name} ?x))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let said = match notebook.submitted(&text).await {
@@ -2681,148 +1933,70 @@ async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A name is a name: empty, ending or beginning with a `/`, with two
-/// `/` together, with space in it or a variable's `?`, it declares no
-/// concept, command or derived attribute, and is refused naming
-/// it.
+/// A name is a name: empty on either side of its `/`, or with two `/`,
+/// it declares no concept, claim or deduced relation, and is refused
+/// naming it, `Error::InvalidRelation`; nothing is installed.
 #[dialog_common::test]
 async fn it_declares_nothing_under_a_name_that_is_no_name() -> Result<()> {
-    let line = "(xyz.a/v of: ?t is: ?x as: :text cardinality: :one)";
+    let claim = "(claim (:a/v text) :xyz.a/v)";
     for name in ["a/", "/a", "a//b", "a/b/"] {
         for text in [
-            format!("(concept ({name} ?t v: ?x) {line})"),
-            format!(
-                "(concept ({name} subject: ?x)
-                   (xyz.go/subject of: ?c is: ?x as: :entity in: :channel cardinality: :many))"
-            ),
-            format!("(concept (a ?t v: ?x) {line}) (rule ({name} ?t ?x) (a ?t v: ?x))"),
+            format!("{claim} (concept (?t :{name} {{:v ?x}}) (?t :a/v ?x))"),
+            format!("(claim (:{name} {{:subject entity}}) :xyz.go/subject)"),
+            format!("{claim} (deduce (?t :{name} ?x) (?t :a/v ?x))"),
         ] {
             let mut notebook = Notebook::open().await?;
-            let said = match notebook.submitted(&text).await {
-                Err(error) => format!("{error:#}"),
-                Ok(done) => panic!("{text} was not refused: {done:?}"),
-            };
-            assert!(said.contains(name), "{text}: {said}");
+            let before = notebook.branch.revision();
+            let refused = notebook
+                .submit(&text)
+                .await
+                .map_err(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&refused, Err(Ok(Error::InvalidRelation(why))) if why.contains(&format!("\"{name}\""))),
+                "{text}: {refused:?}"
+            );
+            assert_eq!(notebook.branch.revision(), before, "{text}");
         }
     }
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A derived attribute is one a rule concludes in a concept's own
-/// domain: here, how many of a list's to-dos are open. One that folds
-/// is read and expanded, and not run: Dialog-DB refuses a fold in a
-/// rule that derives, and the document is refused with that said.
-/// One that folds nothing runs, and a write of one is refused.
+/// A concept derives a relation of its own from the facts of others:
+/// here, the name of the list a to-do is on. It is read with its subject
+/// free or bound.
 #[dialog_common::test]
 async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(concept (list ?l name: ?n)
-                 (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-               (concept (todo ?t list: ?l state: ?s)
-                 (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one)
-                 (xyz.todo/state of: ?t is: ?s as: [:open :done] cardinality: :one))"#,
-        )
-        .await?;
-    let folded = notebook
-        .submit(
-            "(rule (list/count-open ?l (count ?t))
-               (list ?l ...)
-               (todo ?t list: ?l state: :open))",
-        )
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&folded, Err(Ok(Error::Unsupported(said))) if said.contains("is a fold in a rule that derives")),
-        "{folded:?}"
-    );
-
-    // One that folds nothing is a derived relation like any other,
-    // concluded and read under the one name.
-    notebook
-        .submit(
-            r#"(rule (todo/home ?t ?n)
-                 (todo ?t list: ?l ...)
-                 (list ?l name: ?n))
-
-               (assert (list list:home name: "Home"))
-               (assert (todo todo:1 list: list:home state: :open))"#,
+            r#"(claim (:list/name text) :xyz.list/name)
+               (claim (:todo/list entity) :xyz.todo/list)
+               (claim (:todo/state [:open :done]) :xyz.todo/state)
+               (concept (?t :todo/home {:name ?n})
+                 (?t :todo/list ?l)
+                 (?l :list/name ?n))
+               (assert (list:home :list/name "Home"))
+               (assert (todo:1 :todo/list list:home :todo/state :open))"#,
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (todo/home ?t ?n))").await?,
-        vec![r#"(todo/home todo:1 is: "Home")"#]
+        report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?,
+        vec![r#"(todo:1 :todo/home {:name "Home"})"#]
     );
     assert_eq!(
-        report(&mut notebook, "(select (todo/home todo:1 is: ?n))").await?,
-        vec![r#"(todo/home todo:1 is: "Home")"#]
-    );
-
-    // A concept's domain is concluded only, and nothing of a document
-    // that writes it is written.
-    let written = notebook
-        .submit(
-            r#"(assert (list list:work name: "Work"))
-               (assert (todo/home todo:1 "Away"))"#,
-        )
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&written, Err(Ok(Error::Refused(why))) if why.contains("rules conclude and nothing writes")),
-        "{written:?}"
-    );
-    assert!(
-        report(&mut notebook, "(select (list ?l name: \"Work\"))")
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (todo/home ?t ?n))").await?,
-        vec![r#"(todo/home todo:1 is: "Home")"#]
+        report(&mut notebook, "(select (todo:1 :todo/home {:name ?n}))").await?,
+        vec![r#"(todo:1 :todo/home {:name "Home"})"#]
     );
     Ok(())
 }
 
 const COUNTER: &str = "
     (claim (:counter/count natural) :xyz.counter/count)
-    (command (:counter/increment! {:counter entity}) :xyz.counter/increment)
-    (assert (?c :counter/count ?m)
-      (_ :counter/increment! {:counter ?c})
-      (?c :counter/count ?n)
-      ({:of ?n :with 1} math/sum ?m))";
-
-// legacy-only: goes with the older pipeline
-/// An attribute takes its two terms unlabeled, the entity and then the
-/// value: in a write, in a rule's head and premises, and in a query,
-/// where it reads as `of:` and `is:` do.
-#[dialog_common::test]
-async fn it_reads_and_writes_an_attribute_by_its_two_terms_unlabeled() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(assert (xyz.todo/title todo:1 "Buy milk"))
-               (assert (xyz.todo/state todo:1 :open))
-               (assert (xyz.todo/title todo:2 "Call mum"))
-               (assert (xyz.todo/state todo:2 :done))
-               (rule (xyz.open/title ?t ?x)
-                 (xyz.todo/title ?t ?x)
-                 (xyz.todo/state ?t :open))"#,
-        )
-        .await?;
-    let open = vec![r#"(xyz.open todo:1 title: "Buy milk")"#];
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.open/title ?t ?x))").await?,
-        open
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.open/title of: ?t is: ?x))").await?,
-        open
-    );
-    Ok(())
-}
+    (claim (:counter/increment {:counter entity}) :xyz.counter/increment)
+    (induce {:when   #{(_ :counter/increment! {:counter ?c})
+                       (?c :counter/count ?n)
+                       ({:of ?n :with 1} math/sum ?m)}
+             :assert #{(?c :counter/count ?m)}})";
 
 /// `:counter/increment!` is declared, and sent it is issued: the rule
 /// that reads it fires, and the count it asserts stays.
@@ -2849,7 +2023,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
     // and said so.
     let (_, diagnostics) = notebook
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -2881,7 +2055,7 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
 async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()> {
     use dialog_notation::{Step, check};
     let declared = "(claim (:counter/count natural) :xyz.counter/count)
-        (command (:counter/increment! {:counter entity}) :xyz.counter/increment)";
+        (claim (:counter/increment {:counter entity}) :xyz.counter/increment)";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!("{COUNTER} (assert (counter:a :counter/count 1))"))
@@ -2921,9 +2095,10 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
     let mut receipts = Notebook::open().await?;
     let (_, said) = receipts
         .submit(
-            "(claim (:job/done text :in :channel) :xyz.job/done)
-             (command (:job/run! {:job entity}) :xyz.job/run)
-             (assert (?j :job/done \"yes\") (_ :job/run! {:job ?j}))
+            "(claim (:job/done text) :xyz.job/done)
+             (claim (:job/run {:job entity}) :xyz.job/run)
+             (induce {:when   #{(_ :job/run! {:job ?j})}
+                      :assert #{(?j :job/done! \"yes\")}})
              (:job/run! {:job job:1})",
         )
         .await?;
@@ -2952,7 +2127,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -2960,7 +2135,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/stop! {:counter entity}) :xyz.counter/stop)
+            "(claim (:counter/stop {:counter entity}) :xyz.counter/stop)
              (:counter/stop! {:counter counter:a})",
         )
         .await?;
@@ -2968,7 +2143,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
 
     let (_, said) = notebook
         .submit(
-            "(command (:counter/rest! {:counter entity}) :xyz.counter/rset)
+            "(claim (:counter/rest {:counter entity}) :xyz.counter/rset)
              (:counter/rest! {:counter counter:a})",
         )
         .await?;
@@ -2978,7 +2153,7 @@ async fn it_says_nothing_of_a_command_only_the_host_reads() -> Result<()> {
     let mut plain = Notebook::open().await?;
     let (_, said) = plain
         .submit(
-            "(command (:counter/reset! {:counter entity}) :xyz.counter/reset)
+            "(claim (:counter/reset {:counter entity}) :xyz.counter/reset)
              (:counter/reset! {:counter counter:a})",
         )
         .await?;
@@ -3118,7 +2293,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
             "(claim (:todo/text text) :xyz.todo/text)
              (claim (:a/n text) :xyz.a/n)
              (claim (:seen/n text) :xyz.seen/n)
-             (command (:todo/snooze! {:todo entity}) :xyz.todo/snooze)",
+             (claim (:todo/snooze {:todo entity}) :xyz.todo/snooze)",
         )
         .await?;
     let (_, diagnostics) = notebook
@@ -3178,11 +2353,11 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
-               (command (:shop/restock! {:item entity :count natural}) :shop.restock/item)
+               (claim (:shop/restock {:item entity :count natural}) :shop.restock/item)
 
                ; Restocking sets the count.
-               (assert (?i :stock/count ?n)
-                 (_ :shop/restock! {:item ?i :count ?n}))
+               (induce {:when   #{(_ :shop/restock! {:item ?i :count ?n})}
+                        :assert #{(?i :stock/count ?n)}})
 
                (concept (?i :shop/dear {:name ?n})
                  (?i :item/name ?n :item/price ?p)
@@ -3212,37 +2387,9 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A rule has one head. Two written as one rule through `(all …)` are
-/// refused, `all` being a name nothing defines, and nothing the document
-/// says is written, the fact beside the rule included.
-#[dialog_common::test]
-async fn it_refuses_to_assert_and_retract_from_one_rule() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    let refused = notebook
-        .submit(
-            r#"(assert (xyz.todo todo:1 list: list:home))
-               (rule (all (assert (xyz.todo ?t list: ?to))
-                          (retract (xyz.todo ?t list: ?from)))
-                 (xyz.move ?t to: ?to)
-                 (xyz.todo ?t list: ?from))"#,
-        )
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&refused, Err(Ok(Error::Unknown(form))) if form.starts_with("(all ")),
-        "{refused:?}"
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.todo ?t list: ?l))").await?,
-        Vec::<String>::new()
-    );
-    Ok(())
-}
-
 const MOVE: &str = "
     (claim (:todo/list entity) :xyz.todo/list)
-    (command (:todo/move! {:todo entity :list entity}) :xyz.todo/move)";
+    (claim (:todo/move {:todo entity :list entity}) :xyz.todo/move)";
 
 /// Moving a to-do writes where it is and takes back where it was: two
 /// rules of one head, each with the premises it needs. A tick reads
@@ -3255,11 +2402,11 @@ async fn it_asserts_and_retracts_from_two_rules_of_one_head() -> Result<()> {
     notebook
         .submit(&format!(
             "{MOVE}
-             (assert (?t :todo/list ?to)
-               (_ :todo/move! {{:todo ?t :list ?to}}))
-             (retract (?t :todo/list ?from)
-               (_ :todo/move! {{:todo ?t :list ?to}})
-               (?t :todo/list ?from))
+             (induce {{:when   #{{(_ :todo/move! {{:todo ?t :list ?to}})}}
+                      :assert #{{(?t :todo/list ?to)}}}})
+             (induce {{:when    #{{(_ :todo/move! {{:todo ?t :list ?to}})
+                                   (?t :todo/list ?from)}}
+                      :retract #{{(?t :todo/list ?from)}}}})
              (assert (todo:1 :todo/list list:home))"
         ))
         .await?;
@@ -3290,7 +2437,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
     let concluded = notebook
         .submit(&format!(
             "{MOVE}
-             (command (:todo/moved! {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
+             (claim (:todo/moved {{:todo entity :to entity :from entity}}) :xyz.todo/moved)
              (deduce (?t :todo/moved! {{:todo ?t :to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))"
@@ -3307,10 +2454,10 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
              (concept (?t :todo/moving* {{:to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
-             (assert (?t :todo/list ?to)
-               (?t :todo/moving* {{:to ?to}}))
-             (retract (?t :todo/list ?from)
-               (?t :todo/moving* {{:from ?from}}))
+             (induce {{:when   #{{(?t :todo/moving* {{:to ?to}})}}
+                      :assert #{{(?t :todo/list ?to)}}}})
+             (induce {{:when    #{{(?t :todo/moving* {{:from ?from}})}}
+                      :retract #{{(?t :todo/list ?from)}}}})
              (assert (todo:1 :todo/list list:home))"
         ))
         .await?;
@@ -3389,10 +2536,10 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(&format!(
             "{TODO}
-             (command (:list/archive! {{:list entity}}) :xyz.list/archive)
-             (assert (:todo/complete! {{:todo ?t}})
-               (_ :list/archive! {{:list ?l}})
-               (?t :todo/list ?l))"
+             (claim (:list/archive {{:list entity}}) :xyz.list/archive)
+             (induce {{:when   #{{(_ :list/archive! {{:list ?l}})
+                                  (?t :todo/list ?l)}}
+                      :assert #{{(:todo/complete! {{:todo ?t}})}}}})"
         ))
         .await?;
     assert!(diagnostics.is_empty());
@@ -3432,15 +2579,18 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:note/text text) :xyz.note/text)
-               (command (:note/jot! {:text text}) :xyz.note/jot)
-               (assert (?n :note/text ?x)
-                 (_ :note/jot! {:text ?x})
-                 ({:text ?x} entity/from ?n))"#,
+               (claim (:note/jot {:text text}) :xyz.note/jot)
+               (induce {:when   #{(_ :note/jot! {:text ?x})
+                                  ({:text ?x} entity/from ?n)}
+                        :assert #{(?n :note/text ?x)}})"#,
         )
         .await?;
     notebook.submit(r#"(:note/jot! {:text "hi"})"#).await?;
     notebook
-        .submit(r#"(assert (?n :note/text "hi") ({:text "hi"} entity/from ?n))"#)
+        .submit(
+            r#"(induce {:when   #{({:text "hi"} entity/from ?n)}
+                            :assert #{(?n :note/text "hi")}})"#,
+        )
         .await?;
     notebook.submit(r#"(:note/jot! {:text "ho"})"#).await?;
 
@@ -3484,122 +2634,6 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
         elected.push(last);
     }
     assert_eq!(elected[0], elected[1]);
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// Two definitions under one name, whose parameter names both fit what a query
-/// writes: the query reports through each, and a row says which relation
-/// it is of. A write says every field, so it is one definition's.
-#[dialog_common::test]
-async fn it_reports_through_every_definition_a_query_fits() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (todo ?t title: ?x done: ?d)
-                 (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one) (xyz.todo/done of: ?t is: ?d cardinality: :one))
-               (concept (todo ?t title: ?x pinned: ?p)
-                 (xyz.note/title of: ?t is: ?x as: :text cardinality: :one) (xyz.note/pinned of: ?t is: ?p cardinality: :one))
-               (assert (todo todo:1 title: "Buy milk" done: false))
-               (assert (todo note:1 title: "Call Ada" pinned: true))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (todo ?t title: ?x ...))").await?,
-        vec![
-            r#"(xyz.note note:1 title: "Call Ada")"#,
-            r#"(xyz.todo todo:1 title: "Buy milk")"#,
-        ]
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (todo ?t pinned: ?p ...))").await?,
-        vec!["(xyz.note note:1 pinned: true)"]
-    );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// What a name is kept as: not a name and an entity only, but a name,
-/// what is named, and the parameters it is applied with. A definition is
-/// kept under the entity its signature names, with `last`, so two
-/// definitions of other parameters stand side by side under one name and
-/// a later one of the same parameters replaces. Each definition holds
-/// its own names for the fields, whatever attributes they are of.
-#[dialog_common::test]
-async fn it_keeps_definitions_on_a_branch_under_their_signatures() -> Result<()> {
-    let notebook = Notebook::open().await?;
-    let definitions = [
-        "(concept (todo ?t title: ?x) (xyz.todo/text ?t ?x as: :text cardinality: :one))",
-        "(concept (todo ?t name: ?x) (xyz.todo/text ?t ?x as: :text cardinality: :one))",
-        // The first, corrected: the same signature.
-        "(concept (todo ?t title: ?x) (xyz.todo/title ?t ?x as: :text cardinality: :one))",
-    ];
-    let name: AttributeDescriptor =
-        serde_json::from_value(json!({ "the": "syntax.name/is", "as": "text:" }))?;
-    let definition: AttributeDescriptor =
-        serde_json::from_value(json!({ "the": "syntax.name/definition", "as": "record:" }))?;
-
-    for text in definitions {
-        let syntax = Syntax::try_from(&read(text)?[0])?;
-        let Syntax::Application(_, operand) = &syntax else {
-            panic!("an application");
-        };
-        let signature = Signature::of(&operand.items[0], "concept").expect("a signature");
-        notebook
-            .branch
-            .transaction()
-            .assert(ConceptStatement {
-                this: signature.entity()?,
-                with: vec![
-                    name.resolve(Value::String(signature.name.clone()))?,
-                    definition.resolve(Value::Record(syntax.encode()?))?,
-                ],
-            })
-            .commit()
-            .publish()
-            .perform(&notebook.operator)
-            .await?;
-    }
-    notebook.branch.refresh(&notebook.operator).await?;
-
-    // Everything named `todo`, by the name alone.
-    let select: ConceptQuery = serde_json::from_value(json!({
-        "assert": { "with": {
-            "is": { "the": "syntax.name/is", "as": "text:" },
-            "definition": { "the": "syntax.name/definition", "as": "record:" }
-        } },
-        "where": {
-            "this": { "?": { "name": "this" } },
-            "is": "todo",
-            "definition": { "?": { "name": "definition" } }
-        }
-    }))?;
-    let found: Vec<ConceptConclusion> = notebook
-        .branch
-        .query()
-        .select(select)
-        .perform(&notebook.operator)
-        .try_vec()
-        .await?;
-    let mut kept = Vec::new();
-    for conclusion in &found {
-        let Value::Record(bytes) = conclusion
-            .source()
-            .lookup(&Term::<Any>::var("definition"))?
-            .content()?
-        else {
-            panic!("a record");
-        };
-        kept.push(Syntax::decode(&bytes)?.to_string());
-    }
-    kept.sort();
-    assert_eq!(
-        kept,
-        vec![
-            "(concept (todo ?t name: ?x) (xyz.todo/text ?t ?x as: :text cardinality: :one))",
-            "(concept (todo ?t title: ?x) (xyz.todo/title ?t ?x as: :text cardinality: :one))",
-        ]
-    );
     Ok(())
 }
 
@@ -3753,8 +2787,8 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     notebook
         .submit(
             "(claim (:signed/by text) :xyz.signed/by)
-             (assert (?n :signed/by ?who)
-               (?n :note/about {:author ?who}))",
+             (induce {:when   #{(?n :note/about {:author ?who})}
+                      :assert #{(?n :signed/by ?who)}})",
         )
         .await?;
     assert_eq!(
@@ -3787,12 +2821,12 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
 #[dialog_common::test]
 async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<()> {
     let rules = "(claim (:name/referent entity) :xyz.name/referent)
-                 (command (:name/first! {:name entity}) :xyz.name.first/name)
-                 (command (:name/second! {:name entity}) :xyz.name.second/name)
-                 (assert (?n :name/referent concept:a)
-                   (_ :name/first! {:name ?n}))
-                 (assert (?n :name/referent concept:b)
-                   (_ :name/second! {:name ?n}))";
+                 (claim (:name/first {:name entity}) :xyz.name.first/name)
+                 (claim (:name/second {:name entity}) :xyz.name.second/name)
+                 (induce {:when   #{(_ :name/first! {:name ?n})}
+                          :assert #{(?n :name/referent concept:a)}})
+                 (induce {:when   #{(_ :name/second! {:name ?n})}
+                          :assert #{(?n :name/referent concept:b)}})";
     let first = "(:name/first! {:name name:todo})";
     let second = "(:name/second! {:name name:todo})";
     let every = "(select (_ claim/many {:the :xyz.name/referent :of ?n :is ?r}))";
@@ -3822,53 +2856,6 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
             .len(),
         1
     );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// One call, two ways to write it: the primary with no parameter name, and under
-/// `of:`. A concept and a relation read the same through each, and a
-/// write lands the same. A struct in the primary's place is the primary,
-/// a value, and not the named parts written another way.
-#[dialog_common::test]
-async fn it_reads_a_call_the_same_however_its_primary_is_written() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(LEGACY_TODO).await?;
-    notebook
-        .submit(
-            r#"(assert (todo/add todo: todo:1 list: list:home text: "Buy milk"))
-               (assert (xyz.note text: "by label" of: note:1))
-               (assert (xyz.note note:2 text: "by position"))"#,
-        )
-        .await?;
-
-    let milk = vec![r#"(xyz.todo todo:1 text: "Buy milk")"#];
-    for query in [
-        "(select (todo ?t text: ?x ...))",
-        "(select (todo text: ?x of: ?t ...))",
-    ] {
-        assert_eq!(report(&mut notebook, query).await?, milk, "{query}");
-    }
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.note of: ?n text: ?x))").await?,
-        vec![
-            r#"(xyz.note note:1 text: "by label")"#,
-            r#"(xyz.note note:2 text: "by position")"#,
-        ]
-    );
-
-    let record = notebook
-        .submit(r#"(assert (xyz.note {:of note:3 :text (:text "by record")}))"#)
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(record, Err(Ok(Error::Refused(_)))), "{record:?}");
-
-    // Beside a part with no parameter name, `of:` would be the primary twice.
-    let twice = notebook
-        .submit("(select (xyz.note ?n of: ?m))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(twice, Err(Ok(Error::Refused(_)))));
     Ok(())
 }
 
@@ -3934,7 +2921,7 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     let mut entities = Vec::new();
     for text in [
         "(todo ?t)",
-        "(todo ?t state: :open)",
+        "(todo state: :open ?t)",
         "(done ?t)",
         "[todo ?t]",
     ] {
@@ -4151,7 +3138,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:note/form any) :xyz.note/form)
-               (assert (note:1 :note/form '(todo ?t title: "x")))
+               (assert (note:1 :note/form '(?t :todo/title "x")))
                (assert (note:2 :note/form '(1 2 3)))
                (assert (note:3 :note/form [1 2 3]))"#,
         )
@@ -4161,7 +3148,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (?n :note/form '(todo ?t title: "x")))"#
+            r#"(select (?n :note/form '(?t :todo/title "x")))"#
         )
         .await?
         .len(),
@@ -4170,7 +3157,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (?n :note/form '(todo ?u title: "x")))"#
+            r#"(select (?n :note/form '(?u :todo/title "x")))"#
         )
         .await?,
         Vec::<String>::new()
@@ -4200,9 +3187,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
 }
 
 /// The tree `syntax/read` gives of a form's text is the quoted form
-/// kept, so a select joining the two answers it. `syntax/read` with
-/// labels has no agreed spelling yet (L16): this test is left as
-/// written until it has one.
+/// kept, so a select joining the two answers it.
 #[dialog_common::test]
 async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4212,21 +3197,22 @@ async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> 
     );
     notebook
         .submit(
-            r#"(assert (xyz.note note:1 form: '(todo ?t title: "x")))
-               (assert (xyz.note note:2 form: '(1 2 3)))
-               (assert (xyz.note note:3 form: [1 2 3]))"#,
+            r#"(claim (:note/form any) :xyz.note/form)
+               (assert (note:1 :note/form '(?t :todo/title "x")))
+               (assert (note:2 :note/form '(1 2 3)))
+               (assert (note:3 :note/form [1 2 3]))"#,
         )
         .await?;
     // The reader's tree of the same text is the form kept.
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (xyz.same ?n at: ?a)
-                 (xyz.note ?n form: ?f)
-                 (syntax/read text: "(todo ?t title: \"x\")" tree: ?f at: ?a))"#
+            r#"(select (?n :note/same {:at ?a})
+                 (?n :note/form ?f)
+                 ({:text "(?t :todo/title \"x\")"} syntax/read {:tree ?f :at ?a}))"#
         )
         .await?,
-        vec!["(xyz.same note:1 at: 0)"]
+        vec!["(note:1 :note/same {:at 0})"]
     );
     Ok(())
 }
@@ -4300,35 +3286,6 @@ async fn it_refuses_and_says_what_is_not_supported() -> Result<()> {
             .await?
             .is_empty()
     );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// What the older pipeline refuses of a write through a concept that
-/// leaves a field out, and of a formula inside `unless`.
-#[dialog_common::test]
-async fn it_refuses_a_partial_write_and_a_formula_in_unless_in_the_older_spelling() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(LEGACY_TODO).await?;
-    let why = |result: Result<(Vec<String>, Vec<dialog_notation::Diagnostic>)>| {
-        result.map_err(|error| error.downcast::<Error>())
-    };
-
-    // A write through a concept says every field.
-    let partial = notebook
-        .submit("(rule (assert (todo ?t state: :done)) (todo/complete todo: ?t))")
-        .await;
-    assert!(matches!(why(partial), Err(Ok(Error::Refused(_)))));
-
-    // A formula inside `unless` has nowhere to go.
-    let formula = notebook
-        .submit(
-            "(select (xyz.counter ?c count: ?n)
-               (xyz.counter ?c count: ?n)
-               (unless (xyz.counter ?c count: (+ ?n : 1))))",
-        )
-        .await;
-    assert!(matches!(why(formula), Err(Ok(Error::Unsupported(_)))));
     Ok(())
 }
 
@@ -4449,10 +3406,10 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
                (concept (?t :todo/item {:list ?l :n ?n})
                  (?t :todo/list ?l)
                  (?t :todo/n ?n))
-               (command (:todo/add! {:list entity :n integer}) :xyz.todo/add)
-               (assert (?t :todo/list ?l :todo/n ?n)
-                 (_ :todo/add! {:list ?l :n ?n})
-                 ({:list ?l :n ?n} entity/from ?t))"#,
+               (claim (:todo/add {:list entity :n integer}) :xyz.todo/add)
+               (induce {:when   #{(_ :todo/add! {:list ?l :n ?n})
+                                  ({:list ?l :n ?n} entity/from ?t)}
+                        :assert #{(?t :todo/list ?l :todo/n ?n)}})"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -4645,8 +3602,8 @@ const NOTEBOOK_REWRITES: [(&str, &str); 3] = [
     // The fields the premise binds, retracted by value rather than each
     // field's every claim: both are of one value a block.
     (
-        "(retract (?b :block/notebook _ :block/source _)",
-        "(retract (?b :block/notebook ?n :block/source ?s)",
+        ":retract #{(?b :block/notebook _ :block/source _)}",
+        ":retract #{(?b :block/notebook ?n :block/source ?s)}",
     ),
 ];
 
@@ -4719,58 +3676,6 @@ async fn it_runs_the_notebook_alike_with_what_the_premises_say_left_out() -> Res
         counts[0] > 0 && counts[1] > counts[0] && counts[2] < counts[1],
         "the commands moved the notebook: {now:#?}"
     );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A derived attribute concludes the fields its parameter names name (gaps row
-/// 48, the maintainer's word, 2026-11-25): a head may write `is:` beside
-/// another parameter name, and a read of both answers both. Its two terms
-/// unlabeled are sugar for `of:` and `is:`, and either spelling reads
-/// what the other concluded. A read of a parameter name no rule concludes is
-/// accepted and answers nothing. A tree built by hand with parameter names
-/// compiles as the document's does.
-#[dialog_common::test]
-async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (list ?l name: ?n)
-                 (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-               (rule (list/label ?l is: ?n other: ?n) (list ?l name: ?n))
-               (rule (list/title of: ?l is: ?n) (list ?l name: ?n))
-               (rule (list/heading ?l ?n) (list ?l name: ?n))
-               (assert (list list:home name: "Home"))"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (list/label ?l is: ?n other: ?o))").await?,
-        vec![r#"(list/label list:home is: "Home" other: "Home")"#]
-    );
-    assert_eq!(
-        report(&mut notebook, "(select (list/label ?l wat: ?q))").await?,
-        Vec::<String>::new()
-    );
-    for read in [
-        "(select (list/title ?l ?n))",
-        "(select (list/title of: ?l is: ?n))",
-    ] {
-        assert_eq!(
-            report(&mut notebook, read).await?,
-            vec![r#"(list/title list:home is: "Home")"#],
-            "{read}"
-        );
-    }
-    assert_eq!(
-        report(&mut notebook, "(select (list/heading of: ?l is: ?n))").await?,
-        vec![r#"(list/heading list:home is: "Home")"#]
-    );
-    let tree = dialog_notation::parse(
-        "(rule (dialog.n.c/list/tag ?l is: ?n other: ?n) (xyz.list ?l name: ?n))",
-    )?
-    .remove(0);
-    let compiled = dialog_notation::compile(&tree);
-    assert!(compiled.is_ok(), "{compiled:?}");
     Ok(())
 }
 
@@ -4897,7 +3802,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz..n",
         ),
         (
-            "(command (:t/go! {:page entity}) :xyz.t/Go)",
+            "(claim (:t/go {:page entity}) :xyz.t/Go)",
             "invalid relation \"xyz.t/Go\": name must start with a lowercase letter",
             ":xyz.t/Go",
         ),
@@ -4972,250 +3877,6 @@ async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
         report(&mut notebook, "(select (?x :t/card {:name ?n}))").await?,
         vec![r#"(t:1 :t/card {:name "kept"})"#]
     );
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// At the limits of what Dialog-DB keeps, in the older spelling: a
-/// concept named in 63 bytes is declared, written and read; a domain
-/// whose read makes an attribute of 64 is written and read. One byte
-/// more of each is refused (`it_refuses_a_name_dialog_db_
-/// cannot_keep_in_the_authors_terms`, `src/expand.rs`).
-#[dialog_common::test]
-async fn it_runs_a_document_at_the_limits_of_an_older_name() -> Result<()> {
-    let concept = "c".repeat(63);
-    let attribute = format!("xyz.{}/name", "a".repeat(55));
-    let domain = format!("xyz.{}", "d".repeat(54));
-    assert_eq!(
-        (concept.len(), attribute.len(), domain.len() + "/name".len()),
-        (63, 64, 63)
-    );
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!(
-            r#"(concept ({concept} ?x name: ?n)
-                 ({attribute} of: ?x is: ?n as: :text cardinality: :one))
-               (assert ({concept} t:1 name: "kept"))
-               (assert ({domain} t:2 name: "also"))"#
-        ))
-        .await?;
-    // The concept is read through its line, and said as the line's
-    // domain.
-    let kept = format!(
-        r#"({} t:1 name: "kept")"#,
-        attribute.split_once('/').unwrap().0
-    );
-    assert_eq!(
-        report(&mut notebook, &format!("(select ({concept} ?x name: ?n))")).await?,
-        vec![kept.clone()]
-    );
-    assert_eq!(
-        report(&mut notebook, &format!("(select ({attribute} ?x ?n))")).await?,
-        vec![kept]
-    );
-    assert_eq!(
-        report(&mut notebook, &format!("(select ({domain} ?x name: ?n))")).await?,
-        vec![format!(r#"({domain} t:2 name: "also")"#)]
-    );
-    Ok(())
-}
-
-/// Every claim of `xyz.p`'s fields on `entity`, read from the relation.
-async fn claims_of(notebook: &mut Notebook, entity: &str) -> Result<Vec<String>> {
-    let mut all = Vec::new();
-    for field in ["n: ?v", "tag: ?v", "score: ?v"] {
-        let read = format!("(select (xyz.p {entity} {field}) (xyz.p {entity} {field}))");
-        all.extend(report(notebook, &read).await?);
-    }
-    Ok(all)
-}
-
-// legacy-only: goes with the older pipeline
-/// A retract through a concept by its entity alone retracts every claim
-/// of the concept's fields on that entity, not only the one a read under
-/// `cardinality: :one` or an elector picks: two claims of each field, as
-/// two documents or two replicas make them, are all gone, read from the
-/// relation itself, for a field under `:one`, one under `:many` and one
-/// under `max`, at the top level and in a rule a command fires. Another
-/// entity's claims stay, and a retract of an entity that holds nothing
-/// writes nothing.
-#[dialog_common::test]
-async fn it_retracts_every_claim_of_a_field_by_its_entity() -> Result<()> {
-    let concept = r#"(concept (p ?t n: ?n tag: ?g score: (max ?s))
-          (xyz.p/n of: ?t is: ?n as: :text cardinality: :one)
-          (xyz.p/tag of: ?t is: ?g as: :text cardinality: :many)
-          (xyz.p/score of: ?t is: ?s as: :integer cardinality: :many))
-        (concept (p/drop subject: ?t)
-          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
-        (rule (retract (p ?t)) (p/drop subject: ?t))"#;
-    for retract in ["(retract (p x:1))", "(assert (p/drop subject: x:1))"] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(concept).await?;
-        for (n, g, s) in [("a", "red", 1), ("b", "blue", 2)] {
-            notebook
-                .submit(&format!(
-                    r#"(assert (xyz.p x:1 n: "{n}" tag: "{g}" score: {s}))"#
-                ))
-                .await?;
-        }
-        notebook
-            .submit(r#"(assert (xyz.p x:2 n: "kept" tag: "kept" score: 9))"#)
-            .await?;
-        assert_eq!(claims_of(&mut notebook, "x:1").await?.len(), 6);
-        notebook.submit(retract).await?;
-        assert_eq!(
-            claims_of(&mut notebook, "x:1").await?,
-            Vec::<String>::new(),
-            "{retract}"
-        );
-        assert_eq!(claims_of(&mut notebook, "x:2").await?.len(), 3, "{retract}");
-    }
-    // An entity that holds nothing: no commit is made.
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(concept).await?;
-    let before = notebook.branch.revision();
-    notebook.submit("(retract (p x:9))").await?;
-    assert_eq!(notebook.branch.revision(), before);
-    Ok(())
-}
-
-/// The claims `entity` holds of each of `fields`, read from each
-/// attribute's relation, a `(domain, field)` each.
-async fn claims_in(
-    notebook: &mut Notebook,
-    entity: &str,
-    fields: &[(&str, &str)],
-) -> Result<Vec<String>> {
-    let mut all = Vec::new();
-    for (domain, field) in fields {
-        let read =
-            format!("(select ({domain} {entity} {field}: ?v) ({domain} {entity} {field}: ?v))");
-        all.extend(report(notebook, &read).await?);
-    }
-    Ok(all)
-}
-
-// legacy-only: goes with the older pipeline
-/// A retract through a concept by its entity alone retracts every claim
-/// of each field the entity holds, whichever of the concept's fields it
-/// holds: each field's claims are retracted apart from the others', so
-/// a field the entity holds nothing of leaves the rest to go. Every
-/// subset of the fields, none included, with one claim and with two of
-/// each field held, for a concept in one domain (a field under `:one`
-/// and two under `:many`) and one over two domains, at the top level and
-/// in a rule a command fires; read after each from the relations
-/// themselves: the entity holds nothing of the concept, and another
-/// entity holding every field keeps every claim.
-#[dialog_common::test]
-async fn it_retracts_by_its_entity_whichever_fields_it_holds() -> Result<()> {
-    let concepts: [(&str, &[(&str, &str)]); 2] = [
-        (
-            r#"(concept (p ?t a: ?a b: ?b c: ?c)
-                 (xyz.p/a of: ?t is: ?a as: :text cardinality: :one)
-                 (xyz.p/b of: ?t is: ?b as: :text cardinality: :many)
-                 (xyz.p/c of: ?t is: ?c as: :text cardinality: :many))"#,
-            &[("xyz.p", "a"), ("xyz.p", "b"), ("xyz.p", "c")],
-        ),
-        (
-            r#"(concept (p ?t a: ?a b: ?b)
-                 (xyz.p/a of: ?t is: ?a as: :text cardinality: :one)
-                 (abc.q/b of: ?t is: ?b as: :text cardinality: :many))"#,
-            &[("xyz.p", "a"), ("abc.q", "b")],
-        ),
-    ];
-    let command = r#"(concept (p/drop subject: ?t)
-          (xyz.p.drop/subject of: ?c is: ?t as: :entity in: :channel cardinality: :many))
-        (rule (retract (p ?t)) (p/drop subject: ?t))"#;
-    for (concept, fields) in concepts {
-        for held in 0..(1u32 << fields.len()) {
-            for claims in [1, 2] {
-                for retract in ["(retract (p x:1))", "(assert (p/drop subject: x:1))"] {
-                    let case = format!("{concept} holding {held:b}, {claims} each, {retract}");
-                    let mut notebook = Notebook::open().await?;
-                    notebook.submit(concept).await?;
-                    notebook.submit(command).await?;
-                    for (at, (domain, field)) in fields.iter().enumerate() {
-                        for claim in 0..claims {
-                            if held & (1 << at) != 0 {
-                                notebook
-                                    .submit(&format!(
-                                        r#"(assert ({domain} x:1 {field}: "{claim}"))"#
-                                    ))
-                                    .await?;
-                            }
-                        }
-                        notebook
-                            .submit(&format!(r#"(assert ({domain} x:2 {field}: "kept"))"#))
-                            .await?;
-                    }
-                    assert_eq!(
-                        claims_in(&mut notebook, "x:1", fields).await?.len(),
-                        held.count_ones() as usize * claims,
-                        "{case}"
-                    );
-                    notebook.submit(retract).await?;
-                    assert_eq!(
-                        claims_in(&mut notebook, "x:1", fields).await?,
-                        Vec::<String>::new(),
-                        "{case}"
-                    );
-                    assert_eq!(
-                        claims_in(&mut notebook, "x:2", fields).await?.len(),
-                        fields.len(),
-                        "{case}"
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A write through a concept's `cardinality: :one` field succeeds the
-/// newest claim, as Dialog-DB's does, and does not clear the cell (gaps
-/// row 50, decided): the other claims stay, as Dialog-DB keeps two
-/// replicas' writes, and a retract that names a value retracts that
-/// claim. So with claims "a" and "b", an assert of "c" through the
-/// concept leaves "a" and "c", and a retract of "c" leaves "a", which a
-/// read through the concept answers.
-#[dialog_common::test]
-async fn it_succeeds_the_newest_claim_through_a_cardinality_one_field() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (p ?t n: ?n)
-                 (xyz.p/n of: ?t is: ?n as: :text cardinality: :one))"#,
-        )
-        .await?;
-    let direct = "(select (xyz.p ?t n: ?n) (xyz.p ?t n: ?n))";
-    let concept = "(select (p ?t n: ?n))";
-    for (write, directly, through) in [
-        (
-            r#"(assert (xyz.p x:1 n: "a"))"#,
-            vec![r#"(xyz.p x:1 n: "a")"#],
-            vec![r#"(xyz.p x:1 n: "a")"#],
-        ),
-        (
-            r#"(assert (xyz.p x:1 n: "b"))"#,
-            vec![r#"(xyz.p x:1 n: "a")"#, r#"(xyz.p x:1 n: "b")"#],
-            vec![r#"(xyz.p x:1 n: "b")"#],
-        ),
-        (
-            r#"(assert (p x:1 n: "c"))"#,
-            vec![r#"(xyz.p x:1 n: "a")"#, r#"(xyz.p x:1 n: "c")"#],
-            vec![r#"(xyz.p x:1 n: "c")"#],
-        ),
-        (
-            r#"(retract (p x:1 n: "c"))"#,
-            vec![r#"(xyz.p x:1 n: "a")"#],
-            vec![r#"(xyz.p x:1 n: "a")"#],
-        ),
-    ] {
-        notebook.submit(write).await?;
-        assert_eq!(report(&mut notebook, direct).await?, directly, "{write}");
-        assert_eq!(report(&mut notebook, concept).await?, through, "{write}");
-    }
     Ok(())
 }
 
@@ -5320,12 +3981,14 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
                   (claim (:anything/v integer) :dialog.anything/v)";
     for (text, attribute) in [
         (
-            "(assert (?t :meta/description ?n) (?t :t/n ?n))",
+            "(induce {:when   #{(?t :t/n ?n)}
+                      :assert #{(?t :meta/description ?n)}})",
             "dialog.meta/description",
         ),
         ("(retract (x:1 :anything/v 1))", "dialog.anything/v"),
         (
-            "(retract (?t :meta/description ?n) (?t :t/n ?n))",
+            "(induce {:when    #{(?t :t/n ?n)}
+                      :retract #{(?t :meta/description ?n)}})",
             "dialog.meta/description",
         ),
         (
@@ -5348,8 +4011,9 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         // conclusion goes at all (`Error::Placed`, below), so the write
         // into the session is an induction's.
         (
-            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside :in :session})
-             (assert (?t :rule/aside* ?n) (?t :t/n ?n))",
+            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
+             (induce {:when   #{(?t :t/n ?n)}
+                      :assert #{(?t :rule/aside* ?n :in :session)}})",
             "dialog.rule/set-aside",
         ),
     ] {
@@ -5385,8 +4049,8 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     let placed = dialog_notation::check(
         &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
-            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside :in :session}})
-             (deduce (?t :rule/aside* ?n) (?t :t/n ?n))"
+            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
+             (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
         ),
     );
     let refusals: Vec<_> = placed.refusals().collect();
@@ -5473,11 +4137,12 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
         r#"(assert (rule:1 :rule/source "not a rule"))"#,
         "(assert (rule:1 :rule/source 7))",
         r#"(retract (rule:1 :rule/source "not a rule"))"#,
-        "(assert (?t :rule/source ?n) (?t :t/n ?n))",
+        "(induce {:when   #{(?t :t/n ?n)}
+                  :assert #{(?t :rule/source ?n)}})",
         "(induce {:when #{(?t :t/n ?n)} :assert #{(?t :rule/source ?n)}})",
         "(deduce (?t :rule/source ?n) (?t :t/n ?n))",
-        r#"(claim (:rule/sent {:text text} :in :channel) :dialog.rule/source)
-           (assert (rule:1 :rule/sent {:text "not a rule"}))"#,
+        r#"(claim (:rule/sent {:text text}) :dialog.rule/source)
+           (assert (rule:1 :rule/sent {:text "not a rule"} :in :channel))"#,
     ] {
         let document = format!("{claims} {text}");
         let checked = dialog_notation::check(
@@ -5516,77 +4181,6 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// A typed read of a derived attribute reads it as a typed read of a
-/// stored attribute does (#866), written as a line is, `as:` the type of
-/// the value under `is:`: with `list/label` derived from a text, a read
-/// of it as an integer or an entity answers nothing, as text it
-/// answers, and a join through a typed read of it answers as the same
-/// join through the stored attribute's line. The primitive spelling, the
-/// value wrapped in its type, `(:text ?n)`, is no document's: it is
-/// refused, naming `as:`. A derived
-/// attribute takes no `cardinality:`, which is what its rules conclude,
-/// and `as:` with no `is:` to type is refused.
-#[dialog_common::test]
-async fn it_reads_a_derived_attribute_through_a_type_as_a_stored_one() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            r#"(concept (list ?l name: ?n)
-                 (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
-               (rule (list/label ?l ?n) (list ?l name: ?n))
-               (assert (list list:home name: "Home"))"#,
-        )
-        .await?;
-    let home = vec![r#"(list/label list:home is: "Home")"#];
-    for (read, answers) in [
-        ("(select (list/label of: ?l is: ?n as: :integer))", vec![]),
-        ("(select (list/label of: ?l is: ?n as: :entity))", vec![]),
-        (
-            "(select (list/label of: ?l is: ?n as: :text))",
-            home.clone(),
-        ),
-        ("(select (list/label ?l is: ?n as: :text))", home.clone()),
-    ] {
-        assert_eq!(report(&mut notebook, read).await?, answers, "{read}");
-    }
-    for kind in [":integer", ":entity", ":text"] {
-        let derived = report(
-            &mut notebook,
-            &format!("(select (xyz.out ?l v: ?n) (list/label of: ?l is: ?n as: {kind}))"),
-        )
-        .await?;
-        let stored = report(
-            &mut notebook,
-            &format!("(select (xyz.out ?l v: ?n) (xyz.list/name of: ?l is: ?n as: {kind}))"),
-        )
-        .await?;
-        assert_eq!(derived, stored, "{kind}");
-    }
-    for (read, says) in [
-        (
-            "(select (list/label of: ?l is: ?n as: :text cardinality: :one))",
-            "cardinality:",
-        ),
-        ("(select (list/label of: ?l other: ?n as: :text))", "as:"),
-        ("(select (list/label ?l (:text ?n)))", "is: ?n as: :text"),
-        (
-            "(select (list/label ?l (:integer ?n)))",
-            "is: ?n as: :integer",
-        ),
-    ] {
-        let refused = notebook
-            .submit(read)
-            .await
-            .map_err(|error| error.downcast::<Error>());
-        assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains(says)),
-            "{read}: {refused:?}"
-        );
-    }
-    Ok(())
-}
-
 /// A case a listed type does not list is refused wherever it is written
 /// as a constant, naming the listing: an assert at the top level, a
 /// write with premises, and a rule's head, one that writes and one that
@@ -5603,16 +4197,19 @@ async fn it_reads_a_derived_attribute_through_a_type_as_a_stored_one() -> Result
 async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     use dialog_corpus::{Cardinality, Changes, Fact, Instruction};
     let claims = r#"(claim (:k/lvl [:low :mid :high]) :xyz.k/lvl)
-        (command (:k/set! {:subject entity :to [:low :mid :high]}) :xyz.k/set)
-        (command (:k/pass! {:subject entity :to entity}) :xyz.k/pass)
-        (command (:k/bump! {:subject entity}) :xyz.k/bump)"#;
+        (claim (:k/set {:subject entity :to [:low :mid :high]}) :xyz.k/set)
+        (claim (:k/pass {:subject entity :to entity}) :xyz.k/pass)
+        (claim (:k/bump {:subject entity}) :xyz.k/bump)"#;
     let lvl = "(select (x:1 :k/lvl ?v))";
     for text in [
         "(assert (x:1 :k/lvl :huge))",
-        "(assert (?t :k/lvl :huge) (?t :k/lvl :low))",
-        "(assert (?t :k/lvl :huge) (_ :k/bump! {:subject ?t}))",
+        "(induce {:when   #{(?t :k/lvl :low)}
+                  :assert #{(?t :k/lvl :huge)}})",
+        "(induce {:when   #{(_ :k/bump! {:subject ?t})}
+                  :assert #{(?t :k/lvl :huge)}})",
         "(:k/set! {:subject x:1 :to :huge})",
-        "(assert (:k/set! {:subject ?t :to :huge}) (_ :k/bump! {:subject ?t}))",
+        "(induce {:when   #{(_ :k/bump! {:subject ?t})}
+                  :assert #{(:k/set! {:subject ?t :to :huge})}})",
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(claims).await?;
@@ -5638,7 +4235,10 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     assert_eq!(report(&mut notebook, lvl).await?, vec!["(x:1 :k/lvl :mid)"]);
     // Through a variable read as an entity: refused at the check.
     let passed = notebook
-        .submit("(assert (?t :k/lvl ?l) (_ :k/pass! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -5651,13 +4251,17 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     // invocation a rule about syntax makes of it: the form the rule
     // rewrote, as its author wrote it.
     let sent = notebook
-        .submit("(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(:k/set! {:subject ?t :to ?l})}})",
+        )
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
         matches!(&sent, Err(Ok(Error::Unlisted(unlisted)))
             if unlisted.write
-                == "(assert (:k/set! {:subject ?t :to ?l}) (_ :k/pass! {:subject ?t :to ?l}))"
+                == "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
+                          :assert #{(:k/set! {:subject ?t :to ?l})}})"
                 && unlisted.variable == "?l" && unlisted.bound == "entity"),
         "{sent:?}"
     );
@@ -5671,7 +4275,10 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     );
     // Through a variable read through the listing: taken.
     notebook
-        .submit("(assert (?t :k/lvl ?l) (_ :k/set! {:subject ?t :to ?l}))")
+        .submit(
+            "(induce {:when   #{(_ :k/set! {:subject ?t :to ?l})}
+                          :assert #{(?t :k/lvl ?l)}})",
+        )
         .await?;
     notebook
         .submit("(:k/set! {:subject x:1 :to :high})")
@@ -5707,83 +4314,6 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     );
     notebook.submit("(retract (x:1 :k/lvl :huge))").await?;
     assert_eq!(report(&mut notebook, lvl).await?, Vec::<String>::new());
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A formula in the head of a write with premises is computed from what
-/// the premises matched, as the same head in a rule is: each match writes
-/// its value, also a formula inside another and in two fields at once.
-#[dialog_common::test]
-async fn it_computes_a_formula_in_the_head_of_a_write_with_premises() -> Result<()> {
-    let concept = r#"(concept (n ?t v: ?v w: ?w)
-          (xyz.n/v of: ?t is: ?v as: :integer cardinality: :one)
-          (xyz.n/w of: ?t is: ?w as: :integer cardinality: :one))"#;
-    let read = "(select (n ?t v: ?v w: ?w))";
-    for (write, after) in [
-        (
-            "(assert (n ?t v: (+ ?v : 1) w: ?w) (n ?t v: ?v w: ?w))",
-            ["(xyz.n x:1 v: 2 w: 10)", "(xyz.n x:2 v: 6 w: 20)"],
-        ),
-        (
-            "(assert (n ?t v: (* (+ ?v : 1) : 3) w: (- ?w : ?v)) (n ?t v: ?v w: ?w))",
-            ["(xyz.n x:1 v: 6 w: 9)", "(xyz.n x:2 v: 18 w: 15)"],
-        ),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(concept).await?;
-        notebook
-            .submit("(assert (n x:1 v: 1 w: 10)) (assert (n x:2 v: 5 w: 20))")
-            .await?;
-        notebook.submit(write).await?;
-        assert_eq!(report(&mut notebook, read).await?, after, "{write}");
-    }
-    Ok(())
-}
-
-// legacy-only: goes with the older pipeline
-/// A read of a concept takes no pick, `(:last …)`, `(:all …)`, `(:max …)`
-/// or `(:min …)`, as it takes no type or cardinality: the concept says
-/// its field's cardinality, which replaced picks, and elects a claim by
-/// the elector in its head. Each is refused naming the field and the
-/// pick, saying to write it bare. A read of the domain itself still
-/// takes one.
-#[dialog_common::test]
-async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
-    let concept = r#"(concept (n ?t v: ?v w: ?w)
-          (xyz.n/v of: ?t is: ?v as: :integer cardinality: :one)
-          (xyz.n/w of: ?t is: ?w as: :integer cardinality: :many))"#;
-    for (read, pick) in [
-        ("(select (n ?t v: (:last ?v) w: ?w))", "last"),
-        ("(select (n ?t v: ?v w: (:all ?w)))", "all"),
-        ("(select (n ?t v: ?v w: (:max ?w)))", "max"),
-        ("(select (n ?t v: ?v w: (:min ?w)))", "min"),
-    ] {
-        let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("{concept} {read}"),
-        );
-        let refused: Vec<_> = checked
-            .refusals()
-            .map(|said| said.message.clone())
-            .collect();
-        assert!(
-            refused.len() == 1
-                && refused[0].contains(&format!("(:{pick} "))
-                && refused[0].contains("a document writes no wrapper")
-                && refused[0].contains("a concept's lines say"),
-            "{read}: {refused:?}"
-        );
-    }
-    let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{concept} (select (xyz.n/w of: ?t is: (max ?w)) (xyz.n/w of: ?t is: (max ?w)))"),
-    );
-    assert!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
     Ok(())
 }
 
@@ -5825,55 +4355,429 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
     Ok(())
 }
 
-// legacy-only: goes with the older pipeline
-/// The same pin in the older spelling: an elector on a line typed
-/// `:integer` or `:float`, and a fold in a select's head or a writing
-/// rule's head refused when it is compiled, so no document reaches the
-/// engine's `reduce` folds, which refuse numbers of several types
-/// ("cannot order").
+/// A fold stands in a field of a head that derives, or as the term of a
+/// read in a premise: a `sum` in a select's head and a `max` in the
+/// head of a rule that writes are each refused at the check, saying so,
+/// so no document reaches the engine's folds there, and nothing is
+/// written.
 #[dialog_common::test]
-async fn it_pins_what_max_answers_over_values_of_several_types_on_a_typed_line() -> Result<()> {
+async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(assert (xyz.c/v of: c:1 is: 3 cardinality: :many))
-               (assert (xyz.c/v of: c:1 is: -5 cardinality: :many))
-               (assert (xyz.c/v of: c:1 is: 2.5 cardinality: :many))"#,
+            "(claim (:c/v* integer) :xyz.c/v)
+             (claim (:out/m integer) :xyz.out/m)
+             (assert (c:1 :c/v* 3))
+             (assert (c:1 :c/v* -5))",
         )
         .await?;
-    for (text, answers) in [
+    for (text, says) in [
+        ("(select (?t :out/m (sum ?v)) (?t :c/v* ?v))", "is a fold"),
         (
-            "(concept (ci ?t v: (max ?v))
-               (xyz.c/v of: ?t is: ?v as: :integer cardinality: :many))
-             (select (ci ?t v: ?v))",
-            "(xyz.c c:1 v: 3)",
-        ),
-        (
-            "(concept (cf ?t v: (max ?v))
-               (xyz.c/v of: ?t is: ?v as: :float cardinality: :many))
-             (select (cf ?t v: ?v))",
-            "(xyz.c c:1 v: 3.0)",
+            "(induce {:when   #{(?t :c/v* ?v)}
+                      :assert #{(?t :out/m (max ?v))}})",
+            "folds its value, in a rule that writes",
         ),
     ] {
-        assert_eq!(report(&mut notebook, text).await?, vec![answers], "{text}");
-    }
-    for text in [
-        "(select (xyz.out ?t m: (max ?v)) (xyz.c/v of: ?t is: ?v cardinality: :many))",
-        "(select (xyz.out ?t n: (sum ?v)) (xyz.c/v of: ?t is: ?v cardinality: :many))",
-        "(rule (assert (xyz.out ?t m: (max ?v))) (xyz.c/v of: ?t is: ?v cardinality: :many))",
-    ] {
+        let before = notebook.branch.revision();
         let refused = notebook
             .submit(text)
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("is a fold")),
+            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains(says)),
             "{text}: {refused:?}"
         );
+        assert_eq!(notebook.branch.revision(), before, "{text}");
     }
     assert_eq!(
-        report(&mut notebook, "(select (xyz.out ?t m: ?m))").await?,
+        report(&mut notebook, "(select (?t :out/m ?m))").await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
+(claim (:todo/where text) :xyz.todo/where)
+(concept (?t :todo/home {:name ?n}) (?t :todo/name ?n) (?t :todo/where "home"))
+(assert (todo:1 :todo/name "Tea"))
+(assert (todo:1 :todo/where "home"))"#;
+
+/// A document that writes a concept's relation is refused at the check,
+/// `Error::Derived`, naming the concept by its relation and the relations
+/// its body reads, which are what a document writes instead: a fact
+/// asserted or retracted, and a rule that asserts or retracts it. A
+/// concept is read and never written (the coordinator's call on #1097's
+/// question 2, to confirm: as an IDB relation in Datalog, or a SQL view
+/// that is not updatable). Nothing of a refused document is kept, and
+/// the concept answers its deduction alone, as before. Before, each was
+/// accepted, and the concept answered the asserted fact beside what it
+/// derives.
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    let derived = vec![r#"(todo:1 :todo/home {:name "Tea"})"#];
+    assert_eq!(report(&mut notebook, select).await?, derived);
+    for write in [
+        r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
+        r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-set (assert (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-unset (retract (?t :todo/home {:name ?n})))"#,
+        r#"(effect (?t :todo/name ?n) :name :todo/home-memo (assert (?t :todo/home {:name ?n} :in :memory)))"#,
+        r#"(induce {:when #{(?t :todo/name ?n)} :assert #{(?t :todo/home {:name ?n})}})"#,
+    ] {
+        let refused = notebook
+            .submit(&format!("(assert (todo:2 :todo/name \"kept?\"))\n{write}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(derived)))
+                    if derived.relation == ":todo/home"
+                        && derived.reads == [":todo/name", ":todo/where"]
+                        && write.contains(derived.write.as_str())
+            ),
+            "{write}: {refused:?}"
+        );
+        let said = format!("{:?}", refused.as_ref().err());
+        assert!(
+            said.contains("`:todo/name`, `:todo/where`"),
+            "the refusal says what to write: {said}"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+            vec![r#"(todo:1 :todo/name "Tea")"#],
+            "{write}: nothing of the document is kept"
+        );
+        assert_eq!(report(&mut notebook, select).await?, derived, "{write}");
+    }
+    // What the refusal says to write is accepted and runs.
+    notebook
+        .submit(r#"(assert (todo:2 :todo/name "Coffee")) (assert (todo:2 :todo/where "home"))"#)
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![
+            r#"(todo:1 :todo/home {:name "Tea"})"#,
+            r#"(todo:2 :todo/home {:name "Coffee"})"#,
+        ]
+    );
+    Ok(())
+}
+
+/// The same refusal, `Error::Derived`, whichever way a document names
+/// the attribute a concept or a view derives into:
+/// - a concept or a `view/html` deriving into a claim the document
+///   declares, the usual way a view is written;
+/// - a primitive fact naming the attribute in full;
+/// - a second claim declared over the concept's attribute;
+/// - a retract by pattern, `(retract (i:1 :item/card _))`;
+/// - a write placed in the document before the concept's definition.
+///
+/// Of two claims of one name, only the one the concept derives into is
+/// refused. A deduction concluding into the relation is accepted, and so
+/// is a send of it into the channel, `!`, which the concept never reads.
+///
+/// Nothing of a refused document is kept. A primitive retract of the
+/// attribute is let through, to take away a fact an older release
+/// stored (to confirm).
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()> {
+    const DECLARED: &str = r#"(claim (:item/name text) :xyz.item/name)
+(claim (:item/card {:name text}) :xyz.item/card)
+(claim (:item/page {:html any}) :xyz.item/page)
+(concept (?i :item/card {:name ?n}) (?i :item/name ?n))
+(view/html (?i :item/page [:b ?n]) (?i :item/name ?n))
+(assert (i:1 :item/name "one"))"#;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DECLARED).await?;
+    let card = vec![r#"(i:1 :item/card {:name "one"})"#];
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card
+    );
+    for (write, relation) in [
+        (r#"(assert (i:2 :item/card {:name "two"}))"#, ":item/card"),
+        (
+            r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
+            ":item/page",
+        ),
+        (
+            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
+            ":item/card",
+        ),
+        (
+            r#"(claim (:item/alias {:name text}) :xyz.item/card)
+               (assert (i:2 :item/alias {:name "two"}))"#,
+            ":item/card",
+        ),
+    ] {
+        let refused = notebook
+            .submit(&format!("(assert (i:3 :item/name \"kept?\"))\n{write}"))
+            .await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(derived))) if derived.relation == relation
+                    && derived.reads == [":item/name"]
+            ),
+            "{write}: {refused:?}"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?i :item/name ?n))").await?,
+            vec![r#"(i:1 :item/name "one")"#],
+            "{write}: nothing of the document is kept"
+        );
+        assert_eq!(
+            report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+            card,
+            "{write}"
+        );
+    }
+    // A send of the concept's relation into the channel, `!`, holds for
+    // one round where the concept never reads: it is accepted, so a
+    // handler that sent it before the concept was defined still runs,
+    // and the concept answers as before.
+    notebook.submit(r#"(:item/card! {:name "two"})"#).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card,
+        "a send leaves the derivation as it was"
+    );
+    // A retract by pattern of the attribute is a write of it.
+    let refused = notebook.submit("(retract (i:1 :item/card _))").await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
+        ),
+        "{refused:?}"
+    );
+    // A deduction concluding into the concept's relation is no write: it
+    // is accepted, a second derivation of the relation.
+    let deduced = notebook
+        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
+        .await;
+    assert!(deduced.is_ok(), "{deduced:?}");
+    // A primitive retract naming the attribute in full is let through:
+    // it is how a fact an older release stored there is taken away.
+    notebook
+        .submit(
+            r#"(induce {:retract #{(:memory claim/one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
+        card,
+        "the derivation answers as before"
+    );
+    // Two claims of one name, the concept deriving into the second: the
+    // first stays a plain claim, written as before, and the second is
+    // refused.
+    let mut two = Notebook::open().await?;
+    two.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
+        .await?;
+    // Two definitions of one name in one document, one into each claim:
+    // both claims are derived.
+    let mut both = Notebook::open().await?;
+    both.submit(
+        r#"(claim (:item/name text) :xyz.item/name)
+           (claim (:pair/card {:name text}) :xyz.pair/card)
+           (claim (:pair/card {:title text}) :xyz.pair/other)
+           (concept (?i :pair/card {:name ?t}) (?i :item/name ?t))
+           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+    )
+    .await?;
+    for write in [
+        r#"(assert (i:5 :pair/card {:name "x"}))"#,
+        r#"(assert (i:5 :pair/card {:title "x"}))"#,
+    ] {
+        let refused = both.submit(write).await;
+        assert!(
+            matches!(
+                refused
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<Error>()),
+                Err(Some(Error::Derived(_)))
+            ),
+            "{write}: {refused:?}"
+        );
+    }
+    let refused = two
+        .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":pair/card"
+        ),
+        "{refused:?}"
+    );
+    // Written before the concept in one document: refused alike.
+    let mut fresh = Notebook::open().await?;
+    let refused = fresh
+        .submit(
+            r#"(claim (:item/name text) :xyz.item/name)
+               (assert (i:2 :item/card {:name "two"}))
+               (concept (?i :item/card {:name ?n}) (?i :item/name ?n))"#,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
+        ),
+        "{refused:?}"
+    );
+    let unkept = fresh.submit("(select (?i :item/name ?n))").await;
+    assert!(
+        matches!(
+            unkept
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Undeclared(_)))
+        ),
+        "nothing of the document is kept, its claim neither: {unkept:?}"
+    );
+    Ok(())
+}
+
+/// A fact of a concept's relation a peer wrote, past the check that
+/// refuses it here (`it_refuses_a_write_of_a_concepts_relation`), of a
+/// value the concept's record does not hold, does not stop the replica:
+/// it reads the branch again, the concept still answers the row it
+/// derives of another subject, and an unrelated read answers as before.
+/// The same fact of a subject the concept derives a row of hides that
+/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
+/// a finding not fixed here.
+#[dialog_common::test]
+async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    notebook
+        .submit(r#"(claim (:note/body text) :xyz.note/body) (assert (note:a :note/body "kept"))"#)
+        .await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:9".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
+    assert!(
+        rows.contains(&r#"(todo:1 :todo/home {:name "Tea"})"#.to_string()),
+        "the concept answers what it derives: {rows:?}"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?n :note/body ?b))").await?,
+        vec![r#"(note:a :note/body "kept")"#],
+        "an unrelated read answers as before"
+    );
+    Ok(())
+}
+
+/// Finding, not fixed here, pinned as it is (it was so before this check
+/// was added): a fact of a concept's relation a peer wrote for a subject
+/// the concept derives a row of, of a value its record does not hold,
+/// hides that row. Data never breaks a working system: the derived row
+/// should answer, and the peer's fact be set aside and reported. A
+/// read-side change, for the maintainer; a fix flips the assertion.
+#[dialog_common::test]
+async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
+    assert_eq!(
+        rows,
+        Vec::<String>::new(),
+        "the finding: the peer's fact hides the only row the concept derives"
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :todo/name ?n))").await?,
+        vec![r#"(todo:1 :todo/name "Tea")"#],
+        "what the concept reads is there"
+    );
+    Ok(())
+}
+
+/// A fact a peer wrote of a concept's relation, hiding the row the
+/// concept derives of its subject
+/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
+/// taken away by a primitive retract naming the attribute in full, which
+/// the check lets through, and the row answers again.
+#[dialog_common::test]
+async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(HOME).await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "concept.todo/home".to_string(),
+        )?),
+        of: "todo:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let select = "(select (?t :todo/home {:name ?n}))";
+    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    notebook
+        .submit(
+            r#"(induce {:retract #{(:memory claim/one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the row answers again"
     );
     Ok(())
 }

@@ -41,16 +41,16 @@ const CHAT: &str = include_str!("fixtures/chat.clj");
 const LIST: &str = include_str!("fixtures/chat-list.clj");
 
 /// Ada, Bob and Cy, and the channel `general`, its log begun at `a`.
-const PEOPLE: &str = r#"(person:ada :person/name "ada")
-(person:bob :person/name "bob")
-(person:cy :person/name "cy")
-(:chat/create {:channel channel:general :name "general" :position "a"})"#;
+const PEOPLE: &str = r#"(assert (person:ada :person/name "ada"))
+(assert (person:bob :person/name "bob"))
+(assert (person:cy :person/name "cy"))
+(:chat/create! {:channel channel:general :name "general" :position "a"})"#;
 
 /// A post to `general` from page:1, saying `text`, by `author`, at
 /// `position`.
 fn post(text: &str, nonce: &str, author: &str, position: &str) -> String {
     format!(
-        r#"(:chat/post {{:channel channel:general :text "{text}" :page page:1 :nonce "{nonce}"
+        r#"(:chat/post! {{:channel channel:general :text "{text}" :page page:1 :nonce "{nonce}"
                        :author {author} :time 10 :position "{position}"}})"#
     )
 }
@@ -93,6 +93,23 @@ fn rules(definition: &Definition) -> Result<Vec<Step>> {
         .collect())
 }
 
+/// `shown` with the label `rule` is stored under, its name and the
+/// attribute it fires on, as an effect writes them: `:on` and `:name`,
+/// part of what the rule is, which its body holds beside what it reads
+/// and writes.
+fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
+    let label = rule.label();
+    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
+        if let Some(value) = value {
+            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
+                .try_into()
+                .map_err(|_| anyhow!("one keyword"))?;
+            shown.keys.push((key.into(), keyword));
+        }
+    }
+    Ok(shown)
+}
+
 /// The stored body of `rule`, read back and shown as a primitive form.
 fn stored(rule: &Step) -> Result<Definition> {
     match rule {
@@ -111,14 +128,18 @@ fn stored(rule: &Step) -> Result<Definition> {
             )?)
         }
         Step::Induce(rule) => {
-            let induce = InductiveRule::read(&rule.encode())?.descriptor().induce;
-            Ok(engine::shown(
-                Kind::Induce,
-                &induce.when,
-                &induce.unless,
-                &induce.assert,
-                &induce.retract,
-            )?)
+            let back = InductiveRule::read(&rule.encode())?;
+            let induce = back.descriptor().induce;
+            labeled(
+                engine::shown(
+                    Kind::Induce,
+                    &induce.when,
+                    &induce.unless,
+                    &induce.assert,
+                    &induce.retract,
+                )?,
+                &back,
+            )
         }
         other => bail!("{other:?} is no rule"),
     }
@@ -177,7 +198,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
 /// Every form of the chat shows back as a form that reads as itself, as
 /// written, expanded and resolved; every rule it compiles to, stored and
 /// read back as a primitive form, compiles to the same rule, the same
-/// entity. The three concepts and the five short-form rules are the
+/// entity. The three concepts and the five effects are the
 /// eight rules; each view is kept as a shape and stores none.
 #[dialog_common::test]
 fn it_shows_every_form_back_and_reads_it_again() -> Result<()> {
@@ -220,8 +241,8 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
     notebook
         .submit(&format!(
             "{PEOPLE}
-             (:chat/create {{:channel channel:random :name \"random\" :position \"a\"}})
-             (:chat/open {{:page page:1 :channel channel:general}})"
+             (:chat/create! {{:channel channel:random :name \"random\" :position \"a\"}})
+             (:chat/open! {{:page page:1 :channel channel:general}})"
         ))
         .await?;
     notebook
@@ -240,8 +261,8 @@ async fn it_answers_the_chat_page_as_the_fold_of_its_subscription() -> Result<()
         concat!(
             r##"(page:1 :chat/ui {:html [:div {:class "chat-page"} "##,
             r##"[:ul {:class "chat-channels"} "##,
-            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open {:channel channel:general :page page:1})} "#" "general"] [:span {:class "chat-count"} 2]] "##,
-            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open {:channel channel:random :page page:1})} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open! {:channel channel:general :page page:1})} "#" "general"] [:span {:class "chat-count"} 2]] "##,
+            r##"[:li {:class "chat-channel"} [:a {:onclick (:chat/open! {:channel channel:random :page page:1})} "#" "random"] [:span {:class "chat-count"} 0]]] "##,
             r##"[:section {:class "chat-channel-view"} [:h2 "#" "general"] "##,
             r##"[:ol {:class "chat-log" :style "height: 1000px; overflow-y: auto;"} "##,
             r##"[:li {:class "chat-line" :style "height: 20px;"} [:span {:class "chat-author"} "ada"] [:span {:class "chat-text"} "hello"]] "##,
@@ -273,8 +294,8 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
     }
     notebook
         .submit(
-            r#"(:chat/open {:page page:1 :channel channel:general})
-               (:chat/scroll {:page page:1 :from "b" :to "d"})"#,
+            r#"(:chat/open! {:page page:1 :channel channel:general})
+               (:chat/scroll! {:page page:1 :from "b" :to "d"})"#,
         )
         .await?;
     assert_eq!(
@@ -304,7 +325,7 @@ async fn it_answers_a_pages_messages_in_the_order_of_the_log() -> Result<()> {
         ]
     );
     notebook
-        .submit(r#"(:chat/scroll {:page page:1 :from "a" :to "z"})"#)
+        .submit(r#"(:chat/scroll! {:page page:1 :from "a" :to "z"})"#)
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?p :chat/transcript {:html ?v}))").await?,
@@ -337,7 +358,7 @@ async fn it_creates_a_channel_once() -> Result<()> {
         "{before:?}"
     );
     notebook
-        .submit(r#"(:chat/create {:channel channel:general :name "other" :position "a0"})"#)
+        .submit(r#"(:chat/create! {:channel channel:general :name "other" :position "a0"})"#)
         .await?;
     assert_eq!(
         (
@@ -443,7 +464,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         branch,
         &stack,
         operator,
-        &format!("{PEOPLE}\n(:chat/open {{:page page:1 :channel channel:general}})"),
+        &format!("{PEOPLE}\n(:chat/open! {{:page page:1 :channel channel:general}})"),
     )
     .await?;
     // A post reads the count the create wrote, so it is a commit of its
@@ -488,7 +509,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
             &mut analyzer,
             branch,
             operator,
-            "(select (?i :chat/post {:text ?b}))"
+            "(select (?i :chat/post! {:text ?b}))"
         )
         .await?
         .is_empty(),
@@ -550,8 +571,8 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     notebook
         .submit(&format!(
             "{PEOPLE}
-             (:chat/create {{:channel channel:random :name \"random\" :position \"a\"}})
-             (:chat/open {{:page page:1 :channel channel:general}})"
+             (:chat/create! {{:channel channel:random :name \"random\" :position \"a\"}})
+             (:chat/open! {{:page page:1 :channel channel:general}})"
         ))
         .await?;
     notebook
@@ -593,7 +614,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     let (_, said) = notebook.submit(&command.text()?).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?p :page/channel ?c))").await?,
+        rows(&mut notebook, "(select (?p :page/channel ?c :in :session))").await?,
         ["(page:1 :page/channel channel:random)"]
     );
     Ok(())
@@ -612,11 +633,11 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
     );
     for (text, refused) in [
         (
-            r#"(:chat/post {:channel channel:general :text "hi" :page page:1 :nonce "1"
+            r#"(:chat/post! {:channel channel:general :text "hi" :page page:1 :nonce "1"
                            :author person:ada :time 10})"#,
             (|error: &Error| {
                 matches!(error, Error::Refused(message)
-                    if message.contains("writes `:chat/post` with no `:position`"))
+                    if message.contains("writes `:chat/post!` with no `:position`"))
             }) as fn(&Error) -> bool,
         ),
         (
@@ -661,11 +682,12 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     let mut notebook = chat().await?;
     notebook
         .submit(
-            "(command (:chat/say {:text text}) {:the :xyz.chat/say})
-             (assert (person:ada :person/name ?text) (_ :chat/say {:text ?text}))",
+            "(claim (:chat/say {:text text}) {:the :xyz.chat/say})
+             (induce {:when   #{(_ :chat/say! {:text ?text})}
+                      :assert #{(person:ada :person/name ?text)}})",
         )
         .await?;
-    notebook.submit(r#"(:chat/say {:text "ada"})"#).await?;
+    notebook.submit(r#"(:chat/say! {:text "ada"})"#).await?;
     assert_eq!(
         rows(&mut notebook, "(select (?p :person/name ?n))").await?,
         [r#"(person:ada :person/name "ada")"#]
@@ -712,18 +734,18 @@ fn named_as(word: &str) -> String {
     format!(
         r#"(claim (:doc/meta {{:{word} text :title text}})
   {{:the :demo.doc/meta :cardinality :one}})
-(command (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
-(assert (?d :doc/meta {{:{word} ?t :title "said"}})
+(claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
+(effect (_ :doc/say! {{:{word} ?t}})
   :name :doc/said
-  (_ :doc/say {{:{word} ?t}})
-  ({{:{word} ?t}} entity/from ?d))
+  ({{:{word} ?t}} entity/from ?d)
+  (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
 (claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
 (view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
-  (?view = [:button {{:onclick (:doc/say {{:{word} ?t}})}} ?t]))
+  (?view = [:button {{:onclick (:doc/say! {{:{word} ?t}})}} ?t]))
 (concept (?d :doc/seen {{:{word} ?t}})
   (?d :doc/card {{:{word} ?t}}))
 (claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
@@ -738,7 +760,7 @@ fn named_as(word: &str) -> String {
 /// keyed collection's key type the bare word is: each form shows back and
 /// reads back as itself as written, expanded and resolved, and no
 /// primitive form says the bare word where the member is; a send written
-/// as data is received by the rule that reads the command, `(_ :doc/say
+/// as data is received by the rule that reads the command, `(_ :doc/say!
 /// {:text ?t})`, which writes the record, and the
 /// two concepts and the view each answer it; the view's handler,
 /// fired, sends the same command, which names the same record.
@@ -763,7 +785,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         let (_, said) = notebook.submit(&document).await?;
         assert!(said.is_empty(), "{word}: {said:?}");
         let (_, said) = notebook
-            .submit(&format!(r#"(:doc/say {{:{word} "hi"}})"#))
+            .submit(&format!(r#"(:doc/say! {{:{word} "hi"}})"#))
             .await?;
         assert!(said.is_empty(), "{word}: {said:?}");
         let [meta] = rows(
@@ -872,8 +894,8 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
         .submit(&format!(
             "{}
              {}
-             (:chat/open {{:page page:1 :channel channel:general}})
-             (:chat/scroll {{:page page:1 :from \"b\" :to \"c\"}})
+             (:chat/open! {{:page page:1 :channel channel:general}})
+             (:chat/scroll! {{:page page:1 :from \"b\" :to \"c\"}})
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
@@ -913,7 +935,9 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
         ),
         (
             "?p",
-            "(?p :page/channel ?c :window/from ?lo :window/to ?hi)
+            "(?p :page/channel ?c :in :session)
+             (?p :window/from ?lo :in :session)
+             (?p :window/to ?hi :in :session)
              (?c :chat/entry* {:key ?k})
              (?lo <= ?k)
              (?k < ?hi)",
@@ -958,9 +982,9 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     Ok(())
 }
 
-/// An inequality of what a concept it reads binds, `(?k != "b")` where
-/// `?k` is a member of `:chat/entry*`'s answer, is checked of each row the
-/// read joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// An inequality of what a concept it reads binds, `(unless (?k = "b"))`
+/// where `?k` is a member of `:chat/entry*`'s answer, is checked of each
+/// row the read joins, as Dialog-DB decides an equality under `unless`. An equality is not moved, and
 /// needs no moving: the analysis joins the read on the value or the
 /// variable it equates.
 #[dialog_common::test]
@@ -972,7 +996,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
             "{}
              {}
              {}
-             (:chat/open {{:page page:1 :channel channel:general}})
+             (:chat/open! {{:page page:1 :channel channel:general}})
              (concept (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
@@ -992,15 +1016,15 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     };
     for (at, (premises, expected)) in [
         (
-            r#"(?c :chat/entry* {:key ?k}) (?k != "b")"#,
+            r#"(?c :chat/entry* {:key ?k}) (unless (?k = "b"))"#,
             vec!["a", "c", "d"],
         ),
         (
-            r#"(?c :chat/entry* {:key ?k}) ("b" != ?k)"#,
+            r#"(?c :chat/entry* {:key ?k}) (unless ("b" = ?k))"#,
             vec!["a", "c", "d"],
         ),
         (
-            "(?c :chat/entry* {:key ?k :text ?x}) (?k != ?x)",
+            "(?c :chat/entry* {:key ?k :text ?x}) (unless (?k = ?x))",
             vec!["a", "b", "c"],
         ),
         (r#"(?c :chat/entry* {:key ?k}) (?k = "b")"#, vec!["b"]),
@@ -1045,8 +1069,8 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n ?n})
                ({:of ?n :with 1} math/sum ?more))
-             (seat:1 :seat/number 1)
-             (seat:2 :seat/number 41)",
+             (assert (seat:1 :seat/number 1))
+             (assert (seat:2 :seat/number 41))",
         )
         .await?;
     assert!(said.is_empty(), "{said:?}");

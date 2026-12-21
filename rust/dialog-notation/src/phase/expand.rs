@@ -10,11 +10,12 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | `(command (:todo/create {field type…}) {:the attribute})`, or the attribute bare, `(command (:todo/create {…}) attribute)`, or the layer ending the head, `(command (:todo/create {…} :in layer) attribute)` | `(claim (:todo/create {…} :in :channel) {:the attribute})`, the layer the head says in place of `:channel` | `command` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
-//! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
-//! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
+//! | `(effect head :name name attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation :name name attribute…})`, the head's relation its trigger (`syntax/effect`); no head, no `:name` or no write, refused | `effect` |
+//! | `(assert head attribute…)` | `(induce {:when #{} :assert #{head} attribute…})`, a write made once | `assert` |
+//! | `(retract head attribute…)` | `(induce {:when #{} :retract #{head} …})`, a write made once | `retract` |
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
+//! | any of those four with premises after its attributes | refused, `Error::PremisedWrite`: retired once `effect` landed (R58), before any rule takes it ([`premised_write`]) | |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
@@ -30,7 +31,9 @@
 //! `:name :grocery/flip`: the pattern `... {?key ?value}` tells it from
 //! a premise, which is no keyword ([`crate::pattern::matches_in`]), and
 //! it is a key of the core form beside `:when`, a fact about the
-//! definition and not part of it.
+//! definition and not part of it. An effect's `:on` and `:name` are the
+//! exception: an `induce` written with `:on` is labeled with both, which
+//! are part of what it is (`phase/compile.rs`, `label`).
 //!
 //! A document may write rules about syntax of its own, in the same
 //! spelling ([`Rules::define`]); they expand through the same steps,
@@ -140,14 +143,90 @@ use super::read::{facts, origin, written_path};
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
 /// How many steps one form may take to its core form. The prelude takes
-/// a step for a fact on its own, one for its written form, one for each
-/// `(unless …)` and one for each `!=`; a form that takes this many is one
-/// whose expansion does not end.
+/// a step for a send on its own, one for its written form, and one for
+/// each `(unless …)`; a form that takes this many is one whose expansion
+/// does not end.
 pub(crate) const STEPS: usize = 32;
 
-/// What one form may grow to on its way to its core form, as the older
-/// expander bounds it ([`crate::expand::DEEPEST`]): no deeper than a
-/// tree may nest, and at most sixteen times the parts of the form as
+/// How deep a tree may nest, given to the expander or made by it: as
+/// deep as a composite value nests, and a level of syntax is at least
+/// one of a composite, so nothing past it can be named or kept, and the
+/// stages that walk a tree are never given one deeper.
+pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
+
+/// What one form may expand to is at most sixteen times the parts of
+/// the top-level form it is in, and 1024 more: a template that writes a
+/// variable twice doubles a form each step, and is refused past this
+/// long before the steps run out.
+pub(crate) const GROWTH: usize = 16;
+pub(crate) const SPARE: usize = 1024;
+
+/// The tests a rule about syntax asks of a part beside `(expand …)`:
+/// `(:keyword ?k)` and the rest ([`is_shaped`]).
+pub(crate) const SHAPES: [&str; 9] = [
+    "keyword",
+    "application",
+    "vector",
+    "set",
+    "map",
+    "variable",
+    "fact",
+    "send",
+    "relation",
+];
+
+/// Whether `part` is what `kind`, one of [`SHAPES`], says.
+pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
+    match kind {
+        "keyword" => part.as_label().is_some(),
+        "application" => matches!(part, Syntax::Application(..)),
+        "vector" => matches!(part, Syntax::Tuple(_)),
+        "set" => crate::select::is_set(part),
+        "map" => matches!(part, Syntax::Map(_)) && !crate::select::is_set(part),
+        "variable" => matches!(part, Syntax::Variable(_)),
+        "fact" => {
+            crate::phase::is_fact(part)
+                || crate::phase::members(part).is_some_and(|members| {
+                    members.len() > 1 && members.iter().all(|member| crate::phase::is_fact(member))
+                })
+        }
+        "send" => crate::phase::subjectless(part),
+        "relation" => part
+            .as_label()
+            .is_some_and(crate::phase::claim::attribute_shape),
+        _ => false,
+    }
+}
+
+/// The refusal of `form` where it is a top-level write with premises,
+/// `(assert (?todo :todo/status ?next) (?c :todo/toggle! {:item ?todo})
+/// …)`, or an `assert*`, `retract` or `retract*` so written, retired once
+/// `effect` landed (R58): a top-level write writes once, and a rule that
+/// writes when a fact comes to hold is an effect,
+/// [`Error::PremisedWrite`]. What follows the head is its attributes,
+/// each a keyword and its value, then its premises, as the prelude read
+/// it; one with no premise writes once and is no refusal. Asked of each
+/// form a step is taken at, a form a rule about syntax writes as much as
+/// one written, so no template brings the retired form back.
+pub(crate) fn premised_write(form: &Syntax) -> Option<Error> {
+    let word = form
+        .applies()
+        .filter(|word| matches!(*word, "assert" | "retract" | "assert*" | "retract*"))?;
+    let operand = form.operand()?;
+    let (head, mut rest) = operand.items.split_first()?;
+    while let [key, _, after @ ..] = rest
+        && key.as_label().is_some()
+    {
+        rest = after;
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    Some(Error::PremisedWrite(format!("({word} {head} …)")))
+}
+
+/// What one form may grow to on its way to its core form: no deeper than
+/// a tree may nest, and at most sixteen times the parts of the form as
 /// written, and 1024 more. A document's rule about syntax whose template
 /// writes a variable twice, `(syntax (grow [?x ?x]))`, doubles the form
 /// at each step, and would hold 2^32 parts by the last of [`STEPS`]; it
@@ -163,7 +242,7 @@ impl Bound {
     fn of(written: &Syntax) -> Bound {
         let (_, parts) = written.extent();
         Bound {
-            parts: crate::expand::SPARE.saturating_add(parts.saturating_mul(crate::expand::GROWTH)),
+            parts: SPARE.saturating_add(parts.saturating_mul(GROWTH)),
         }
     }
 
@@ -171,10 +250,9 @@ impl Bound {
     /// `None` where it is within.
     fn past(&self, made: &Syntax) -> Option<String> {
         let (depth, parts) = made.extent();
-        if depth > crate::expand::DEEPEST {
+        if depth > DEEPEST {
             Some(format!(
-                "the nesting limit of {} levels, with a result {depth} levels deep",
-                crate::expand::DEEPEST
+                "the nesting limit of {DEEPEST} levels, with a result {depth} levels deep"
             ))
         } else if parts > self.parts {
             Some(format!(
@@ -410,10 +488,10 @@ impl Rule {
         };
         let holds = |(kind, part): &(String, Syntax)| match part {
             Syntax::Variable(name) => match bindings.get(name) {
-                Some(Binding::One(part)) => crate::expand::is_shaped(kind, part),
+                Some(Binding::One(part)) => is_shaped(kind, part),
                 _ => false,
             },
-            part => crate::expand::is_shaped(kind, part),
+            part => is_shaped(kind, part),
         };
         if !self.when.iter().all(holds) || self.unless.iter().any(holds) {
             return Ok(None);
@@ -448,7 +526,7 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
             if operand.terms.is_empty()
                 && operator
                     .as_label()
-                    .is_some_and(|kind| crate::expand::SHAPES.contains(&kind)) =>
+                    .is_some_and(|kind| SHAPES.contains(&kind)) =>
         {
             Ok((
                 operator.as_label().unwrap_or_default().to_string(),
@@ -458,7 +536,7 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
         _ => Err(format!(
             "{form} is no test: a rule about syntax tests what a part is, `(:keyword ?k)`, \
              with one of {}",
-            crate::expand::SHAPES
+            SHAPES
                 .iter()
                 .map(|kind| format!("`:{kind}`"))
                 .collect::<Vec<_>>()
@@ -775,7 +853,7 @@ fn notation_word(word: &str) -> bool {
         .chain(crate::primitive::CARDINALITIES.iter())
         .chain(super::primitive::CONSTRAINTS.iter())
         .chain(formula::FORMULAS.iter())
-        .chain(["option", crate::primitive::RETIRED].iter())
+        .chain(["option"].iter())
         .any(|known| *known == word);
     primitive || crate::syntax::FORMS.contains(&word) || super::formula_name(word)
 }
@@ -1090,6 +1168,12 @@ impl Rules {
                     path,
                     builtin: true,
                 }));
+            }
+            // A top-level write with premises is retired: refused before
+            // any rule takes it, a document's own as much as the
+            // prelude's.
+            if let Some(error) = premised_write(site) {
+                return Err(refused(site, error));
             }
             let mut applied = None;
             for rule in &self.rules {

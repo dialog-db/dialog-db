@@ -306,7 +306,6 @@ async fn it_computes_arithmetic_of_a_narrowed_hole_in_the_narrowed_type() -> Res
         "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
         "(?p :a/f32 ?x) (?p :a/any ?x) (?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r)",
         "(?p :r/f32 ?r) ({:of ?x :with 1} math/sum ?r) (?p :a/any ?x) (?p :a/f32 ?x)",
-        "(?p :a/any ?x) (?p :a/f32 ?x) (?p :r/f32 ?r) (?r = (+ ?x : 1))",
     ] {
         let select = format!("(select {body})");
         assert!(
@@ -352,13 +351,18 @@ type Expected = dyn Fn(&Error) -> bool;
 /// What still contradicts is refused at the check, and a rule so refused
 /// is not installed: arithmetic of a variable two declared number types
 /// read, also beside a read of no declared type, as `Mistyped`, as
-/// before; the same through a `=`, as `Unsupported`; a fraction added to
+/// before; the same through a `=`, as `Unsupported` in a select and as
+/// the joined body in a deduce, which is closed over it; a fraction added to
 /// a variable an integer read narrows, as `Mistyped`; and a `float32`
 /// sum read as an integer, as `Unsupported`.
 #[dialog_common::test]
 async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     let mistyped = |error: &Error| matches!(error, Error::Mistyped(_));
     let unsupported = |error: &Error| matches!(error, Error::Unsupported(_));
+    // A deduce is closed over its `=` as a rule is (#1078), so the tied
+    // body is the joined one there and refused as it is, `Mistyped`; a
+    // select, which is not closed, refuses the tie as `Unsupported`.
+    let tied = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Mistyped(_));
     let mut wrong = Vec::new();
     let cases: [(&str, &Expected); 5] = [
         (
@@ -371,7 +375,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
         ),
         (
             "(?p :a/any ?x) (?p :a/f32 ?y) (?p :a/i ?x) (?x = ?y) ({:of ?x :with 1} math/sum ?r)",
-            &unsupported,
+            &tied,
         ),
         (
             "(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 0.5} math/sum ?r)",
@@ -767,8 +771,8 @@ fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
 fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/any ?x) (?p :a/f32 ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
-        "(?p :a/f32 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) (?r = (+ ?x : 1))",
+        "(?p :a/any ?x) (?p :a/f32 ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/f32 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math/sum ?r)",
     ] {
         for document in [
             format!("(select {body})"),
@@ -784,52 +788,57 @@ fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
 }
 
 /// Through `float64`, a sized float, a number tied to a hole answers the
-/// same in a `rule`, a `deduce` and a concept, as `1` and `1.0` and as
+/// same in a `deduce` and a concept, as `1` and `1.0` and as
 /// the range spelling: a stored `1.5` never meets `1`. Through an unsized
-/// `float` alike: the tied whole number is written as the float it is, so a
-/// rule and a concept compare it with the stored float as it is (R78).
+/// `float` it is refused as before, `Unsupported`: a rule and a concept
+/// would compare the number exactly with the hole and meet `1.5`.
 #[dialog_common::test]
-async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<()> {
+async fn it_meets_a_tied_number_through_a_sized_float_hole_in_every_form() -> Result<()> {
     let facts = [
         ("xyz.a/any", "x:1", Value::UnsignedInt(1)),
         ("xyz.a/f64", "x:1", Value::Float(1.0)),
-        ("xyz.a/f", "x:1", Value::Float(1.0)),
         ("xyz.a/any", "x:2", Value::Float(1.0)),
         ("xyz.a/f64", "x:2", Value::Float(1.0)),
-        ("xyz.a/f", "x:2", Value::Float(1.0)),
         ("xyz.a/any", "x:5", Value::Float(1.5)),
         ("xyz.a/f64", "x:5", Value::Float(1.5)),
-        ("xyz.a/f", "x:5", Value::Float(1.5)),
     ];
     let mut wrong = Vec::new();
-    for float in [":a/f64", ":a/f"] {
-        for body in [
-            format!("(?p {float} ?x) (?p :a/any ?x) (?x = 1)"),
-            format!("(?p :a/any ?x) (?p {float} ?x) (?x = 1.0)"),
-            format!("(?x = 1) (?p :a/any ?x) (?p {float} ?x)"),
-            format!("(?p :a/any ?x) (?p {float} ?y) (?y = ?x) (?x = 1)"),
-            format!("(?p :a/any ?x) (?p {float} ?x) (?x >= 1) (?x <= 1)"),
-        ] {
-            for form in ["rule", "deduce"] {
-                let mut notebook = notebook(&facts).await?;
-                let document = format!("({form} (?p :dst/any ?x) {body})");
-                if !refusals(&document).is_empty() {
-                    wrong.push(format!("{document}: {:?}", refusals(&document)));
-                    continue;
-                }
-                answered(&mut notebook, &document).await?;
-                let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
-                if named(&rows) != set(&["x:1", "x:2"]) {
-                    wrong.push(format!("{document}: {rows:?}"));
-                }
-            }
+    for body in [
+        "(?p :a/f64 ?x) (?p :a/any ?x) (?x = 1)",
+        "(?p :a/any ?x) (?p :a/f64 ?x) (?x = 1.0)",
+        "(?x = 1) (?p :a/any ?x) (?p :a/f64 ?x)",
+        "(?p :a/any ?x) (?p :a/f64 ?y) (?y = ?x) (?x = 1)",
+        "(?p :a/any ?x) (?p :a/f64 ?x) (?x >= 1) (?x <= 1)",
+    ] {
+        for form in ["deduce"] {
             let mut notebook = notebook(&facts).await?;
-            let concept = format!("(concept (?p :c/z {{:x ?x}}) {body})");
-            answered(&mut notebook, &concept).await?;
-            let rows = answered(&mut notebook, "(select (?p :c/z ?v))").await?;
-            if named(&rows) != set(&["x:1", "x:2"]) {
-                wrong.push(format!("{concept}: {rows:?}"));
+            let document = format!("({form} (?p :dst/any ?x) {body})");
+            if !refusals(&document).is_empty() {
+                wrong.push(format!("{document}: {:?}", refusals(&document)));
+                continue;
             }
+            answered(&mut notebook, &document).await?;
+            let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            if named(&rows) != set(&["x:1", "x:2"]) {
+                wrong.push(format!("{document}: {rows:?}"));
+            }
+        }
+        let mut notebook = notebook(&facts).await?;
+        let concept = format!("(concept (?p :c/z {{:x ?x}}) {body})");
+        answered(&mut notebook, &concept).await?;
+        let rows = answered(&mut notebook, "(select (?p :c/z ?v))").await?;
+        if named(&rows) != set(&["x:1", "x:2"]) {
+            wrong.push(format!("{concept}: {rows:?}"));
+        }
+    }
+    for document in [
+        "(deduce (?p :dst/any ?x) (?p :a/f ?x) (?p :a/any ?x) (?x = 1))",
+        "(deduce (?p :dst/any ?x) (?p :a/any ?x) (?p :a/f ?x) (?x = 1))",
+        "(select (?p :a/f ?x) (?p :a/any ?x) (?x = 1))",
+    ] {
+        let refused = refusals(document);
+        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+            wrong.push(format!("{document}: {refused:?}"));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
@@ -855,7 +864,7 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
         ),
         (
             "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))",
-            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) (?r = (+ ?v : 1)))",
+            "(select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math/sum ?r))",
         ),
     ] {
         let document = format!("{concept} {read}");
@@ -906,10 +915,10 @@ async fn mixed_floats(balanced: bool) -> Result<Notebook> {
 }
 
 /// A number written out tied to a hole a `float32` read narrows meets
-/// every stored number `float32` reads as it, in a select, a `deduce`, a
-/// `rule` and a concept alike, by `=` and by the range spelling, through
+/// every stored number `float32` reads as it, in a select, a `deduce`
+/// and a concept alike, by `=` and by the range spelling, through
 /// a tie, beside a second `float32` read and through the lens written
-/// out: each answers x:1 to x:4. A `rule` and a concept make the number
+/// out: each answers x:1 to x:4. A concept makes the number
 /// the value of every read, so the `float32` read is pinned to the stored
 /// numbers reading as `0.1`; where the engine joined it with the hole's
 /// read by a merge on the entity (the `balanced` data), it took the pinned
@@ -928,7 +937,7 @@ async fn it_meets_a_tied_number_through_a_float32_hole_over_mixed_stored_numbers
             "(?p :a/any (float32 ?v)) (?p :a/f32 ?v) (?v = 0.1)",
             "(?p :a/f32 ?v) (?p :r/f32 ?v) (?v = 0.1)",
         ] {
-            for form in ["select", "deduce", "rule", "concept"] {
+            for form in ["select", "deduce", "concept"] {
                 let mut notebook = mixed_floats(balanced).await?;
                 let rows = match form {
                     "select" => answered(&mut notebook, &format!("(select {body})")).await?,
@@ -965,12 +974,16 @@ fn it_refuses_arithmetic_of_a_hole_a_whole_number_type_narrows() {
     let mut wrong = Vec::new();
     for relation in [":a/i", ":a/n", ":a/f"] {
         for body in [
-            format!("(?p :a/any ?x) (?p {relation} ?x) (?v = (+ ?x : 1)) (?v = 0.1)"),
-            format!("(?p {relation} ?x) (?p :a/any ?x) (?v = (+ ?x : 1)) (?v = 1.5)"),
+            format!(
+                "(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math/sum ?v) (?v = 0.1)"
+            ),
+            format!(
+                "(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math/sum ?v) (?v = 1.5)"
+            ),
             format!("(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math/sum ?v)"),
             format!("(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math/sum ?v)"),
-            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) (?v = (+ ?x : 1))"),
-            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) (?v = (+ ?x : 1))"),
+            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) ({{:of ?x :with 1}} math/sum ?v)"),
+            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) ({{:of ?x :with 1}} math/sum ?v)"),
         ] {
             for document in [
                 format!("(select {body})"),

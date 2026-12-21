@@ -23,7 +23,7 @@ const CLAIMS: &str = r#"
 (claim (:item/done boolean) :app.item/done)
 (claim (:item/button any) :app.item/button)
 (claim (:item/widget {:html any}) :app.item/widget)
-(command (:item/check! {:item entity :done boolean}) :app.item/check)"#;
+(claim (:item/check {:item entity :done boolean}) :app.item/check)"#;
 
 /// A handler as each spelling writes it, `KEY` the key and `SEND` the
 /// send of `item:1` checked.
@@ -99,7 +99,7 @@ fn it_refuses_a_handler_in_every_place_no_view_holds() -> Result<()> {
 
 /// In a view, wherever it writes its markup, a key not spelled as HTML
 /// spells it is refused as `Error::EventKey`, naming `:onclick`, and a
-/// send of a command no document declares as no command declared.
+/// send of a command no document declares as no claim in the channel.
 #[dialog_common::test]
 fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
     for place in VIEWS {
@@ -118,7 +118,7 @@ fn it_refuses_a_misspelled_or_undeclared_handler_in_a_view() -> Result<()> {
         let refusals = refused(&format!("{CLAIMS}\n{view}"))?;
         assert!(
             refusals.iter().any(|error| matches!(error,
-                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no command declared"))),
+                Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
             "{view}: {refusals:?}"
         );
     }
@@ -141,7 +141,8 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
             let (_, said) = notebook
                 .submit(&format!(
                     "{CLAIMS}\n{view}\n(assert (app:main :app/name \"Main\"))
-                     (assert (?i :item/done ?d) (_ :item/check! {{:item ?i :done ?d}}))"
+                     (induce {{:when #{{(_ :item/check! {{:item ?i :done ?d}})}} \
+                               :assert #{{(?i :item/done ?d)}}}})"
                 ))
                 .await?;
             assert!(said.is_empty(), "{view}: {said:?}");
@@ -185,7 +186,7 @@ fn it_refuses_an_undeclared_command_in_the_primitive_form_of_a_view() -> Result<
     let refusals = refused(&primitive("item/nothing!"))?;
     assert!(
         refusals.iter().any(|error| matches!(error,
-            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no command declared"))),
+            Error::Refused(why) if why.contains("item/nothing!") && why.contains("no claim in the channel"))),
         "{refusals:?}"
     );
     Ok(())

@@ -1,10 +1,10 @@
 //! The closure of a definition's equalities: a head parameter that a
 //! chain of the body's own equalities ties to a constant is that head
 //! constant, and variables of the body tied to each other are one. So
-//! every spelling of a definition is one definition, of one signature
-//! and one identity (the maintainer, 2026-12-02).
+//! every spelling of a definition is one definition, of one identity
+//! (the maintainer, 2026-12-02).
 //!
-//! Only a positive `==` among the definition's own premises ties, each
+//! Only a positive `=` among the definition's own premises ties, each
 //! side a variable or a constant. A formula computes and a comparison
 //! compares, so neither ties; an equality under `unless` is a test of a
 //! row, not a binding of it; and a variable only an optional field binds
@@ -13,24 +13,117 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::primitive::OPTIONAL;
 use crate::syntax::{Parameters, Syntax};
 
-use super::{optional_fields, optional_only};
+/// The variable under `term`, when it is written under `(:optional …)`.
+fn optional_variable(term: &Syntax) -> Option<&str> {
+    let mut node = term;
+    let mut optional = false;
+    while let Syntax::Application(operator, operand) = node {
+        let [inner] = operand.items.as_slice() else {
+            break;
+        };
+        optional |= operator.as_label() == Some(OPTIONAL);
+        node = inner;
+    }
+    match node {
+        Syntax::Variable(name) if optional => Some(name),
+        _ => None,
+    }
+}
 
-/// The equality the older spelling writes, `(== ?a is: b)` or `(== ?a
-/// b)`; the agreed spelling writes `(?a = b)`.
-const EQUAL: &str = "==";
+/// Each field of a read in `tree`, wherever it stands, whose value is a
+/// variable written under `(:optional …)`: its parameter name and the
+/// variable.
+pub(crate) fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
+    if let Syntax::Application(operator, operand) = tree {
+        optional_fields(operator, found);
+        for item in &operand.items {
+            optional_fields(item, found);
+        }
+        for (label, term) in &operand.terms {
+            match optional_variable(term) {
+                Some(name) => found.push((label.clone(), name.to_string())),
+                None => optional_fields(term, found),
+            }
+        }
+    }
+}
+
+/// The variables of `trees` that stand nowhere but as the value of one
+/// of the optional fields `found` among them.
+pub(crate) fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTreeSet<String> {
+    let mut all = Vec::new();
+    for tree in trees {
+        tree.variables(&mut all);
+    }
+    found
+        .iter()
+        .map(|(_, name)| name)
+        .filter(|name| {
+            all.iter().filter(|other| other == name).count()
+                == found.iter().filter(|(_, other)| other == *name).count()
+        })
+        .cloned()
+        .collect()
+}
 
 /// `head` and `body` closed over the body's equalities: each class of
 /// variables tied to a constant replaced by it, each other class by one
 /// of its variables, and the equalities that tied them left out. A
 /// class tied to two constants is refused, naming both. `optional` are
 /// the variables only optional fields bind, which nothing ties.
+#[cfg(test)]
 pub(crate) fn closed(
     head: &Syntax,
     body: &[Syntax],
     optional: &BTreeSet<String>,
 ) -> Result<(Syntax, Vec<Syntax>), Error> {
+    closed_keeping(head, body, optional, Keep::Nothing)
+}
+
+/// A select's head and premises closed over its equalities as a deduce
+/// is ([`closed_deduce`]) where a read, the select's own fact among them,
+/// reads a variable tied to a number: its class stays one variable and
+/// keeps the `=` tying it, which compares the number by its value,
+/// so `(?p :a/f ?x) (?x = 3)` answers the stored `3.0` and not `3.5`,
+/// which a `3` written into the read would match through its own type's
+/// lens (#1078, #1145).
+pub(crate) fn closed_select(
+    head: &Syntax,
+    body: &[Syntax],
+    optional: &BTreeSet<String>,
+) -> Result<(Syntax, Vec<Syntax>), Error> {
+    closed_keeping(head, body, optional, Keep::ReadNumbers)
+}
+
+/// Which ties to a number [`closed_keeping`] keeps as an `=`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// None: the number is written in place of every variable tied to it.
+    Nothing,
+    /// Every tie to a number, as a deduce keeps them (#1114).
+    Numbers,
+    /// A tie to a number of a variable some read reads, as a select keeps
+    /// them: a variable tied only into a comparison takes the number, so
+    /// a comparison with a sized float read compares that type's nearest
+    /// value.
+    ReadNumbers,
+}
+
+/// [`closed`], where `keep` keeps a class tied to a number one variable
+/// and the equalities tying it to the number, so each read of it reads
+/// the variable and the `=` compares the number by its value (#1078),
+/// where a number written into a read would match through its own type's
+/// lens (#1145).
+fn closed_keeping(
+    head: &Syntax,
+    body: &[Syntax],
+    optional: &BTreeSet<String>,
+    keep: Keep,
+) -> Result<(Syntax, Vec<Syntax>), Error> {
+    let keep_numbers = keep != Keep::Nothing;
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
@@ -51,6 +144,14 @@ pub(crate) fn closed(
             _ => None,
         })
         .collect();
+    // A select's head is its own first read.
+    let mut read_by_a_read = Vec::new();
+    if keep == Keep::ReadNumbers {
+        read_variables(head, &mut read_by_a_read);
+    }
+    for premise in body {
+        read_variables(premise, &mut read_by_a_read);
+    }
     let (mut classes, mut consumed) = tie(body, optional)?;
     held_by_itself(body, &mut classes, &consumed)?;
     // What each tied variable becomes.
@@ -65,7 +166,30 @@ pub(crate) fn closed(
             .iter()
             .filter(|name| in_head.contains(*name))
             .collect();
-        let into = match classes.constant(&root) {
+        let number = |constant: &Syntax| matches!(constant, Syntax::Constant(value) if value.data_type().is_number());
+        // A number is kept only for a class some read reads: written into
+        // a comparison or formula it is compared as written.
+        let read = keep != Keep::ReadNumbers
+            || members.iter().any(|member| read_by_a_read.contains(member));
+        let constant = classes
+            .constant(&root)
+            .filter(|constant| !(keep_numbers && read && number(constant)));
+        if keep_numbers && constant.is_none() && classes.constant(&root).is_some() {
+            // The equalities tying the class to its number are kept.
+            for (at, premise) in body.iter().enumerate() {
+                if consumed[at]
+                    && equated(premise).is_some_and(|(this, is)| {
+                        [this, is].iter().any(|side| matches!(side, Syntax::Constant(_)))
+                            && [this, is].iter().any(|side| {
+                                matches!(side, Syntax::Variable(name) if members.contains(name))
+                            })
+                    })
+                {
+                    consumed[at] = false;
+                }
+            }
+        }
+        let into = match constant {
             Some(constant) => constant.clone(),
             // Two head parameters tied are left as written: one head
             // parameter for the two changes the head.
@@ -108,6 +232,35 @@ pub(crate) fn closed(
         .map(|(premise, _)| crate::pattern::replaced(premise, &becomes))
         .collect();
     Ok((head, body))
+}
+
+/// The variables the reads in `tree` read where they must hold, within
+/// `or` and other nesting as well. A read under `unless` is left out: a
+/// variable only it reads takes the number, as on `feat/m1.2`, which the
+/// claim refuses where the read cannot hold it (#1171).
+fn read_variables(tree: &Syntax, found: &mut Vec<String>) {
+    if crate::phase::formula_parts(tree).is_some()
+        || crate::phase::typed(tree).is_some()
+        || tree.applies() == Some("unless")
+    {
+        return;
+    }
+    match tree {
+        // `or` and the like: what they hold is read.
+        Syntax::Application(operator, operand)
+            if !tree.is_read() && matches!(&**operator, Syntax::Reference(_)) =>
+        {
+            for item in &operand.items {
+                read_variables(item, found);
+            }
+            for term in operand.terms.values() {
+                read_variables(term, found);
+            }
+        }
+        // A read, of a subject or of a relation.
+        Syntax::Application(..) => tree.variables(found),
+        _ => {}
+    }
 }
 
 /// The classes `body`'s own equalities tie its variables into, each
@@ -417,8 +570,7 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
 }
 
 /// Refuses `constant` tied to `variable` where a premise of `body` types
-/// the variable as another kind of value: a line's `is: ?v … as: :type`,
-/// or a read's `(:type ?v)`.
+/// the variable as another kind of value: a read's `(:type ?v)`.
 fn fits(variable: &str, constant: &Syntax, body: &[Syntax]) -> Result<(), Error> {
     let Some(given) = kind_of_value(constant) else {
         return Ok(());
@@ -446,19 +598,18 @@ fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
         return;
     };
     let is_variable = |term: &Syntax| matches!(term, Syntax::Variable(name) if name == variable);
-    // A line: `(… is: ?v as: :type)`.
-    if let (Some(value), Some(word @ Syntax::Constant(_))) =
-        (operand.terms.get("is"), operand.terms.get("as"))
-        && is_variable(value)
-    {
-        declared.push(word.to_string());
-    }
-    // A read's value wrapped in its type: `(:type ?v)`.
+    // A read's value wrapped in its type: `(:type ?v)` or `(type ?v)`.
     if let (word @ Syntax::Constant(_), [only]) = (&**operator, operand.items.as_slice())
         && is_variable(only)
         && kind_of_type(&word.to_string()).is_some()
     {
         declared.push(word.to_string());
+    }
+    if let (Syntax::Reference(word), [only]) = (&**operator, operand.items.as_slice())
+        && is_variable(only)
+        && kind_of_type(word).is_some()
+    {
+        declared.push(word.clone());
     }
     for part in operand.items.iter().chain(operand.terms.values()) {
         typed(part, variable, declared);
@@ -466,20 +617,10 @@ fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
 }
 
 /// The two sides of `premise` where it is an equality of the body's own,
-/// each a variable or a constant.
+/// `(?a = b)`, each a variable or a constant.
 fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    let (this, is) = match crate::phase::formula_parts(premise) {
-        // The agreed spelling's equality, `(?a = b)`.
-        Some((this, "=", is)) => (this, is),
-        _ if premise.applies() == Some(EQUAL) => {
-            let operand = premise.operand()?;
-            match (operand.items.as_slice(), operand.terms.len()) {
-                ([this], 1) => (this, operand.terms.get("is")?),
-                ([this, is], 0) => (this, is),
-                _ => return None,
-            }
-        }
-        _ => return None,
+    let Some((this, "=", is)) = crate::phase::formula_parts(premise) else {
+        return None;
     };
     let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
     (simple(this) && simple(is)).then_some((this, is))
@@ -623,10 +764,23 @@ fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
     ))
 }
 
-/// `definition`, a `(rule head …)` or a `(concept head …)`, closed over its
-/// body's equalities (see [`closed`]); a variable only an optional field
-/// binds is never tied.
+/// `definition`, a `(concept head …)`, closed over its body's equalities
+/// (see [`closed`]); a variable only an optional field binds is never
+/// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, false)
+}
+
+/// A `(deduce head …)` closed over its body's equalities as a rule is,
+/// except that a variable tied to a number is kept and compared with it
+/// by `=` ([`closed_keeping`]): a deduce compared it so before it was
+/// closed, and a number written into a read of a claim of another number
+/// type would match through its own lens (#1145).
+pub(crate) fn closed_deduce(definition: &Syntax) -> Result<Syntax, Error> {
+    closed_definition_keeping(definition, true)
+}
+
+fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<Syntax, Error> {
     let Syntax::Application(operator, operand) = definition else {
         return Ok(definition.clone());
     };
@@ -638,7 +792,12 @@ pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
         optional_fields(premise, &mut found);
     }
     let optional = optional_only(body, &found);
-    let (head, body) = closed(head, body, &optional)?;
+    let keep = if keep_numbers {
+        Keep::Numbers
+    } else {
+        Keep::Nothing
+    };
+    let (head, body) = closed_keeping(head, body, &optional, keep)?;
     let mut items = vec![head];
     items.extend(body);
     Ok(Syntax::Application(
@@ -664,20 +823,20 @@ mod tests {
     /// Closing a closed definition changes nothing.
     #[test]
     fn it_closes_a_closed_definition_to_itself() {
-        let head = tree("(thing/label ?x is: ?n display: ?d)");
+        let head = tree("(?x :thing/label {:is ?n :display ?d})");
         let body = [
-            tree("(xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)"),
-            tree("(== ?d is: ?e)"),
-            tree("(== ?e is: :tui)"),
-            tree("(== ?m is: ?n)"),
-            tree("(< ?m : 10)"),
-            tree("(unless (== ?n is: 4))"),
+            tree("(?x :thing/size ?n)"),
+            tree("(?d = ?e)"),
+            tree("(?e = :tui)"),
+            tree("(?m = ?n)"),
+            tree("(?m < 10)"),
+            tree("(unless (?n = 4))"),
         ];
         let none = BTreeSet::new();
         let (once_head, once_body) = closed(&head, &body, &none).unwrap();
         assert_eq!(
             once_head.to_string(),
-            "(thing/label ?x display: :tui is: ?n)"
+            "(?x :thing/label {:is ?n :display :tui})"
         );
         let (twice_head, twice_body) = closed(&once_head, &once_body, &none).unwrap();
         assert_eq!(twice_head, once_head);

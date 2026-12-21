@@ -40,7 +40,7 @@ use crate::query::about_head;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
-use crate::rule::canonical::Identity;
+use crate::rule::canonical::{Identity, Label};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ};
@@ -231,6 +231,11 @@ pub struct AnalyzedRule {
     /// as the concept its writes form ([`Writes::view`]) and is
     /// evaluated by its writes alone.
     pub shaped: bool,
+    /// What plans of a rule with no identity of its own are cached by: a
+    /// stored rule rewritten within a layer
+    /// (`DeductiveRule::within_layer`) is planned under its source's
+    /// identity and the layer it reads in. `None` for every other rule.
+    pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
 }
 
 /// A rule body as its author spelled it.
@@ -292,6 +297,38 @@ impl AnalyzedRule {
         Ok(Some(analysis))
     }
 
+    /// This analysis with its rule called and triggered as `label` says;
+    /// `None` when it is so already. Each is a relation's name, and only
+    /// a rule its writer compiles, whose head is a set of writes, has
+    /// one.
+    pub(crate) fn labeled(&self, label: Label) -> Result<Option<Self>, TypeError> {
+        for name in label.name.iter().chain(label.trigger.iter()) {
+            name.parse::<Relation>()
+                .map_err(|_| TypeError::InvalidAttributeSyntax {
+                    actual: name.clone(),
+                })?;
+        }
+        let Some(identity) = self
+            .canonical
+            .as_ref()
+            .filter(|identity| identity.writes.is_some())
+        else {
+            return Err(TypeError::TypeInference {
+                reason: "only a rule whose head is a set of writes is named as an effect"
+                    .to_string(),
+            });
+        };
+        if identity.label == label {
+            return Ok(None);
+        }
+        let mut analysis = self.clone();
+        analysis.canonical = Some(Arc::new(Identity {
+            label,
+            ..(**identity).clone()
+        }));
+        Ok(Some(analysis))
+    }
+
     /// Build a partial, *unanalyzed* rule for display only, used to
     /// embed an in-progress rule in a compile error. Carries the
     /// conclusion and premises but an empty type env and graph; such a
@@ -307,6 +344,7 @@ impl AnalyzedRule {
             canonical: None,
             writes: None,
             shaped: true,
+            plan_key: None,
         }
     }
 
@@ -866,6 +904,7 @@ pub(crate) fn analyze_head(
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
+        plan_key: None,
     })
 }
 

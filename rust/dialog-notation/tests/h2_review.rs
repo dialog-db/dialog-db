@@ -240,7 +240,7 @@ async fn it_keeps_a_whole_number_float32_cannot_hold_out_of_the_join() -> Result
 
 /// Criterion 3. Disjoint number types tied by `=` still compare by value
 /// (a natural `3` equals an integer `3`), and a negated or unequal tie
-/// narrows nothing: `!=` and `unless` of a `float32` read keep every
+/// narrows nothing: `(unless (?v = ?w))` and `unless` of a `float32` read keep every
 /// row of the undeclared relation that is not the `float32` value.
 #[dialog_common::test]
 async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
@@ -251,10 +251,10 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
     let mut notebook = notebook(&facts).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        // The text rows are no float32: a `!=` against a float32 row
+        // The text rows are no float32: an `(unless (?v = ?w))` against a float32 row
         // keeps them, as before any tie.
         (
-            "(select (?p :a/any ?v) (y:2 :r/f32 ?w) (?v != ?w))",
+            "(select (?p :a/any ?v) (y:2 :r/f32 ?w) (unless (?v = ?w)))",
             vec!["x:1", "x:2", "x:3"],
         ),
         (
@@ -273,10 +273,9 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
 
 /// Pre-existing at 2377a0241, not from #1073, and fixed by #1074: a
 /// select reading a concept whose rule reads an `any` relation first
-/// answers; natural and integer tied by `=` are refused at the check, as
-/// not supported in milestone 1 (the maintainer, 2026-12-18), where
-/// before the check accepted them and Dialog-DB refused them at select.
-/// `joined_reads.rs` asserts the refusal's variant.
+/// answers; natural and integer tied by `=` answer by exact value (#1078):
+/// the natural 3 and the integer 3, and not a peer's `0.5` held as a
+/// natural beside the integer -3.
 #[dialog_common::test]
 async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
     let mut facts = facts();
@@ -294,15 +293,13 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
         Ok(found) if found == set(&["x:2", "x:4"]) => {}
         other => wrong.push(format!("{read}: expected x:2 and x:4, {other:?}")),
     }
-    for (read, variable) in [
-        ("(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))", "?y"),
-        ("(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))", "?x"),
+    for read in [
+        "(select (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(select (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
     ] {
         match answer(&mut notebook, read).await {
-            Err(refused)
-                if refused.contains("not supported yet")
-                    && refused.contains(&format!("reads {variable} as")) => {}
-            other => wrong.push(format!("{read}: expected refused at the check, {other:?}")),
+            Ok(found) if found == set(&["n:1"]) => {}
+            other => wrong.push(format!("{read}: expected n:1, {other:?}")),
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

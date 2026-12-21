@@ -37,7 +37,7 @@ const CLAIMS: &str = r#"
   {:the :demo.grocery/card :cardinality :one})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
-(command (:grocery/pick {:item entity})
+(claim (:grocery/pick {:item entity})
   {:the :demo.grocery/pick})
 "#;
 
@@ -67,10 +67,10 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (item:1 :grocery/card {:title "Milk"}))
 
 ; Picking an item marks it done.
-(assert (?item :grocery/done true)
+(effect (_ :grocery/pick! {:item ?item})
   :name :grocery/mark-picked
 
-  (_ :grocery/pick {:item ?item}))
+  (assert (?item :grocery/done true)))
 "#,
         )
         .await?;
@@ -95,7 +95,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .0,
         [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
-    notebook.submit("(:grocery/pick {:item item:1})").await?;
+    notebook.submit("(:grocery/pick! {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
@@ -125,28 +125,33 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// A rule written in the agreed spelling, its head and its premises,
 /// compiles to the engine rule its primitive form does: the same entity.
-/// Written with `(assert fact premise…)`, with and without a `:name`,
-/// and as a derived `(deduce fact premise…)`. (The older spelling's compiler ties a
+/// Written as an `induce` of short names, and as a derived `(deduce fact
+/// premise…)`; written as an effect, it is the rule labeled with its name
+/// and trigger, another entity. (The older spelling's compiler ties a
 /// constant in a head with an equality among the premises, a body of
 /// its own; a write here holds the constant.)
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
          {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
-                    (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
+                    (:memory claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
           :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
-    let agreed_rule = "(assert (?item :grocery/done true)
-       (_ :grocery/pick {:item ?item})
-       (?item :grocery/name ?name))";
-    let agreed_assert = "(assert (?item :grocery/done true)
+    let agreed_rule = "(induce {:when   #{(_ :grocery/pick! {:item ?item})
+                                          (?item :grocery/name ?name)}
+                                :assert #{(?item :grocery/done true)}})";
+    let agreed_effect = "(effect (_ :grocery/pick! {:item ?item})
        :name :grocery/mark-picked
-       (_ :grocery/pick {:item ?item})
-       (?item :grocery/name ?name))";
+       (?item :grocery/name ?name)
+       (assert (?item :grocery/done true)))";
     let older = rules(CLAIMS, older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("induce rule:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_rule)?, older);
-    assert_eq!(rules(CLAIMS, agreed_assert)?, older);
+    let labeled = rules(CLAIMS, agreed_effect)?;
+    assert!(
+        matches!(labeled.as_slice(), [rule] if rule.starts_with("induce rule:") && *rule != older[0]),
+        "{labeled:?}"
+    );
 
     let older_deduce = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
@@ -220,23 +225,33 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // A fact with no entity in a premise reads the relation of any
     // subject, of any claim, a command's or not (C34): `(:grocery/card
     // {:title "x"})` reads as `(_ :grocery/card {:title "x"})`, as a
-    // command's reads as `(_ :grocery/pick {:item item:1})`
+    // command's reads as `(_ :grocery/pick! {:item item:1})`
     // (`tests/star.rs`).
     assert!(
-        refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?.is_empty()
+        refusals(
+            "(induce {:when   #{(:grocery/card {:title \"x\"})}
+                           :assert #{(item:1 :grocery/done true)}})"
+        )?
+        .is_empty()
     );
     assert_eq!(
         rules(
             CLAIMS,
-            "(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))"
+            "(induce {:when   #{(:grocery/card {:title \"x\"})}
+                      :assert #{(item:1 :grocery/done true)}})"
         )?,
         rules(
             CLAIMS,
-            "(assert (item:1 :grocery/done true) (_ :grocery/card {:title \"x\"}))"
+            "(induce {:when   #{(_ :grocery/card {:title \"x\"})}
+                      :assert #{(item:1 :grocery/done true)}})"
         )?
     );
     assert!(
-        refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?.is_empty()
+        refusals(
+            "(induce {:when   #{(:grocery/pick! {:item item:1})}
+                           :assert #{(item:1 :grocery/done true)}})"
+        )?
+        .is_empty()
     );
     let refused = refusals("(assert (item:1 :grocery/card {:note \"x\"}))")?;
     assert!(
@@ -337,7 +352,7 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
     ),
     (
         "todo/status",
-        "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
+        "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})",
     ),
     (
         "html/render*",
@@ -345,59 +360,16 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
     ),
 ];
 
-// legacy-only: goes with the older pipeline
-/// The older head, `(entity :grocery/done boolean)`, is still read (the
-/// maintainer, 2026-12-07). The two are one claim: equal, of one
-/// reference, shown in the new head, and the rules over either compile to
-/// the same entities.
-#[dialog_common::test]
-fn it_reads_a_claim_in_the_older_head_as_the_same_claim() -> Result<()> {
-    let older_heads = [
-        "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-        "(claim (entity :grocery/card {:title text :note (option text)})
-           {:the :demo.grocery/card :cardinality :one})",
-        "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
-        "(claim (entity :list/item {text entity}) {:the :app.list.item :cardinality :one})",
-        "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :channel})",
-        "(claim (entity :html/render* any) {:the :app.html/render :cardinality :many})",
-    ];
-    for ((name, new), old) in CLAIM_HEADS.into_iter().zip(older_heads) {
-        let [written] = declared(new, name)?.try_into().expect("one claim");
-        let [older] = declared(old, name)?.try_into().expect("one claim");
-        assert_eq!(older, written, "{old}");
-        assert_eq!(older.refers(), written.refers(), "{old}");
-        assert_eq!(older.form.to_string(), written.form.to_string());
-    }
-
-    // What the claims declare compiles the same: the old head gives the
-    // rules of the new one.
-    let older = CLAIMS.replace("(claim (:", "(claim (entity :");
-    assert_ne!(older, CLAIMS);
-    let text = "(assert (?item :grocery/done true)
-       (_ :grocery/pick {:item ?item})
-       (?item :grocery/name ?name))
-     (assert (?item :grocery/tag* \"seen\")
-       (?item :grocery/card {:title ?title}))";
-    assert_eq!(rules(&older, text)?, rules(CLAIMS, text)?);
-    assert_eq!(rules(CLAIMS, text)?.len(), 2);
-    Ok(())
-}
-
 /// A claim names a short relation and keeps its facts under the
-/// attribute `:the` says: a relation named in full in its head, in
-/// either spelling, is refused at the name, saying so (the maintainer,
-/// 2026-12-07: "you should not be able to claim full names is kind of the
-/// point"). Before, `(claim (entity :demo.grocery/done boolean) {:the
-/// :demo.other/done …})` was read, and a fact of `:demo.grocery/done` was
-/// kept under `demo.other/done`. Nothing is declared, and a document that
-/// writes such a claim writes nothing.
+/// attribute `:the` says: a relation named in full in its head is refused
+/// at the name, saying so (the maintainer, 2026-12-07: "you should not be
+/// able to claim full names is kind of the point"). Nothing is declared,
+/// and a document that writes such a claim writes nothing.
 #[dialog_common::test]
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
-    for claim in [
-        "(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
-        // legacy-only: goes with the older pipeline
-        "(claim (entity :demo.grocery/done boolean) {:the :demo.other/done :cardinality :one})",
-    ] {
+    for claim in
+        ["(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})"]
+    {
         let refused = refusals(claim)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]
@@ -551,8 +523,8 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (142, "accepted"), // claim :todo/page
             (145, "accepted"), // view :todo/page, a handler in its markup
             (155, "accepted"), // list:home's name
-            (157, "accepted"), // send :todo/create
-            (158, "accepted"), // send :todo/create
+            (157, "accepted"), // send :todo/create!
+            (158, "accepted"), // send :todo/create!
         ]
     );
     assert!(

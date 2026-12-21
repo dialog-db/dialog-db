@@ -160,7 +160,7 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::is_reserved;
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -168,14 +168,14 @@ use dialog_effects::authority::{Attest, Identify};
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobSize};
 use dialog_effects::memory::{Publish, Resolve};
-use dialog_query::attribute::Relation;
+use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
     Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of};
+use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::source_attr;
 use dialog_query::rule::{DeductiveRule, InductiveRule};
-use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
 use futures_util::stream;
@@ -765,10 +765,11 @@ impl UpgradeRules<'_> {
                     }
                     // A fact under `dialog.rule/` that is no rule's
                     // storage, `dialog.rule/x`, which v0.5.0 let an
-                    // application write and a peer can, is no
-                    // application's to retract: the upgrade withdraws it
-                    // as machinery, past the gate.
-                    if is_reserved(fact.the.as_str()) {
+                    // application write and a peer can, is withdrawn as
+                    // machinery after the upgrade's commit; a rule's
+                    // storage is withdrawn in it, as the engine's own,
+                    // before what it installs.
+                    if !is_rule_storage(fact.the.as_str()) {
                         withdrawn.push(Instruction::Retract(fact));
                         continue;
                     }
@@ -842,15 +843,10 @@ impl UpgradeRules<'_> {
     }
 }
 
-/// A rule fact as a statement, under cardinality many, the cardinality
-/// rule facts are written under.
-fn statement(the: CorpusRelation, of: Entity, is: Value) -> AttributeStatement {
-    AttributeStatement {
-        the: Relation::from(the),
-        of,
-        is,
-        cardinality: Some(Cardinality::Many),
-    }
+/// A rule fact as a statement, written as the engine's own, under
+/// cardinality many, the cardinality rule facts are written under.
+fn statement(the: CorpusRelation, of: Entity, is: Value) -> RuleFact {
+    RuleFact { the, of, is }
 }
 
 #[cfg(test)]

@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
-use dialog_query::formula::entity::derive;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -91,6 +90,21 @@ pub enum Step {
     /// when the document is applied, so one stored in an earlier body
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
+    /// The stored effects to revoke, `(retract (effect :todo/toggle!
+    /// :name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, whose body calls it `name`, or every one
+    /// firing on it where `name` is `None`, `:name _`. Each is retracted
+    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
+    /// the document is applied, by the `dialog.rule/trigger` index, and
+    /// told by the name the body holds, never by a `dialog.rule/name`
+    /// fact: a peer may have written one the body does not hold. None is
+    /// no error.
+    Revoke {
+        /// The attribute the effects fire on.
+        trigger: String,
+        /// The name the effects are called by, or `None` for every one.
+        name: Option<String>,
+    },
 }
 
 /// A write at the top level with premises: what its premises match, and
@@ -252,29 +266,147 @@ fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
     }
 }
 
-/// `equal`, an `==` that must not hold (written so under `unless`, or
-/// the `==` whose absence a `!=` is), as the arithmetic one side of it
-/// is with the other side its `is:`: `(?r != (/ ?x : 2))` and `(unless
-/// (?r = (/ ?x : 2)))` are each the absence of `(/ ?x : 2 is: ?r)`.
-/// `None` where neither side is arithmetic, or both are.
-fn computed_unequal(equal: &Formula) -> Option<Formula> {
-    let arithmetic = |term: Option<&Term>| match term {
-        Some(Term::Formula(formula)) if matches!(formula.name.as_str(), "+" | "-" | "*" | "/") => {
-            Some(formula.as_ref().clone())
-        }
-        _ => None,
+/// A retraction by pattern, `(retract (s :a _))`: a retraction with no
+/// premise whose fact holds `_`, as its entity or a value, retracts every
+/// stored fact it matches. Each field is the write at the top level whose
+/// premise reads that field alone, each `_` a variable of its own that no
+/// document can name: a read of every field would be a join, matching
+/// nothing on an entity that holds one field and not another. The read
+/// takes every claim of the field, not the one a read of one value elects,
+/// so two claims two replicas made are both retracted. `Ok(None)` for a
+/// rule that is no retraction by pattern. A `_` as a layer is no pattern:
+/// a write names one layer. Nor is a `_` in an entry of a collection,
+/// whose retraction with its key or value left out is not decided.
+///
+/// Refused, each until it is decided, since taking it later is additive
+/// and refusing it later would break documents: a `_` inside a value, a
+/// `_` entity with more than one field (which the split would read as
+/// every entity's every field, not the entities holding all of them), and
+/// a concept or a derived relation, which holds no stored fact to take.
+fn by_pattern(rule: &Rule) -> Result<Option<Vec<Rule>>, Error> {
+    let Head::Retract(read) = &rule.head else {
+        return Ok(None);
     };
-    let (this, is) = (equal.subject.as_ref(), equal.at("is"));
-    let (mut formula, other) = match (arithmetic(this), arithmetic(is)) {
-        (Some(formula), None) => (formula, is?),
-        (None, Some(formula)) => (formula, this?),
-        _ => return None,
-    };
-    if formula.at("is").is_some() {
-        return None;
+    if !rule.when.is_empty() || !rule.unless.is_empty() {
+        return Ok(None);
     }
-    formula.labelled.push(("is".into(), other.clone()));
-    Some(formula)
+    // An entry of a collection with its key or value left out is not
+    // decided ([`retracted`]): it stays refused.
+    if read.fields.iter().any(|field| field.key.is_some()) {
+        return Ok(None);
+    }
+    let entity = read.entity == Term::Blank;
+    let values = read
+        .fields
+        .iter()
+        .filter(|field| field.term == Term::Blank)
+        .count();
+    if !entity && values == 0 {
+        return Ok(None);
+    }
+    if read.written.is_some()
+        || read
+            .fields
+            .iter()
+            .any(|field| field.attribute.starts_with("concept."))
+    {
+        return Err(Error::Refused(format!(
+            "{} is derived, and a retract by pattern takes back stored facts: retract what it \
+             is derived from",
+            read.written.as_deref().unwrap_or(&read.domain)
+        )));
+    }
+    if let Some(field) = read.fields.iter().find(|field| blank_within(&field.term)) {
+        return Err(Error::Refused(format!(
+            "a `_` inside the value of {} is no pattern a retract takes: write the value whole, \
+             or `_` for all of it",
+            field.attribute
+        )));
+    }
+    if entity && read.fields.len() > 1 {
+        return Err(Error::Refused(format!(
+            "a retract of {} with `_` as its entity names more than one field, and whether it \
+             takes each field of every entity or the fields of the entities holding all of them \
+             is not decided: retract each field on its own",
+            read.domain
+        )));
+    }
+    let mut read = read.clone();
+    let mut named = 0;
+    let mut name = |term: &mut Term| {
+        if *term == Term::Blank {
+            *term = Term::Variable(format!("[retract-{named}]"));
+            named += 1;
+        }
+    };
+    name(&mut read.entity);
+    for field in &mut read.fields {
+        name(&mut field.term);
+    }
+    Ok(Some(
+        read.fields
+            .iter()
+            .map(|field| {
+                let only = Read {
+                    fields: vec![field.clone()],
+                    ..read.clone()
+                };
+                let mut every = only.clone();
+                for field in &mut every.fields {
+                    field.cardinality = Some("many".into());
+                    field.pick = None;
+                }
+                Rule {
+                    description: rule.description.clone(),
+                    once: true,
+                    head: Head::Retract(only),
+                    when: vec![Premise::Read(every)],
+                    unless: Vec::new(),
+                }
+            })
+            .collect(),
+    ))
+}
+
+/// Whether `read` is a retract's pattern: `_` as its entity or as the
+/// whole of a value, outside an entry of a collection.
+fn patterned(read: &Read) -> bool {
+    read.entity == Term::Blank
+        || read
+            .fields
+            .iter()
+            .any(|field| field.key.is_none() && field.term == Term::Blank)
+}
+
+/// Whether `term` holds a `_` inside it: in a record, a list or a formula
+/// it is the value of, not as the whole of it.
+fn blank_within(term: &Term) -> bool {
+    match term {
+        Term::Struct(tree) => holds_blank(tree),
+        Term::Formula(formula) => formula
+            .subject
+            .iter()
+            .chain(formula.labelled.iter().map(|(_, term)| term))
+            .any(|term| *term == Term::Blank || blank_within(term)),
+        _ => false,
+    }
+}
+
+/// Whether `tree` holds `_` anywhere.
+fn holds_blank(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Blank => true,
+        Syntax::Application(operator, operand) => {
+            holds_blank(operator)
+                || operand.items.iter().any(holds_blank)
+                || operand.terms.values().any(holds_blank)
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .any(|(key, value)| holds_blank(key) || holds_blank(value)),
+        Syntax::Tuple(items) => items.iter().any(holds_blank),
+        _ => false,
+    }
 }
 
 /// A write at the top level with premises. It runs once: what the premises
@@ -352,7 +484,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
         entity,
         fields,
     };
-    let site = form.reference()?.to_string();
+    let site = site(form);
     let Step::Query(query) = report(rule, &row, &site)? else {
         return Err(Error::Refused(format!(
             "{form} matches nothing a query can say"
@@ -1165,8 +1297,35 @@ fn site_length() -> usize {
     SITE
 }
 
-/// The namespace of the relations a report derives, each named by the
-/// reference of its site.
+/// The site a report, or a write run once, is named by: a reference of
+/// the tree of the rule it came of, whole. It names a relation of the
+/// notation's own, never stored or synced, so it needs only to tell two
+/// rules apart and to be the same for one rule: it is taken of the tree's
+/// structure as it is held, in one pass, where the tree's content
+/// reference ([`Syntax::reference`]) re-encodes each node under its
+/// parent, a cost that grows with how deep the tree is, which every read
+/// naming a layer, `(:in … at: :memory)`, deepens.
+///
+/// A hash of the `Debug` form, not of the canonical encoding identities
+/// use: `Debug` is no stable format (a derive, a field name or the
+/// standard library can change it), which is acceptable only because a
+/// site never leaves the process. It names a laid relation
+/// (`dialog.n.report.*`, set aside if a peer concludes one) and a
+/// variable tag inside the same rule, both on the query or the session
+/// overlay; it is in no stored body, no identity, nothing synced, and
+/// no report a peer or another release compares. Should a site ever be
+/// stored or compared across processes, hash the canonical encoding
+/// instead. `Debug` of a tree is deterministic: `Syntax` holds boxes,
+/// vectors and a `BTreeMap`, and prints no address.
+fn site(form: &Syntax) -> String {
+    let held = format!("{form:?}");
+    dialog_corpus::Value::Bytes(held.into_bytes())
+        .reference()
+        .to_string()
+}
+
+/// The namespace of the relations a report derives, each named by a hash
+/// of its site.
 pub const REPORTED: &str = dialog_query::notation::REPORTED;
 
 /// The relation a write that runs once reads what it writes from.
@@ -1255,6 +1414,24 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
             return Some(Ok(Error::Reserved(DESCRIBED.to_string())));
         }
     }
+    // A primitive `deduce` or `induce` writing into the record of
+    // descriptions, `syntax.meta`, is refused as reserved.
+    if let Ok(definition) = crate::phase::primitive::Definition::read(form) {
+        use crate::phase::primitive::The;
+        for fact in definition.assert.iter().chain(&definition.retract) {
+            let described = match &fact.the {
+                The::Attribute(attribute) => attribute
+                    .split_once('/')
+                    .is_some_and(|(domain, _)| domain == DESCRIBED),
+                The::Entry { domain, .. } => domain == DESCRIBED,
+                The::Variable(_) => false,
+            };
+            if described {
+                return Some(Ok(Error::Reserved(DESCRIBED.to_string())));
+            }
+        }
+        return None;
+    }
     let rule = Rule::parse(form).ok()?;
     let read = match &rule.head {
         Head::Assert(read) | Head::Retract(read) | Head::Hold(read) | Head::Derive(read) => read,
@@ -1293,8 +1470,8 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         }
         return Some(Ok(Error::Refused(format!(
             "`{}` is Dialog-DB's own: an attribute under `dialog.` is the database's to write, \
-             but for the facts of rules, concepts, layers, commands and providers; read it, \
-             and write your own domain, `xyz.…`",
+             but for a layer's declaration, a command's status and a page's parameters; read \
+             it, and write your own domain, `xyz.…`",
             field.attribute
         ))));
     }
@@ -1327,11 +1504,12 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
 }
 
 /// Whether Dialog-DB refuses to commit a write of `attribute` from an
-/// application: one under `dialog.`, but for the facts of rules,
-/// concepts, layers, commands, providers and a page's path parameters.
-/// A durable layer's pointer, `dialog.branch/revision` and
-/// `dialog.branch/tree`, is among the refused: the stack alone writes
-/// it. The very test the commit applies,
+/// application: one under `dialog.`, but for a durable layer's
+/// declaration, a command's status and a page's path parameters, until
+/// each moves to a command the engine answers (R39). A rule's storage, a
+/// concept's marker, a layer's pointer, a command's or a provider's row
+/// and a durable layer's pointer are among the refused: the engine alone
+/// writes them. The very test the commit applies,
 /// [`dialog_corpus::tree::is_reserved`];
 /// `it_refuses_the_writes_into_dialog_that_dialog_db_refuses`
 /// (`tests/notation.rs`) commits each on a real branch and fails when
@@ -1352,6 +1530,10 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 /// The primitive head a stored rule's retraction expands to, from
 /// `(retract rule:…)`: no document writes it.
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
+
+/// The primitive head a stored effect's revoke expands to
+/// ([`dialog_query::notation::REVOKED`]).
+pub(crate) const REVOKED: &str = dialog_query::notation::REVOKED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     compiled_with(
@@ -1401,6 +1583,24 @@ fn compiled_under(
             ))),
         };
     }
+    if form.applies() == Some(REVOKED) {
+        let revoke = match form.operand().map(|operand| operand.items.as_slice()) {
+            Some([trigger, name]) => trigger.as_label().and_then(|trigger| match name {
+                Syntax::Blank => Some((trigger.to_string(), None)),
+                named => named
+                    .as_label()
+                    .map(|name| (trigger.to_string(), Some(name.to_string()))),
+            }),
+            _ => None,
+        };
+        return match revoke {
+            Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
+            None => Err(Error::Refused(format!(
+                "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
+                 :todo/toggle! :name :app.todo/flip))`"
+            ))),
+        };
+    }
     let mut steps = Vec::new();
     for rule in retracted(Rule::parse(form)?, form)? {
         steps.extend(ruled(rule, form)?);
@@ -1415,6 +1615,9 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     if rule.once {
         return Ok(vec![once(&rule, form)?]);
+    }
+    if let Some(patterned) = by_pattern(&rule)? {
+        return patterned.iter().map(|rule| once(rule, form)).collect();
     }
     if rule.when.is_empty() {
         if !rule.unless.is_empty() {
@@ -1465,7 +1668,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
             }
             // The relation a report is derived into is named by its
             // rule.
-            let site = form.reference()?.to_string();
+            let site = site(form);
             vec![report(&rule, read, &site)?]
         }
     };
@@ -1533,9 +1736,14 @@ pub(crate) struct Written {
 /// A record, in a fact's value, in what `entity/from` is given or in a
 /// value written, is the pattern in the cell it was written in, and
 /// each fact, formula, constraint and write is one member of the rule.
+///
+/// An `induce` written as an effect is labeled with what it is called and
+/// the attribute it fires on, `label`, which is part of what it is; a
+/// rule written with neither is given the default, and is the rule it was.
 pub(crate) fn rule_of(
     kind: Kind,
     description: Option<&str>,
+    label: dialog_query::rule::canonical::Label,
     when: Vec<Premise>,
     unless: Vec<Premise>,
     heads: Vec<Written>,
@@ -1560,17 +1768,57 @@ pub(crate) fn rule_of(
                 "{form} says what must not hold and nothing that must"
             )));
         }
+        // A retract by pattern among a rule's heads, one a field: it
+        // reads through what the heads before it stage, so it stands with
+        // no write but retracts, and with `_` as its entity, with no other
+        // field (see [`by_pattern`]).
+        if kind == Kind::Induce
+            && heads
+                .iter()
+                .any(|head| head.retract && patterned(&head.read))
+        {
+            if heads.iter().any(|head| !head.retract) {
+                return Err(Error::Refused(format!(
+                    "{form} retracts by pattern and writes more: a retract by pattern reads what \
+                     is written before it, so write it on its own"
+                )));
+            }
+            if heads.len() > 1 && heads.iter().any(|head| head.read.entity == Term::Blank) {
+                return Err(Error::Refused(format!(
+                    "{form} retracts with `_` as its entity and names more than one field, and \
+                     whether it takes each field of every entity or the fields of the entities \
+                     holding all of them is not decided: retract each field on its own"
+                )));
+            }
+        }
         return heads
             .iter()
             .map(|head| match (kind, head.retract) {
-                (Kind::Deduce, _) => ground(&Head::Derive(head.read.clone())),
-                (Kind::Induce, true) => ground(&Head::Retract(head.read.clone())),
-                (Kind::Induce, false) if on_channel(&head.read) => {
-                    ground(&Head::Hold(head.read.clone()))
+                (Kind::Deduce, _) => {
+                    ground(&Head::Derive(head.read.clone())).map(|step| vec![step])
                 }
-                (Kind::Induce, false) => ground(&Head::Assert(head.read.clone())),
+                (Kind::Induce, true) => {
+                    let retract = Rule {
+                        description: description.map(str::to_string),
+                        once: false,
+                        head: Head::Retract(head.read.clone()),
+                        when: Vec::new(),
+                        unless: Vec::new(),
+                    };
+                    match by_pattern(&retract)? {
+                        Some(patterned) => patterned.iter().map(|rule| once(rule, form)).collect(),
+                        None => ground(&retract.head).map(|step| vec![step]),
+                    }
+                }
+                (Kind::Induce, false) if on_channel(&head.read) => {
+                    ground(&Head::Hold(head.read.clone())).map(|step| vec![step])
+                }
+                (Kind::Induce, false) => {
+                    ground(&Head::Assert(head.read.clone())).map(|step| vec![step])
+                }
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map(|steps| steps.into_iter().flatten().collect());
     }
     // A retraction of `_` retracts whatever the cell holds: its value is
     // a blank, and the engine reads nothing the author did not write. A
@@ -1649,11 +1897,6 @@ pub(crate) fn rule_of(
                     read.domain
                 )));
             }
-            Term::Formula(formula)
-                if formula.name == "id" && constant(&read.entity, None)?.is_none() =>
-            {
-                scope.id(formula, None)?
-            }
             other => scope.term(other, None)?,
         };
         for field in &read.fields {
@@ -1687,9 +1930,7 @@ pub(crate) fn rule_of(
                     })?;
                     spelled(&pattern)?
                 }
-                Term::Formula(formula)
-                    if formula.name != "id" && !TYPES.contains(&formula.name.as_str()) =>
-                {
+                Term::Formula(formula) if !TYPES.contains(&formula.name.as_str()) => {
                     let place = scope.fresh();
                     let lifted = scope.formula(formula, Some(variable(&place)))?;
                     scope.when.push(lifted);
@@ -1762,6 +2003,7 @@ pub(crate) fn rule_of(
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.induce.when.extend(patterns);
             descriptor.induce.needs = needs;
+            descriptor.induce.label = label;
             Step::Induce(Box::new(
                 descriptor
                     .compile()
@@ -1863,78 +2105,6 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .map(Json::from)
             .map_err(|_| not("a number")),
     }
-}
-
-/// The parts of an `(:id …)`, each term under its parameter name.
-type Parts<'a> = Vec<(&'a str, &'a Term)>;
-
-/// The domain `(:id domain label: term …)` names its entity in, and its
-/// parts, each term under its parameter name. A parameter name is named
-/// once.
-fn parts(formula: &Formula) -> Result<(&str, Parts<'_>), Error> {
-    let Some(Term::Symbol(domain)) = &formula.subject else {
-        return Err(Error::Refused(
-            "(:id …) needs the domain its entity is for".into(),
-        ));
-    };
-    let mut parts: Vec<(&str, &Term)> = formula
-        .labelled
-        .iter()
-        .map(|(label, term)| (label.as_str(), term))
-        .collect();
-    parts.sort_by_key(|(label, _)| *label);
-    if parts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err(Error::Refused(format!(
-            "(:id {domain} …) names a parameter name twice"
-        )));
-    }
-    Ok((domain, parts))
-}
-
-/// The record `(:id …)` derives its entity from, of its parts: each
-/// value under its parameter name, a map whose keys are text.
-fn record_of(entries: Vec<(Value, Pattern)>) -> Result<MapPattern, Error> {
-    MapPattern::new(entries).map_err(|error| refused("the record of an (:id …)", error))
-}
-
-/// The entity `(:id domain label: term … is: ?e)`, a derivation as a
-/// premise, gives `?e` when every part it derives from is a constant:
-/// what [`id`] works out. `None` when a rule has to bind a part. The
-/// tests hold `(:id entity.from …)` to the engine's `entity/from` of the
-/// same record: the notation and the engine derive one entity.
-#[cfg(test)]
-pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
-    id(&Formula {
-        labelled: formula
-            .labelled
-            .iter()
-            .filter(|(label, _)| label != "is")
-            .cloned()
-            .collect(),
-        ..formula.clone()
-    })
-}
-
-/// The entity `(:id domain label: term …)` names when every part of it
-/// is a constant: the engine's `entity/derive` of the domain, as text,
-/// and the record of its parts. Of the domain `entity.from` that is the
-/// engine's `entity/from` of the record
-/// ([`dialog_query::formula::entity::record`]): one derivation, the
-/// engine's. `None` when a rule has to bind a part.
-fn id(formula: &Formula) -> Result<Option<Entity>, Error> {
-    let (domain, parts) = parts(formula)?;
-    let mut entries = Vec::with_capacity(parts.len());
-    for (label, term) in parts {
-        // A record of constants is one value, as the rule builds it.
-        let Some(value) = self::value(term, None)? else {
-            return Ok(None);
-        };
-        entries.push((Value::String(label.to_string()), Pattern::from(value)));
-    }
-    let record = Pattern::from(record_of(entries)?)
-        .as_value()
-        .ok_or_else(|| Error::Refused(format!("(:id {domain} …) is no record of values")))?;
-    Ok(Some(derive(&Value::String(domain.to_string()), &record)))
 }
 
 /// The pattern a struct or a list is, a list written `[a b]`, and a
@@ -2369,10 +2539,6 @@ fn constant(term: &Term, kind: Option<&str>) -> Result<Option<Json>, Error> {
                 "{name} is a name, not a value: text is quoted, an entity has a `:`"
             )));
         }
-        Term::Formula(formula) if formula.name == "id" => match id(formula)? {
-            Some(entity) => json!({ "entity:": entity.to_string() }),
-            None => return Ok(None),
-        },
         Term::Variable(_)
         | Term::Blank
         | Term::Formula(_)
@@ -2891,21 +3057,7 @@ impl Scope {
 
     fn body(&mut self, rule: &Rule) -> Result<(), Error> {
         self.bound = rule.bound();
-        // `(!= ?a is: ?b)` is the absence of `(== ?a is: ?b)`: Dialog-DB
-        // has equality as a constraint, and negates a proposition.
-        let unequal = |premise: &Premise| match premise {
-            Premise::Formula(formula) if formula.name == crate::primitive::UNEQUAL => {
-                Some(Formula {
-                    name: "==".into(),
-                    ..formula.clone()
-                })
-            }
-            _ => None,
-        };
         for premise in &rule.when {
-            if unequal(premise).is_some() {
-                continue;
-            }
             let compiled = self.premise(premise)?;
             // A premise asking a formula whose code is the notation's is
             // kept apart.
@@ -2914,46 +3066,8 @@ impl Scope {
             }
         }
         self.negated = true;
-        for premise in &rule.when {
-            if let Some(equal) = unequal(premise) {
-                // `(?r != (/ ?x : 2))` is the absence of the quotient of
-                // `?x` by `2` that is `?r`: where one side of a `!=` is
-                // arithmetic, the `!=` asks what `unless` of that
-                // arithmetic asks, `(unless ({:of ?x :by 2} math/quotient
-                // ?r))`, through the one place arithmetic is compiled
-                // ([`Self::arithmetic`]).
-                let computed = computed_unequal(&equal);
-                let arithmetic = computed.is_some();
-                let equal = computed.unwrap_or(equal);
-                // What is refused of it is said of the `!=` written.
-                let compiled = self.formula(&equal, None).map_err(|error| match error {
-                    Error::Refused(why) => Error::Refused(why.replacen("(== ", "(!= ", 1)),
-                    Error::Unsupported(why) if arithmetic => Error::Unsupported(format!(
-                        "`!=` of arithmetic asks that the arithmetic not hold, as `unless` \
-                         of it does, so it is refused as `unless` of it is: {why}"
-                    )),
-                    other => other,
-                })?;
-                self.unless.push(compiled);
-            }
-        }
         for premise in &rule.unless {
-            if unequal(premise).is_some() {
-                return Err(Error::Unsupported(
-                    "`!=` inside what must not hold: it is the absence of `==` already, and \
-                     Dialog-DB negates one proposition"
-                        .into(),
-                ));
-            }
-            // `(unless (?r = (+ ?x : 1)))`, as a `!=` of it is written
-            // once expanded, asks `unless` of the arithmetic itself.
-            let computed = match premise {
-                Premise::Formula(equal) if equal.name == "==" => {
-                    computed_unequal(equal).map(Premise::Formula)
-                }
-                _ => None,
-            };
-            let compiled = self.premise(computed.as_ref().unwrap_or(premise))?;
+            let compiled = self.premise(premise)?;
             self.unless.push(compiled);
         }
         self.negated = false;
@@ -3047,19 +3161,8 @@ impl Scope {
                 self.shapes.push((place.clone(), form.clone(), pattern));
                 Ok(variable(&place))
             }
-            Term::Formula(formula) if formula.name == "id" => self.id(formula, None),
             Term::Formula(formula) => {
                 if self.negated {
-                    if matches!(formula.name.as_str(), "+" | "-" | "*" | "/") {
-                        return Err(Error::Unsupported(format!(
-                            "({} …) inside what must not hold: a nested formula needs an \
-                             intermediate result, and `unless` negates one premise (Dialog-DB \
-                             negates one proposition). Bind the intermediate outside `unless`, \
-                             as `({{:of ?x :with 0}} math/sum ?t) (unless ({{:of ?t :with ?y}} \
-                             math/sum ?r))` does",
-                            formula.name
-                        )));
-                    }
                     return Err(Error::Unsupported(format!(
                         "({} …) inside what must not hold: Dialog-DB negates one proposition",
                         formula.name
@@ -3086,70 +3189,6 @@ impl Scope {
             ))),
             _ => Err(Error::Refused("not a term".into())),
         }
-    }
-
-    /// `(:id domain label: term …)` where a rule binds a part of it: the
-    /// engine's `entity/derive` of the domain, as text, and the record of
-    /// its parts, which the rule builds of what it binds, as [`id`] builds
-    /// it of constants. It binds `result`, or a variable of its own.
-    fn id(&mut self, formula: &Formula, result: Option<&str>) -> Result<Json, Error> {
-        if self.negated {
-            return Err(Error::Unsupported(
-                "(:id …) inside what must not hold: Dialog-DB negates one proposition".into(),
-            ));
-        }
-        let (domain, parts) = parts(formula)?;
-        let mut entries = Vec::with_capacity(parts.len());
-        for (label, term) in parts {
-            let pattern = match term {
-                Term::Variable(name) => Variable::<Any>::var(self.name(name)).into(),
-                Term::Blank => Variable::<Any>::var(self.fresh()).into(),
-                // A record derived from is built of what the rule binds,
-                // the record it says and no more, as `value` makes it of
-                // constants: a member that may be missing is left out
-                // where it has no value.
-                Term::Struct(form) => shape(form, false, &mut |name| match name {
-                    Some(name) => Variable::var(self.name(name)),
-                    None => Variable::var(self.fresh()),
-                })?,
-                term => match self::value(term, None)? {
-                    Some(value) => Pattern::from(value),
-                    None => {
-                        let bound = self.term(term, None)?;
-                        let name = bound["?"]["name"].as_str().ok_or_else(|| {
-                            Error::Unsupported(format!(
-                                "(:id {domain} …) derives from {bound} under {label}: a part is \
-                                 a value or what the rule binds"
-                            ))
-                        })?;
-                        Variable::<Any>::var(name.to_string()).into()
-                    }
-                },
-            };
-            entries.push((Value::String(label.to_string()), pattern));
-        }
-        let pattern = Pattern::from(record_of(entries)?);
-        let with = if self.facts {
-            // In a rule of the primitive forms the record is the pattern
-            // in the formula's cell, as `entity/from`'s is.
-            spelled(&pattern)?
-        } else {
-            let place = self.fresh();
-            // The record is written nowhere as a struct: its place stands
-            // for it, so no struct a report shows is taken for it.
-            self.shapes
-                .push((place.clone(), Syntax::Variable(place.clone()), pattern));
-            variable(&place)
-        };
-        let is = match result {
-            Some(name) => variable(name),
-            None => variable(&self.fresh()),
-        };
-        self.when.push(json!({
-            "assert": "entity/derive",
-            "where": { "of": { "text:": domain }, "with": with, "is": is.clone() }
-        }));
-        Ok(is)
     }
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
@@ -3410,34 +3449,7 @@ impl Scope {
         let name = formula.name.as_str();
         let missing = |what: &str| Error::Refused(format!("({name} …) has no {what}"));
         let subject = || formula.subject.as_ref().ok_or_else(|| missing("subject"));
-        let computed = |scope: &mut Self, selector: &str, first: &str, second: &str| {
-            let of = scope.term(subject()?, None)?;
-            let second_term = formula.at("").ok_or_else(|| missing("`:` part"))?;
-            let with = scope.term(second_term, None)?;
-            let is = match (&result, formula.at("is")) {
-                (Some(_), Some(_)) => {
-                    return Err(Error::Refused(format!(
-                        "({name} …) stands for its value and says `is:` as well"
-                    )));
-                }
-                (Some(result), None) => result.clone(),
-                (None, Some(is)) => scope.term(is, None)?,
-                (None, None) => return Err(missing("`is:` part")),
-            };
-            if selector == QUOTIENT {
-                return scope.quotient(of, (Some(second_term), with), (formula.at("is"), is));
-            }
-            scope.arithmetic(
-                selector,
-                vec![(first.into(), of), (second.into(), with)],
-                is,
-            )
-        };
         match name {
-            "+" => computed(self, "math/sum", "of", "with"),
-            "-" => computed(self, "math/difference", "of", "subtract"),
-            "*" => computed(self, "math/product", "of", "times"),
-            "/" => computed(self, "math/quotient", "of", "by"),
             "<" | "<=" | ">" | ">=" if result.is_some() => Err(Error::Refused(format!(
                 "({name} …) is a check, and a check has no value"
             ))),
@@ -3445,32 +3457,6 @@ impl Scope {
                 let of = self.term(subject()?, None)?;
                 let with = self.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
-            }
-            // `(:id domain label: term … is: ?t)` as a premise: the chain
-            // of `entity/derive` ends in what `is:` holds.
-            "id" if result.is_none() => {
-                let Some(Term::Variable(is)) = formula.at("is") else {
-                    return Err(Error::Refused(
-                        "(:id …) as a premise binds a variable under `is:`".into(),
-                    ));
-                };
-                let is = self.name(is);
-                let inner = Formula {
-                    labelled: formula
-                        .labelled
-                        .iter()
-                        .filter(|(label, _)| label != "is")
-                        .cloned()
-                        .collect(),
-                    ..formula.clone()
-                };
-                if inner.labelled.is_empty() {
-                    return Err(missing("parameter name to identify by"));
-                }
-                self.id(&inner, Some(&is))?;
-                self.when
-                    .pop()
-                    .ok_or_else(|| Error::Refused("(:id …) derived nothing".into()))
             }
             // `(:entity/from {:relation … :payload …} is: ?e)`: the
             // engine's `entity/from` of the record. A record is built
@@ -3514,27 +3500,6 @@ impl Scope {
                     _ => return Err(missing("`is:` part, or a place where its value stands")),
                 };
                 Ok(json!({ "assert": "entity/from", "where": { "of": of, "is": is } }))
-            }
-            // `(dialog/position ?b after: ?lo before: ?hi is: ?at)`: the
-            // position between two, `""` an open bound, biased by the
-            // member so the same insert on two devices lands alike.
-            "position" => {
-                let member = self.term(subject()?, None)?;
-                let mut cells = Map::new();
-                cells.insert("member".into(), member);
-                for cell in ["after", "before"] {
-                    let term = formula
-                        .at(cell)
-                        .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
-                    cells.insert(cell.into(), self.term(term, Some("text"))?);
-                }
-                let is = match (&result, formula.at("is")) {
-                    (Some(result), None) => result.clone(),
-                    (None, Some(is)) => self.term(is, None)?,
-                    _ => return Err(missing("`is:` part, or a place where its value stands")),
-                };
-                cells.insert("is".into(), is);
-                Ok(json!({ "assert": "dialog/position", "where": cells }))
             }
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
@@ -3630,8 +3595,8 @@ impl Scope {
                 Ok(json!({ "assert": engine, "where": cells }))
             }
             _ => Err(Error::Unsupported(format!(
-                "the formula {name}: this proof of concept knows + - * / < <= > >= == != \
-                 :value, dialog/position, the types and Dialog-DB's formulas by name, {}",
+                "the formula {name}: this proof of concept knows < <= > >= == :value, the types \
+                 and Dialog-DB's formulas by name, {}",
                 ENGINE_FORMULAS
                     .iter()
                     .map(|(name, _)| *name)
@@ -3724,11 +3689,6 @@ impl Scope {
                     read.domain
                 )));
             }
-            Term::Formula(formula)
-                if formula.name == "id" && constant(&read.entity, None)?.is_none() =>
-            {
-                self.id(formula, Some("this"))?;
-            }
             other => {
                 let entity = self.term(other, None)?;
                 self.when.push(tie("this", entity));
@@ -3811,9 +3771,7 @@ impl Scope {
                     })?;
                     self.built.push((field.label.clone(), pattern));
                 }
-                Term::Formula(formula)
-                    if formula.name != "id" && !TYPES.contains(&formula.name.as_str()) =>
-                {
+                Term::Formula(formula) if !TYPES.contains(&formula.name.as_str()) => {
                     let lifted = self.formula(formula, Some(variable(&field.label)))?;
                     self.when.push(lifted);
                 }
@@ -4089,6 +4047,20 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
                 "{written} is the key: of {}, and its premises bind it to {inferred}; a key is a \
                  name, text, `\"N1\"`, so the rule would conclude nothing: bind the key from text",
                 read.written.as_deref().unwrap_or(&read.domain)
+            ))
+        }
+        // A head variable only an optional premise binds, `(option ?r)`:
+        // named as written, not by the rule's identity.
+        dialog_query::error::TypeError::RequiredHeadFromOptional { variable, .. } => {
+            let name = variable.trim_start_matches('?');
+            let written = match crate::syntax::unwritten(name) {
+                true => "a value its head concludes".to_string(),
+                false => format!("?{name}"),
+            };
+            Error::Refused(format!(
+                "the rule's head says {written}, which only an optional premise binds: where \
+                 the value is absent the rule would conclude nothing; bind it from a premise \
+                 that holds a value, or read it through a concept, which keeps the answer"
             ))
         }
         error => refused("the rule", error),
@@ -4802,7 +4774,7 @@ mod tests {
     fn it_compiles_a_head_to_a_rule_of_its_kind() {
         let premise = "(xyz.counter ?c count: (:last (:natural ?n)))";
         let asserted = steps(&format!(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1))))) {premise})"
+            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next)))) {premise} (:math/sum of: ?n with: 1 is: ?next))"
         ))
         .unwrap();
         assert!(matches!(asserted.as_slice(), [Step::Induce(_)]));
@@ -4815,70 +4787,51 @@ mod tests {
         assert!(matches!(derived.as_slice(), [Step::Deduce(_)]));
     }
 
-    /// A primitive rule has one head, so several are refused and nothing is
-    /// compiled of them.
-    #[test]
-    fn it_refuses_a_rule_of_several_heads() {
-        // Several heads are what the older templates hold in the name
-        // no text says, [`crate::expand::ALL`].
-        let refused = steps(&format!(
-            "(rule ({} (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
-                        (retract (xyz.counter ?c stale: ?n)))
-               (xyz.counter ?c count: (:last (:natural ?n))))",
-            crate::expand::ALL
-        ));
-        assert!(
-            matches!(&refused, Err(Error::Refused(why)) if why.contains("a primitive rule has one")),
-            "{:?}",
-            refused.as_ref().map(Vec::len)
-        );
-    }
-
     #[test]
     fn it_says_what_dialog_has_no_counterpart_for() {
-        assert!(matches!(
-            steps(
-                "(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (unless (xyz.b ?a n: (+ ?n : 1))))"
-            ),
-            Err(Error::Unsupported(_))
-        ));
         assert!(matches!(
             steps("(rule (report (xyz.a ?a n: ?n)) (xyz.a ?a n: ?n) (:like ?n : \"x\"))"),
             Err(Error::Unsupported(_))
         ));
     }
 
-    /// An assert of claims on the channel issues a command: a
-    /// rule over a concept marked to hold one round. Its entity is
-    /// derived from what it says.
+    /// An assert of claims on the channel issues a command: an `induce`
+    /// whose entity is derived by `entity/from`.
     #[test]
     fn it_compiles_a_command_a_rule_issues_to_a_rule_over_a_transient_concept() {
         let steps = steps(
-            "(rule (assert (xyz.go ?c counter: (:channel ?d)))
-               (xyz.counter ?d count: ?n))",
+            "(induce {:when #{(_ claim/one {:the :xyz.counter/count :of ?d :is ?n})
+                             ({:relation :xyz.go/counter :payload {:counter ?d}} entity/from ?c)}
+                      :assert #{(:channel claim/one {:the :xyz.go/counter :of ?c :is {:counter ?d}})}})",
         )
         .unwrap();
-        let [Step::Transient(concept), Step::Induce(rule)] = steps.as_slice() else {
-            panic!("a transient concept and the rule that concludes it");
-        };
-        assert_eq!(*concept, rule.conclusion().this());
+        assert!(matches!(steps.as_slice(), [Step::Induce(_)]), "{steps:?}");
 
         // At the top level, a dispatched statement under the entity
         // its content derives, the same whatever the order it is said in.
         let issued = |text: &str| match compile(&parse(text).unwrap().remove(0)).unwrap().as_slice()
         {
             [Step::Issue(statement)] => statement.this.clone(),
-            _ => panic!("one command issued"),
+            other => panic!("one command issued: {other:?}"),
         };
-        let one = issued(r#"(rule (assert (xyz.go ?c a: (:channel 1) b: (:channel "x"))))"#);
+        let one = issued(
+            r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 1 :b "x"}} entity/from ?c)}
+                        :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?c :is {:a 1 :b "x"}})}})"#,
+        );
         assert!(one.as_str().starts_with("id:"));
         assert_eq!(
             one,
-            issued(r#"(rule (assert (xyz.go ?d b: (:channel "x") a: (:channel 1))))"#)
+            issued(
+                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:b "x" :a 1}} entity/from ?d)}
+                            :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?d :is {:b "x" :a 1}})}})"#,
+            )
         );
         assert_ne!(
             one,
-            issued(r#"(rule (assert (xyz.go ?c a: (:channel 2) b: (:channel "x"))))"#)
+            issued(
+                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 2 :b "x"}} entity/from ?c)}
+                            :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?c :is {:a 2 :b "x"}})}})"#,
+            )
         );
     }
 
@@ -4976,21 +4929,26 @@ mod tests {
     fn it_names_one_entity_whatever_order_the_parts_of_an_id_are_in() {
         let entity = |text: &str| match steps(text).unwrap().as_slice() {
             [Step::Assert(statement)] => statement.this.clone(),
-            _ => panic!("one assertion"),
+            other => panic!("one assertion: {other:?}"),
         };
-        let one = entity(r#"(rule (assert (xyz.n (:id xyz.n a: 1 b: "x") a: 1)))"#);
+        let one = entity(
+            r#"(induce {:when #{({:a 1 :b "x"} entity/from ?e)}
+                        :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+        );
         assert!(one.as_str().starts_with("id:"));
         assert_eq!(
             one,
-            entity(r#"(rule (assert (xyz.n (:id xyz.n b: "x" a: 1) a: 1)))"#)
+            entity(
+                r#"(induce {:when #{({:b "x" :a 1} entity/from ?e)}
+                            :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+            )
         );
         assert_ne!(
             one,
-            entity(r#"(rule (assert (xyz.n (:id xyz.n a: 1 b: "y") a: 1)))"#)
-        );
-        assert_ne!(
-            one,
-            entity(r#"(rule (assert (xyz.m (:id xyz.m a: 1 b: "x") a: 1)))"#)
+            entity(
+                r#"(induce {:when #{({:a 1 :b "y"} entity/from ?e)}
+                            :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+            )
         );
     }
 

@@ -18,11 +18,15 @@ use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
+use crate::error::EvaluationError;
+use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::planner::Header;
 use crate::planner::{Conjunction, Disjunction, Plan};
+use crate::premise::Premise;
 use crate::recall::Recall;
 use crate::rule::deductive::Origin;
+use crate::rule::deductive::within::Within;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use std::collections::{BTreeSet, HashMap};
@@ -73,6 +77,12 @@ pub struct ConceptRules {
     /// [`RuleRegistry::acquire`](crate::session::RuleRegistry) and
     /// read by `ConceptQuery::evaluate`.
     recursion: Option<Arc<ProgramAnalysis>>,
+    /// The program analysis of the rules this bundle was acquired from,
+    /// recursive or not: what tells a rule rewritten within a layer which
+    /// of its premises read a cycle of rules (see
+    /// [`within_layer`](Self::within_layer)). `None` for a bundle built
+    /// with no analysis, which reads no cycle by its fixpoint either.
+    program: Option<Arc<ProgramAnalysis>>,
     /// A standing subscription's retained fixpoint, when one is
     /// polling this concept: evaluation continues the retained
     /// answer table (or rebuilds into it) instead of computing a
@@ -135,6 +145,7 @@ impl ConceptRules {
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache,
             recursion: None,
+            program: None,
             continuation: None,
             exact: None,
         }
@@ -169,6 +180,14 @@ impl ConceptRules {
     /// Evaluation switches to the semi-naive fixpoint when present.
     pub fn with_recursion(mut self, analysis: Arc<ProgramAnalysis>) -> Self {
         self.recursion = Some(analysis);
+        self
+    }
+
+    /// Attach the analysis of the program this bundle was acquired from,
+    /// whether or not this concept is recursive (see
+    /// [`within_layer`](Self::within_layer)).
+    pub fn with_program(mut self, analysis: Arc<ProgramAnalysis>) -> Self {
+        self.program = Some(analysis);
         self
     }
 
@@ -295,6 +314,73 @@ impl ConceptRules {
         iter::once(&self.implicit)
             .chain(self.installed.iter())
             .filter(|rule| !rule.reduce().is_empty())
+    }
+
+    /// This bundle as a read of its concept `:in` a layer evaluates it
+    /// (taken by agents 2026-12-19, to confirm): each installed rule
+    /// rewritten within the layer `within` says
+    /// ([`DeductiveRule::within_layer`]), in the order the plan holds
+    /// them, and a rule that reads the same within a layer kept as it is.
+    /// A head split from a source rule is kept with its source rewritten,
+    /// so every head of it still shares one evaluation of its body. A
+    /// premise reading what a cycle of rules derives, as the program's
+    /// analysis says, is kept as it is. The stored scan is the implicit
+    /// rule's, which reads its layer as every scan does.
+    ///
+    /// Fails where a rule cannot be rewritten, rather than answer the
+    /// read with the rule as it is, which elects across every layer.
+    pub(crate) fn within_layer(&self, within: &Within) -> Result<Self, EvaluationError> {
+        let rewrite = |rule: &DeductiveRule| -> Result<Option<DeductiveRule>, EvaluationError> {
+            let cyclic: Vec<usize> = match &self.program {
+                Some(program) => rule
+                    .analysis()
+                    .premises
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, premise)| match premise {
+                        Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
+                            program.reads_cycle(proposition)
+                        }
+                    })
+                    .map(|(index, _)| index)
+                    .collect(),
+                None => Vec::new(),
+            };
+            self.plan_cache
+                .within_layer(rule, within, &cyclic)
+                .map_err(|error| EvaluationError::UnlayeredRule {
+                    rule: rule
+                        .compiled_identity()
+                        .map(|identity| identity.to_string())
+                        .unwrap_or_else(|| rule.conclusion().this().to_string()),
+                    reason: error.to_string(),
+                })
+        };
+        let mut installed = Vec::with_capacity(self.installed.len());
+        for rule in &self.installed {
+            let rewritten = match rule.origin() {
+                Some(origin) => rewrite(&origin.rule)?.map(|source| {
+                    rule.clone().with_origin(Origin {
+                        rule: source,
+                        ..origin.clone()
+                    })
+                }),
+                None => rewrite(rule)?,
+            };
+            installed.push(rewritten.unwrap_or_else(|| rule.clone()));
+        }
+        Ok(Self {
+            implicit: self.implicit.clone(),
+            selecting: self.selecting,
+            installed,
+            installs: self.installs.clone(),
+            plans: Arc::new(RwLock::new(HashMap::new())),
+            plan_cache: self.plan_cache.clone(),
+            recursion: self.recursion.clone(),
+            program: self.program.clone(),
+            continuation: self.continuation.clone(),
+            exact: None,
+        })
     }
 
     /// Install every rule from `other` into this `ConceptRules`.

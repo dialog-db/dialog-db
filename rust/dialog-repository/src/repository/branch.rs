@@ -30,6 +30,9 @@ use std::sync::{Arc, Mutex, Weak};
 mod asset;
 pub use asset::*;
 
+pub(crate) mod attributes;
+pub use attributes::{BranchAttributes, Declared, SetAsideDeclaration};
+
 mod blob;
 pub use blob::*;
 
@@ -124,9 +127,15 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod attributes_tests;
+#[cfg(test)]
+mod concept_layer_tests;
+#[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
+#[cfg(test)]
+mod effect_label_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
@@ -164,6 +173,8 @@ mod read_amplification;
 mod read_deduced_tests;
 #[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod reserved_names_tests;
 #[cfg(test)]
 mod retract_cell_tests;
 #[cfg(test)]
