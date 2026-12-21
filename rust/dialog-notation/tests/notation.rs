@@ -5601,6 +5601,25 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
             "reads a variable no other premise binds",
         ),
     ];
+    // Two premises that fold: the head and the least of them are named.
+    let folding = |first: &str, second: &str| -> Result<String> {
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("{CLAIMS} (select (?c :out/m (max ?n)) (?c :c/v* ?n) {first} {second})"),
+        );
+        let found = checked
+            .refusals()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not refused: {first} {second}"))?;
+        assert!(
+            matches!(&found.refusal, Some(Error::Unsupported(why))
+                if why.contains("folds in its head and in a premise, (?c :c/v* (count ?x))")),
+            "{first} {second}: {found:?}"
+        );
+        Ok(found.message.clone())
+    };
+    let (count, distinct) = ("(?c :c/v* (count ?x))", "(?c :c/v* (distinct ?y))");
+    assert_eq!(folding(count, distinct)?, folding(distinct, count)?);
     for (one, other, named, why) in cases {
         let refusal = |first: &str, second: &str| -> Result<String> {
             let checked = dialog_notation::check(
@@ -5634,28 +5653,91 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
 /// A head fold whose value the premises read as several kinds, none of
 /// them the head's claim's, is refused naming the same kind whatever
 /// order the premises are written in: the least by its written form.
+/// So is one whose value is tied, `(?n = ?a)`, to values read as several
+/// kinds: what the ties bind it to is merged, not taken from the premise
+/// written first. Every order of the premises is tried.
 #[dialog_common::test]
 fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
          (claim (:c/t* text) :xyz.c/t)
          (claim (:c/b* boolean) :xyz.c/b)
          (claim (:out/m integer) :xyz.out/m)";
-    let refusal = |first: &str, second: &str| -> Result<String> {
+    fn orders(premises: &[&str]) -> Vec<Vec<String>> {
+        if premises.len() <= 1 {
+            return vec![premises.iter().map(|p| p.to_string()).collect()];
+        }
+        let mut all = Vec::new();
+        for (at, first) in premises.iter().enumerate() {
+            let mut rest = premises.to_vec();
+            rest.remove(at);
+            for mut order in orders(&rest) {
+                order.insert(0, first.to_string());
+                all.push(order);
+            }
+        }
+        all
+    }
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
+            "boolean",
+        ),
+        (
+            &["(?c :c/t* ?a)", "(?c :c/b* ?b)", "(?n = ?a)", "(?n = ?b)"],
+            "boolean",
+        ),
+        (
+            &["(?c :c/v* ?a)", "(?c :c/t* ?b)", "(?n = ?a)", "(?n = ?b)"],
+            "text",
+        ),
+    ];
+    for (premises, bound) in cases {
+        for order in orders(premises) {
+            let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
+            let checked = dialog_notation::check(
+                &mut dialog_notation::Analyzer::new()?,
+                &format!("{CLAIMS} {select}"),
+            );
+            let found = checked
+                .refusals()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+            assert!(
+                matches!(&found.refusal, Some(Error::Mistyped(mistyped))
+                    if mistyped.bound == bound && mistyped.folds),
+                "{select}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A head fold of a variable tied to a natural and to an integer, into a
+/// claim of `natural`, is refused in every order of its premises: the
+/// variable is read as both, as one read by two relations is, and an
+/// integer is no natural.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_tied_to_two_types_in_every_order() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/n* natural) :xyz.c/n)
+         (claim (:c/i* integer) :xyz.c/i)
+         (claim (:out/m natural) :xyz.out/m)";
+    let ties = ["(?n = ?a)", "(?n = ?b)"];
+    for (first, second) in [(ties[0], ties[1]), (ties[1], ties[0])] {
+        let select =
+            format!("(select (?c :out/m (max ?n)) (?c :c/n* ?a) (?c :c/i* ?b) {first} {second})");
         let checked = dialog_notation::check(
             &mut dialog_notation::Analyzer::new()?,
-            &format!("{CLAIMS} (select (?c :out/m (max ?n)) (?c :c/v* ?k) {first} {second})"),
+            &format!("{CLAIMS} {select}"),
         );
         let found = checked
             .refusals()
             .next()
-            .ok_or_else(|| anyhow::anyhow!("not refused: {first} {second}"))?;
-        let Some(Error::Mistyped(mistyped)) = &found.refusal else {
-            panic!("{first} {second}: {found:?}");
-        };
-        Ok(mistyped.bound.clone())
-    };
-    let (text, boolean) = ("(?c :c/t* ?n)", "(?c :c/b* ?n)");
-    assert_eq!(refusal(text, boolean)?, "boolean");
-    assert_eq!(refusal(boolean, text)?, "boolean");
+            .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+        assert!(
+            matches!(&found.refusal, Some(Error::Mistyped(mistyped))
+                if mistyped.bound == "integer" && mistyped.folds),
+            "{select}: {found:?}"
+        );
+    }
     Ok(())
 }
