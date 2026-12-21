@@ -88,8 +88,82 @@ enum Held {
     FactEachWindowOfList,
 }
 
+/// How a window's rule spells its body: the order it lists its premises
+/// in, and the names of its local variables. A rule is its canonical
+/// spelling, which neither changes, so neither may change what a window
+/// answers or reads, nor the rule's identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Order {
+    /// The bounds' facts, the list, the body, then the comparisons.
+    Written,
+    /// The written order reversed: the comparisons first, the bounds' facts
+    /// last.
+    Reversed,
+    /// The written order rotated by one: what followed the first premise
+    /// first, and the first premise last.
+    Rotated,
+    /// The written order, with every local variable renamed.
+    Renamed,
+    /// The written order reversed, with every local variable renamed.
+    ReversedRenamed,
+}
+
+/// Each spelling of a window's rule other than as written.
+const RESPELLED: [Order; 4] = [
+    Order::Reversed,
+    Order::Rotated,
+    Order::Renamed,
+    Order::ReversedRenamed,
+];
+
+/// The local variables of a window's rule, each with the name a renamed
+/// rule gives it. The others, `this`, `key` and `body`, are the head's
+/// fields.
+const RENAMED: [(&str, &str); 4] = [
+    ("list", "z1"),
+    ("lower", "z2"),
+    ("upper", "z3"),
+    ("window", "z4"),
+];
+
+impl Order {
+    /// `premises` spelled this way.
+    fn apply(self, premises: &mut [Json]) {
+        match self {
+            Order::Written | Order::Renamed => {}
+            Order::Reversed | Order::ReversedRenamed => premises.reverse(),
+            Order::Rotated => premises.rotate_left(1),
+        }
+        if let Order::Renamed | Order::ReversedRenamed = self {
+            for premise in premises.iter_mut() {
+                rename(premise);
+            }
+        }
+    }
+}
+
+/// `json` with each local variable it names renamed as [`RENAMED`] says.
+fn rename(json: &mut Json) {
+    match json {
+        Json::Object(object) => {
+            if let Some(Json::Object(variable)) = object.get_mut("?")
+                && let Some(Json::String(name)) = variable.get_mut("name")
+                && let Some((_, to)) = RENAMED.iter().find(|(from, _)| from == name)
+            {
+                *name = to.to_string();
+                return;
+            }
+            for value in object.values_mut() {
+                rename(value);
+            }
+        }
+        Json::Array(values) => values.iter_mut().for_each(rename),
+        _ => {}
+    }
+}
+
 /// What a window answered and read.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Read {
     /// The positions that its first read answered, sorted.
     answered: Vec<u64>,
@@ -133,6 +207,7 @@ struct List {
     shape: Shape,
     model: String,
     size: u64,
+    order: Order,
 }
 
 impl List {
@@ -412,6 +487,7 @@ impl List {
         }));
         when.push(json!({ "assert": ">=", "where": { "of": variable("key"), "with": lower } }));
         when.push(json!({ "assert": "<", "where": { "of": variable("key"), "with": upper } }));
+        self.order.apply(&mut when);
         let window: DeductiveRuleDescriptor = serde_json::from_value(json!({
             "deduce": self.head(),
             "when": when
@@ -477,6 +553,11 @@ async fn polled(
 /// `shape`, with bounds `held`: what its first read answers and reads, and,
 /// for bounds held as facts, what a move by one row changes and reads.
 async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read> {
+    window_in(model, shape, held, size, Order::Written).await
+}
+
+/// [`window`], with the window's rule listing its premises in `order`.
+async fn window_in(model: &str, shape: Shape, held: Held, size: u64, order: Order) -> Result<Read> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -484,6 +565,7 @@ async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read
         shape,
         model: model.to_string(),
         size,
+        order,
     };
     list.write(&branch, &operator).await?;
     let lower = size / 2;
@@ -740,6 +822,11 @@ async fn it_filters_a_signed_key_by_a_bound_of_no_sign() -> Result<()> {
 /// window after it, a move back, and a move to the head of the list. Each
 /// step's answer is checked: the rows that came and the rows that left.
 async fn walk(shape: Shape, size: u64) -> Result<Vec<usize>> {
+    walk_in(shape, size, Order::Written).await
+}
+
+/// [`walk`], with the window's rule listing its premises in `order`.
+async fn walk_in(shape: Shape, size: u64, order: Order) -> Result<Vec<usize>> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -747,6 +834,7 @@ async fn walk(shape: Shape, size: u64) -> Result<Vec<usize>> {
         shape,
         model: MODEL.to_string(),
         size,
+        order,
     };
     list.write(&branch, &operator).await?;
     let start = size / 2;
@@ -826,6 +914,11 @@ async fn it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_mov
 /// first, and the rows it read. The list is a keyed collection, read as
 /// `shape` says.
 async fn two_windows(shape: Shape, held: Held) -> Result<(Vec<u64>, usize)> {
+    two_windows_in(shape, held, Order::Written).await
+}
+
+/// [`two_windows`], with the window's rule listing its premises in `order`.
+async fn two_windows_in(shape: Shape, held: Held, order: Order) -> Result<(Vec<u64>, usize)> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -833,6 +926,7 @@ async fn two_windows(shape: Shape, held: Held) -> Result<(Vec<u64>, usize)> {
         shape,
         model: MODEL.to_string(),
         size: 10_000,
+        order,
     };
     list.write(&branch, &operator).await?;
     list.bound_at(&branch, &operator, &"window:1".parse()?, 100, 100 + WIDTH)
@@ -956,6 +1050,7 @@ async fn not_keys(shape: Shape) -> Result<usize> {
         shape,
         model: MODEL.to_string(),
         size: 512,
+        order: Order::Written,
     };
     keyed.write(&branch, &operator).await?;
     // The bounds as numbers, as a window over a field writes them.
@@ -963,6 +1058,7 @@ async fn not_keys(shape: Shape) -> Result<usize> {
         shape: Shape::Field,
         model: MODEL.to_string(),
         size: 512,
+        order: Order::Written,
     };
     numbers.bound(&branch, &operator, 100, 100 + WIDTH).await?;
     let mut transaction = branch.transaction();
@@ -977,4 +1073,138 @@ async fn not_keys(shape: Shape) -> Result<usize> {
         .map(|delta| delta.asserted.len())
         .unwrap_or(0);
     Ok(rows)
+}
+
+/// The shapes of list a window reads.
+const SHAPES: [Shape; 5] = [
+    Shape::Field,
+    Shape::Derived,
+    Shape::Keyed,
+    Shape::Induced,
+    Shape::Entries,
+];
+
+/// A window answers the same rows, and reads the same rows from the store,
+/// however its rule spells its body: its premises reversed, with the
+/// comparisons before the facts that bind their bounds, or rotated, and its
+/// local variables renamed. The
+/// planner orders the premises as it estimates them, so the bounded read of
+/// a keyed collection, which takes its range from the variables a premise
+/// planned before it binds, is found from the plan, not from the order
+/// written. Each shape of list, under constant bounds, constant bounds over
+/// any list, and bounds held as facts, at its first read and at a move by
+/// one row.
+#[dialog_common::test]
+async fn it_reads_a_window_alike_whatever_order_its_rule_lists_its_premises_in() -> Result<()> {
+    for shape in SHAPES {
+        for held in [Held::Constant, Held::ConstantAnyList, Held::Fact] {
+            let written = window_in(MODEL, shape, held, 512, Order::Written).await?;
+            let lower = 512 / 2;
+            assert_eq!(
+                written.answered,
+                (lower..lower + WIDTH).collect::<Vec<_>>(),
+                "{shape:?}, {held:?}: the window as written"
+            );
+            for order in RESPELLED {
+                let read = window_in(MODEL, shape, held, 512, order).await?;
+                assert_eq!(
+                    read, written,
+                    "{shape:?}, {held:?}: rows answered and read, {order:?} against as written"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A window held as facts over a keyed collection, read by a concept or by
+/// an attribute premise of its entries, reads the same rows at every move
+/// whatever order its rule lists its premises in and whatever it names its
+/// local variables, as it does as written:
+/// a window's worth, the same over 10,000 entries as over 512 (see
+/// `it_reads_a_window_s_worth_of_a_collection_as_a_window_held_as_facts_moves`).
+#[dialog_common::test]
+async fn it_moves_a_window_alike_whatever_order_its_rule_lists_its_premises_in() -> Result<()> {
+    for shape in [Shape::Keyed, Shape::Induced, Shape::Entries] {
+        let written = walk_in(shape, 10_000, Order::Written).await?;
+        assert_eq!(
+            written,
+            vec![206, 919, 1_164, 1_164, 1_164],
+            "{shape:?}: rows read as written"
+        );
+        for order in RESPELLED {
+            assert_eq!(
+                walk_in(shape, 10_000, order).await?,
+                written,
+                "{shape:?}: rows read, {order:?} against as written"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Two windows held as facts, each ranging the scan by its own bounds,
+/// answer and read the same whatever order their rule lists its premises
+/// in and whatever it names its local variables, with the list named and
+/// with nothing named.
+#[dialog_common::test]
+async fn it_reads_each_window_by_its_own_bounds_whatever_order_its_rule_lists_its_premises_in()
+-> Result<()> {
+    for shape in [Shape::Keyed, Shape::Entries] {
+        for held in [Held::FactEachWindowOfList, Held::FactEachWindow] {
+            let written = two_windows_in(shape, held, Order::Written).await?;
+            for order in RESPELLED {
+                assert_eq!(
+                    two_windows_in(shape, held, order).await?,
+                    written,
+                    "{shape:?}, {held:?}: rows answered and read, {order:?} against as written"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A window's rule has one identity however it spells its body: its
+/// premises in any order, its local variables under any names. Its
+/// identity is the hash of its canonical spelling, which a window's reads
+/// are a function of.
+#[dialog_common::test]
+async fn it_identifies_a_window_s_rule_alike_however_it_is_spelled() -> Result<()> {
+    for shape in SHAPES {
+        for held in [
+            Held::Constant,
+            Held::ConstantAnyList,
+            Held::Fact,
+            Held::FactEachWindow,
+            Held::FactEachWindowOfList,
+        ] {
+            let identities = |order: Order| -> Result<Vec<Option<Entity>>> {
+                let list = List {
+                    shape,
+                    model: MODEL.to_string(),
+                    size: 512,
+                    order,
+                };
+                Ok(list
+                    .rules(held, 256, 256 + WIDTH)?
+                    .iter()
+                    .map(DeductiveRule::compiled_identity)
+                    .collect())
+            };
+            let written = identities(Order::Written)?;
+            assert!(
+                written.iter().all(Option::is_some),
+                "{shape:?}, {held:?}: a compiled rule has an identity"
+            );
+            for order in RESPELLED {
+                assert_eq!(
+                    identities(order)?,
+                    written,
+                    "{shape:?}, {held:?}: the identity, {order:?} against as written"
+                );
+            }
+        }
+    }
+    Ok(())
 }
