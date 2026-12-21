@@ -114,6 +114,20 @@ pub fn revocation(value: &Value) -> Result<The, DeclarationError> {
     Ok(the)
 }
 
+/// The identifier an effect's trigger (`dialog.rule/trigger`) names, as a
+/// revocation names it, or `None` where [`revocation`] would read no
+/// identifier from the same text. Dispatch and `dialog.rule/dormant`
+/// both compare a trigger with a revocation through this and
+/// [`revocation`], one reading, so an effect is dormant exactly where it
+/// is reported: a trigger spelled in a way no revocation is read as
+/// (none an effect this release labels holds, but a peer's body might)
+/// is never revoked.
+pub fn trigger_identifier(trigger: &str) -> Option<String> {
+    revocation(&Value::String(trigger.to_owned()))
+        .ok()
+        .map(|the| the.to_string())
+}
+
 /// An attribute's declaration: the `dialog.attribute/*` facts that store
 /// it on its entity.
 ///
@@ -515,7 +529,8 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::{
-        Declaration, DeclarationError, cardinality_attr, identifier_attr, revocation, type_attr,
+        Declaration, DeclarationError, cardinality_attr, identifier_attr, revocation,
+        trigger_identifier, type_attr,
     };
     use crate::attribute::{AttributeDescriptor, Keyed, The};
     use crate::corpus::{CorpusRelation, Entity, Value};
@@ -570,6 +585,35 @@ mod tests {
             Err(DeclarationError::Reserved(said)) if said == "dialog.rule/on"
         ));
         Ok(())
+    }
+
+    /// A trigger is read as a revocation is: the same text names the
+    /// same identifier on both sides, or none on both, so an effect is
+    /// dormant at dispatch exactly where `dialog.rule/dormant` reports it.
+    #[dialog_common::test]
+    fn it_reads_a_trigger_as_a_revocation_is_read() {
+        for text in [
+            "note/title",
+            "app.todo/toggle",
+            "note/[symbol]",
+            "note/[position]",
+            "no relation",
+            "notitle",
+            " note/title",
+            "note/title ",
+            "Note/Title",
+            "note//title",
+            "dialog.rule/on",
+            "",
+        ] {
+            let read = revocation(&Value::String(text.to_owned()))
+                .ok()
+                .map(|the| the.to_string());
+            assert_eq!(trigger_identifier(text), read, "{text:?}");
+            if let Some(identifier) = &read {
+                assert_eq!(identifier, text, "an identifier read is spelled as written");
+            }
+        }
     }
 
     #[dialog_common::test]

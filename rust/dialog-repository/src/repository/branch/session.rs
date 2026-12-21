@@ -3355,7 +3355,9 @@ impl<'a> QueryEnv<'a> {
     pub(crate) async fn dormant(&self) -> Result<Vec<(Entity, CorpusRelation)>, EvaluationError> {
         use dialog_corpus::tree::ATTRIBUTE_STORAGE;
         use dialog_query::attribute::Declaration;
-        use dialog_query::attribute::declaration::{identifier_attr, revocation, revoked_attr};
+        use dialog_query::attribute::declaration::{
+            identifier_attr, revocation, revoked_attr, trigger_identifier,
+        };
         let Some(primary) = self.sources.first() else {
             return Ok(Vec::new());
         };
@@ -3412,10 +3414,13 @@ impl<'a> QueryEnv<'a> {
             let Ok(Hydrated::Inductive(rule)) = self.stored_judged(&entity, &bytes, held) else {
                 continue;
             };
+            // Read as dispatch reads it (`trigger_identifier`), so the
+            // two agree on every effect.
             let Some(trigger) = &rule.label().trigger else {
                 continue;
             };
-            if sleeping.contains(trigger)
+            if let Some(identifier) = trigger_identifier(trigger)
+                && sleeping.contains(&identifier)
                 && let Ok(trigger) = trigger.parse::<CorpusRelation>()
             {
                 dormant.push((entity, trigger));

@@ -26,7 +26,12 @@
 //!   beside a revocation of another keeps the effect awake.
 //! - A fact an induction saw while the effect slept never fires; a fact
 //!   that arrived by pull and was not yet induced when the effect wakes
-//!   fires at the next induction.
+//!   fires at the next induction; and, the mirror, a fact pulled while the
+//!   effect was awake and not yet induced when a revoke commits never
+//!   fires, the revoking commit's induction seeing it asleep.
+//! - A peer's many revocations do not make a commit's dormancy work grow:
+//!   the pulled head is scanned once, and no commit after it, declaring or
+//!   not, scans again.
 //! - Through a chain of staged links, each link's revocation or
 //!   declaration counts from that link on.
 //!
@@ -869,6 +874,148 @@ async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// The mirror of [`lag_scenario`]: a trigger fact pulled while the
+/// effect is awake, and not yet induced when a revoke commits, is seen
+/// asleep by the revoking commit's induction, and never fires, not when
+/// the effect wakes either.
+async fn revoked_lag_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    local
+        .transaction()
+        .assert(effect()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let doc: Entity = "doc:pulled".parse()?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "doc/title".parse()?,
+        doc.clone(),
+        Value::String("from a peer".into()),
+        Cardinality::One,
+    );
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+    assert!(
+        !tagged(&local, session, &doc).await?,
+        "a pull induces nothing"
+    );
+    local
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(!tagged(&local, session, &doc).await?);
+    local
+        .transaction()
+        .declare(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert!(
+        !tagged(&local, session, &doc).await?,
+        "a fact an induction saw asleep never fires"
+    );
+    let later = titled(&local, session, "doc:later").await?;
+    assert!(tagged(&local, session, &later).await?);
+    Ok(())
+}
+
+/// A peer's many revocations cost a branch one scan, at the head the pull
+/// left: every commit after it, declaring, withdrawing, revoking or
+/// writing a trigger, carries what the branch holds revoked, and none
+/// scans the revocations again, so a commit's dormancy work does not
+/// grow with how many the branch holds. The effects answer as before.
+async fn many_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let local = repo.branch("main").open().perform(session).await?;
+    local
+        .transaction()
+        .assert(effect()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let remote = repo.branch("remote").open().perform(session).await?;
+    let mut changes = Changes::new();
+    for at in 0..500 {
+        let name = format!("bulk/a{at}");
+        let attribute =
+            AttributeDescriptor::new(name.parse()?, "", Cardinality::One, Some(Type::String));
+        changes.associate(
+            revoked_attr(),
+            Entity::from(attribute),
+            Value::String(name),
+            Cardinality::Many,
+        );
+    }
+    arrive(&remote, session, changes).await?;
+    let local = pulled(&repo, &local, &remote, session).await?;
+
+    let first = titled(&local, session, "doc:0").await?;
+    assert!(tagged(&local, session, &first).await?);
+    let scans = local.rule_cache().revocation_scans();
+    assert!(
+        scans >= 1,
+        "the pulled head is scanned once an effect fires"
+    );
+
+    for at in 1..=5 {
+        let unrelated = AttributeDescriptor::new(
+            format!("unrelated/x{at}").parse()?,
+            "",
+            Cardinality::One,
+            Some(Type::String),
+        );
+        let doc: Entity = format!("doc:{at}").parse()?;
+        let transaction = local.transaction();
+        let transaction = match at % 3 {
+            0 => transaction.revoke(&unrelated)?,
+            1 => transaction.declare(&unrelated)?,
+            _ => transaction.undeclare(&unrelated)?,
+        };
+        transaction
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is(format!("title {at}")),
+            )
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert!(tagged(&local, session, &doc).await?, "doc:{at}");
+    }
+    assert_eq!(
+        local.rule_cache().revocation_scans(),
+        scans,
+        "no commit after the pull scans the revocations again"
+    );
+
+    // A revocation of the trigger itself, written by a commit, is held by
+    // what that commit carries: the effect sleeps, still with no scan.
+    local
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let asleep = titled(&local, session, "doc:asleep").await?;
+    assert!(!tagged(&local, session, &asleep).await?);
+    assert_eq!(local.rule_cache().revocation_scans(), scans);
+    Ok(())
+}
+
 macro_rules! on_both {
     ($volatile:ident, $filesystem:ident, $scenario:ident) => {
         #[dialog_common::test]
@@ -965,3 +1112,13 @@ async fn it_takes_a_peers_revocation_and_reassertion_on_a_filesystem_branch() ->
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     peer_scenario(&session, &peer).await
 }
+on_both!(
+    it_never_fires_a_pulled_fact_a_revoking_commit_sees_asleep_on_a_volatile_branch,
+    it_never_fires_a_pulled_fact_a_revoking_commit_sees_asleep_on_a_filesystem_branch,
+    revoked_lag_scenario
+);
+on_both!(
+    it_scans_a_peers_revocations_once_whatever_commits_follow_on_a_volatile_branch,
+    it_scans_a_peers_revocations_once_whatever_commits_follow_on_a_filesystem_branch,
+    many_scenario
+);

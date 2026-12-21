@@ -354,7 +354,9 @@ enum Pending {
     /// Withdraw every declaration fact held on it, and every revocation
     /// of its identifier.
     Withdraw(Declaration),
-    /// Withdraw every declaration fact held on it and hold it revoked.
+    /// Withdraw every declaration fact held on it, and every revocation
+    /// it holds of another identifier, and hold it revoked: the entity
+    /// then holds exactly its own revocation.
     Revoke(Declaration),
 }
 
@@ -395,6 +397,14 @@ impl Declarations {
     /// `entity`: what it asks there replaces what the branch holds.
     pub(crate) fn touches(&self, entity: &Entity) -> bool {
         self.0.iter().any(|pending| pending.entity() == entity)
+    }
+
+    /// The identifiers the transaction revokes.
+    pub(crate) fn revoked(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|pending| match pending {
+            Pending::Revoke(declaration) => Some(declaration.identifier()),
+            _ => None,
+        })
     }
 
     /// What the transaction asks of the attributes under `identifier`:
@@ -635,7 +645,10 @@ impl<L: Line> Transaction<L> {
     /// arrived by pull and no induction has seen yet when the effect
     /// wakes fires at the next induction, which may be the waking commit:
     /// each replica induces at its own commits. A pull that brings a
-    /// trigger fact and a declaration together is such a case.
+    /// trigger fact and a declaration together is such a case. The
+    /// mirror holds too: a fact pulled while the effect was awake that no
+    /// induction has seen when this revoke commits is seen asleep by this
+    /// commit's induction, and never fires.
     ///
     /// A revocation is of an identifier: one held on any entity, a
     /// peer's on another attribute's among them, revokes it, and a

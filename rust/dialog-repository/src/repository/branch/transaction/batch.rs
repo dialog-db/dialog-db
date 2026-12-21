@@ -1750,8 +1750,15 @@ where
     // writes, machinery past the refusal of a `dialog.` relation the
     // link's own writes meet: no statement can write them.
     // A link that declares nothing builds no source for it.
-    let declares = !written.declarations().is_empty();
-    if declares {
+    // The identifiers the link revokes, which the revocations cached at
+    // the head it mints hold beside those carried (see
+    // `carry_revocations`).
+    let revoked: Vec<String> = written
+        .declarations()
+        .revoked()
+        .map(str::to_owned)
+        .collect();
+    if !written.declarations().is_empty() {
         let declarations = written.declarations().clone();
         machinery.extend(Box::pin(declarations.instructions(&view.to_source(), env)).await?);
     }
@@ -1796,9 +1803,12 @@ where
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
         }
-        if !declares {
-            carry_revocations(&rule_cache, previous.as_ref(), &minted.revision);
-        }
+        carry_revocations(
+            &rule_cache,
+            previous.as_ref(),
+            &minted.revision,
+            revoked.iter().map(String::as_str),
+        );
         if !touches_rule_facts {
             rule_cache.carry_rules_root(
                 previous.as_ref().map(|revision| *revision.tree.hash()),

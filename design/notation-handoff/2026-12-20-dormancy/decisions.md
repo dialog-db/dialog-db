@@ -142,6 +142,24 @@ This follows the coordinator's leaning, and the facts support it:
   Amended after review 1, which measured the first version, with one
   value-index probe per trigger per induction, at about 1% of a commit
   firing four effects.
+
+  Amended after review 2. The cached set is a superset filter, not an
+  exact set. A commit carries the same set to the head it mints, with
+  the identifiers it revokes added; a declaration or a withdrawal
+  removes nothing from it. That is safe because dispatch confirms an
+  identifier the set holds with the exact probe before it calls an
+  effect dormant. Only a head no commit reached (a pull, a merge, an
+  open) is scanned, once, and that scan reads the current facts, so it
+  also prunes. Before this, every commit that declared, withdrew or
+  revoked rescanned every revocation the branch held, which a peer
+  could inflate at will (review 2 measured about 2.4 µs per revocation
+  held, per declaring commit). The set is read once per induction, and
+  where it is empty and the commit revokes nothing, an effect costs one
+  test, with no verdict recorded. Where it is not, a trigger the set
+  does not hold as written, and the commit does not revoke, is passed
+  with one lookup and no reading of its spelling. A test counts the scans: after the
+  pull of 500 revocations, the pulled head is scanned once, and no
+  declaring, withdrawing or revoking commit scans again.
 - **A revoke in the triggering commit counts.** A revoke staged in the
   same transaction as the trigger's write stops that commit's firing, as
   a rule retracted in its triggering commit does not fire. A declaration
@@ -208,6 +226,32 @@ the reassertion fires the fact at the next induction, though on the
 peer that wrote them it may not have fired. Both halves are pinned by
 tests on both providers: a pulled fact induced (`Branch::induce`)
 before the wake never fires, and one not yet induced fires at the wake.
+
+The mirror holds and is pinned the same way (review 2): a fact pulled
+while the effect was awake, and not yet induced when a local revoke
+commits, never fires. The revoking commit's induction catches up the
+lag with the revocation applied, and so sees the fact asleep.
+
+## 6b. A trigger and a revocation are read one way (review 2)
+
+`labeled()` checks that a trigger parses as a relation, and
+`revocation()` reads a revocation's value only where it names an
+identifier spelled exactly as written. If dispatch compared the raw
+trigger text while the report read revocations through `revocation()`,
+a peer's body with a trigger spelled in a way `revocation()` refuses,
+next to a revocation spelled the same way, could sleep at dispatch and
+go unreported.
+
+This release labels no such trigger: a trigger must equal the `on:`
+entity of a premise's attribute, which is spelled canonically. A peer's
+body could still hold one, though, so this is closed by construction
+rather than argued. Dispatch and `dialog.rule/dormant` both read a
+trigger through `trigger_identifier`, which is `revocation()` applied
+to the trigger's text. A trigger it reads no identifier from is never
+revoked on either side, and an identifier it reads is the exact text a
+revocation must hold. A unit test checks that the two readings agree on
+canonical, collection, padded, upper-case, malformed and reserved
+spellings.
 
 ## 7. No identity moves
 

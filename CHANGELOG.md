@@ -46,7 +46,10 @@ What this changes for you:
   that arrived by pull and that no induction has seen when the effect
   wakes fires at the next induction, which may be the waking commit:
   each replica induces at its own commits. A pull bringing a trigger
-  fact and the reassertion together is such a case.
+  fact and the reassertion together is such a case. The mirror holds
+  too: a fact pulled while the effect was awake and not yet induced when
+  a revoke commits never fires, because the revoking commit's induction
+  sees it asleep.
 - A revocation is of an identifier. One held on any entity revokes it,
   a peer's on another attribute's entity among them. `declare` and
   `undeclare` of any attribute under the identifier withdraw every
