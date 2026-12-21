@@ -201,8 +201,9 @@ const STATUS: &str = r#"
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/todo* t:1))"#;
 
-/// Unstarred claim, read bare: one value a subject, elected across every
-/// layer the read sees by `last`, then the ordinary tie-break. Each
+/// Unstarred claim, read `:in _` (read bare before decision A' of
+/// 2026-12-20, which reads the primary now): one value a subject, elected
+/// across every layer the read sees by `last`, then the ordinary tie-break. Each
 /// durable layer's claims stand by that layer's own edition (no common
 /// standing across layers yet, `design/notation-integration.md` L14), so
 /// `"todo"` in `memory:a` and `"done"` in `memory:b`, each at its layer's
@@ -229,7 +230,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     replica
         .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
         .await?;
-    let rows = replica.rows("(select (?t :todo/status ?s))").await?;
+    let rows = replica.rows("(select (?t :todo/status ?s :in _))").await?;
     let [row] = rows.as_slice() else {
         bail!("one row a subject: {rows:?}");
     };
@@ -238,7 +239,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     } else {
         ("done", "memory:b")
     };
-    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    let mut watched = replica.watch("(select (b:1 :board/view ?v :in _))")?;
     assert_eq!(watched.identity(), ["t"]);
     watched.poll(&replica).await?;
     assert_eq!(
@@ -251,7 +252,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
         ))
         .await?;
     assert_eq!(
-        replica.rows("(select (?t :todo/status ?s))").await?,
+        replica.rows("(select (?t :todo/status ?s :in _))").await?,
         [r#"(t:1 :todo/status "later")"#]
     );
     let edits = watched.poll(&replica).await?;
@@ -915,8 +916,14 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
     replica
         .write(r#"(assert (b:1 :board/tag* "y" :in memory:b))"#)
         .await?;
-    assert_eq!(replica.rows("(select (?b :board/tag* ?g))").await?.len(), 2);
-    let mut watched = replica.watch("(select (b:1 :board/view ?v))")?;
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/tag* ?g :in _))")
+            .await?
+            .len(),
+        2
+    );
+    let mut watched = replica.watch("(select (b:1 :board/view ?v :in _))")?;
     assert_eq!(watched.identity(), ["g"]);
     watched.poll(&replica).await?;
     assert_eq!(
@@ -1292,8 +1299,8 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
         .await?;
     here.pull(&there).await?;
     there.pull(&here).await?;
-    let on_here = here.rows("(select (?t :todo/status ?s))").await?;
-    let on_there = there.rows("(select (?t :todo/status ?s))").await?;
+    let on_here = here.rows("(select (?t :todo/status ?s :in _))").await?;
+    let on_there = there.rows("(select (?t :todo/status ?s :in _))").await?;
     assert_eq!(on_here.len(), 1, "one value a subject: {on_here:?}");
     assert_eq!(on_here, on_there, "one winner on both replicas");
     Ok(())
@@ -1359,20 +1366,21 @@ fn unordered(error: &anyhow::Error) -> bool {
 /// so the select answers nothing and the view's subscription polls, where
 /// both failed with `EvaluationError::UnorderedLayers` before; with a rank
 /// written in `memory:a` too, the select answers the card. The same
-/// relation read with no `:in` answers the card across the layers.
+/// relation read `:in _` answers the card across the layers (read naming
+/// no layer, it read so too until decision A' of 2026-12-20; it reads the
+/// primary now, which holds nothing of it).
 ///
-/// An open decision, pinned as it stands (`design/notation-integration.md`
-/// §5, "A deduction citing two unordered layers, read `:in ?l`"): the
-/// same deduction with each premise naming its own layer, the two
-/// unordered, is not evaluated within the read's layer, and the select of
-/// it `:in ?l` and a view's subscription over it are accepted at the
-/// check and fail when they run, with the
-/// engine's `EvaluationError::UnorderedLayers`, which names the relation
-/// by Dialog-DB's name and no remedy. What the check accepts must run:
-/// this flips when the maintainer decides whether such a row is set aside
-/// and reported, or the read refused at the check.
+/// The same deduction with each premise naming its own layer, the two
+/// unordered, failed when it ran, with `EvaluationError::UnorderedLayers`
+/// (`design/notation-integration.md` §5, "A deduction citing two
+/// unordered layers, read `:in ?l`"). Read in a named layer it is now
+/// evaluated within that layer too, each member in the layer it names
+/// (decision A', taken by agents 2026-12-20, to confirm: a read naming no
+/// layer names the primary, so a body pinned to its own layers must answer
+/// a read in one): the select of it `:in ?l` answers, and a view's
+/// subscription over it polls the card.
 #[dialog_common::test]
-async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs()
+async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it()
 -> Result<()> {
     let mut replica = Replica::open(
         r#"(claim (:todo/title text) :app.todo/title)
@@ -1402,7 +1410,7 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
         .await?;
     assert_eq!(
         replica
-            .rows("(select (?t :todo/card {:title ?title}))")
+            .rows("(select (?t :todo/card {:title ?title} :in _))")
             .await?,
         [r#"(t:1 :todo/card {:rank 1 :title "A"})"#]
     );
@@ -1430,34 +1438,37 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_whe
         ["(cfg:main :app/layer memory:a)"],
         "memory:a holds a card once it holds a rank: the select answers its row"
     );
-    let selected = replica
-        .rows("(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
-        .await;
-    assert!(
-        selected.as_ref().is_err_and(unordered),
-        "accepted at check, fails when asked: {selected:?}"
+    assert_eq!(
+        replica
+            .rows("(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
+            .await?,
+        ["(cfg:main :app/layer memory:a)"],
+        "evaluated within memory:a, each member in the layer it names"
     );
     let mut placed = replica.watch("(select (?t :todo/placed-page {:html ?h}))")?;
-    let polled = placed.poll(&replica).await;
+    placed.poll(&replica).await?;
     assert!(
-        polled.as_ref().is_err_and(unordered),
-        "accepted at check, the subscription fails at its poll: {polled:?}"
+        placed.value().contains("\"A\""),
+        "the subscription polls the card: {}",
+        placed.value()
     );
     Ok(())
 }
 
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
-/// concept `:todo/placed` fail whenever they run, with the engine's
-/// `EvaluationError::UnorderedLayers`: they read `:in ?l` a deduction
-/// each of whose premises names its own layer, the two unordered (pinned
-/// by
-/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_fails_when_it_runs`).
-/// Beside them, in one document, a view of other markup over the same
-/// facts, `:todo/plain`, is subscribed alone. Commits that would make
-/// the tripwires fail land, the subscription's polls answer and fold to
-/// what a select answers, and nothing of either tripwire surfaces, while
-/// selecting each of them fails as it should.
+/// concept `:todo/placed*` read `:todo/card`, a deduction whose premises
+/// each name their own layer, the two unordered, in a layer `?l` that
+/// nothing binds, and so fail whenever they run, with the engine's
+/// `EvaluationError::UnorderedLayers`. The concept is selected `:in
+/// ?layer` for the tripwire: read in a named layer it would be evaluated
+/// within that layer, and answer (decision A' of 2026-12-20, as
+/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`
+/// pins). Beside them, in one document, a view of other markup over the
+/// same facts, `:todo/plain`, is subscribed alone. Commits that would
+/// make the tripwires fail land, the subscription's polls answer and fold
+/// to what a select answers, and nothing of either tripwire surfaces,
+/// while selecting each of them fails as it should.
 #[dialog_common::test]
 async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<()> {
     let mut replica = Replica::open(
@@ -1467,16 +1478,15 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:app/layer entity) :app.app/layer)
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
-(claim (:todo/placed {:title text}) :app.todo/placed)
+(claim (:todo/placed* {:title text}) :app.todo/placed)
 (deduce (?t :todo/card {:title ?title :rank ?r})
   (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
-(view/html (?t :todo/page [:p ?title])
-  (cfg:main :app/layer ?l)
+(view/html (?t :todo/page [:ul ... #{[:li ?title]}])
+  (?t :todo/title _ :in memory:a)
   (?t :todo/card {:title ?title} :in ?l))
-(concept (?t :todo/placed {:title ?title})
-  (cfg:main :app/layer ?l)
+(concept (?t :todo/placed* {:title ?title})
   (?t :todo/card {:title ?title} :in ?l))
-(view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title))"#,
+(view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
     let mut plain = replica.watch("(select (t:1 :todo/plain ?v))")?;
@@ -1501,7 +1511,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     );
     for tripwire in [
         "(select (?t :todo/page {:html ?h}))",
-        "(select (?t :todo/placed {:title ?x}))",
+        "(select (?t :todo/placed* {:title ?x} :in ?layer))",
     ] {
         let selected = replica.rows(tripwire).await;
         assert!(

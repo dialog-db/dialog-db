@@ -55,14 +55,14 @@
 ; The channel a page shows. Kept in `session:`: never committed, never
 ; synced.
 (claim (:page/channel entity)
-  {:the :xyz.chat.page/channel :cardinality :one :in :session})
+  {:the :xyz.chat.page/channel :cardinality :one})
 
 ; A page's window: the keys of the log it shows, `from` included, `to`
 ; excluded. Kept in `session:` with the page.
 (claim (:window/from text)
-  {:the :xyz.chat.window/from :cardinality :one :in :session})
+  {:the :xyz.chat.window/from :cardinality :one})
 (claim (:window/to text)
-  {:the :xyz.chat.window/to :cardinality :one :in :session})
+  {:the :xyz.chat.window/to :cardinality :one})
 
 
 ; ---- Concepts ----
@@ -160,7 +160,7 @@
 (effect (_ :chat/open! {:page ?p :channel ?c})
   :name :chat/open
 
-  (assert (?p :page/channel ?c)))
+  (assert (?p :page/channel ?c :in :session)))
 
 ; Paging, held as facts: the window is facts on the page, in `session:`,
 ; and a concept and a view read it. A scroll is a command that moves the window, so
@@ -170,7 +170,8 @@
 (effect (_ :chat/scroll! {:page ?p :from ?lo :to ?hi})
   :name :chat/scroll
 
-  (assert (?p :window/from ?lo :window/to ?hi)))
+  (assert (?p :window/from ?lo :in :session))
+  (assert (?p :window/to ?hi :in :session)))
 
 
 ; ---- Views ----
@@ -196,7 +197,9 @@
 ; key, who posted it and what it says. The window's bounds are facts on
 ; the page, in `session:`, which the premises read.
 (concept (?p :chat/visible* {:key ?k :author ?name :text ?x})
-  (?p :page/channel ?c :window/from ?lo :window/to ?hi)
+  (?p :page/channel ?c :in :session)
+  (?p :window/from ?lo :in :session)
+  (?p :window/to ?hi :in :session)
   (?c :channel/log {?k ?m})
   (?lo <= ?k)
   (?k < ?hi)
@@ -214,7 +217,9 @@
   {:the :xyz.chat/transcript})
 
 (view/html (?p :chat/transcript ?view)
-  (?p :page/channel ?c :window/from ?lo :window/to ?hi)
+  (?p :page/channel ?c :in :session)
+  (?p :window/from ?lo :in :session)
+  (?p :window/to ?hi :in :session)
   (?c :channel/name ?name)
   (?c :channel/log {?k ?m})
   (?lo <= ?k)
