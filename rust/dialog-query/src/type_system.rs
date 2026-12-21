@@ -244,6 +244,49 @@ impl Primitive {
         }
     }
 
+    /// The values both sets hold, where a number type is the set of
+    /// numbers it holds: a natural is an integer, and a whole float is
+    /// an integer, so naturals meet integers and floats as naturals, and
+    /// integers meet floats as integers. Two sets whose number types
+    /// overlap, or one with no number type, meet as
+    /// [`Self::intersect`] meets them. `None` iff no value is in both.
+    ///
+    /// This is the meet of the values one variable reads, joined or tied
+    /// by `=`. A formula scheme's bounds keep [`Self::intersect`], whose
+    /// number types are disjoint.
+    pub fn meet_values(self, other: Self) -> Option<Self> {
+        let left = self.bits & Self::NUMERIC.bits;
+        let right = other.bits & Self::NUMERIC.bits;
+        if left == 0 || right == 0 || left & right != 0 {
+            return self.intersect(other);
+        }
+        // Narrowest first: each number type holds the values of every
+        // type before it, so a number type of one side is in the meet
+        // when the other side holds it or a wider type.
+        const RANKED: [ValueType; 3] = [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ];
+        let mut bits = self.bits & other.bits;
+        for (at, number) in RANKED.iter().enumerate() {
+            let bit = Self::bit_for(*number);
+            let other_side = match (left & bit != 0, right & bit != 0) {
+                (true, _) => right,
+                (_, true) => left,
+                _ => continue,
+            };
+            if RANKED[at..]
+                .iter()
+                .any(|wider| other_side & Self::bit_for(*wider) != 0)
+            {
+                bits |= bit;
+            }
+        }
+        let met = Self { bits };
+        (!met.is_empty()).then_some(met)
+    }
+
     /// This set without the members of `other`. May be empty.
     pub fn without(self, other: Self) -> Self {
         Self {
@@ -1473,7 +1516,22 @@ impl Type {
     /// conjunction. Two refined sides must have jointly
     /// satisfiable refinements.
     pub fn intersect(&self, other: &Type) -> Option<Type> {
-        let p = self.primitive_part().intersect(other.primitive_part())?;
+        self.meet_with(other, Primitive::intersect)
+    }
+
+    /// [`Self::intersect`] with memberships met as sets of values
+    /// ([`Primitive::meet_values`]): a natural read and an integer read
+    /// of one value meet as a natural.
+    pub fn meet_values(&self, other: &Type) -> Option<Type> {
+        self.meet_with(other, Primitive::meet_values)
+    }
+
+    fn meet_with(
+        &self,
+        other: &Type,
+        meet: fn(Primitive, Primitive) -> Option<Primitive>,
+    ) -> Option<Type> {
+        let p = meet(self.primitive_part(), other.primitive_part())?;
         let refinement = match (self.refinement(), other.refinement()) {
             (Some(a), Some(b)) => Some(a.meet(b)?),
             (Some(r), None) | (None, Some(r)) => Some(r.clone()),
