@@ -1170,7 +1170,7 @@ async fn it_reads_each_window_by_its_own_bounds_whatever_order_its_rule_lists_it
 /// identity is the hash of its canonical spelling, which a window's reads
 /// are a function of.
 #[dialog_common::test]
-async fn it_identifies_a_window_s_rule_alike_however_it_is_spelled() -> Result<()> {
+fn it_identifies_a_window_s_rule_alike_however_it_is_spelled() -> Result<()> {
     for shape in SHAPES {
         for held in [
             Held::Constant,
