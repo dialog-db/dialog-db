@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A concept over a claim a rule about syntax declares reads the same in either order
 
-[#1177](https://github.com/dialog-db/dialog-db/issues/1177).
+[#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
 
 A rule about syntax can declare a claim beside a concept of its own,
 `(claim (?n {:x natural}) ?f)` beside `(concept (?t ?a ?y) …)`. A
