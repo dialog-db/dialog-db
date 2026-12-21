@@ -2954,8 +2954,12 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
         for rule in [&mail, &moving] {
             let mut installed = Changes::new();
             rule.clone().assert(&mut installed);
-            for (_, the, change) in installed.iter() {
-                if let dialog_corpus::Change::Assert(..) = change {
+            // The rule's own facts, as the earlier release wrote them:
+            // it wrote no source map.
+            for (of, the, change) in installed.iter() {
+                if let dialog_corpus::Change::Assert(..) = change
+                    && *of == rule.this()
+                {
                     associate(&mut stored, the.clone(), &shared, change.value().clone());
                 }
             }
@@ -2970,11 +2974,13 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             "{other}: two bodies under the shared entity"
         );
         // What the rule naming `mail:box` holds there, body and indexes:
-        // the facts its install writes, under the shared entity.
+        // the facts its install writes of the rule, under the shared
+        // entity. Its source map is an entity of its own.
         let mut alone = Changes::new();
         mail.clone().assert(&mut alone);
         let mut expected: Vec<(String, Value)> = alone
             .iter()
+            .filter(|(of, _, _)| **of == mail.this())
             .filter_map(|(_, the, change)| match change {
                 dialog_corpus::Change::Assert(..) => {
                     Some((the.to_string(), change.value().clone()))
