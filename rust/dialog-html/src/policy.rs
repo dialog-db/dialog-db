@@ -488,6 +488,30 @@ mod tests {
         }
     }
 
+    /// An HTML element written with `:xmlns` naming SVG's namespace would
+    /// be made as an SVG element, which no HTML view makes: refused, as
+    /// `[:svg …]` itself is. `:xmlns` is no way past the elements a view
+    /// makes.
+    #[test]
+    fn it_refuses_an_element_an_xmlns_would_make_in_svgs_namespace() {
+        let svg = dialog_notation::view::SVG_NAMESPACE;
+        for text in [
+            format!("[:a {{:xmlns \"{svg}\" :href \"/x\"}} [:span \"t\"]]"),
+            format!("[:div {{:xmlns \"{svg}\"}} [:br]]"),
+        ] {
+            let refused = read(&text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("SVG's namespace")),
+                "{text}: {refused:?}"
+            );
+        }
+        let html = dialog_notation::view::HTML_NAMESPACE;
+        assert!(
+            read(&format!("[:div {{:xmlns \"{html}\"}} [:p \"x\"]]")).is_ok(),
+            "HTML's namespace, named, is the HTML view's own"
+        );
+    }
+
     /// An element a view does not make is refused saying so; only one
     /// that runs or loads what it holds, or changes what every URL is read
     /// against, is refused as a way for a row's values to reach script.

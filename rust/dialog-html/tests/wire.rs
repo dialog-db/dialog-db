@@ -310,14 +310,44 @@ fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
     Ok(())
 }
 
-/// The contract is in version 4: a binding says whether the page sends
-/// its event back (`Binding::posts`), which a version 3 applier would
-/// not read, and would send back every event.
+/// The contract is in version 5: an element says the namespace a page
+/// makes it in (`HtmlNode::Element::namespace`), which a version 4
+/// applier would not read, and would make an SVG element as an HTML one
+/// that draws nothing.
 #[dialog_common::test]
-fn it_keeps_version_four_where_a_binding_says_whether_it_posts() -> Result<()> {
-    assert_eq!(VERSION, 4);
+fn it_keeps_version_five_where_an_element_says_its_namespace() -> Result<()> {
+    assert_eq!(VERSION, 5);
     let mut host = WireHost::new();
-    assert_eq!(host.take(), [WireOp::Begin { version: 4 }]);
+    assert_eq!(host.take(), [WireOp::Begin { version: 5 }]);
+    Ok(())
+}
+
+/// An element's namespace crosses the wire: SVG's as `"Svg"`, and an
+/// element written with no namespace is read as HTML's.
+#[dialog_common::test]
+fn it_sends_an_elements_namespace_and_reads_none_as_html() -> Result<()> {
+    let circle = HtmlNode::Element {
+        tag: "circle".into(),
+        namespace: dialog_html::Namespace::Svg,
+        attributes: vec![("r".into(), Some("4".into()))],
+        events: Vec::new(),
+    };
+    let sent = serde_json::to_value(&circle)?;
+    assert_eq!(sent["Element"]["namespace"], "Svg", "{sent}");
+    assert_eq!(serde_json::from_value::<HtmlNode>(sent)?, circle);
+    let unsaid: HtmlNode = serde_json::from_value(serde_json::json!({
+        "Element": { "tag": "p", "attributes": [], "events": [] }
+    }))?;
+    assert!(
+        matches!(
+            unsaid,
+            HtmlNode::Element {
+                namespace: dialog_html::Namespace::Html,
+                ..
+            }
+        ),
+        "{unsaid:?}"
+    );
     Ok(())
 }
 

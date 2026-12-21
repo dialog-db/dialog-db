@@ -313,6 +313,8 @@ impl Error {
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            // The code is the author's, as written.
+            Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
             Error::Sent(a) => Error::Sent(say(&a)),
             Error::UnknownLayer(a, layer) => Error::UnknownLayer(say(&a), layer),
@@ -651,6 +653,12 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A rule about syntax refused a form with the code its author chose,
+    /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
+    /// colon, `svg/unknown-element`, and what was said. A caller matches
+    /// the code to tell one refusal of a macro from another.
+    #[error("{1}")]
+    Coded(String, String),
     /// A fact an `induce` asserts or retracts in the layer `_`, the fact
     /// given as written: `_` is any layer, which a read may take and a
     /// write cannot land in. A write lands in one exact layer.
