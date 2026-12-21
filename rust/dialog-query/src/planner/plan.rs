@@ -17,6 +17,7 @@ use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
+use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
@@ -723,7 +724,31 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     let Some(kind) = types.get(name) else {
         return query;
     };
+    // A read of one number type keeps it where the rule meets it with
+    // another ([`meet_values`](Primitive::meet_values)): the read takes its own type's
+    // values, through its own lens, and the join keeps those that are a
+    // number of the other read, by value. Typed through the meet, a
+    // `float:` read joined with an `integer:` read would read a stored
+    // 3.5 as the integer 3.
+    if query
+        .is()
+        .kind()
+        .is_some_and(|own| crosses_number_types(&own, kind))
+    {
+        return query.exact_numbers();
+    }
     query.with_type(kind.clone())
+}
+
+/// Whether `inferred` holds numbers of none of the number types `own`
+/// holds, so it is the meet of `own` with another number type
+/// ([`Primitive::meet_values`]) and not a narrowing of it.
+fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
+    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
+    match (numbers(own), numbers(inferred)) {
+        (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
