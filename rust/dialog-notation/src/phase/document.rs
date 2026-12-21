@@ -15,7 +15,7 @@ use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Relations, Type};
-use super::expand::{Expanded, Rule, Rules, Walk, owned, placed, several};
+use super::expand::{Expanded, Rule, Rules, Walk, expanded_word, owned, placed, several};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
 /// What the phases made of a document.
@@ -188,20 +188,35 @@ fn hold(trees: &[Syntax], which: impl Fn(&Syntax) -> bool) -> (Vec<Syntax>, Vec<
 /// Keep into `rules` each rule about syntax `trees` write, in the order
 /// written, before any other form is expanded, so that a form may come
 /// before the rule it uses. What is refused is given back, by the tree;
-/// the trees that are rules about syntax are given back too.
-fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
+/// the trees that are rules about syntax are given back too. `spoiled`
+/// is the words of the rules about syntax of the document refused before
+/// they reach here; so is the word of a `deduce` that expands a word and
+/// is no rule about syntax as written: a word's definition is taken whole
+/// ([`Rules::define_all`]).
+fn define(
+    trees: &[Syntax],
+    rules: &mut Rules,
+    spoiled: &BTreeSet<String>,
+) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
     let written: Vec<(usize, &Syntax)> = trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| Rule::is(tree))
         .collect();
+    let mut spoiled = spoiled.clone();
+    spoiled.extend(
+        trees
+            .iter()
+            .filter(|tree| !Rule::is(tree))
+            .filter_map(expanded_word),
+    );
     let defined = written.iter().map(|(at, _)| *at).collect();
     let older: Vec<(usize, String, String)> = trees
         .iter()
         .enumerate()
         .filter_map(|(at, tree)| Some((at, older_word(tree)?, tree.to_string())))
         .collect();
-    let refused = rules.define_all(written, &older);
+    let refused = rules.define_all(written, &older, &spoiled);
     (defined, refused)
 }
 
@@ -239,8 +254,9 @@ fn older_word(tree: &Syntax) -> Option<String> {
 /// refuses is [`crate::check`]'s.
 pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refusal)> {
     let mut rules = Rules::prelude();
-    let (trees, mut refused) = hold(trees, Rule::is);
-    let (_, defined) = define(&trees, &mut rules);
+    let (held, mut refused) = hold(trees, Rule::is);
+    let (_, defined) = define(&held, &mut rules, &held_words(trees, &refused));
+    let trees = held;
     refused.extend(defined);
     let (trees, held) = hold(&trees, |tree| agreed(tree, &rules));
     refused.extend(held);
@@ -796,12 +812,30 @@ fn equated_right(tree: &Syntax) -> Syntax {
     }
 }
 
+/// The words of the rules about syntax among `trees` that `refused`
+/// holds: a refused clause spoils its word's definition.
+fn held_words(trees: &[Syntax], refused: &[(usize, Refusal)]) -> BTreeSet<String> {
+    refused
+        .iter()
+        .filter_map(|(at, _)| expanded_word(trees.get(*at)?))
+        .collect()
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
 /// the view whose head holds its markup ([`super::view`]), and kept as a
 /// shape.
-pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rules) -> Phased {
+///
+/// `spoiled` is the words of rules about syntax of the document refused
+/// before this read, as a check form by form refuses them: a word's
+/// definition is taken whole or not at all ([`Rules::define_all`]).
+pub(crate) fn read(
+    trees: &[Syntax],
+    relations: &mut Relations,
+    rules: &mut Rules,
+    spoiled: &BTreeSet<String>,
+) -> Phased {
     let mut phased = Phased {
         trees: trees.to_vec(),
         ..Phased::default()
@@ -811,7 +845,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // anything of it is declared or kept.
     let written = trees;
     let (trees, mut refused) = hold(written, Rule::is);
-    let (defined, undefined) = define(&trees, rules);
+    let mut spoiled = spoiled.clone();
+    spoiled.extend(held_words(written, &refused));
+    let (defined, undefined) = define(&trees, rules, &spoiled);
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |tree| agreed(tree, rules));
     refused.extend(held);

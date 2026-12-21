@@ -731,16 +731,69 @@ impl Rule {
     }
 }
 
-/// The word a written rule about syntax is for, read from its `(expand
-/// pattern)`, where the rule is refused before it is read whole: what
-/// tells which word's definition a refused clause spoils.
-fn expanded_word(form: &Syntax) -> Option<String> {
-    let core = Core::read(form).ok().flatten()?;
-    core.when
-        .iter()
-        .find(|premise| premise.form.applies() == Some("expand"))
-        .and_then(|expand| expand.form.operand()?.items.first()?.applies())
+/// The word a written rule about syntax is for, read from the `(expand
+/// pattern)` among its `:when` as written, so that it is found however
+/// the rest of the rule is refused: what tells which word's definition a
+/// refused clause spoils.
+pub(crate) fn expanded_word(form: &Syntax) -> Option<String> {
+    if form.applies() != Some("deduce") {
+        return None;
+    }
+    // The keys of the map are read as the form's terms where each is a
+    // keyword, and kept as the map otherwise.
+    let operand = form.operand()?;
+    let when = match (operand.terms.get("when"), operand.items.first()) {
+        (Some(when), _) => when,
+        (None, Some(Syntax::Map(entries))) => entries
+            .iter()
+            .find(|(key, _)| super::member(key) == Some("when"))
+            .map(|(_, when)| when)?,
+        _ => return None,
+    };
+    let premises: Vec<&Syntax> = match when {
+        Syntax::Map(members) => members.iter().map(|(_, member)| member).collect(),
+        premise => vec![premise],
+    };
+    premises
+        .into_iter()
+        .find(|premise| premise.applies() == Some("expand"))
+        .and_then(|expand| expand.operand()?.items.first()?.applies())
         .map(str::to_string)
+}
+
+/// The refusal of a clause `form` of `word` whose definition another
+/// clause of the document spoils: a definition is taken whole.
+fn taken_whole(form: &dyn std::fmt::Display, word: &str) -> Refusal {
+    (
+        Path::new(),
+        Error::Refused(format!(
+            "{form} is a clause of `{word}`, and another clause of `{word}` this document \
+             writes is refused: a word's definition is taken whole or not at all, so mend that \
+             clause"
+        )),
+    )
+}
+
+/// The definitions of `word` in force at once where this document,
+/// whose rule about syntax for it is `mine`, also defines it in the older
+/// spelling (`older`), each said; `None` where it does not. Goes with
+/// that spelling.
+fn older_beside(
+    word: &str,
+    mine: &[String],
+    older: &[(usize, String, String)],
+) -> Option<Vec<String>> {
+    let doubled: Vec<String> = older
+        .iter()
+        .filter(|(_, other, _)| other == word)
+        .map(|(_, _, rule)| format!("this document's in the older spelling, {rule}"))
+        .collect();
+    if doubled.is_empty() {
+        return None;
+    }
+    let mut each = vec![format!("this document's, {}", mine.join(" "))];
+    each.extend(doubled);
+    Some(each)
 }
 
 /// Whether a macro word carries a namespace, `app/toggle`: a word and
@@ -802,6 +855,10 @@ pub struct Rules {
     /// (expand (word …)))`, by the word, with the rule as written: a
     /// definition of the word too.
     older: BTreeMap<String, String>,
+    /// The words of [`older`](Self::older) a rule about syntax replaced,
+    /// for the expander that keeps the older spelling's rules to let them
+    /// go ([`take_replaced`](Self::take_replaced)).
+    replaced: Vec<String>,
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
     /// The number these rules are known by in a check form by form
@@ -1198,6 +1255,7 @@ impl Rules {
             prelude,
             defined: BTreeMap::new(),
             older: BTreeMap::new(),
+            replaced: Vec::new(),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1215,6 +1273,7 @@ impl Rules {
             prelude,
             defined: BTreeMap::new(),
             older: BTreeMap::new(),
+            replaced: Vec::new(),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1293,7 +1352,11 @@ impl Rules {
     /// prelude's words among them; so is a rule whose pattern applies no
     /// word, which would be tried on every form.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
-        match self.define_all([(0, form)], &[]).into_iter().next() {
+        match self
+            .define_all([(0, form)], &[], &Default::default())
+            .into_iter()
+            .next()
+        {
             Some((_, refusal)) => Err(refusal),
             None => Ok(()),
         }
@@ -1304,30 +1367,36 @@ impl Rules {
     /// one definition, whatever each is named, tried in the order
     /// written: a rule and the refusal beside it, as the prelude writes
     /// them. A word an earlier document defined is defined anew: every
-    /// clause of the earlier definition is let go, as a concept defined
-    /// again is, so one definition of a word is in force at a time.
-    /// `older` is each word the document's rules of the older spelling
-    /// define, with the place and the rule as written.
+    /// clause of the earlier definition is let go, in either spelling, as
+    /// a concept defined again is, so one definition of a word is in force
+    /// at a time and no word is ever held by an earlier one. `older` is
+    /// each word the document's rules of the older spelling define, with
+    /// the place and the rule as written; one replaces an earlier
+    /// definition of its word the same way.
     ///
-    /// A definition is taken whole or not at all: where one clause of a
-    /// word is refused, every clause of the word is, each with its
-    /// reason, and nothing of the word is kept. A word that would have
-    /// two definitions in force at once, a rule about syntax and a rule
-    /// of the older spelling, is refused, each definition listed so its
-    /// author can choose ([`Error::Definitions`]): every rule of the word
-    /// the document writes is refused, in either spelling, and none is
-    /// kept. What is refused is given back, by its place.
+    /// A definition is taken whole or not at all. Where one clause of a
+    /// word is refused, here or anywhere else in the check, `spoiled`
+    /// naming the words of the clauses refused elsewhere, every clause of
+    /// the word is refused, each with its reason, and nothing of the word
+    /// is kept: an earlier document's definition of it stays in force, as
+    /// what a refused document defines is never kept. A word one document
+    /// defines in both spellings would have two definitions in force at
+    /// once, and is refused, each definition listed so its author can
+    /// choose ([`Error::Definitions`]): every rule of the word the
+    /// document writes is refused, in either spelling, and none is kept.
+    /// What is refused is given back, by its place.
     pub(crate) fn define_all<'a>(
         &mut self,
         forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
         older: &[(usize, String, String)],
+        spoiled: &std::collections::BTreeSet<String>,
     ) -> Vec<(usize, Refusal)> {
         let mut refused = Vec::new();
         // The document's rules by word, each word where it is first
         // written, its clauses in the order written; and the words a
         // clause of which is refused.
         let mut words: Vec<(String, Vec<Clause>)> = Vec::new();
-        let mut spoiled = std::collections::BTreeSet::new();
+        let mut spoiled = spoiled.clone();
         for (at, form) in forms {
             match self.read(form) {
                 Ok(rule) => {
@@ -1353,96 +1422,96 @@ impl Rules {
         for (word, clauses) in words {
             if spoiled.contains(&word) {
                 for (at, form, _) in &clauses {
-                    refused.push((
-                        *at,
-                        (
-                            Path::new(),
-                            Error::Refused(format!(
-                                "{form} is a clause of `{word}`, and another clause of \
-                                 `{word}` this document writes is refused: a word's definition \
-                                 is taken whole or not at all, so mend that clause"
-                            )),
-                        ),
-                    ));
+                    refused.push((*at, taken_whole(form, &word)));
                 }
                 continue;
             }
             let mine = written(&clauses);
+            if let Some(each) = older_beside(&word, &mine, older) {
+                refused.extend(clauses.iter().map(|(at, ..)| {
+                    (
+                        *at,
+                        (Path::new(), Error::Definitions(word.clone(), each.clone())),
+                    )
+                }));
+                torn.insert((word, each));
+                continue;
+            }
             if self.defined.get(&word) == Some(&mine) {
                 // The definition in force, given again.
                 continue;
             }
-            let mut each = Vec::new();
-            if let Some(rule) = self.older.get(&word) {
-                each.push(format!(
-                    "an earlier document's in the older spelling, {rule}"
-                ));
-            }
-            each.push(format!("this document's, {}", mine.join(" ")));
-            each.extend(
-                older
-                    .iter()
-                    .filter(|(_, other, _)| *other == word)
-                    .map(|(_, _, rule)| format!("this document's in the older spelling, {rule}")),
-            );
-            if each.len() > 1 {
-                for (at, ..) in &clauses {
-                    refused.push((
-                        *at,
-                        (Path::new(), Error::Definitions(word.clone(), each.clone())),
-                    ));
-                }
-                torn.insert(word);
-                continue;
-            }
             // An earlier document's definition of the word is let go
             // whole, whatever its clauses are named.
-            if self.defined.contains_key(&word) {
-                let prelude = self.prelude;
-                let mut at = 0;
-                self.rules.retain(|kept| {
-                    at += 1;
-                    at <= prelude || kept.word() != Some(word.as_str())
-                });
+            self.let_go_older(&word);
+            if self.defined.remove(&word).is_some() {
+                self.let_go(&word);
             }
             self.defined.insert(word, mine);
             self.rules
                 .extend(clauses.into_iter().map(|(_, _, rule)| rule));
         }
-        // A rule of the older spelling for a word a rule about syntax
-        // defines, this document's or an earlier one's, is the second
-        // definition of it.
-        for (at, word, rule) in older {
-            if torn.contains(word) {
-                let each = refused
-                    .iter()
-                    .find_map(|(_, (_, error))| match error {
-                        Error::Definitions(other, each) if other == word => Some(each.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                refused.push((*at, (Path::new(), Error::Definitions(word.clone(), each))));
-            } else if let Some(kept) = self.defined.get(word) {
-                refused.push((
-                    *at,
-                    (
-                        Path::new(),
-                        Error::Definitions(
-                            word.clone(),
-                            vec![
-                                format!("an earlier document's, {}", kept.join(" ")),
-                                format!("this document's in the older spelling, {rule}"),
-                            ],
-                        ),
-                    ),
-                ));
-            } else {
-                self.older.insert(word.clone(), rule.clone());
-            }
-        }
+        self.define_older(older, &torn, &spoiled, &mut refused);
         refused.sort_by_key(|(at, _)| *at);
         self.id.reset();
         refused
+    }
+
+    /// The older spelling's part of [`define_all`](Self::define_all),
+    /// which goes with that spelling: a rule of it replaces an earlier
+    /// document's definition of its word as a rule about syntax does;
+    /// beside this document's own rule about syntax for the word
+    /// (`torn`, with the definitions listed) it is refused, and so it is
+    /// where a clause of its word is refused (`spoiled`).
+    fn define_older(
+        &mut self,
+        older: &[(usize, String, String)],
+        torn: &std::collections::BTreeSet<(String, Vec<String>)>,
+        spoiled: &std::collections::BTreeSet<String>,
+        refused: &mut Vec<(usize, Refusal)>,
+    ) {
+        for (at, word, rule) in older {
+            if let Some((_, each)) = torn.iter().find(|(other, _)| other == word) {
+                refused.push((
+                    *at,
+                    (Path::new(), Error::Definitions(word.clone(), each.clone())),
+                ));
+            } else if spoiled.contains(word) {
+                refused.push((*at, taken_whole(rule, word)));
+            } else {
+                if self.defined.remove(word).is_some() {
+                    self.let_go(word);
+                }
+                self.older.insert(word.clone(), rule.clone());
+            }
+        }
+    }
+
+    /// An earlier document's definition of `word` in the older spelling
+    /// let go, which goes with that spelling: the expander that keeps
+    /// the older spelling's rules lets them go
+    /// ([`take_replaced`](Self::take_replaced)).
+    fn let_go_older(&mut self, word: &str) {
+        if self.older.remove(word).is_some() {
+            self.replaced.push(word.to_string());
+        }
+    }
+
+    /// Every clause a document defined for `word` let go.
+    fn let_go(&mut self, word: &str) {
+        let prelude = self.prelude;
+        let mut at = 0;
+        self.rules.retain(|kept| {
+            at += 1;
+            at <= prelude || kept.word() != Some(word)
+        });
+    }
+
+    /// The words whose definition in the older spelling a rule about
+    /// syntax has replaced since this was last asked: the older spelling's
+    /// rules of each are let go by the expander that keeps them.
+    pub(crate) fn take_replaced(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.replaced)
     }
 
     /// The rule about syntax `form` is, as a document may define one.

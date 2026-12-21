@@ -48,13 +48,19 @@ What this changes for you:
 - A later document that defines a word again replaced only the earlier
   clauses of the same `:name`, and stood beside the others, tried after
   them. It now replaces the earlier definition whole, every clause
-  whatever its name, as a concept defined again does. So does
-  `phase::Rules::define` called again for a word.
-- A document of which one clause of a word is refused (a refusal code
-  without a namespace, say) kept the word's other clauses when checked
-  form by form, as the whole definition. Every clause of the word is now
-  refused, the sound ones saying a definition is taken whole, and
-  nothing of the word is kept.
+  whatever its name, as a concept defined again does, in whichever
+  spelling either is written: a rule about syntax replaces a word the
+  older spelling defined, and the older spelling's rule is let go, and
+  the other way round. So does `phase::Rules::define` called again for
+  a word.
+- A document of which one clause of a word is refused, for whatever
+  reason (a refusal code without a namespace, a malformed `deduce`, a
+  name the notation keeps, a spelling not built), kept the word's other
+  clauses when checked form by form, as the whole definition. Every
+  clause of the word is now refused, the sound ones saying a definition
+  is taken whole, and nothing of the word is kept: an earlier
+  document's definition of it stays in force, as a refused document
+  defines nothing.
 - A document whose check is accepted keeps its definitions in the
   analyzer whether or not it is applied after, for macros as for
   concepts; that is not changed here (#1167).

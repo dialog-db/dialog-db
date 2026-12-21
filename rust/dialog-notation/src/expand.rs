@@ -2124,8 +2124,33 @@ impl Expander {
                 false => tree.clone(),
             })
             .collect();
-        let relations =
-            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        // A rule about syntax skipped spoils its word: a word's
+        // definition is taken whole, so its other clauses are refused too.
+        let spoiled: BTreeSet<String> = self
+            .skipping
+            .keys()
+            .filter_map(|at| crate::phase::expand::expanded_word(trees.get(*at)?))
+            .collect();
+        let relations = crate::phase::document::read(
+            &unskipped,
+            &mut self.relations,
+            &mut self.agreed,
+            &spoiled,
+        );
+        // A word a rule about syntax defines anew lets go of the older
+        // spelling's rules of it, an earlier document's definition.
+        for word in self.agreed.take_replaced() {
+            self.syntax
+                .retain(|rule| rule.prelude || rule.pattern.applies() != Some(word.as_str()));
+            if !self
+                .syntax
+                .iter()
+                .any(|rule| rule.pattern.applies() == Some(word.as_str()))
+            {
+                self.names.remove(&word);
+            }
+            self.read_state.reset();
+        }
         self.document_claims = relations.declared;
         let as_written = trees;
         let trees = relations.trees.clone();

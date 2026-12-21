@@ -309,6 +309,121 @@ fn a_word_with_a_refused_clause_is_refused_whole() {
     );
 }
 
+/// A definition is taken whole however its refused clause is refused:
+/// a `deduce` that is no rule about syntax as written (its `:assert` no
+/// set, a key no keyword), one that writes a name the notation keeps,
+/// and one refused after its rules are read (a spelling not built).
+/// Checked form by form, the sound clause is refused beside it, and a use
+/// of the word on the same analyzer is a form nothing defines.
+#[dialog_common::test]
+fn a_word_is_refused_whole_whatever_refuses_its_clause() {
+    for bad in [
+        "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2})",
+        "(deduce {:when #{(expand (app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
+        "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax (assert (card:a :dialog.n/x \"two\")))} :name :app/t2})",
+        "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax ([1 2] ?x))} :name :app/t2})",
+    ] {
+        let mut analyzer = Analyzer::new().expect("the prelude");
+        let checked = check_forms(
+            &mut analyzer,
+            &format!("{CARDS}{}{bad}\n", titling("app/title", "app/title", "one")),
+        );
+        let refused = refused_in(&checked);
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(whole), _] if whole.contains("taken whole")),
+            "{bad}: {refused:?}"
+        );
+        let used = refused_in(&check_forms(&mut analyzer, &format!("{CARDS}(app/title)")));
+        assert!(
+            matches!(used.as_slice(), [Error::Refused(why)] if why.starts_with("(app/title)")),
+            "{bad}: {used:?}"
+        );
+    }
+}
+
+/// Checked form by form, a document whose definition of a word anew is
+/// refused (one clause of it is) defines nothing of the word: the
+/// earlier document's definition stays in force, and the document's own
+/// use of the word expands by it, as what a refused definition would
+/// have replaced.
+#[dialog_common::test]
+fn a_refused_definition_anew_leaves_the_earlier_in_force() {
+    let mut analyzer = Analyzer::new().expect("the prelude");
+    let first = check_forms(
+        &mut analyzer,
+        &format!("{CARDS}{}", titling("app/title", "app/title", "one")),
+    );
+    assert_eq!(refused_in(&first), Vec::<Error>::new());
+    let again = check_forms(
+        &mut analyzer,
+        &format!(
+            "{CARDS}{}(deduce {{:when #{{(expand (app/title ?x))}} \
+             :assert #{{(refusal ?x \"no\" :bare)}} :name :app/t2}})\n(app/title)",
+            titling("app/title", "app/title", "two")
+        ),
+    );
+    let refused = refused_in(&again);
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(whole), Error::Refused(_)]
+            if whole.contains("taken whole")),
+        "{refused:?}"
+    );
+    let said = analyzed(&again);
+    assert!(
+        said.contains("\"one\"") && !said.contains("\"two\""),
+        "{said}"
+    );
+}
+
+/// A macro of the older spelling, read where a premise uses its word.
+const OLDER_TITLE: &str =
+    "(rule (syntax (xyz.card ?e title: ?t)) (expand (app/title ?e ?t)) (:variable ?e))\n";
+
+/// A use of `app/title` the older spelling's macro expands: a premise.
+const PREMISE: &str = "(select (app/title ?e ?t))";
+
+/// A later document's definition replaces the earlier one whole in
+/// whichever spelling either is written: a word the older spelling
+/// defined, written again as a rule about syntax, expands by it, and the
+/// older spelling's macro is let go; written again in the older spelling,
+/// a rule about syntax's word expands by that, and the rule about syntax
+/// is let go. No word is held for good by the spelling it was first
+/// defined in. So whether the analyzer checks whole or form by form.
+#[dialog_common::test]
+fn a_later_definition_replaces_the_earlier_in_either_spelling() {
+    for whole in [true, false] {
+        let mut checking = {
+            let mut analyzer = Analyzer::new().expect("the prelude");
+            move |text: &str| match whole {
+                true => check(&mut analyzer, text),
+                false => check_forms(&mut analyzer, text),
+            }
+        };
+        let older = checking(&format!("{CARDS}{OLDER_TITLE}{PREMISE}"));
+        assert_eq!(refused_in(&older), Vec::<Error>::new(), "whole: {whole}");
+        assert!(analyzed(&older).contains("(xyz.card ?e title: ?t)"));
+        let agreed = checking(&format!(
+            "{CARDS}{}(app/title)",
+            titling("app/title", "app/title", "one")
+        ));
+        assert_eq!(refused_in(&agreed), Vec::<Error>::new(), "whole: {whole}");
+        assert!(analyzed(&agreed).contains("\"one\""), "whole: {whole}");
+        let gone = refused_in(&checking(&format!("{CARDS}{PREMISE}")));
+        assert!(
+            matches!(gone.as_slice(), [Error::Refused(why)] if why.contains("`app/title` names no attribute")),
+            "whole: {whole}: {gone:?}"
+        );
+        let older = checking(&format!("{CARDS}{OLDER_TITLE}{PREMISE}"));
+        assert_eq!(refused_in(&older), Vec::<Error>::new(), "whole: {whole}");
+        assert!(analyzed(&older).contains("(xyz.card ?e title: ?t)"));
+        let gone = refused_in(&checking(&format!("{CARDS}(app/title)")));
+        assert!(
+            matches!(gone.as_slice(), [Error::Refused(why)] if why.starts_with("(app/title)")),
+            "whole: {whole}: {gone:?}"
+        );
+    }
+}
+
 /// The definition in force written again by a later document is the
 /// same definition, not a second: it is taken.
 #[dialog_common::test]
