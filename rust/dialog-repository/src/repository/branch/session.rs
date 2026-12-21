@@ -3,7 +3,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
@@ -12,9 +12,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
-    Speculation, Statement, sort_key,
+    Cardinality, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView,
+    LayerIndex, Layered, Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector,
+    SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -74,7 +74,7 @@ use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use dialog_query::rule::source::{
-    SourceMapError, body_variables, invalid_attr as source_invalid_attr,
+    SourceMapError, body_variables, invalid_attr as source_invalid_attr, names_attr,
 };
 use std::future::ready;
 use std::str::from_utf8;
@@ -133,6 +133,66 @@ pub struct QueryLayer<'a> {
     /// layers.
     layers: Option<Box<StackLayers<'a>>>,
     changes: Changes,
+    /// The source maps of the rules laid over the read, each by the rule
+    /// it describes: kept beside the overlay, not written into it, and
+    /// read only to say a refusal of a laid rule as written
+    /// ([`Ephemeral::laid_maps`]).
+    laid: Vec<(Entity, Value)>,
+}
+
+/// The `dialog.source/names` attribute, compared on every laid write.
+static NAMES: LazyLock<CorpusRelation> = LazyLock::new(names_attr);
+
+/// The writes a statement laid over a read makes: every one into the
+/// overlay's changes, as [`Overlaid`] makes it, but a rule's source map,
+/// which is kept beside them ([`QueryLayer::laid`]).
+struct Laying<'b> {
+    changes: &'b mut Changes,
+    laid: &'b mut Vec<(Entity, Value)>,
+}
+
+impl dialog_corpus::Update for Laying<'_> {
+    fn associate(&mut self, the: CorpusRelation, of: Entity, is: Value, cardinality: Cardinality) {
+        if the == *NAMES {
+            let map = (of, is);
+            if !self.laid.contains(&map) {
+                self.laid.push(map);
+            }
+            return;
+        }
+        Overlaid(&mut *self.changes).associate(the, of, is, cardinality);
+    }
+
+    fn dissociate(&mut self, the: CorpusRelation, of: Entity, is: Value) {
+        if the == *NAMES {
+            self.laid.retain(|(at, held)| *at != of || *held != is);
+            return;
+        }
+        Overlaid(&mut *self.changes).dissociate(the, of, is);
+    }
+
+    fn associate_in(
+        &mut self,
+        layer: Entity,
+        the: CorpusRelation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+    ) {
+        Overlaid(&mut *self.changes).associate_in(layer, the, of, is, cardinality);
+    }
+
+    fn dissociate_in(&mut self, layer: Entity, the: CorpusRelation, of: Entity, is: Value) {
+        Overlaid(&mut *self.changes).dissociate_in(layer, the, of, is);
+    }
+
+    fn import(&mut self, asset: dialog_corpus::Asset) {
+        Overlaid(&mut *self.changes).import(asset);
+    }
+
+    fn discard(&mut self, asset: dialog_corpus::Asset) {
+        Overlaid(&mut *self.changes).discard(asset);
+    }
 }
 
 /// The layers of a session a [`QueryLayer`] reads beside its lines.
@@ -260,7 +320,12 @@ impl<'a> QueryLayer<'a> {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
         // application's write.
-        statement.assert(&mut Overlaid(&mut self.changes));
+        // A rule's source map is kept beside the overlay, not written
+        // into it: it is read only if the rule is refused.
+        statement.assert(&mut Laying {
+            changes: &mut self.changes,
+            laid: &mut self.laid,
+        });
         self
     }
 
@@ -277,6 +342,11 @@ impl<'a> QueryLayer<'a> {
             ours.layout = ours.layout.or(theirs.layout);
         }
         other.changes.assert(&mut Overlaid(&mut self.changes));
+        for map in other.laid {
+            if !self.laid.contains(&map) {
+                self.laid.push(map);
+            }
+        }
         self
     }
 
@@ -455,11 +525,11 @@ impl<'a> QueryLayer<'a> {
     ) -> Ephemeral {
         let metadata = shared_metadata(views, operator);
         if self.changes.is_empty() {
-            return metadata;
+            return metadata.laying(self.laid.clone());
         }
         let mut overlay = self.changes.clone();
         metadata.export().assert(&mut overlay);
-        Ephemeral::holding(overlay)
+        Ephemeral::holding(overlay).laying(self.laid.clone())
     }
 
     /// Stage a query application. Call `.perform(&operator)` to execute.
@@ -3571,18 +3641,13 @@ impl<'a> QueryEnv<'a> {
         Ok(facts)
     }
 
-    /// The source maps the layers hold of `subject`, each map entity with
-    /// its names, sorted by entity.
-    async fn maps_held(
-        &self,
-        subject: &Entity,
-    ) -> Result<Vec<(Entity, Vec<Value>)>, EvaluationError> {
-        let mut maps = Vec::new();
-        for map in source::map_entities(self.held_facts(source::maps_of(subject)).await?) {
-            let names = source::names_values(self.held_facts(source::names_of(&map)).await?);
-            maps.push((map, names));
-        }
-        Ok(maps)
+    /// The source maps the layers hold of `subject`, and those laid
+    /// beside this query's own rules ([`Ephemeral::laid_maps`]), in the
+    /// order a pick reads them.
+    async fn maps_held(&self, subject: &Entity) -> Result<Vec<Value>, EvaluationError> {
+        let mut facts = self.held_facts(source::maps_of(subject)).await?;
+        facts.extend(self.overlay.laid_maps(subject));
+        Ok(source::map_values(facts))
     }
 
     /// `error`, refusing the rule stored under `rule`, with the variable
@@ -3609,7 +3674,7 @@ impl<'a> QueryEnv<'a> {
             None => source_bytes(self.held_facts(source_selector(rule)).await?)
                 .and_then(|body| body_variables(&body)),
         };
-        Ok(match source::pick(rule, maps, variables.as_ref()).map {
+        Ok(match source::pick(maps, variables.as_ref()).map {
             Some(map) => error.written(&map),
             None => error,
         })
@@ -3633,43 +3698,32 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Every source map the layers hold that this release does not read,
-    /// with why, sorted by map: one whose names do not decode, that is
-    /// stored under an entity its subject and names do not hash to, or
-    /// that names a variable the rule it describes does not hold. Such a
-    /// map is passed over where a refusal is said, and the rule runs as
-    /// before; this is where an application learns of it.
+    /// by the entity holding it and with why, sorted by entity: one whose
+    /// names do not decode, or that names a variable the rule it
+    /// describes does not hold. Such a map is passed over where a refusal
+    /// is said, and the rule runs as before; this is where an application
+    /// learns of it.
     pub(crate) async fn source_errors(
         &self,
     ) -> Result<Vec<(Entity, SourceMapError)>, EvaluationError> {
-        let mut subjects: Vec<(Entity, Entity)> = Vec::new();
+        let mut held: Vec<(Entity, Value)> = Vec::new();
         for fact in self.held_facts(source::every_map()).await? {
-            if let Value::Entity(subject) = fact.is {
-                let held = (fact.of, subject);
-                if !subjects.contains(&held) {
-                    subjects.push(held);
-                }
+            let fact = (fact.of, fact.is);
+            if !held.contains(&fact) {
+                held.push(fact);
             }
         }
-        subjects.sort();
+        held.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| source::order(x, y)));
         let mut errors: Vec<(Entity, SourceMapError)> = Vec::new();
-        let mut at = 0;
-        while at < subjects.len() {
-            let map = subjects[at].0.clone();
-            let of: Vec<Entity> = subjects[at..]
-                .iter()
-                .take_while(|(held, _)| *held == map)
-                .map(|(_, subject)| subject.clone())
-                .collect();
-            at += of.len();
-            let [subject] = of.as_slice() else {
-                errors.push((map, SourceMapError::Ambiguous));
-                continue;
-            };
-            let names = source::names_values(self.held_facts(source::names_of(&map)).await?);
-            let variables = source_bytes(self.held_facts(source_selector(subject)).await?)
-                .and_then(|body| body_variables(&body));
-            if let Err(error) = source::read_map(&map, subject, &names, variables.as_ref()) {
-                errors.push((map, error));
+        let mut variables: Option<(Entity, Option<BTreeSet<String>>)> = None;
+        for (subject, value) in held {
+            if variables.as_ref().is_none_or(|(of, _)| *of != subject) {
+                let body = source_bytes(self.held_facts(source_selector(&subject)).await?);
+                variables = Some((subject.clone(), body.and_then(|body| body_variables(&body))));
+            }
+            let known = variables.as_ref().and_then(|(_, known)| known.as_ref());
+            if let Err(error) = source::read_map(&value, known) {
+                errors.push((subject, error));
             }
         }
         Ok(errors)
@@ -3677,7 +3731,7 @@ impl<'a> QueryEnv<'a> {
 
     /// `dialog.source/invalid` rows: one per source map the layers hold
     /// and this release does not read ([`source_errors`](Self::source_errors)),
-    /// of the map's entity and valued with why, narrowed by the
+    /// of the entity holding the map and valued with why, narrowed by the
     /// selector's entity and value. Nothing stored under the attribute is
     /// read.
     async fn select_source_invalid(
@@ -3688,11 +3742,11 @@ impl<'a> QueryEnv<'a> {
             .source_errors()
             .await
             .map_err(|error| DialogCorpusError::Storage(format!("source maps: {error}")))?;
-        let rows: Vec<Fact> = errors
+        let mut rows: Vec<Fact> = errors
             .into_iter()
-            .map(|(map, error)| Fact {
+            .map(|(subject, error)| Fact {
                 the: SOURCE_INVALID.clone(),
-                of: map,
+                of: subject,
                 is: Value::String(error.to_string()),
             })
             .filter(|row| {
@@ -3700,6 +3754,7 @@ impl<'a> QueryEnv<'a> {
                     && input.value().is_none_or(|is| *is == row.is)
             })
             .collect();
+        rows.dedup();
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
         )))

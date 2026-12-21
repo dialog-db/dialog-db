@@ -3,9 +3,11 @@
 //! wrote, withdrawn with the rule, and never a reason a rule or a read
 //! fails.
 //!
-//! - A rule committed through the API writes one map beside it; two
-//!   spellings of one rule are one `rule:` entity and two maps, and a
-//!   refusal is said by the smallest map's names.
+//! - A rule committed through the API writes its map on its own entity,
+//!   one `dialog.source/names` value; two spellings of one rule are one
+//!   `rule:` entity holding two values, and a refusal is said by the
+//!   smallest's names. A rule laid over a query writes no map into the
+//!   query's overlay, and its refusal is said as written all the same.
 //! - A rule with no map (decoded from its body, as an earlier release or
 //!   a Rust caller holding only the body installs it) is said in its
 //!   stored names, `?~1`.
@@ -36,7 +38,7 @@ use futures_util::TryStreamExt as _;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::rules::source::read_map;
+use crate::rules::source::{map_values, order, read_map};
 use crate::{Branch, CommitError, RuleError};
 
 #[cfg(target_arch = "wasm32")]
@@ -155,21 +157,19 @@ async fn stored<S: PeerSpace>(
     Ok(facts)
 }
 
-/// The maps `branch` stores of `rule`, by entity.
+/// The maps `branch` stores on `rule`: its `dialog.source/names`
+/// values, in the order a pick reads them.
 async fn maps<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     rule: &Entity,
-) -> Result<Vec<Entity>> {
-    let mut maps: Vec<Entity> = stored(branch, operator, "dialog.source/of")
+) -> Result<Vec<Value>> {
+    let facts: Vec<Fact> = stored(branch, operator, "dialog.source/names")
         .await?
         .into_iter()
-        .filter(|fact| fact.is == Value::Entity(rule.clone()))
-        .map(|fact| fact.of)
+        .filter(|fact| fact.of == *rule)
         .collect();
-    maps.sort();
-    maps.dedup();
-    Ok(maps)
+    Ok(map_values(facts))
 }
 
 /// A branch holding two documents' titles, `doc:1`'s in `session:x`.
@@ -215,13 +215,38 @@ fn facts_of(rule: impl dialog_corpus::Statement) -> Changes {
     changes
 }
 
-/// What `branch` reports under the text attribute `the`, by entity.
+/// What `branch` reports under the text attribute `the`, by entity: every
+/// value of each, as a report holds one row per thing it reports.
 async fn reported<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     the: &str,
 ) -> Result<Vec<(Entity, String)>> {
-    answers(branch, operator, the).await
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    let query = ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({ "with": {
+            "value": { "the": the, "as": "text:", "cardinality": "many" }
+        }}))?,
+        terms,
+    };
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut found: Vec<(Entity, String)> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("value")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    Ok(found)
 }
 
 /// A rule committed through the API writes its map beside it; one with
@@ -247,7 +272,7 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         .await?;
     assert_eq!(
         maps(&branch, operator, &rule.this()).await?,
-        vec![map.entity(&rule.this())],
+        vec![map.encode()],
         "one map, beside the rule"
     );
 
@@ -266,6 +291,14 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
                 if layer == "?layer"
         ),
         "{committed:?}"
+    );
+    // Laid over a query, the map is kept beside the overlay, not in it.
+    let laid = branch.query().with(&placed);
+    assert!(
+        laid.changes()
+            .iter()
+            .all(|(_, the, _)| !the.as_str().starts_with("dialog.source/")),
+        "a laid rule writes no map into the overlay"
     );
     let bare = unmapped(&placed)?;
     assert!(bare.source_map().is_none(), "a decoded rule has no map");
@@ -326,10 +359,10 @@ async fn two_spellings_scenario<S: PeerSpace>(
         .await?;
     let rule = one.this();
     let mut expected = vec![
-        one.source_map().expect("a map").entity(&rule),
-        two.source_map().expect("a map").entity(&rule),
+        one.source_map().expect("a map").encode(),
+        two.source_map().expect("a map").encode(),
     ];
-    expected.sort();
+    expected.sort_by(order);
     assert_ne!(expected[0], expected[1], "two maps");
     assert_eq!(maps(&branch, operator, &rule).await?, expected);
     assert_eq!(
@@ -338,16 +371,16 @@ async fn two_spellings_scenario<S: PeerSpace>(
         "the rule answers once for each document"
     );
 
-    for order in [["layer", "place"], ["place", "layer"]] {
+    for written in [["layer", "place"], ["place", "layer"]] {
         let branch = seeded(operator, peer).await?;
-        let rules = [placed(order[0], "text")?, placed(order[1], "text")?];
+        let rules = [placed(written[0], "text")?, placed(written[1], "text")?];
         let entity = rules[0].this();
         assert_eq!(entity, rules[1].this());
         // The smallest map's names.
         let smallest = rules
             .iter()
             .map(|rule| rule.source_map().expect("a map"))
-            .min_by_key(|map| map.entity(&entity))
+            .min_by(|a, b| order(&a.encode(), &b.encode()))
             .expect("two maps");
         let said = format!("?{}", smallest.written("~1").expect("the layer is ~1"));
         // A commit refuses a placed deduction: each arrives as a peer's.
@@ -365,12 +398,12 @@ async fn two_spellings_scenario<S: PeerSpace>(
                     "placed: the rule concludes a fact in {said}, and a deduced fact is in no layer"
                 )
             )],
-            "{order:?}"
+            "{written:?}"
         );
         let invalid = reported(&branch, operator, "dialog.rule/invalid").await?;
         assert!(
             matches!(invalid.as_slice(), [(of, reason)] if *of == entity && reason.contains(&said)),
-            "{order:?}: {invalid:?}"
+            "{written:?}: {invalid:?}"
         );
         assert!(
             reported(&branch, operator, "dialog.source/invalid")
@@ -416,45 +449,29 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let tags = answers(&branch, operator, "doc/tag").await?;
     let entity = rule.this();
 
-    // Names that are no list, under an entity of the peer's choosing.
-    let undecodable: Entity = "source:undecodable".parse()?;
-    // A map naming `~9`, which the rule does not hold, stored under the
-    // entity it hashes to.
+    // Names that are no map, on the rule, as a peer may write them.
+    let undecodable = Value::String("layer".into());
+    // A map naming `~9`, which the rule does not hold.
     let unknown = SourceMap::new([Name {
         stored: "~9".into(),
         written: "ghost".into(),
     }])?;
     let mut foreign = Changes::new();
-    for (the, of, is) in [
-        (
-            "dialog.source/of",
-            undecodable.clone(),
-            Value::Entity(entity.clone()),
-        ),
-        (
-            "dialog.source/names",
-            undecodable.clone(),
-            Value::String("layer".into()),
-        ),
-    ] {
-        foreign.associate(the.parse()?, of, is, dialog_corpus::Cardinality::Many);
-    }
-    for (the, of, is) in unknown.facts(&entity) {
-        foreign.associate(the, of, is, dialog_corpus::Cardinality::Many);
+    for is in [undecodable.clone(), unknown.encode()] {
+        foreign.associate(
+            "dialog.source/names".parse()?,
+            entity.clone(),
+            is,
+            dialog_corpus::Cardinality::Many,
+        );
     }
     // And a placed rule a peer stored with a corrupt map beside it.
     let placed = placed("layer", "text")?;
     let bare = unmapped(&placed)?;
     let mut changes = facts_of(&bare);
     changes.associate(
-        "dialog.source/of".parse()?,
-        "source:broken".parse()?,
-        Value::Entity(placed.this()),
-        dialog_corpus::Cardinality::Many,
-    );
-    changes.associate(
         "dialog.source/names".parse()?,
-        "source:broken".parse()?,
+        placed.this(),
         Value::UnsignedInt(7),
         dialog_corpus::Cardinality::Many,
     );
@@ -471,16 +488,15 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
             "the rule answers as before"
         );
         let invalid = reported(branch, operator, "dialog.source/invalid").await?;
-        let unknown_entity = unknown.entity(&entity);
         assert_eq!(invalid.len(), 3, "{invalid:?}");
         assert!(
             invalid
                 .iter()
-                .any(|(of, why)| *of == undecodable && why.starts_with("undecodable:")),
+                .any(|(of, why)| *of == entity && why.starts_with("undecodable:")),
             "{invalid:?}"
         );
         assert!(
-            invalid.iter().any(|(of, why)| *of == unknown_entity
+            invalid.iter().any(|(of, why)| *of == entity
                 && why.starts_with("unknown:")
                 && why.contains("?~9")),
             "{invalid:?}"
@@ -488,8 +504,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         assert!(
             invalid
                 .iter()
-                .any(|(of, why)| of.to_string() == "source:broken"
-                    && why.starts_with("undecodable:")),
+                .any(|(of, why)| *of == placed.this() && why.starts_with("undecodable:")),
             "{invalid:?}"
         );
         let errors = reported(branch, operator, "dialog.rule/error").await?;
@@ -499,12 +514,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         );
     }
     // The corrupt map is reported by its own variant where it is read.
-    let held = read_map(
-        &undecodable,
-        &entity,
-        &[Value::String("layer".into())],
-        None,
-    );
+    let held = read_map(&undecodable, None);
     assert!(matches!(held, Err(SourceMapError::Undecodable { .. })));
     Ok(())
 }
@@ -671,11 +681,16 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let before = branch.revision();
     let committed = branch
         .transaction()
-        .assert(
-            dialog_query::the!("dialog.source/of")
-                .of("source:mine".parse::<Entity>()?)
-                .is(entity.clone()),
-        )
+        .assert({
+            let mut written = Changes::new();
+            written.associate(
+                "dialog.source/names".parse()?,
+                entity.clone(),
+                rule.source_map().expect("a map").encode(),
+                dialog_corpus::Cardinality::Many,
+            );
+            written
+        })
         .commit()
         .publish()
         .perform(operator)
@@ -684,13 +699,13 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         matches!(
             &committed,
             Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
-                if the.starts_with("dialog.source/of")
+                if the.starts_with("dialog.source/names")
         ),
         "{committed:?}"
     );
     assert_eq!(branch.revision(), before, "nothing is written");
     assert!(
-        stored(&branch, operator, "dialog.source/of")
+        stored(&branch, operator, "dialog.source/names")
             .await?
             .is_empty()
     );

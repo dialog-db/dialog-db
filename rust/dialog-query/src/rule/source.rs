@@ -8,30 +8,28 @@
 //! names beside the rule, and is read back only to say a stored name as
 //! it was written.
 //!
-//! The map is no part of the rule. It is an entity of its own,
-//! `source:<hash>`, hashed from the entity it describes and the names it
-//! holds, with two attributes ([`dialog_corpus::tree::SOURCE_STORAGE`]):
-//!
-//! - `dialog.source/of`, the entity it describes, a `rule:` today, and
-//!   any other the engine stores in a canonical spelling later;
-//! - `dialog.source/names`, bytes: dag-cbor, the encoding a rule's body
-//!   is stored in, of a map whose `names` is a list of maps, each with
-//!   the name as stored, `stored`, and as written, `written`. Bytes, not
-//!   a composite value, since building a composite and its reference for
-//!   every rule installed cost a rule install a third of its
-//!   instructions; dag-cbor costs a fraction of that.
+//! The map is no part of the rule's identity: it is one fact on the
+//! rule's own entity, beside its body, `dialog.source/names`
+//! ([`dialog_corpus::tree::SOURCE_STORAGE`]), whose value is bytes:
+//! dag-cbor, the encoding a rule's body is stored in, of a map whose
+//! `names` is a list of maps, each with the name as stored, `stored`,
+//! and as written, `written`. The attribute names no kind of entity, so
+//! a stored macro can keep its own map on its own entity under it.
 //!
 //! So the rule's identity is what it was, and two documents writing one
-//! rule under different names write one rule and two maps. A name is a
-//! map of its own so that it can carry more later (a span in the text it
-//! was written in): a reader takes the keys it knows and passes over the
-//! rest.
+//! rule under different names write one rule holding two values of the
+//! attribute. A rule whose every name is written as it is stored holds
+//! none. A name is a map of its own so that it can carry more later (a
+//! span in the text it was written in): a reader takes the keys it knows
+//! and passes over the rest. Maps carry names only for now.
+//!
+//! The encoding is bytes, not a composite value: building a composite and
+//! its reference for every rule installed cost a rule install a third of
+//! its instructions, and dag-cbor costs a fraction of that.
 
 use std::error::Error;
 
-use crate::identity;
 use crate::rule::canonical::Identity;
-use merkle_reference::Reference;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::{Arc, OnceLock};
@@ -42,11 +40,6 @@ use crate::rule::{DeductiveRule, InductiveRule};
 use crate::{Update, the};
 use dialog_corpus::Relation as CorpusRelation;
 use serde::{Deserialize, Serialize};
-
-/// The `dialog.source/of` attribute: the entity a source map describes.
-pub fn of_attr() -> CorpusRelation {
-    the!("dialog.source/of").into()
-}
 
 /// The `dialog.source/names` attribute: the names a source map holds,
 /// encoded as [`SourceMap::encode`] gives them.
@@ -92,12 +85,10 @@ pub enum SourceMapError {
         /// The stored name the body does not hold.
         name: String,
     },
-    /// The map holds more than one list of names, or describes more
-    /// than one entity.
+    /// A rule holds the map in a value no other map of it can be told
+    /// apart from: kept for a reader that finds two maps it cannot
+    /// order. No reader of this release raises it.
     Ambiguous,
-    /// The map is stored under an entity other than the one its subject
-    /// and names hash to ([`SourceMap::entity`]).
-    Forged,
 }
 
 impl Display for SourceMapError {
@@ -110,15 +101,9 @@ impl Display for SourceMapError {
                 f,
                 "unknown: the map names ?{name}, which the body it describes does not hold"
             ),
-            SourceMapError::Ambiguous => write!(
-                f,
-                "ambiguous: the map holds more than one list of names, or describes more than \
-                 one entity"
-            ),
-            SourceMapError::Forged => write!(
-                f,
-                "forged: the map is stored under an entity its subject and names do not hash to"
-            ),
+            SourceMapError::Ambiguous => {
+                write!(f, "ambiguous: the map cannot be told apart from another")
+            }
         }
     }
 }
@@ -230,13 +215,6 @@ impl SourceMap {
         }))
     }
 
-    /// The entity the map of `subject` is stored under:
-    /// `source:<hash>`, hashed from `subject` and the names, so two maps
-    /// of one rule are two entities and one map written twice is one.
-    pub fn entity(&self, subject: &Entity) -> Entity {
-        entity_of(subject, &self.bytes())
-    }
-
     /// Whether every stored name the map holds is a variable of
     /// `variables`, the names the body it describes holds: a map naming
     /// any other was not written for that body, and is not read.
@@ -252,26 +230,6 @@ impl SourceMap {
             None => Ok(()),
         }
     }
-
-    /// The facts of the map of `subject`: its `dialog.source/of` and its
-    /// `dialog.source/names`, under [`entity`](Self::entity).
-    pub fn facts(&self, subject: &Entity) -> [(CorpusRelation, Entity, Value); 2] {
-        let entity = self.entity(subject);
-        [
-            (of_attr(), entity.clone(), Value::Entity(subject.clone())),
-            (names_attr(), entity, self.encode()),
-        ]
-    }
-}
-
-/// The entity of the map of `subject` whose names are stored as `bytes`.
-fn entity_of(subject: &Entity, bytes: &[u8]) -> Entity {
-    let subject = subject.to_string();
-    let mut hashed = Vec::with_capacity(subject.len() + 1 + bytes.len());
-    hashed.extend_from_slice(subject.as_bytes());
-    hashed.push(0);
-    hashed.extend_from_slice(bytes);
-    identity::entity("source:", Reference::hash(&hashed))
 }
 
 /// The names as they are encoded.
@@ -359,8 +317,6 @@ struct Facts {
     subject: Entity,
     /// The map.
     map: SourceMap,
-    /// The entity it is stored under.
-    entity: Entity,
     /// Its names, encoded.
     names: Value,
 }
@@ -395,14 +351,10 @@ impl Written {
         let made = labelled
             .facts
             .get_or_init(|| {
-                SourceMap::of_labels(&labelled.labels).map(|map| {
-                    let bytes = map.bytes();
-                    Facts {
-                        subject: subject.clone(),
-                        entity: entity_of(subject, &bytes),
-                        names: Value::Bytes(bytes),
-                        map,
-                    }
+                SourceMap::of_labels(&labelled.labels).map(|map| Facts {
+                    subject: subject.clone(),
+                    names: map.encode(),
+                    map,
                 })
             })
             .as_ref()?;
@@ -410,18 +362,13 @@ impl Written {
         (made.subject == *subject).then_some(made)
     }
 
-    /// Record the map of `subject` into `update` as the engine's own.
+    /// Record the map of `subject` into `update` as the engine's own:
+    /// its `dialog.source/names`, on `subject`.
     pub(crate) fn record(&self, subject: &Entity, update: &mut impl Update) {
         if let Some(facts) = self.facts(subject) {
             update.record(
-                of_attr(),
-                facts.entity.clone(),
-                Value::Entity(subject.clone()),
-                dialog_corpus::Cardinality::Many,
-            );
-            update.record(
                 names_attr(),
-                facts.entity.clone(),
+                subject.clone(),
                 facts.names.clone(),
                 dialog_corpus::Cardinality::Many,
             );
@@ -431,12 +378,7 @@ impl Written {
     /// Withdraw the map of `subject` from `update` as the engine's own.
     pub(crate) fn unrecord(&self, subject: &Entity, update: &mut impl Update) {
         if let Some(facts) = self.facts(subject) {
-            update.unrecord(
-                of_attr(),
-                facts.entity.clone(),
-                Value::Entity(subject.clone()),
-            );
-            update.unrecord(names_attr(), facts.entity.clone(), facts.names.clone());
+            update.unrecord(names_attr(), subject.clone(), facts.names.clone());
         }
     }
 }
@@ -529,16 +471,5 @@ mod tests {
             map.check(&lacking),
             Err(SourceMapError::Unknown { name }) if name == "~1"
         ));
-    }
-
-    /// Two maps of one subject are two entities, and one map is one
-    /// entity however often it is made.
-    #[dialog_common::test]
-    fn it_names_a_map_by_its_subject_and_names() {
-        let subject = "rule:one".parse().expect("an entity");
-        let other = "rule:two".parse().expect("an entity");
-        assert_eq!(map().entity(&subject), map().entity(&subject));
-        assert_ne!(map().entity(&subject), map().entity(&other));
-        assert!(map().entity(&subject).to_string().starts_with("source:"));
     }
 }

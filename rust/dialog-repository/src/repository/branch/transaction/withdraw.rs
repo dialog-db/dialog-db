@@ -54,9 +54,9 @@ use crate::repository::branch::session::{Erased, select_from_source};
 use crate::repository::branch::upgrade::{Decoded, Read};
 use crate::repository::source::Source;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::{is_rule_storage, is_source_storage};
+use dialog_corpus::tree::is_rule_storage;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
-use dialog_query::rule::source::of_attr;
+use dialog_query::rule::source::names_attr;
 use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
@@ -239,50 +239,39 @@ pub(crate) async fn settle_retracted_rules(
     Ok(())
 }
 
-/// Withdraw every source map stored of the rule at `place`
+/// Withdraw every source map stored on the rule at `place`
 /// ([`dialog_query::rule::source`]), which no body is left at: a map
 /// says how a rule was written, and outlives no rule. A map the commit
-/// writes itself, as a rule's retraction through its statement
-/// withdraws its own, is left to that write.
+/// retracts itself, as a rule's retraction through its statement
+/// withdraws its own, is not retracted twice.
 async fn withdraw_maps(
     source: &Source,
     env: &Erased,
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
-    let mut maps: Vec<Entity> = stored(
+    let names = names_attr();
+    let held = stored(
         source,
         env,
-        Selector::new()
-            .the(of_attr())
-            .is(Value::Entity(place.clone())),
+        Selector::new().the(names.clone()).of(place.clone()),
     )
-    .await?
-    .into_iter()
-    .map(|(_, map, _)| map)
-    .collect();
-    maps.sort();
-    maps.dedup();
-    for map in maps {
-        if changes.iter().any(|(at, _, _)| *at == map) {
-            continue;
-        }
-        let mut cells: Vec<(Relation, Vec<Change>)> = Vec::new();
-        for (the, _, is) in stored(source, env, Selector::new().of(map.clone())).await? {
-            if !is_source_storage(the.as_str()) {
-                continue;
-            }
-            match cells.iter_mut().find(|(held, _)| *held == the) {
-                Some((_, cell)) => cell.push(Change::Retract(is)),
-                None => cells.push((the, vec![Change::Retract(is)])),
-            }
-        }
-        for (the, cell) in cells {
-            // The engine's own retraction, written as machinery.
-            changes.mark_recorded(None, &the, &map);
-            changes.put_cell(the, map.clone(), cell);
+    .await?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    let mut cell = changes.take_cell(&names, place);
+    for (_, _, is) in held {
+        let retracted = cell
+            .iter()
+            .any(|change| matches!(change, Change::Retract(held) if *held == is));
+        if !retracted {
+            cell.push(Change::Retract(is));
         }
     }
+    // The engine's own retraction, written as machinery.
+    changes.mark_recorded(None, &names, place);
+    changes.put_cell(names, place.clone(), cell);
     Ok(())
 }
 

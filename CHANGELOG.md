@@ -21,16 +21,16 @@ Draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone 1.2).
 A rule is stored in its canonical spelling, which renames every
 variable but `this` to `~N`, so a refusal read from a stored body said
 `?~1` where its author wrote `?layer`. A rule installed through the API
-now writes a source map beside it: an entity of its own,
-`source:<hash>` of the rule's entity and the names, holding
-`dialog.source/of` (the rule) and `dialog.source/names` (bytes: the
-dag-cbor a rule's body is stored in, of a list of maps, each a name as
-stored, `stored`, and as written, `written`). The map is
-no part of the rule: the rule's `rule:` entity and body are what they
-were, and two documents writing one rule under different names write one
-rule and two maps. It is read only where a refusal reaches a person.
-Maps carry names only for now: no spans. A name is a map of its own, and
-a reader passes over keys it does not know, so a later release can add a
+now writes its source map beside its body: one fact on the rule's own
+entity, `dialog.source/names`, whose value is bytes (the dag-cbor a
+rule's body is stored in, of a list of maps, each a name as stored,
+`stored`, and as written, `written`). A rule whose every name is written
+as it is stored writes none. The map is no part of the rule's identity:
+the rule's `rule:` entity and body are what they were, and two documents
+writing one rule under different names write one rule holding two values
+of the attribute. It is read only where a refusal reaches a person. Maps
+carry names only for now: no spans. A name is a map of its own, and a
+reader passes over keys it does not know, so a later release can add a
 span without this one refusing the map.
 
 What this changes for you:
@@ -40,38 +40,43 @@ What this changes for you:
   (`EvaluationError::RefusedRule`), `dialog.rule/error` and
   `dialog.rule/invalid` rows, and a read's `Entry::RuleSkipped` (and so
   the notation's `LeftOut::Rule`). Where a rule holds several maps, the
-  one under the smallest `source:` entity that reads is used.
+  smallest value that reads is used; a commit's refusal uses the map the
+  commit itself writes.
+- A rule laid over a query (`QueryLayer::with`, a subscription's
+  `with`) keeps its map beside the query's overlay, not in it.
 - A rule with no map, one decoded from its stored body or stored by an
   earlier release, is said in its stored names, `?~1`, as before.
   `Branch::upgrade_rules` writes no map.
 - New: `dialog.source/invalid`, answered like `dialog.rule/invalid`: one
   row per map the branch holds and does not read (its names do not
-  decode, it is stored under an entity it does not hash to, it describes
-  more than one entity, or it names a variable the rule's body does not
-  hold), valued with why. Such a map is passed over; the rule runs as
-  before.
-- Retracting a rule withdraws its maps, by its statement or by its body
-  alone (as `(retract rule:…)` does): once no body is left under the
-  rule's entity, the commit withdraws every map of it.
+  decode, or it names a variable the rule's body does not hold), of the
+  entity holding it and valued with why. Such a map is passed over; the
+  rule runs as before.
+- Retracting a rule withdraws its maps in the same commit, by its
+  statement or by its body alone (as `(retract rule:…)` does): once no
+  body is left under the rule's entity, the commit withdraws every
+  `dialog.source/names` value on it.
 - `dialog.source/*` is reserved: an application's own write of one is
   refused, `CommitError::Fact(ReservedRelation)`.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
-  `SourceMapError`, `body_variables`, and the attributes `of_attr`,
-  `names_attr` and `invalid_attr`; `DeductiveRule::source_map` and
+  `SourceMapError`, `body_variables`, and the attributes `names_attr`
+  and `invalid_attr`; `DeductiveRule::source_map` and
   `InductiveRule::source_map`; in `dialog_corpus::tree`,
   `SOURCE_STORAGE` and `is_source_storage`. `AnalyzedRule` has a new
   public field, `written`.
 
 #### Compatibility and migration
 
-- Additive. A rule installed through the API writes two more facts, on
-  an entity of their own; nothing stored is rewritten, no key changes and
-  no rule's identity moves.
+- Additive. A rule installed through the API writes one more fact, on
+  its own entity, where its names differ from its stored ones; nothing
+  stored is rewritten, no key changes and no rule's identity moves.
 - An older replica holds no maps and reads as before, its refusals in
   stored names. Nothing to run.
-- An older release syncing what this one writes holds `dialog.source/*`
-  as facts it never reads: its arrival path neither refuses nor sets
-  aside an unknown `dialog.` attribute, and no rule resolution reads it.
+- An older release syncing what this one writes holds
+  `dialog.source/names` as a fact it never reads: its arrival path
+  neither refuses nor sets aside an unknown `dialog.` attribute, and its
+  rule discovery, rules key and induction read only `dialog.rule/*` on a
+  rule's entity.
 - Embedders: nothing to run for this change.
 
 Why: a refusal is for the author to act on, and should name what they

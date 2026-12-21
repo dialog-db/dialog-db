@@ -19,7 +19,8 @@ use std::sync::LazyLock;
 
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
+    Value,
 };
 use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
@@ -33,7 +34,7 @@ use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
-use dialog_query::rule::source::{SourceMap, body_variables, names_attr, of_attr};
+use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -964,43 +965,27 @@ fn refuse_body(
 }
 
 /// The source map of `rule` the commit's writes `written` hold, bound
-/// for the primary or into a layer: the first by entity that reads
-/// against the body `body` ([`source::pick`]).
+/// for the primary or into a layer: the first in order that reads
+/// against the body `body` ([`source::pick`]). The commit's own maps are
+/// its author's, so a map the branch held before is not asked.
 fn written_in(written: &Staged, rule: &Entity, body: &[u8]) -> Option<SourceMap> {
-    let mut maps: BTreeMap<Entity, Vec<Value>> = BTreeMap::new();
-    for map in source::map_entities(written.scan(&source::maps_of(rule))) {
-        let names = source::names_values(written.scan(&source::names_of(&map)));
-        maps.entry(map).or_default().extend(names);
-    }
-    let of = of_attr();
+    let mut facts = written.scan(&source::maps_of(rule));
     let names = names_attr();
-    let subject = Value::Entity(rule.clone());
     for (_, share) in written.shares() {
-        let held: Vec<Entity> = share
-            .iter()
-            .filter_map(|(map, the, change)| match change {
-                Change::Assert(is, _) if *the == of && *is == subject => Some(map.clone()),
-                _ => None,
-            })
-            .collect();
-        for map in held {
-            let values = share.iter().filter_map(|(at, the, change)| match change {
-                Change::Assert(is, _) if *at == map && *the == names => Some(is.clone()),
-                _ => None,
-            });
-            let entry = maps.entry(map.clone()).or_default();
-            for value in values {
-                if !entry.contains(&value) {
-                    entry.push(value);
-                }
-            }
-        }
+        facts.extend(share.iter().filter_map(|(of, the, change)| match change {
+            Change::Assert(is, _) if *the == names && of == rule => Some(Fact {
+                the: the.clone(),
+                of: of.clone(),
+                is: is.clone(),
+            }),
+            _ => None,
+        }));
     }
-    if maps.is_empty() {
+    if facts.is_empty() {
         return None;
     }
     let variables = body_variables(body);
-    source::pick(rule, maps.into_iter().collect(), variables.as_ref()).map
+    source::pick(source::map_values(facts), variables.as_ref()).map
 }
 
 /// The first layer `rule` names whose name is no layer: its scheme is

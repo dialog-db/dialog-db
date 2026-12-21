@@ -2959,6 +2959,7 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             for (of, the, change) in installed.iter() {
                 if let dialog_corpus::Change::Assert(..) = change
                     && *of == rule.this()
+                    && !the.as_str().starts_with("dialog.source/")
                 {
                     associate(&mut stored, the.clone(), &shared, change.value().clone());
                 }
@@ -2975,12 +2976,14 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
         );
         // What the rule naming `mail:box` holds there, body and indexes:
         // the facts its install writes of the rule, under the shared
-        // entity. Its source map is an entity of its own.
+        // entity, but the source map the earlier release did not write.
         let mut alone = Changes::new();
         mail.clone().assert(&mut alone);
         let mut expected: Vec<(String, Value)> = alone
             .iter()
-            .filter(|(of, _, _)| **of == mail.this())
+            .filter(|(of, the, _)| {
+                **of == mail.this() && !the.as_str().starts_with("dialog.source/")
+            })
             .filter_map(|(_, the, change)| match change {
                 dialog_corpus::Change::Assert(..) => {
                     Some((the.to_string(), change.value().clone()))
