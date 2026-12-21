@@ -50,6 +50,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{self, Edition, Publish, Resolve};
 use dialog_search_tree::nodes;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -629,6 +630,35 @@ pub(crate) fn carry_footprint(
     if let Some(footprint) = footprint {
         cache.record_footprint(revision.clone(), footprint);
     }
+}
+
+/// Carry the revoked identifiers cached at `previous` forward to
+/// `revision`, with `revoked`, the identifiers the commit revokes, added.
+/// The set is a superset filter: a declaration or a withdrawal removes a
+/// revocation and nothing here, which is safe, as dispatch confirms an
+/// identifier the set holds with an exact probe before it calls an effect
+/// dormant. So the cost of a commit stays flat in the revocations a
+/// branch holds: no commit rescans them. The same set is shared when the
+/// commit revokes nothing new.
+pub(crate) fn carry_revocations<'a>(
+    cache: &SharedRuleCache,
+    previous: Option<&Revision>,
+    revision: &Revision,
+    revoked: impl Iterator<Item = &'a str>,
+) {
+    let held: Option<Arc<BTreeSet<String>>> = match previous {
+        None => Some(Arc::default()),
+        Some(previous) => cache.revocations(previous),
+    };
+    let Some(mut held) = held else {
+        return;
+    };
+    for identifier in revoked {
+        if !held.contains(identifier) {
+            Arc::make_mut(&mut held).insert(identifier.to_owned());
+        }
+    }
+    cache.record_revocations(revision.clone(), held);
 }
 
 impl Branch {
