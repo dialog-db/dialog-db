@@ -341,6 +341,7 @@ fn word(error: &Error) -> &'static str {
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
         Error::Supplants(..) => "supplants",
+        Error::Overlaps(..) => "overlaps",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",

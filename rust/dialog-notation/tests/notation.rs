@@ -5693,3 +5693,132 @@ async fn it_reads_a_concept_past_a_peers_facts_of_another_attribute_of_its_name(
     );
     Ok(())
 }
+
+/// A claim of a name beside a claim of that name naming another
+/// attribute, of a value that overlaps it, is refused at the check,
+/// `Error::Overlaps`, and nothing is written; what read the name before
+/// answers as before (#1187). A read typed as either one's value would
+/// fit both, so no read or write of the name could choose.
+#[dialog_common::test]
+async fn it_refuses_a_claim_whose_value_overlaps_another_of_its_name() -> Result<()> {
+    const BASE: &str = "(claim (:c/k natural) :xyz.c/k) (assert (c:1 :c/k 1))";
+    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";
+    let cases: [(&str, &str, &str, &str, bool); 5] = [
+        (
+            "`any` over a concept's `natural`",
+            CONCEPT,
+            "(select (?t :k/a {:x ?x}))",
+            "(claim (:k/a {:x any}) :xyz.k/a)",
+            true,
+        ),
+        (
+            "`integer` over a concept's `natural`",
+            CONCEPT,
+            "(select (?t :k/a {:x ?x}))",
+            "(claim (:k/a {:x integer}) :xyz.k/a)",
+            true,
+        ),
+        (
+            "`any` over a claim of an earlier document",
+            WRITTEN,
+            "(select (?t :k/n ?n))",
+            "(claim (:k/n any) :abc.k/n)",
+            false,
+        ),
+        (
+            "`integer` over a claim of an earlier document",
+            WRITTEN,
+            "(select (?t :k/n ?n))",
+            "(claim (:k/n integer) :abc.k/n)",
+            false,
+        ),
+        (
+            "two overlapping claims in one document",
+            WRITTEN,
+            "(select (?t :k/n ?n))",
+            "(claim (:k/m natural) :xyz.k/m) (claim (:k/m any) :abc.k/m)",
+            false,
+        ),
+    ];
+    for (case, earlier, select, later, concept) in cases {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{BASE} {earlier}")).await?;
+        let answered = report(&mut notebook, select).await?;
+        assert!(!answered.is_empty(), "{case}: the earlier select answers");
+        let before = notebook.branch.revision();
+        let refused = notebook
+            .submit(later)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::Overlaps(_, _, by))) if *by == concept),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(notebook.branch.revision(), before, "{case}");
+        assert_eq!(report(&mut notebook, select).await?, answered, "{case}");
+    }
+    Ok(())
+}
+
+/// A claim that overlaps two claims of its name is refused naming the
+/// same one whichever order the two were declared in (#1187).
+#[dialog_common::test]
+async fn it_refuses_a_claim_overlapping_two_naming_one_whatever_their_order() -> Result<()> {
+    const NATURAL: &str = "(claim (:k/n natural) :xyz.k/n)";
+    const TEXT: &str = "(claim (:k/n text) :abc.k/n)";
+    let mut said = Vec::new();
+    for earlier in [format!("{NATURAL} {TEXT}"), format!("{TEXT} {NATURAL}")] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&earlier).await?;
+        let refused = notebook
+            .submit("(claim (:k/n any) :def.k/n)")
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        let Err(Ok(error @ Error::Overlaps(_, _, false))) = refused else {
+            panic!("{earlier}: {refused:?}");
+        };
+        said.push(error.to_string());
+    }
+    assert_eq!(said[0], said[1]);
+    Ok(())
+}
+
+/// Claims of one name of disjoint values are kept beside each other, as
+/// two attributes: a typed read picks each, and a bare read, which fits
+/// both, is refused listing them (#1187, the line from the other side).
+#[dialog_common::test]
+async fn it_keeps_claims_of_one_name_and_disjoint_values_each_picked_by_a_typed_read() -> Result<()>
+{
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/k natural) :xyz.c/k)
+             (assert (c:1 :c/k 1))
+             (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
+        )
+        .await?;
+    notebook
+        .submit(
+            r#"(claim (:k/a {:x text}) :xyz.k/a)
+               (assert (c:2 :k/a {:x "two"}))"#,
+        )
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :k/a {:x (natural ?x)}))").await?,
+        vec!["(c:1 :k/a {:x 1})"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (?t :k/a {:x (text ?x)}))").await?,
+        vec![r#"(c:2 :k/a {:x "two"})"#]
+    );
+    let ambiguous = notebook
+        .submit("(select (?t :k/a {:x ?x}))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&ambiguous, Err(Ok(Error::Several(_, listed, _))) if listed.len() == 2),
+        "{ambiguous:?}"
+    );
+    Ok(())
+}

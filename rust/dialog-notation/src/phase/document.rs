@@ -409,7 +409,7 @@ fn declare_with(
                             Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
                         ),
                     )),
-                    None => match relations.supplants(&claim) {
+                    None => match relations.refusal(&claim) {
                         Some(error) => refused.push((at, (Vec::new(), error))),
                         None => {
                             declared.push((at, claim.clone()));
@@ -487,7 +487,7 @@ fn infer(
                 .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
-                Ok(declared) => match relations.supplants(&declared) {
+                Ok(declared) => match relations.refusal(&declared) {
                     Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
                     None => relations.declare(declared),
                 },

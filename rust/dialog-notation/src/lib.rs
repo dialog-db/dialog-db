@@ -382,6 +382,7 @@ impl Error {
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::Overlaps(a, b, c) => Error::Overlaps(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -501,6 +502,21 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
              declare it as before"
         ),
     }
+}
+
+/// What [`Error::Overlaps`] says: `claim` would stand beside `earlier`, a
+/// claim as written, or the relation a concept inferred its claim of,
+/// with a value no read could tell from it.
+fn overlaps(claim: &str, earlier: &str, concept: bool) -> String {
+    let beside = match concept {
+        true => format!("the claim a concept of {earlier} gave it"),
+        false => earlier.to_string(),
+    };
+    format!(
+        "{claim} would stand beside {beside}, and a read typed as either one's value fits \
+         both, so no read or write of the name could choose between them; give the claim \
+         another name, or type its value so the two hold no value in common"
+    )
 }
 
 /// A write of a relation a concept derives ([`Error::Derived`]).
@@ -926,6 +942,15 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A claim of a name beside a claim of that name naming another
+    /// attribute, of a value that overlaps it: a read typed as either
+    /// fits both, so no read or write of the name could choose between
+    /// them. The claim as written, the claim it overlaps (as written, or
+    /// the concept's relation where a concept inferred it), and whether
+    /// a concept did. Claims of disjoint values are kept beside each
+    /// other, a typed read telling them apart.
+    #[error("{}", overlaps(.0, .1, *.2))]
+    Overlaps(String, String, bool),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

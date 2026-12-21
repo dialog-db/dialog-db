@@ -141,6 +141,39 @@ impl Type {
         }
     }
 
+    /// The read typed as closely as the notation can write it, by which a
+    /// read picks a claim of this value from claims of its name of other
+    /// values: `(natural ?v)` for `natural`, `{:x (text ?v)}` for a
+    /// record of `:x text`. What a read cannot type, `any`, a listing, a
+    /// keyed collection, is a variable, which fits every claim.
+    pub(crate) fn pattern(&self) -> Syntax {
+        let typed = |word: &str| match crate::primitive::TYPES.contains(&word) {
+            true => super::apply(word, vec![Syntax::Variable("v".into())]),
+            false => Syntax::Variable("v".into()),
+        };
+        match self {
+            Type::Word(word) => typed(word),
+            Type::Keyword | Type::Enum(_) => typed("keyword"),
+            Type::Record(members) => match self.form() {
+                Syntax::Map(keys) => Syntax::Map(
+                    keys.into_iter()
+                        .zip(members)
+                        .map(|((key, _), (_, field))| {
+                            let kind = field.kind.pattern();
+                            let kind = match field.optional {
+                                true => super::apply("option", vec![kind]),
+                                false => kind,
+                            };
+                            (key, kind)
+                        })
+                        .collect(),
+                ),
+                _ => Syntax::Variable("v".into()),
+            },
+            Type::Any | Type::Keyed { .. } => Syntax::Variable("v".into()),
+        }
+    }
+
     /// Whether it is a positional relation, `{position entity}`: a
     /// collection whose key is a position.
     pub fn positional(&self) -> bool {
@@ -1134,6 +1167,43 @@ impl Relations {
             (known.same_signature(claim) || (claim.concept && known.concept))
                 && known.the != claim.the
         })
+    }
+
+    /// A claim of `claim`'s name naming another attribute whose value
+    /// overlaps `claim`'s: a read typed as either one's value fits the
+    /// other too, so no read of the name could choose between them
+    /// ([`crate::Error::Overlaps`]). Claims of disjoint values, which a
+    /// typed read tells apart, are kept beside each other. Of several,
+    /// the least by its written form, whatever order they were declared
+    /// in.
+    pub(crate) fn overlapped(&self, claim: &Claim) -> Option<&Claim> {
+        self.claims
+            .get(&claim.name)?
+            .iter()
+            .filter(|known| {
+                known.the != claim.the
+                    && (known.value.misfit(&claim.value.pattern()).is_none()
+                        || claim.value.misfit(&known.value.pattern()).is_none())
+            })
+            .min_by_key(|known| known.form.to_string())
+    }
+
+    /// The refusal of `claim` where it would take the place of a claim
+    /// ([`Self::supplanted`]) or overlap one ([`Self::overlapped`]).
+    pub(crate) fn refusal(&self, claim: &Claim) -> Option<crate::Error> {
+        if let Some(error) = self.supplants(claim) {
+            return Some(error);
+        }
+        let known = self.overlapped(claim)?;
+        let earlier = match known.concept {
+            true => format!(":{}", known.name),
+            false => known.form.to_string(),
+        };
+        Some(crate::Error::Overlaps(
+            claim.form.to_string(),
+            earlier,
+            known.concept,
+        ))
     }
 
     /// The refusal of `claim`, written as `form`, where it would take the
