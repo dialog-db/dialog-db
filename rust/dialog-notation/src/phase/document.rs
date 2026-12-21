@@ -463,30 +463,36 @@ fn infer(
     // The head of the first definition of each concept that infers its
     // claim, and the record it gave.
     let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
+    let mut expanded: Vec<(usize, Expanded)> = Vec::new();
     for &at in deriving {
-        let tree = &trees[at];
-        let Expanded { cores, claims } = match rules.expanded_all(tree) {
-            Ok(Some(expanded)) => expanded,
-            Ok(None) => continue,
-            Err(refusal) => {
-                refused.push((at, refusal));
-                continue;
-            }
-        };
-        // A claim no rule of the form is named for is one of a
-        // relation of the expansion's own, declared as written.
+        match rules.expanded_all(&trees[at]) {
+            Ok(Some(found)) => expanded.push((at, found)),
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
+    }
+    // A claim no rule of the form is named for is one of a relation of
+    // the expansion's own, declared as written. Each is declared before
+    // any concept infers a claim, so a concept over it reads as it says
+    // wherever in the document it is written: a concept written before
+    // the form that declares its claim does not infer a second claim of
+    // that name.
+    for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores
                 .iter()
-                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+                .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
                 Ok(declared) => relations.declare(declared),
-                Err((_, error)) => refused.push((at, (vec![Segment::Item(0)], error))),
+                Err((_, error)) => refused.push((*at, (vec![Segment::Item(0)], error))),
             }
         }
-        for core in &cores {
-            let declared = owned(&claims, core);
+    }
+    for (at, Expanded { cores, claims }) in &expanded {
+        let (at, tree) = (*at, &trees[*at]);
+        for core in cores {
+            let declared = owned(claims, core);
             let own = declared.is_none();
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
