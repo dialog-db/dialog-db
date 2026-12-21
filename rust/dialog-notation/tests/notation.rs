@@ -5653,9 +5653,8 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
 /// A head fold whose value the premises read as several kinds, none of
 /// them the head's claim's, is refused naming the same kind whatever
 /// order the premises are written in: the least by its written form.
-/// So is one whose value is tied, `(?n = ?a)`, to values read as several
-/// kinds: what the ties bind it to is merged, not taken from the premise
-/// written first. Every order of the premises is tried.
+/// Every order of the premises is tried. A value tied, `(?n = ?a)`, to
+/// values read as several kinds is not yet alike in every order (#1202).
 #[dialog_common::test]
 fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
@@ -5677,20 +5676,10 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
         }
         all
     }
-    let cases: [(&[&str], &str); 3] = [
-        (
-            &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
-            "boolean",
-        ),
-        (
-            &["(?c :c/t* ?a)", "(?c :c/b* ?b)", "(?n = ?a)", "(?n = ?b)"],
-            "boolean",
-        ),
-        (
-            &["(?c :c/v* ?a)", "(?c :c/t* ?b)", "(?n = ?a)", "(?n = ?b)"],
-            "text",
-        ),
-    ];
+    let cases: [(&[&str], &str); 1] = [(
+        &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
+        "boolean",
+    )];
     for (premises, bound) in cases {
         for order in orders(premises) {
             let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
@@ -5708,36 +5697,6 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
                 "{select}: {found:?}"
             );
         }
-    }
-    Ok(())
-}
-
-/// A head fold of a variable tied to a natural and to an integer, into a
-/// claim of `natural`, is refused in every order of its premises: the
-/// variable is read as both, as one read by two relations is, and an
-/// integer is no natural.
-#[dialog_common::test]
-fn it_refuses_a_head_fold_tied_to_two_types_in_every_order() -> Result<()> {
-    const CLAIMS: &str = "(claim (:c/n* natural) :xyz.c/n)
-         (claim (:c/i* integer) :xyz.c/i)
-         (claim (:out/m natural) :xyz.out/m)";
-    let ties = ["(?n = ?a)", "(?n = ?b)"];
-    for (first, second) in [(ties[0], ties[1]), (ties[1], ties[0])] {
-        let select =
-            format!("(select (?c :out/m (max ?n)) (?c :c/n* ?a) (?c :c/i* ?b) {first} {second})");
-        let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
-            &format!("{CLAIMS} {select}"),
-        );
-        let found = checked
-            .refusals()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
-        assert!(
-            matches!(&found.refusal, Some(Error::Mistyped(mistyped))
-                if mistyped.bound == "integer" && mistyped.folds),
-            "{select}: {found:?}"
-        );
     }
     Ok(())
 }

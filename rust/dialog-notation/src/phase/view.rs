@@ -1907,18 +1907,10 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
                 _ => {}
             }
         }
-        // What one round learns of a variable from several premises is
-        // merged, never taken from the premise written first: premises
-        // are a set, so what a variable is bound to does not hang on
-        // their order.
-        let mut gathered: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
-        for (name, kind) in learned {
-            gathered.entry(name).or_default().push(kind);
-        }
         let mut changed = false;
-        for (name, kinds) in gathered {
+        for (name, kind) in learned {
             if let Entry::Vacant(entry) = types.entry(name) {
-                entry.insert(merged(kinds));
+                entry.insert(kind);
                 changed = true;
             }
         }
@@ -2424,33 +2416,6 @@ pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
             .find(|kind| !holds(field, kind))
             .map(|kind| kind.form().to_string()),
         bound => (!fits(field, bound)).then(|| bound.said()),
-    }
-}
-
-/// What several premises bind one variable to, as one bound, whatever
-/// order they are in. Types merge as several reads of the variable do,
-/// into [`Bound::All`] of each type once, in the order of their written
-/// forms. Any other bound is taken by the least of its debug spellings,
-/// as no merge of it means more.
-fn merged(bounds: Vec<Bound>) -> Bound {
-    let mut kinds: Vec<Type> = Vec::new();
-    for bound in &bounds {
-        match bound {
-            Bound::Typed(kind) => kinds.push(kind.clone()),
-            Bound::All(all) => kinds.extend(all.iter().cloned()),
-            _ => {
-                return bounds
-                    .into_iter()
-                    .min_by_key(|bound| format!("{bound:?}"))
-                    .unwrap_or(Bound::Number);
-            }
-        }
-    }
-    kinds.sort_by_key(|kind| kind.form().to_string());
-    kinds.dedup_by_key(|kind| kind.form().to_string());
-    match kinds.len() {
-        1 => Bound::Typed(kinds.remove(0)),
-        _ => Bound::All(kinds),
     }
 }
 

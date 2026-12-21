@@ -25,10 +25,7 @@ orders as it pleases, so nothing may depend on their order. Each check
 is now a pass over every premise, and a refusal names the least of the
 premises a pass finds, by its written form. A value the premises read
 as several kinds, none of them the head's claim's, is refused naming
-the least of those kinds by its written form. A variable tied by `=` to
-values of several kinds is read as each of them, as one read by several
-relations is: what the ties bind it to was taken from the premise
-written first.
+the least of those kinds by its written form.
 
 What this changes for you:
 
@@ -40,15 +37,10 @@ What this changes for you:
   premise, `(?t :out/m (max ?v)) folds in its head and in a premise,
   (?t :c/v* (count ?n))`, where it named the whole select as written.
 - `Error::Mistyped` for such a head fold says the same kind, `bound`,
-  whatever order the premises that read or tie it are in. The same
-  holds wherever several kinds of one variable are named: a rule's
-  `Error::Mistyped`, a send to a view's field, and an arithmetic
-  refusal that reads a variable as several kinds.
-- A variable tied to values of two types, `(?n = ?a) (?n = ?b)` with
-  `?a` a natural and `?b` an integer, is checked as both, in every
-  order. A head fold of it into a claim one of them does not fit,
-  `natural`, was refused or accepted by the order of the ties; it is
-  refused in every order, `Error::Mistyped`.
+  whatever order the premises that read it are in: the kinds several
+  reads give one variable are held in the order of their written forms.
+  What `=` ties bind a variable to is not yet alike in every order
+  (#1202).
 - The variants, `Error::Unsupported` and `Error::Mistyped`, are as
   before.
 
