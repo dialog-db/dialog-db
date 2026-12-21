@@ -28,14 +28,15 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::source::{Name, SourceMap};
-use dialog_query::rule::statement::RuleFact;
+use dialog_query::rule::source::{Name, SourceMap, SourceMapError};
+use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_query::{DeductiveRule, InductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::rules::source::read_map;
 use crate::{Branch, CommitError, RuleError};
 
 #[cfg(target_arch = "wasm32")]
@@ -233,9 +234,9 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let map = rule
         .source_map()
         .expect("a rule its writer compiles has a map");
-    assert_eq!(
-        map.written("~0").is_some() || map.written("~1").is_some(),
-        true
+    assert!(
+        map.names().iter().any(|name| name.written == "heading"),
+        "the map holds the title as written: {map:?}"
     );
     branch
         .transaction()
@@ -498,16 +499,13 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         );
     }
     // The corrupt map is reported by its own variant where it is read.
-    let held = crate::rules::source::read_map(
+    let held = read_map(
         &undecodable,
         &entity,
         &[Value::String("layer".into())],
         None,
     );
-    assert!(matches!(
-        held,
-        Err(dialog_query::rule::source::SourceMapError::Undecodable { .. })
-    ));
+    assert!(matches!(held, Err(SourceMapError::Undecodable { .. })));
     Ok(())
 }
 
@@ -652,7 +650,7 @@ async fn retract_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     branch
         .transaction()
         .retract(RuleFact {
-            the: dialog_query::rule::statement::source_attr(),
+            the: source_attr(),
             of: entity.clone(),
             is: Value::Bytes(rule.encode()),
         })

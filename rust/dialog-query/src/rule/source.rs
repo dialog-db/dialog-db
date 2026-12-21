@@ -27,6 +27,11 @@
 //! was written in): a reader takes the keys it knows and passes over the
 //! rest.
 
+use std::error::Error;
+
+use crate::identity;
+use crate::rule::canonical::Identity;
+use merkle_reference::Reference;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::{Arc, OnceLock};
@@ -118,7 +123,7 @@ impl Display for SourceMapError {
     }
 }
 
-impl std::error::Error for SourceMapError {}
+impl Error for SourceMapError {}
 
 impl SourceMap {
     /// The map of the labelling `labels` a rule's canonical spelling was
@@ -266,7 +271,7 @@ fn entity_of(subject: &Entity, bytes: &[u8]) -> Entity {
     hashed.extend_from_slice(subject.as_bytes());
     hashed.push(0);
     hashed.extend_from_slice(bytes);
-    crate::identity::entity("source:", merkle_reference::Reference::hash(&hashed))
+    identity::entity("source:", Reference::hash(&hashed))
 }
 
 /// The names as they are encoded.
@@ -311,17 +316,17 @@ pub fn body_variables(body: &[u8]) -> Option<BTreeSet<String>> {
 
 /// The variables a canonical spelling names: those of its premises, its
 /// writes, and a folding head's fields.
-fn stored_variables(identity: &crate::rule::canonical::Identity) -> BTreeSet<String> {
-    let mut names = variables(&identity.premises);
-    if let Some(writes) = &identity.writes {
+fn stored_variables(spelling: &Identity) -> BTreeSet<String> {
+    let mut names = variables(&spelling.premises);
+    if let Some(writes) = &spelling.writes {
         for (_, write) in writes.iter() {
             names.extend(write.variables().into_iter().map(str::to_string));
         }
     }
-    if let Some(conclusion) = &identity.conclusion {
+    if let Some(conclusion) = &spelling.conclusion {
         names.extend(conclusion.with().iter().map(|(name, _)| name.to_string()));
     }
-    for (field, spec) in &identity.reduce {
+    for (field, spec) in &spelling.reduce {
         names.insert(field.clone());
         if let Some(name) = spec.of.name() {
             names.insert(name.to_string());

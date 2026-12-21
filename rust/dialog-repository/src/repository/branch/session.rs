@@ -73,7 +73,9 @@ use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
-use dialog_query::rule::source::{SourceMapError, body_variables};
+use dialog_query::rule::source::{
+    SourceMapError, body_variables, invalid_attr as source_invalid_attr,
+};
 use std::future::ready;
 use std::str::from_utf8;
 
@@ -3187,8 +3189,7 @@ static INVALID: LazyLock<CorpusRelation> = LazyLock::new(invalid_attr);
 static ERROR: LazyLock<CorpusRelation> = LazyLock::new(error_attr);
 
 /// The `dialog.source/invalid` attribute, compared on every select.
-static SOURCE_INVALID: LazyLock<CorpusRelation> =
-    LazyLock::new(dialog_query::rule::source::invalid_attr);
+static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_attr);
 
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.

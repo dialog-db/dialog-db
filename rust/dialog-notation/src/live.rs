@@ -52,6 +52,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, PremiseQuery, PremiseRow};
+use dialog_query::rule::source::of_attr;
 use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule};
 use dialog_repository::{Branch, Delta, Ephemeral, RemoteSite, Stack, Subscription};
 use dialog_search_tree::nodes;
@@ -247,11 +248,7 @@ fn standing(overlay: &Ephemeral, entity: &Entity) -> (bool, bool, usize) {
 fn with_maps(overlay: &Ephemeral, rules: Vec<Entity>) -> Vec<Entity> {
     let mut entities = rules.clone();
     for rule in rules {
-        let maps = overlay.scan(
-            &Selector::new()
-                .the(dialog_query::rule::source::of_attr())
-                .is(Value::Entity(rule)),
-        );
+        let maps = overlay.scan(&Selector::new().the(of_attr()).is(Value::Entity(rule)));
         entities.extend(maps.into_iter().map(|fact| fact.of));
     }
     entities

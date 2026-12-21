@@ -41,6 +41,7 @@ use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label};
+use crate::rule::source::Written;
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, EXPAND, READ};
@@ -228,7 +229,7 @@ pub struct AnalyzedRule {
     /// holds no name its author wrote, and for one the engine writes for
     /// itself. No part of what the rule is: rules differing in it alone
     /// are equal.
-    pub written: crate::rule::source::Written,
+    pub written: Written,
     /// The rule's head as a set of writes, over the working spelling's
     /// variables: what it asserts and retracts. `None` for a folding
     /// rule, whose head is `conclusion` and its folds.
@@ -349,7 +350,7 @@ impl AnalyzedRule {
             graph: DependencyGraph::default(),
             reduce: Vec::new(),
             authored: None,
-            written: Default::default(),
+            written: Written::default(),
             canonical: None,
             writes: None,
             shaped: true,
@@ -910,7 +911,7 @@ pub(crate) fn analyze_head(
         graph,
         reduce: entries,
         authored: None,
-        written: Default::default(),
+        written: Written::default(),
         canonical: None,
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),

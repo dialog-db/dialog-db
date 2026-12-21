@@ -33,6 +33,7 @@ use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
 use crate::rule::reference;
+use crate::rule::source::{SourceMap, Written};
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
@@ -923,7 +924,7 @@ impl DeductiveRule {
         // upgrade) writes none. The analysis was made here, and is the
         // rule's alone.
         if let Some(analysis) = Arc::get_mut(&mut rule.analysis) {
-            analysis.written = Default::default();
+            analysis.written = Written::default();
         }
         Ok(rule)
     }
@@ -932,7 +933,7 @@ impl DeductiveRule {
     /// its author wrote it (see [`source`](crate::rule::source)). `None`
     /// for a rule decoded from a stored body, and for one whose stored
     /// body names every variable as it was written.
-    pub fn source_map(&self) -> Option<crate::rule::source::SourceMap> {
+    pub fn source_map(&self) -> Option<SourceMap> {
         self.analysis.written.map()
     }
 
