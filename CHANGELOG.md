@@ -14,6 +14,265 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
+
+[#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
+
+A rule about syntax can declare a claim beside a concept of its own,
+`(claim (?n {:x natural}) ?f)` beside `(concept (?t ?a ?y) …)`. A
+concept the document writes over that claim, `(concept (?t :k/a {:x
+?x}) …)`, was refused when it came before the rule's use: "fits more
+than one definition, (:k/a {:x natural}) and (:k/a {:x natural})". The
+same document with the use first was accepted. Every claim such an
+expansion declares is now declared before any concept infers a claim,
+so both orders read the declared claim.
+
+What this changes for you:
+
+- A document refused with "fits more than one definition" for this
+  reason is accepted, and answers as the other order does.
+- A concept whose record does not fit that claim, `(concept (?t :k/a
+  {:y ?x}) …)` over `(:k/a {:x natural})`, written before the rule's
+  use, is refused at the check: "derives `:k/a`, and no claim of `:k/a`
+  with its record is declared". It was accepted before, answering
+  through a claim it inferred of its own beside the declared one. With
+  the use first it was refused already, with that same error.
+- A concept written in an earlier document and a later document that
+  declares a claim of the same name is a separate defect (#1180),
+  pinned as it is.
+
+Why: what a document means does not depend on the order its forms are
+written in, and a refusal that names two identical definitions cannot
+be acted on.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. The
+  change is in how one document's declarations are read. A rule an
+  earlier check accepted from a concept-first document of the refused
+  kind stays stored and keeps deriving; only checking such a document
+  again is refused.
+
+### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
+
+[#1178](https://github.com/dialog-db/dialog-db/pull/1178) (milestone 1.2, C4 dormancy; R61 and OQ7 in
+`design/notation-requirements.md`;
+`design/notation-handoff/2026-12-20-dormancy/decisions.md`).
+
+An effect (an inductive rule with a trigger, `dialog.rule/trigger`) is
+now dormant while its trigger's claim is revoked: it stays installed,
+fires on nothing, and is reported. `Transaction::revoke` revokes a
+claim. It withdraws the attribute's declaration and leaves a
+`dialog.attribute/revoked` fact on the attribute's entity, naming the
+identifier. `Transaction::declare` wakes the effects again. A missing
+declaration is not a revocation: an effect on an attribute that was
+never declared (most attributes, since installing a rule declares
+nothing) fires as before. Dormancy is computed at dispatch from the
+revocations and declarations a branch holds, never stored on a rule.
+
+What this changes for you:
+
+- New: `Transaction::revoke(&AttributeDescriptor)`. From the commit
+  that revokes a claim, that commit's own writes included, every effect
+  firing on its identifier fires on nothing while no declaration under
+  the identifier stands. A claim that was never declared can be revoked.
+  Revoking one already revoked writes nothing. An attribute under
+  `dialog.` is refused, `DeclarationError::Reserved`.
+- `Transaction::declare` of a revoked claim wakes its effects. No rule is
+  written, and no rule's identity moves. A woken effect fires on what is
+  written from then on. Of what was written while it slept, a fact an
+  induction saw then (a commit, or `Branch::induce`) never fires. A fact
+  that arrived by pull and that no induction has seen when the effect
+  wakes fires at the next induction, which may be the waking commit:
+  each replica induces at its own commits. A pull bringing a trigger
+  fact and the reassertion together is such a case. The mirror holds
+  too: a fact pulled while the effect was awake and not yet induced when
+  a revoke commits never fires, because the revoking commit's induction
+  sees it asleep.
+- A revocation is of an identifier. One held on any entity revokes it,
+  a peer's on another attribute's entity among them. `declare` and
+  `undeclare` of any attribute under the identifier withdraw every
+  revocation of it.
+- Changed: `Transaction::undeclare` also withdraws the revocations of
+  the attribute's identifier, leaving the claim as one never declared,
+  so its effects fire. Of a `declare`, an `undeclare` and a `revoke` of
+  one attribute in a transaction, the last wins. A `revoke` of one type
+  beside a `declare` of another keeps both, and the declaration standing
+  keeps the effect awake.
+- New report: `dialog.rule/dormant`, answered by the branch and never
+  stored, like `dialog.rule/quarantined`. Each row is a dormant effect,
+  valued with its trigger as a symbol. A dormant effect is not answered
+  under `dialog.rule/error`.
+- New: `Branch::attributes().revoked(env)` answers `Revoked {
+  identifiers, revocations, set_aside }`: the identifiers revoked with
+  no declaration standing, every revocation that names an identifier
+  with the entity holding it, and each revocation that names no
+  identifier, with why.
+- New in `dialog_query`: `attribute::declaration::revoked_attr`,
+  `revocation`, `trigger_identifier` and `Declaration::identifier`, and
+  `rule::statement::dormant_attr`.
+- An application's write of `dialog.attribute/revoked` is refused,
+  `CommitError::Fact(ReservedRelation)`, and writes nothing.
+- A peer's revocation or declaration takes effect at the next commit
+  after the pull, whichever order it arrives in relative to the rules.
+  When a revocation and a declaration under one identifier both stand,
+  the claim is declared. A revocation that names no identifier (not text,
+  no relation, under `dialog.`) revokes nothing and is listed in
+  `Revoked::set_aside`. A declaration that does not decode does not wake
+  an effect.
+- R61 is partly built. The notation has no spelling for revoking a claim
+  yet, and a notation `claim` writes no declaration when a document is
+  applied, so applying a document again does not wake a claim an
+  embedder revoked through `Transaction::revoke`. Only
+  `Transaction::declare` or `undeclare` does. The notation spelling, and
+  a `claim` that declares as it is applied, are to come after C5-4.
+
+#### Compatibility and migration
+
+- What a replica stores changes: a revoke writes one
+  `dialog.attribute/revoked` fact on the attribute's entity. Nothing
+  stored is rewritten, no key changes, and no rule's identity moves.
+  Revoking and waking write no `dialog.rule/*` fact.
+- An older replica holds no revocation, so after upgrading every effect
+  it holds fires as before.
+- An older release that syncs a revocation from this one ignores it (a
+  reserved `dialog.` name it does not read), so it keeps firing the
+  dormant effects. That is the divergence R2 tolerates for rule features
+  an older release does not know.
+- Embedders: nothing to run for this change.
+
+Why: R61 decides that revoking an effect's trigger makes its effects
+dormant ("stopped, reported, woken if the claim is asserted again"),
+which needs a revocation the branch stores and every replica reads the
+same way. With declarations not written at rule install (C5-1's
+amendment of D2), "no declaration" cannot mean dormant, so a revoke
+writes what says the claim was revoked.
+
+### Breaking: `(max ?v)` in a select's head folds the select's rows
+
+[#1151](https://github.com/dialog-db/dialog-db/pull/1151) (milestone 1.2;
+finding 3 of #1097, the coordinator's call on its question 3, to
+confirm).
+
+A select reports its first fact and reads it too. A head whose value
+was `(max ?v)` or `(min ?v)` was read as an election of its own
+relation, so `(select (?t :out/m (max ?v)) (?t :c/v* ?v))` read
+`:out/m` and answered nothing while `:out/m` held nothing. Where another
+premise binds `?v`, the head now folds the select's rows instead, by
+the head's subject, as a concept's head folds a field and as SQL's
+`SELECT max(v) … GROUP BY` does: it answers `(c:1 :out/m 3)`, the
+greatest `?v` the premises bind for `c:1`.
+
+What this changes for you:
+
+- `(select (S :rel (max ?v)) premise…)` and `(min ?v)`, where a premise
+  binds `?v` (a read, an equality, or a formula's output, not a
+  comparison), answer the greatest or least `?v` of each `S`, reported
+  as `:rel`. The head's relation is not read; its claim gives the
+  answer's type and must be declared, or the select is refused,
+  `Error::Undeclared`. Through a select asked once and a select kept
+  standing alike.
+- Rust API: `dialog_notation::Mistyped` has a new public field,
+  `folds: bool`, true where the misfit is a select's head fold's.
+  Code that builds a `Mistyped` as a struct literal sets it (`false`
+  for a rule's write).
+- The head's relation is not read once a premise binds `?v`: where it
+  held values, their election is no longer joined in, and a head
+  naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
+  (?t :c/name _) (?v = 3))`, answers the fold of the rows: `3` for every
+  named subject, whether or not it holds a `:c/v*`, not the subjects
+  whose greatest value is 3.
+- A head that elects what only it reads, `(select (?t :c/v* (max
+  ?v)))`, answers as before, and so does one whose value only a
+  comparison names, `(0 < ?v)`, only a formula's input, `({:of ?v
+  :with 1} math/sum ?n)`, or only a premise under `unless`: these read
+  `?v` and bind it not. A read, either side of an equality, and a
+  formula's output may bind it: a head beside one folds or is refused.
+  So `(select (?t :c/v* (max ?v)) (?v = ?w))`, which elected `:c/v*`
+  before, is refused now, since `?w` is bound by nothing.
+- Otherwise a head that folds is never read as an election of its own
+  relation instead: what the fold cannot answer is refused at the
+  check, each where the old reading accepted it or refused it in other
+  words. Every premise beside a head fold is plain: a read of one
+  relation, in no layer it names and of no value it may miss, a
+  formula applied by name, or an equality of variables or of a
+  variable and a value written out in full, each reading only what
+  another premise binds (to confirm: widening the fold to more forms,
+  which turns these refusals into answers). Refused:
+  - a premise that is not plain, a fact of several relations, infix
+    arithmetic, `:in`, `(option …)`, `unless`, or a supplied formula,
+    `syntax/read`, `Error::Unsupported`, naming the premise and the
+    plain forms;
+  - a premise reading a variable no other premise binds, a tie of two
+    variables nothing reads, `(?q = ?r)`, or a comparison of them,
+    `Error::Unsupported`, naming the premise;
+  - a value no premise binds by a read, a formula the engine computes
+    or a tie to either, `Error::Unsupported`;
+  - a head typed by a listing, `keyword`, `any`, `boolean`, a record,
+    a keyed collection or a concept's relation, `Error::Unsupported`:
+    only a head typed by a word whose values are ordered, `integer`,
+    `natural`, `float` (of any size), `text` or `entity`, folds (to
+    confirm: folding into the others);
+  - a subject that is neither a variable nor an entity,
+    `Error::Refused`; a subject no read binds, a variable (an equality
+    or a formula does not bind it) or a constant, `Error::Refused`;
+  - a head fold naming a layer, `:in …` or a `!` name, which is the
+    channel's, `Error::Refused`;
+  - a head of several relations, one folding, `(?t :out/m (max ?v)
+    :c/name ?n)`, `Error::Unsupported`;
+  - a value a concept's read binds, or one tied to it, where the
+    concept gives its relation its claim (infers it, or holds it,
+    written with its relation in full), a concept, a view or a named
+    `deduce` of an earlier document or of the same one, however
+    written, `Error::Unsupported` (to confirm: folding it once a rule's
+    write is typed by a concept's read, #1165). A concept over a claim
+    declared apart, or one a rule about syntax declares beside it,
+    reads as the claim says, and a read of the claim's short name
+    folds. A concept written with its relation in full, `(concept (?x
+    :xyz.k/e ?v) …)`, holds a claim of its own, over a claim declared
+    apart too: a read naming that relation in full is the concept's,
+    and is refused;
+  - a premise relation no claim declares, beside a head fold, is
+    refused as the select refuses it, `Error::Undeclared` or
+    `Error::Misnamed`, as before;
+  - a head fold beside a premise that folds too, `Error::Unsupported`;
+  - a value the head's claim holds none of, `Error::Mistyped`, naming
+    the head and said as its fold. `Mistyped` has a new field,
+    `folds`, true for a head fold's misfit. A value read of `any` is
+    not checked: a row whose value the head's claim does not hold is
+    left out, as a rule writing it leaves it out;
+  - a value arithmetic makes of a class the head's claim does not
+    hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
+    naming the head.
+- Refused as before, in the same words: a head relation no claim
+  declares, `Error::Undeclared`; one naming several claims,
+  `Error::Several`; a head of no subject, `(_ :rel (max ?v))`, as a
+  report of no entity.
+- The claim of a head fold's relation is declared for the document
+  that asks the select alone, and forgotten when the next is read: a
+  session running many distinct selects holds no more for them.
+- A head fold derives its rows into a relation of a family laid over
+  its query alone, `dialog.n.h.<hash>`
+  (`dialog_query::notation::HEAD_FOLDED`): a fact a peer stored under
+  it is no row of the fold. A commit already refused a fact under any
+  such name in `dialog.n`, so nothing a replica holds changes.
+- `sum`, `count` and the other folds in a select's head stay refused,
+  as before.
+
+Why: a fold in a head means the same in a select as in a concept, and
+the old reading answered nothing for the select an author writes to
+ask for a maximum. A head that folds where it can and elects where it
+cannot would mean two things by the shape of its premises, so what it
+cannot fold is refused, never read another way.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A head
+  fold's rule is laid over its select alone, and its relation is in the
+  laid family `dialog.n.h`. A commit already refused a fact under that
+  name, and a read never answers a stored one. An older release reads
+  what this one writes as before.
+
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 
 [#1164](https://github.com/dialog-db/dialog-db/pull/1164), replacing
@@ -1170,6 +1429,103 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+
+### Breaking: a value read as two number types holds what both hold, matched by exact value
+
+[#1078](https://github.com/dialog-db/dialog-db/issues/1078).
+
+A number type is the set of numbers it holds, and a value read as two holds what both hold (the maintainer, 2026-12-18). `(?p :a/n ?x) (?q :a/i ?x)` reads `?x` as a natural that is the integer too; `(?p :a/i ?x) (?q :a/f ?x)` as an integer that is the float too, so a stored `3.0` joins the integer `3` and a stored `3.5` joins nothing. Joined by one variable or tied by `=`, in either premise order, in a select, a `deduce` and a concept, alike.
+
+What this changes for you:
+
+- The check accepts a value read as `natural` and `integer`, `integer` and `float`, or `natural` and `float`, which it refused as `Error::Unsupported` ("planned for milestone 1.1"). Two types no value is of both, text and a natural, stay `Error::Refused`.
+- The variable takes the narrower type: a rule concluding it into a `natural` field or an `integer` field writes the number both reads hold, and a concept's member read so is declared that type.
+- Dialog-DB's inference meets the two types (`Primitive::meet_values`, `Type::meet_values`, `Context::unify_values`) where it raised `InferenceError::Conflict`. In its inference two variables a `=` ties keep their own types, and the equality compares their numbers by value; a float it carries into an integer variable is that integer exactly or no row. The notation closes a `deduce` over its equalities as it closes a concept, so in every form a value it concludes is typed by every read of it and of the variables `=` ties to it, and holds what all of them hold.
+- Such a join matches by exact value whichever read binds the value first, and whichever join the planner picks: a read of one number type joined with a read of another keeps its own type and compares the number as it is, and two bindings of one number in two types combine to the narrower. A value a single typed read reads through its type, and a number written out, read through its lens as before (#1106 tracks a join of two reads of no type, which still compares through the first value's lens in one premise order).
+- A number written out tied to a variable read as two number types, `(?p :a/i ?x) (?q :a/f ?x) (?x = 3)`, is still refused as `Error::Unsupported`: in a rule each read would match the number through its own lens.
+- A `deduce` written with a fact head is closed over its equalities, as a concept is: those between its variables, and those tying a variable to text, a keyword, a boolean or an entity, which is written in its place. A variable `=` ties to a read of another number type is the value both reads hold, so `(deduce (?p :h/any ?y) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))` concludes the integer `3`. A deduce writing that variable into a claim of the narrower type, refused as `Error::Unsupported` before like every join of two number types, is accepted. A tie to a number is kept as written: `(deduce (?p :h/v ?x) (?p :a/f ?x) (?x = 3))` still compares the stored float with `3` by its value and concludes only `3.0`, and the select of that body keeps the tie of a variable a read reads and answers only `3.0` too; before, it wrote the `3` into the read and matched a stored `3.5` through the integer lens (#1145). A concept of that body still does (#1145). A refusal of a deduce whose variables a tie merges names the merged variable, as other refusals already did (#1147). A tie of a number to a variable read as two number types is refused in a deduce too. The primitive spelling, `(deduce {:when … :assert …})`, is not closed (#1152). A number tied to a read of a number type that does not hold it, `(deduce (?p :h/v ?x) (?p :a/i ?x) (?x = 3.5))`, or a negative tied to a natural, is refused as `Error::Refused` at the check, as the select and the concept are; before, the deduce was accepted and concluded the stored integer `3`. The primitive spellings, `(deduce {:when … :assert …})` and `(induce {:when … :assert …})`, are refused so too; before, each matched the stored `3` for `3.5` and concluded or wrote it. A number past the range of a sized read, `(?p :s/n8 ?x) (?x = 300)` with `:s/n8` a `natural8`, is refused as `Error::Refused` in a deduce, in both spellings, and in the primitive `induce`, as the concept refuses it; and in the select; before, each was accepted and concluded, wrote or answered nothing. A number tied to a variable that a read under `unless` cannot hold, read where the body must hold as well, `(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)`, is answered in the select and the deduce, x:3 here: that `unless` excludes nothing for the number. A select whose variable only a read under `unless` reads still writes the number into that read, as before, and so does a concept, while a deduce of that body keeps the tie and is accepted, as on `feat/m1.1`; whether to accept a number its negated read cannot hold in every spelling is #1171. Text, a keyword, a boolean or an entity tied to a read of a number, `(?p :a/i ?x) (?x = "three")`, is written into the read and refused as `Error::Refused`; before, the deduce was accepted and concluded nothing. A deduce tying one variable to two numbers that are no one number, `(?x = 3) (?x = 4)`, is refused as `Error::Refused`; before, it was accepted and concluded nothing.
+- A value read as `float` and as `integer`, joined or tied by `=`, holds the whole numbers both hold, so concluding it into a `float` or `float64` claim, `(deduce (?p :h/f ?x) (?p :a/i ?x) (?p :a/f ?x))`, is refused as `Error::Unsupported` until a whole number is widened into a float (R78), naming both reads. It was refused as `Error::Unsupported` before, as a join this release did not make; it is not the `Error::Mistyped` a natural read alone into a `float` claim gets, whose advice to bind the value from a float would say nothing here. Concluded into an `integer` claim, the same value is accepted and concludes the numbers both reads hold.
+- A fact whose value may be missing, read as one number type where the value is read as another, is refused as `Error::Unsupported`. That covers `(?q :a/n ?y) (?q :a/f (option ?y))` however the option is written: a type inside it, `(option (float ?y))`, `(option (option ?y))`, or tied by `=`. It holds in select, `deduce` and concept alike, because Dialog-DB reads such a fact through the other read's type and does not compare it by value yet. Beside a read that requires the value it was refused before. Newly refused: two such facts that may both be missing, `(?q :a/t ?t) (?q :a/n (option ?y)) (?q :a/f (option ?y))`. They were accepted and matched a natural `4` with a stored `4.3` through the natural lens. This narrows the earlier rule that reads which all may be missing are not refused, whatever their types: it still holds for types that are not both numbers.
+
+#### Compatibility and migration
+
+- A deduce compiled from a body with an `=` between two variables, or between a variable and text, a keyword, a boolean or an entity, is stored closed, so the same text compiled by an earlier release may have another identity. A deduce an earlier release stored keeps its body and answers as it did. Submitting the document again installs the closed deduce beside it; retract the old one to stop its conclusions.
+- A peer's stored rule that reads one variable from a fact that may be missing and from another fact of another number type fails Dialog-DB's inference and is set aside, as before. A peer's stored rule whose reads of the value across number types all may be missing is kept and answers as it did, matching through the lens where both facts are there. The check refuses that shape for a new rule; to answer by exact value, the rule is rewritten with the value read through claims of one number type.
+- A stored rule whose body joins two number types was refused by inference and set aside (`dialog.rule/invalid`); it now compiles and answers. Nothing stored is rewritten, and no identity changes. An older release reading a rule this one writes refuses it, as it refused it before.
+- A tree that keys each number type in its own band (`value_encoding` 0) is read without the exact read's bounds, and the join keeps the rows of that number. This release does not write such a tree.
+
+Why: adding a type to a read should only ever remove rows, never change which values count as equal; refusing the pair made adding a type turn a working join into an error. Comparing floats above 2^53 exactly (the band keys a float as the decimal it prints) is left to a change of its own, since it re-keys stored floats.
+
+### A number pinned under `float32` in a rule meets every stored number that reads as it
+
+[#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
+
+A read of a `float32` or `float64` relation pinned to a number, `(?p :a/f32 0.1)` in a rule or a concept (where a number tied by `=` becomes the value of every read) or a value a rule's caller binds, reads the interval of stored numbers that read as the pin: several stored numbers, in value order. The planner took such a read for sorted on the entity and joined it with the rule's other reads by a merge on the entity, which it chooses when the reads are of a like size. The merge then dropped every entity stored under a number after the first, so a rule answered fewer entities than the same body as a select.
+
+What this changes for you:
+
+- `(deduce (?p :d/any ?v) (?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1))` over a peer's `0.1` and `0.1f32` widened to 64 bits concludes every entity whose two reads `float32` reads as `0.1`, as the select does. Before, where the merge was chosen, it concluded only the entities storing exactly the number written out.
+- No query changes shape otherwise: such a read is joined by the nested loop, as a read pinned to one value already was.
+
+Why: a value pinned under a sized float is a range of no name, so no join order follows from it (`dialog-query` `sort_order`); a merge needs both sides sorted on the entity.
+
+### Breaking: a value of no declared type takes the type its rule's other uses give it, at the check
+
+[#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
+
+The check now treats a read of a relation claimed as `any` as a type hole that the variable's other uses fill, as Dialog-DB's inference already did. A variable read from such a relation and from a `float32` one is a `float32` in both reads, whatever order the premises and the ties between them are written in, and whether the reads share the variable or are tied by `=`. Before, the check counted `any` as one more number type and refused rules that hold no contradiction.
+
+What this changes for you:
+
+- Newly accepted, each `Error::Unsupported` before:
+  - arithmetic of a variable read as `any` and as one sized float type (`float32`, `float64`), by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type;
+  - a number written out tied to such a variable where the type is a sized float (`float32`, `float64`): `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` meets the stored values as the `float32` nearest the number, and answers what `(?v <= 0.1) (?v >= 0.1)` answers;
+  - the same number in a concept's field read so: `(select (?p :c/k {:x 0.1}))`.
+- Newly refused, accepted before: a hole tied by `=` to a typed read and concluded into a field of another type, `(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))`, is `Error::Mistyped`, as the same rule written with one variable already was.
+- Changed variant: a number tied to a variable read as `any` and a type that does not hold it, `(?p :a/any ?v) (?p :a/n ?v) (?v = 0.1)` or `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 1e39)`, is `Error::Refused` ("no value is both"), the variant #1074 gives reads no value is of. It was `Error::Unsupported`.
+- Still `Error::Unsupported`, as before: arithmetic of a hole an `integer`, `natural` or unsized `float` read narrows, `(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?v)`, in either premise order and through `=` (the sum is computed in that type and a fraction tied to it is read through it, so `0.1` would meet a sum of `0`); a number tied to a hole an unsized `float` read narrows (a rule or a concept would compare the number exactly with the hole), and one an `integer` or `natural` read narrows, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)` (the hole reads a stored fraction rounded down while the number matches exactly, so `1` and `1.0`, a select and a rule, would differ); arithmetic of a hole `unless` reads too, beside a read that must hold; a number tied to a hole the check cannot read it through, a hole behind a concept's field, `(concept (?p :c/u {:x ?x}) (?p :a/any ?x))` then `(select (?p :c/u {:x ?v}) (?p :a/f32 ?v) (?v = 0.1))`, and a hole read under `unless` beside one that must hold. Dialog-DB narrows neither: a concept's field compares a number written into it exactly, and what must not hold is not narrowed (#1073).
+- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`), and a hole only arithmetic's result reads, `(?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w)` (`Error::Unsupported`): Dialog-DB would read it through the result's type where the formula must hold and exactly under `unless`, so a fraction stored under `any` would answer both ways.
+- A variable only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
+- Where a number is tied to a variable a sized float narrows, the `any` reads of it that must hold are written through that type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read and a read of `any` would compare it exactly. The rule's identity is that of the rule written so.
+
+Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole that usage narrows, not a type of its own, and that the order of premises must not change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
+
+### A select with a read that may be missing beside its first read answers
+
+[#1095](https://github.com/dialog-db/dialog-db/pull/1095).
+
+A select whose first read is required and whose other premises read the same subject where it may be missing, `(select (?p :a/t ?t) (?p :a/n (option ?n)))`, now reports each subject, the one with the fact and the one without.
+
+What this changes for you:
+
+- Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
+
+Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### A value read through a fact-level `(option …)` keeps its type
+
+[#1077](https://github.com/dialog-db/dialog-db/issues/1077).
+
+A read of one fact whose value may be missing, `(?p :a/n (option ?v))`, is now compiled with its value typed as the claim reads it, and the check compares that type with the value's other reads, as it already did for a record's member that may be missing. Before, the compile dropped the type from the rule it stored, leaving Dialog-DB's inference to type the value as the claim's type or missing, and the check skipped the read, so a contradiction was refused only by the engine, in its own terms.
+
+What this changes for you:
+
+- An `option` read whose type a read that requires the value does not share (a read of a fact that must be there, or a `=` tying the value) is refused at the check in the notation's terms: text against natural is `Error::Refused` ("no value is both"); natural against integer is `Error::Unsupported`, the number pair #1076 refuses until #1078. Reads that all may be missing are not refused, whatever their types: they answer where every one is missing.
+  - Where the two reads share one variable, this was refused before too, by Dialog-DB's inference, as `Error::Refused` naming a variable of its own (`c0`) and the bits of its types; only the refusal's wording and, for numbers, its variant change.
+  - Newly refused where the reads are tied by `=`: a text and a natural in a rule, which was accepted and answered nothing (the same select was already refused by the engine, naming `c0`), and a natural and an integer, which was accepted and answered rows where both held one number: `(select (?p :a/n ?x :a/i (option ?y)) (?x = ?y))` answered `(z:1 :a/n 3 :a/i 3)`, and now is `Error::Unsupported` until #1078 meets the two, in a select, a rule and a concept alike.
+  - In a concept, option reads that all may be missing and that `=` ties are accepted, whatever their types: the concept's body ties the variables into one before the check. They answer where every one is missing, or where all hold one value.
+- An `option` read that agrees with the value's other reads answers as before, whether the fact is there or not. A value it binds is read through the claim's type.
+- A rule compiled now from a document with such a read is a new rule, with a new identity: its body holds the type. A rule stored before keeps its spelling and identity and answers as before.
+
+Why: what the check accepts must run, and a refusal is said where the author can act on it, in the author's terms (`.claude/rules/design-principles.md`). The scope note is `design/notation-handoff/2026-12-18-cloud/natural-integer-scope.md`, step 1.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. The rule head takes no new field: the type is on the value's variable, which older builds already decode, so an older build reads a rule this one writes. A stored rule with an untyped `option` read, a peer's included, keeps answering as it did. The same document submitted again installs a second rule of a new identity beside the stored one, which answers the same rows; nothing need be run.
 
 ### The layered todo's list lives in the layer edits go to
 
@@ -3330,6 +3686,69 @@ ranks in the head, so it cannot express this.
   the greatest rank. Read a notebook that uses `max` with this release or
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
+
+### Decimal rules require an explicit choice when precision could be lost
+
+[#1050](https://github.com/dialog-db/dialog-db/pull/1050) · [Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
+
+The compiler checks exact decimal arithmetic against each result's
+scale. Reads through `decimal:2` round down to cents. Writes must already
+fit. A cardinality-one write of the observed amount preserves finer digits.
+
+What this changes for you:
+
+- Write `{"decimal:":"0.10"}` for an exact value. Use `decimal:` for all
+  finite numbers or `decimal:n` for at most n fractional places.
+- Use the four `decimal/` arithmetic formulas and `decimal-avg` for decimal
+  calculations. Specify `floor`, `nearest` or `truncate` when exact fit is
+  unproven. Existing `math/` formulas retain their machine arithmetic.
+- A decimal may have at most 271,291 places after the point
+  (`MAX_DECIMAL_PLACES`) for a decimal or integer read to see it. A
+  commit's own write of a decimal with more is refused, through a branch
+  or a snapshot (`InvalidValue`, or a field type error when written through
+  a typed field), and a rule holding such a constant does not compile.
+  Every read through a decimal or integer type omits such a number, whatever the type's places, so
+  every replica omits the same numbers. A `float:` read, a `number:` read
+  and a read with no type still see it. Infinity, which has no decimal,
+  is the other number a decimal read omits. A decimal formula or a
+  decimal sum or average leaves such an operand out rather than failing,
+  and a decimal formula whose arithmetic passes the work limit gives that
+  row no result. A fact a rule derives is not checked: a rule copying a
+  peer's such number commits it, and reads omit it as they omit a peer's.
+- The notation has no decimal spelling. A decimal it shows or prints is
+  the float that is the same number, which reads back as that number. One
+  no float is (more digits than a float holds) is shown as `…`, and
+  `Syntax::printed` refuses it, as it refuses bytes.
+- Handle the new decimal variants in exhaustive Rust matches. Use
+  `ValueDataType::byte()` in place of an enum cast. Type names now return
+  `Cow<str>` to accommodate a declared scale.
+
+Why: a computed 0.1 + 0.2 should find the same fact as a literal 0.3.
+
+#### Compatibility and migration
+
+- Existing numeric keys retain their encoding. No rewrite or rule migration
+  is required. Upgrade readers before sharing decimal literals, declarations
+  or rules. Older readers do not know these forms and may approximate a
+  high-precision numeric key as a float.
+- `number:` names every number, decimals among them. A field or an
+  attribute declared `number:` is stored by that name: a rule holding one
+  keeps its identity and now reads decimals too. A typed variable or a
+  `type` constraint is stored as the set of types it names, so a rule
+  with a `number:` one written now has a new identity. Such a rule stored
+  before holds the set without decimals: it reads back as it was, keeps
+  its identity and reads no decimal. Resubmitting it stores it a second
+  time, and the two run side by side, the old one answering no decimal,
+  until the old one is retracted. `Branch::upgrade_rules` does not merge
+  them: the old body is stored under its own identity. Nothing is
+  rewritten.
+- A number with more than 271,291 places after the point that a replica
+  already holds stays stored and still decodes, and the replica reads
+  everything else as before. A decimal or integer read omits it (#1159
+  tracks reporting it as set aside). Nothing is rewritten. A release
+  without decimals reads it from the number band as before, possibly
+  approximated as a float.
+
 ### A push refuses to publish a head above content no store holds
 
 Pull request to come (branch `fix/push-closure-sole-remote`).

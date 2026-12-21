@@ -584,7 +584,17 @@ impl Conjunction {
                     })
                 });
 
-                if !balanced || !free {
+                // A value the row binds where a scan reads through a sized
+                // float pins the scan to the interval of stored numbers
+                // reading as it: several values, the scan's rows sorted on
+                // them and not on the entity a merge joins on (#1071).
+                let pinned = run.iter().any(|row| {
+                    scans
+                        .iter()
+                        .any(|scan| matches!(scan, MergeInput::Scan(scan) if scan.pinned_by(row)))
+                });
+
+                if !balanced || !free || pinned {
                     // A selective attribute is pinned: the nested-loop fold
                     // reads fewer blocks by driving from the narrow scan.
                     let run = stream::iter(run.into_iter().map(Ok));

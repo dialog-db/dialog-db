@@ -30,6 +30,7 @@ fn value_to_parts(value: &Value) -> (&'static str, String) {
         Value::UnsignedInt(n) => ("natural", n.to_string()),
         Value::SignedInt(n) => ("integer", n.to_string()),
         Value::Float(n) => ("float", n.to_string()),
+        Value::Decimal(n) => ("decimal", n.to_string()),
         Value::Record(record) => ("record", record.to_base58()),
         Value::Symbol(attr) => ("attribute", attr.to_string()),
         Value::Composite(composite) => ("composite", composite.to_bytes().to_base58()),
@@ -42,6 +43,7 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
     }
 
     match value_type {
+        "decimal" => Ok(Value::Decimal(is.parse().map_err(parse_err)?)),
         "bytes" => Ok(Value::Bytes(is.from_base58().map_err(parse_err)?)),
         "entity" => Ok(Value::Entity(Entity::from_str(is)?)),
         "boolean" => {

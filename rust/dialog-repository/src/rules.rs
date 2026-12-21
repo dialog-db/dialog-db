@@ -90,7 +90,7 @@ use dialog_common::Blake3Hash;
 // rule types themselves; this module re-uses them for its selectors,
 // caches, and dispatch probing.
 pub(crate) use dialog_query::rule::statement::{
-    conclusion_attr, derives_attr, error_attr, head_entities, invalid_attr, on_attr,
+    conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
     quarantined_attr, reads_attr, source_attr,
 };
 
@@ -498,6 +498,10 @@ pub struct RuleCache {
     /// How many sets of derived relations were gathered and recorded.
     #[cfg(test)]
     gathered: AtomicUsize,
+    /// How many times a head's revocations were scanned from its tree,
+    /// so a test can tell a scan from a set carried or served.
+    #[cfg(test)]
+    revocation_scans: AtomicUsize,
 }
 
 /// The committed trigger footprint at a branch head: every `on:`
@@ -554,6 +558,17 @@ struct RuleCacheInner {
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
     footprints: VecDeque<(Revision, TriggerFootprint)>,
+    /// A superset of the identifiers the committed
+    /// `dialog.attribute/revoked` facts name, each set as of a head, the
+    /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
+    /// only where no commit reached the head (a pull, a merge, an open),
+    /// and otherwise carried from the head a commit built on, with the
+    /// identifiers the commit revokes added and none removed. What
+    /// commit-time dispatch asks before it probes whether an effect's
+    /// trigger is revoked: an identifier missing here is not revoked, and
+    /// one held here is confirmed by an exact probe (see
+    /// `transaction/induce/dormancy.rs`).
+    revocations: VecDeque<(Revision, Arc<BTreeSet<String>>)>,
     /// Committed inductive-rule entities watching an `on:` entity, as
     /// of a branch head.
     triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
@@ -1296,6 +1311,41 @@ impl RuleCache {
             inner.footprints.pop_front();
         }
         inner.footprints.push_back((head, footprint));
+    }
+
+    /// A superset of the identifiers the committed revocations name at
+    /// `head`, if scanned or carried there; `None` if not.
+    pub(crate) fn revocations(&self, head: &Revision) -> Option<Arc<BTreeSet<String>>> {
+        self.inner
+            .read()
+            .revocations
+            .iter()
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
+            .map(|(_, revoked)| revoked.clone())
+    }
+
+    /// Record `revoked`, a superset of the identifiers the committed
+    /// revocations name, at `head`. A head recorded twice is found at its
+    /// latest record, and the older falls out of the window in turn.
+    pub(crate) fn record_revocations(&self, head: Revision, revoked: Arc<BTreeSet<String>>) {
+        let mut inner = self.inner.write();
+        if inner.revocations.len() >= FOOTPRINTS {
+            inner.revocations.pop_front();
+        }
+        inner.revocations.push_back((head, revoked));
+    }
+
+    /// Note a scan of a head's revocations from its tree.
+    #[cfg(test)]
+    pub(crate) fn scanned_revocations(&self) {
+        self.revocation_scans.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many times a head's revocations were scanned from its tree.
+    #[cfg(test)]
+    pub(crate) fn revocation_scans(&self) -> usize {
+        self.revocation_scans.load(Ordering::Relaxed)
     }
 
     /// Cached committed inductive-rule entities watching `on` if

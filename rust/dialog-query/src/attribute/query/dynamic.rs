@@ -27,7 +27,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -150,6 +150,22 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::exact_numbers`].
+    pub(crate) fn exact_numbers(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.exact_numbers()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.exact_numbers()),
+        }
+    }
+
+    /// See [`AttributeQueryAll::is_exact`].
+    pub(crate) fn is_exact(&self) -> bool {
+        match self {
+            DynamicAttributeQuery::All(query) => query.is_exact(),
+            DynamicAttributeQuery::Only(query) => query.is_exact(),
+        }
+    }
+
     /// See [`AttributeQueryAll::is_ranged`].
     pub(crate) fn is_ranged(&self) -> bool {
         match self {
@@ -256,6 +272,30 @@ impl DynamicAttributeQuery {
         let layer = self.layer().resolve(source);
         let resolved = AttributeQueryAll::lookup(the, of, is, cause).with_layer(layer);
         Selector::try_from(&resolved)
+    }
+
+    /// Whether `source` binds this scan's value where the scan reads its
+    /// numbers through a sized float, so the scan reads the interval of
+    /// stored numbers that read as the bound one ([`super::all::pinned_value`]):
+    /// several stored values in value order, not sorted on the entity.
+    pub(crate) fn pinned_by(&self, source: &Match) -> bool {
+        // Most scans read through no sized float: asked without a lookup.
+        if !self
+            .is()
+            .kind()
+            .is_some_and(|kind| kind.float_view().is_some())
+        {
+            return false;
+        }
+        source
+            .lookup(self.is())
+            .and_then(|binding| binding.content())
+            .is_ok_and(|value| {
+                matches!(
+                    super::all::pinned_value(self.is(), value),
+                    Term::Variable { .. }
+                )
+            })
     }
 
     /// Get the source term (internal claim handle).
@@ -445,10 +485,22 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
+        // A read the rule joins with a read of another number type
+        // ([`AttributeQueryAll::exact_numbers`]) reads the relation through
+        // its own type, and keeps the values that are the number the row
+        // already holds, as its scan does.
+        let exact = self.is_exact().then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(rules, ranking, selection, env, descent));
+                return Ok(read.read_relation(
+                    rules,
+                    ranking,
+                    selection,
+                    env,
+                    exact.clone(),
+                    descent,
+                ));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -458,7 +510,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, descent);
+                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,

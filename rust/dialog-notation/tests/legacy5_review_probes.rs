@@ -387,8 +387,10 @@ async fn two_reads() -> Result<Notebook> {
 
 /// What re-review 4's third probe asks past the rows the narrowing
 /// refuses: the join of two reads of other types answers both rows in
-/// either order, `(?x = 0.1)` is refused as `Unsupported`, and the
-/// comparisons the change keeps answer as the join does.
+/// either order, and `(?x = 0.1)` answers as the comparisons do. The
+/// read of no declared type is a hole the `float32` read fills (#1071),
+/// so `0.1` is the `float32` nearest it in both reads; it was refused as
+/// `Unsupported` before.
 #[dialog_common::test]
 async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     let mut notebook = two_reads().await?;
@@ -399,11 +401,23 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
         "(select (?p :a/any ?x) (?p :a/f32 ?x) (?y = 0.1) (?x = ?y))",
     ] {
         let refused = refusals(read);
-        if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
+        if !refused.is_empty() {
             wrong.push(format!("{read}: {refused:?}"));
         }
     }
     for (read, expected) in [
+        (
+            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?x = 0.1))",
+            vec!["x:1", "x:2"],
+        ),
+        (
+            "(select (?p :a/f32 ?x) (?p :a/any ?x) (?x = 0.1))",
+            vec!["x:1", "x:2"],
+        ),
+        (
+            "(select (?p :a/any ?x) (?p :a/f32 ?x) (?y = 0.1) (?x = ?y))",
+            vec!["x:1", "x:2"],
+        ),
         ("(select (?p :a/any ?x) (?p :a/f32 ?x))", vec!["x:1", "x:2"]),
         ("(select (?p :a/f32 ?x) (?p :a/any ?x))", vec!["x:1", "x:2"]),
         (

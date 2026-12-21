@@ -160,6 +160,12 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        // The variables a read whose whole value may be missing binds: each
+        // read of them meets the others in one number type only, whichever
+        // comes first. Dialog-DB reads such a read through the type of the
+        // read beside it, so across number types it would match through
+        // that type's lens and not by value.
+        let missing = Self::missing_reads(premises);
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -201,6 +207,7 @@ impl TypeEnv {
                         field.content_type(),
                         &mut records,
                         optional,
+                        &missing,
                     )?;
                     continue;
                 }
@@ -223,7 +230,12 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
-                if let Err(reason) = ctx.unify(&lift(&slot_kind), &Inferred::Variable(var)) {
+                let unified = if missing.contains(var_name) {
+                    ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
+                } else {
+                    ctx.unify_values(&lift(&slot_kind), &Inferred::Variable(var))
+                };
+                if let Err(reason) = unified {
                     return Err(InferenceError::Conflict {
                         variable: var_name.to_string(),
                         reason: reason.to_string(),
@@ -285,7 +297,7 @@ impl TypeEnv {
             // either way; the required-head check judges that
             // separately.
             let primitive = declared.clone().required().primitive_part();
-            let declared = if primitive.intersect(Primitive::NUMERIC) == Some(primitive) {
+            let declared = if primitive.intersect(Primitive::NUMBERS) == Some(primitive) {
                 declared.clone()
             } else {
                 Kind::from(primitive)
@@ -495,6 +507,21 @@ impl TypeEnv {
         Ok(())
     }
 
+    /// The variables an optional attribute read of `premises` binds its
+    /// value to, a read whose whole value may be missing
+    /// (`OptionalAttributeQuery`). A negated premise types nothing.
+    fn missing_reads(premises: &[Premise]) -> HashSet<String> {
+        premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::OptionalAttribute(read)) => {
+                    read.is().name().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The variables a premise of `premises` binds in a slot whose
     /// content type admits `Nothing`: an optional attribute's value, or a
     /// concept's optional field.
@@ -542,6 +569,7 @@ impl TypeEnv {
         slot: Option<&Kind>,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
@@ -557,7 +585,7 @@ impl TypeEnv {
                 reason: reason.to_string(),
             });
         }
-        Self::infer_leaves(ctx, pattern, records, optional)
+        Self::infer_leaves(ctx, pattern, records, optional, missing)
     }
 
     fn infer_leaves(
@@ -565,6 +593,7 @@ impl TypeEnv {
         pattern: &Pattern,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let leaf = |ctx: &mut Context, term: &Term<Any>| {
             let Some(name) = term.name() else {
@@ -572,7 +601,12 @@ impl TypeEnv {
             };
             let kind = term.kind().unwrap_or_else(|| Kind::from(Primitive::ALL));
             let var = ctx.var_for_name(name);
-            ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            let unified = if missing.contains(name) {
+                ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            } else {
+                ctx.unify_values(&lift(&kind), &Inferred::Variable(var))
+            };
+            unified
                 .map(|_| ())
                 .map_err(|reason| InferenceError::Conflict {
                     variable: name.to_string(),
@@ -605,14 +639,14 @@ impl TypeEnv {
                                 },
                             )?;
                         }
-                        _ => Self::infer_leaves(ctx, part, records, optional)?,
+                        _ => Self::infer_leaves(ctx, part, records, optional, missing)?,
                     }
                 }
                 Self::infer_remainder(ctx, map.rest(), records, leaf)
             }
             Pattern::List(list) => {
                 for part in list.items() {
-                    Self::infer_leaves(ctx, part, records, optional)?;
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
                 Self::infer_remainder(ctx, list.run(), records, leaf)
             }
@@ -1495,7 +1529,9 @@ mod tests {
         assert_eq!(env.get("u"), Some(&f32_kind));
         assert_eq!(env.get("w"), Some(&f32_kind));
 
-        // Disjoint number types stay at their own types (no false conflict).
+        // Disjoint number types stay at their own types (no false
+        // conflict): `=` compares them by value (#1078), and a formula's
+        // output tied to a read keeps the type it is computed in.
         let nat_a: Premise = AttributeQuery::new(
             Term::from(the!("eq/nat")),
             Term::<Entity>::var("p"),
@@ -1519,5 +1555,55 @@ mod tests {
         assert_eq!(env.get("a"), Some(&Kind::from(ValueType::UnsignedInt)));
         assert_eq!(env.get("b"), Some(&Kind::from(ValueType::Float)));
         Ok(())
+    }
+
+    /// A read whose value may be missing meets another read of its
+    /// variable in one number type only (#1078): Dialog-DB reads it
+    /// through the other read's type, so a float fact that may be missing
+    /// beside a natural read is refused, as a peer's rule of that shape is
+    /// set aside rather than answered through the natural lens. Two reads
+    /// that must hold meet at the natural.
+    #[dialog_common::test]
+    fn it_refuses_a_read_that_may_be_missing_across_number_types() {
+        let natural = |var: &str| -> Premise {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var(var).with_kind(Kind::from(ValueType::UnsignedInt)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .into()
+        };
+        let float_required: Premise = AttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let float_optional: Premise = OptionalAttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let env = TypeEnv::infer(&[natural("x"), float_required]).expect("meets");
+        assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+        for premises in [
+            vec![natural("x"), float_optional.clone()],
+            vec![float_optional, natural("x")],
+        ] {
+            assert!(
+                matches!(
+                    TypeEnv::infer(&premises),
+                    Err(InferenceError::Conflict { .. })
+                ),
+                "{premises:?}"
+            );
+        }
     }
 }
