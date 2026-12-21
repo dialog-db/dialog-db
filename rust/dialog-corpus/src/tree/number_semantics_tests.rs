@@ -283,14 +283,13 @@ fn slice(from: usize, to: usize) -> Vec<Value> {
     lens_values()[from..=to].to_vec()
 }
 
-/// S4: in the band an exact number is the range of that one number read
-/// through the lens of its type. A float is the number as it is, so
-/// `is(3.0)` finds the one number 3 whatever type wrote it, `is(2.5)`
-/// finds 2.5 alone and `is(-41)` never finds 41. An integer or a natural
-/// is a lens, so `is(2)` as a natural finds 2 and 2.5, which it reads as
-/// 2, and `is(-3)` as an integer finds -3 and -2.5.
+/// S4: in the band an exact number is the range of that one number,
+/// whatever its type (#1145): `is(3.0)`, `is(3)` and `is(+3)` find the
+/// one number 3 whatever type wrote it, `is(2.5)` finds 2.5 alone,
+/// `is(2)` as a natural or an integer finds 2 and not 2.5, and
+/// `is(-41)` never finds 41.
 #[dialog_common::test]
-async fn it_finds_an_exact_number_through_the_lens_of_its_type() -> anyhow::Result<()> {
+async fn it_finds_an_exact_number_by_its_value() -> anyhow::Result<()> {
     let (tree, store) = tree(NUMBER_BAND, sizes(&lens_values())?).await?;
     let is = |value: Value| the_size().is(value);
     for three in [float(3.0), integer(3), natural(3)] {
@@ -308,18 +307,18 @@ async fn it_finds_an_exact_number_through_the_lens_of_its_type() -> anyhow::Resu
     );
     assert_eq!(
         scan(&tree, &store, is(natural(2))).await?,
-        vec![natural(2), float(2.5)],
-        "a natural 2 reads 2.5 as 2"
+        vec![natural(2)],
+        "a natural 2 is not 2.5"
     );
     assert_eq!(
         scan(&tree, &store, is(integer(2))).await?,
-        vec![natural(2), float(2.5)],
-        "an integer 2 reads 2.5 as 2"
+        vec![natural(2)],
+        "an integer 2 is not 2.5"
     );
     assert_eq!(
         scan(&tree, &store, is(integer(-3))).await?,
-        vec![integer(-3), float(-2.5)],
-        "an integer -3 reads -2.5 as -3"
+        vec![integer(-3)],
+        "an integer -3 is not -2.5"
     );
     assert_eq!(
         scan(&tree, &store, is(float(-3.0))).await?,

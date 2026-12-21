@@ -189,23 +189,6 @@ impl Value {
         })
     }
 
-    /// Whether a reader of `asserted`'s type observes this stored value as
-    /// `asserted`: a number is read through the lens of the asserted
-    /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
-    /// observes it as 4.3), any other value as it is. A query constant
-    /// matches the rows its type reads as the constant, and a
-    /// cardinality-one assertion of a value its cell already reads as is a
-    /// no-op.
-    pub fn reads_as(&self, asserted: &Value) -> bool {
-        if self.data_type().is_number() && asserted.data_type().is_number() {
-            return self
-                .clone()
-                .viewed_as(asserted.data_type())
-                .is_some_and(|viewed| viewed.same_number(asserted));
-        }
-        self == asserted
-    }
-
     /// Whether this is a narrower representation than `other` of a
     /// number both may be: the natural over the integer over the float,
     /// and of two floats (the zeros) the positive one. The narrowest is

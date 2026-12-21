@@ -81,7 +81,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
                 matched.bind_slot_of(&Term::<Any>::var(param_name.as_str()), source, name)?;
             }
             Term::Constant(value) => {
-                matched.bind_variable(param_name, None, value.clone())?;
+                matched.bind_written(param_name, value.clone())?;
             }
             Term::Variable { name: None, .. } => {}
         }
@@ -114,6 +114,26 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
         .1
         .content_type()
         .map(Kind::from)
+}
+
+/// Whether a field of the read is bound to a number the field's declared
+/// type does not read as that number, `2.5` under `natural:`: no value of
+/// the field, since every value a field gives is one its type reads as
+/// itself. A number is compared by its value (#1145), so a scan of it
+/// would find a stored `2.5` that the type reads as `2`; the read answers
+/// nothing for it, stored, derived or picked alike.
+fn reads_no_value(app: &ConceptQuery) -> bool {
+    app.predicate.with().iter().any(|(name, field)| {
+        let Some(Term::Constant(constant)) = app.terms.get(name) else {
+            return false;
+        };
+        constant.data_type().is_number()
+            && field.content_type().map(Kind::from).is_some_and(|kind| {
+                !kind
+                    .view(constant.clone())
+                    .is_some_and(|read| read.same_number(constant))
+            })
+    })
 }
 
 /// `value` as `kind` reads it, in place, as a scan reads a stored
@@ -892,6 +912,16 @@ impl ConceptQuery {
             descent.acyclic()?;
             let mut descent = descent;
             let mut selection = selection;
+            if let Some(query) = app.as_ref().filter(|query| reads_no_value(query)) {
+                let widen = query.widens();
+                while let Some(input) = selection.next().await {
+                    let input = input?;
+                    if widen {
+                        yield widened(&input, &query.terms)?;
+                    }
+                }
+                return;
+            }
             if let Some(asked) = asked {
                 // The pick's rows are this read's: they are polled on
                 // its descent, and the input as its input.
@@ -1077,6 +1107,16 @@ impl ConceptQuery {
             // is computed once and the caller's bindings join against the
             // rows.
             let widen = app.widens();
+            if reads_no_value(&app) {
+                let rows = stream::iter([Ok(first)]).chain(selection);
+                for await input in rows {
+                    let input = input?;
+                    if widen {
+                        yield widened(&input, &app.terms)?;
+                    }
+                }
+                return;
+            }
             if let Some(analysis) = rules.recursion() {
                 // Boxed, as the relation below is. The caller boxes this
                 // stream, and a stream has room for the largest thing each

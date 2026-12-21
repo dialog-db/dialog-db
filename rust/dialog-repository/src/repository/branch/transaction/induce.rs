@@ -2235,9 +2235,9 @@ fn bind_seed(
             scope.add(name.as_ref());
             true
         }
-        // A constant agrees with the number its type reads the row as,
-        // as a scan for that constant admits the row.
-        Some(Term::Constant(expected)) => value.reads_as(expected),
+        // A constant agrees with a row of its number, in whatever type,
+        // as a scan for that constant admits the row (#1145).
+        Some(Term::Constant(expected)) => value.same_number(expected),
         Some(Term::Variable { name: None, .. }) | None => true,
     }
 }

@@ -1,13 +1,12 @@
-//! A whole number tied to a variable read as `float` compares exactly in
-//! every spelling (R78; the maintainer, 2026-12-19): `(?p :a/f ?v)
-//! (?v = 1)` answers the stored `1.0` and not `1.5`, as a select, a
-//! `deduce`, a `rule` and a concept alike. A rule or a concept writes the
-//! number into each read of the variable, and a whole number written in
-//! a read matches through its own lens, which reads `1.5` as `1`; written
-//! as the float it is, it compares with the stored float as it is. A read
-//! of `any` beside the `float` read is read through `float64`, the
-//! float `float` is (#1071), as through a sized float. A number written
-//! straight into a `float` read, `(?p :a/f 1)`, is read the same way.
+//! A number in a read is compared by its value, whatever type holds it
+//! (R78, #1145): `(?p :a/f 1)` answers the stored `1` and `1.0` and not
+//! `1.5`, as `(?p :a/f 1.0)` does, in a select, a `deduce` and a concept
+//! alike. Before, a whole number written in a read matched through its
+//! own type's lens, which reads `1.5` as `1`, while a rule's identity
+//! takes `1` and `1.0` for one body, so one rule answered either way
+//! depending on which spelling a process read first. A cardinality-one
+//! assertion of a number is a no-op only over that number: asserting `1`
+//! over a stored `1.5` writes it.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -96,88 +95,60 @@ fn facts() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// Each body answers the entities whose numbers are the one tied, in
-/// every spelling and premise order.
+/// Each read answers the entities holding the number it names, by value.
+fn reads() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![
+        ("(?p :a/f 1)", &["x:1", "x:2", "x:5"]),
+        ("(?p :a/f 1.0)", &["x:1", "x:2", "x:5"]),
+        ("(?p :a/f ?v) (?v = 1)", &["x:1", "x:2", "x:5"]),
+        ("(?p :a/f ?v) (1 = ?v)", &["x:1", "x:2", "x:5"]),
+        ("(?p :a/f -1)", &["x:4"]),
+        ("(?p :a/any 1)", &["x:1", "x:2"]),
+        ("(?p :a/any 1.0)", &["x:1", "x:2"]),
+        ("(?p :a/any 1.5)", &["x:3", "x:5"]),
+        (
+            "(?p :a/any ?v) (?p :a/f ?v)",
+            &["x:1", "x:2", "x:3", "x:4", "x:6"],
+        ),
+    ]
+}
+
+/// A number written in a read, or tied to the variable a read reads,
+/// answers the entities that hold that number, in every form: a stored
+/// `1.5` is no `1`. Before, `(select (?p :a/f 1))` answered `x:3` too, and
+/// reported its `1.5` as `1` (#1145).
 #[dialog_common::test]
-async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()> {
-    let mut notebook = notebook(&facts()).await?;
+async fn it_reads_a_number_in_a_read_by_its_value_in_every_form() -> Result<()> {
     let mut wrong = Vec::new();
-    let mut at = 0;
-    for (bodies, expected) in [
-        (
-            vec![
-                "(?p :a/f ?v) (?v = 1)",
-                "(?p :a/f ?v) (1 = ?v)",
-                "(?p :a/f ?v) (== ?v is: 1)",
-                "(?p :a/f ?v) (== 1 is: ?v)",
-                "(?p :a/f ?v) (== ?v 1)",
-                "(?p :a/f 1) (?p :a/f ?v)",
-            ],
-            set(&["x:1", "x:2", "x:5"]),
-        ),
-        (vec!["(?p :a/f ?v) (?v = -1)"], set(&["x:4"])),
-        (vec!["(?p :a/f ?v) (?v = 1.5)"], set(&["x:3"])),
-        (
-            vec![
-                "(?p :a/any ?v) (?p :a/f ?v) (?v = 1)",
-                "(?p :a/f ?v) (?p :a/any ?v) (?v = 1)",
-                "(?p :a/any ?v) (?p :a/f ?w) (?v = ?w) (?w = 1)",
-                "(?p :a/any ?v) (?p :a/f ?v) (== ?v is: 1)",
-            ],
-            set(&["x:1", "x:2"]),
-        ),
-        (vec!["(?p :a/any ?v) (?p :a/f ?v) (?v = 2)"], set(&["x:6"])),
-    ] {
-        for body in bodies {
-            let mut found = Vec::new();
-            let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
-            found.push((
-                "select",
-                subjects(&rows),
-                said.iter().any(|said| said.refusal.is_some()),
-            ));
-            for (install, read) in [
-                (
-                    format!(
-                        "(claim (:d{at}/any any) :xyz.d{at}/any)\n(deduce (?p :d{at}/any ?p) {body})"
-                    ),
-                    format!("(select (?p :d{at}/any ?q))"),
-                ),
-                (
-                    format!(
-                        "(claim (:r{at}/any any) :xyz.r{at}/any)\n(rule (?p :r{at}/any ?v) {body})"
-                    ),
-                    format!("(select (?p :r{at}/any ?q))"),
-                ),
-                (
-                    format!("(concept (?p :c{at}/k {{:v ?v}}) {body})"),
-                    format!("(select (?p :c{at}/k {{:v ?q}}))"),
-                ),
-            ] {
-                // A `deduce` refuses an equality by keyword (#1115).
-                if install.contains("deduce") && body.contains("(==") {
+    for (at, (body, expected)) in reads().into_iter().enumerate() {
+        let expected = set(expected);
+        let mut notebook = notebook(&facts()).await?;
+        let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+        let selected = subjects(&rows);
+        if selected != expected {
+            wrong.push(format!("(select {body}): {selected:?}"));
+        }
+        for (install, read) in [
+            (
+                format!("(claim (:d{at}/v any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v ?p) {body})"),
+                format!("(select (?p :d{at}/v ?q))"),
+            ),
+            (
+                format!("(concept (?p :c{at}/k {{:x ?p}}) {body})"),
+                format!("(select (?p :c{at}/k {{:x ?q}}))"),
+            ),
+        ] {
+            match notebook.submit(&install).await {
+                Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
+                other => {
+                    wrong.push(format!("{install}: {:?}", other.map(|(_, said)| said)));
                     continue;
                 }
-                let (_, said) = notebook.submit(&install).await?;
-                let refused = said.iter().any(|said| said.refusal.is_some());
-                let (rows, _) = notebook.submit(&read).await?;
-                found.push((
-                    if install.contains("deduce") {
-                        "deduce"
-                    } else if install.contains("(rule") {
-                        "rule"
-                    } else {
-                        "concept"
-                    },
-                    subjects(&rows),
-                    refused,
-                ));
             }
-            at += 1;
-            for (spelling, answered, refused) in found {
-                if refused || answered != expected {
-                    wrong.push(format!("{spelling} {body}: {answered:?} refused {refused}"));
-                }
+            let (rows, _) = notebook.submit(&read).await?;
+            let answered = subjects(&rows);
+            if answered != expected {
+                wrong.push(format!("{install}: {answered:?}"));
             }
         }
     }
@@ -185,74 +156,131 @@ async fn it_compares_a_whole_number_tied_to_a_float_read_exactly() -> Result<()>
     Ok(())
 }
 
-/// A whole number no float holds, past 2^53, tied to a `float` read is the
-/// float nearest it in every form, and so is a read of `any` beside the
-/// `float` read: each answers the stored numbers that read as that float,
-/// as a `float64` read does (#1085). (A natural past 2^53 stored under the
-/// `float` claim itself is keyed as that natural, so whether a read meets
-/// it depends on whether it is probed or scanned: the band's identity of
-/// numbers past 2^53, left out of #1078.)
+/// A rule whose body writes `1` in a float read and the rule writing
+/// `1.0` there are one rule, by identity, and answer alike, whichever
+/// is installed and in whichever order (#1145).
 #[dialog_common::test]
-async fn it_reads_a_number_past_two_to_the_53_as_its_nearest_float_in_every_form() -> Result<()> {
-    use Value::{Float, UnsignedInt};
-    const TWO_53: u128 = 1 << 53;
-    let mut notebook = notebook(&[
-        ("xyz.a/f", "x:11", Float(TWO_53 as f64)),
-        ("xyz.a/any", "x:11", UnsignedInt(TWO_53)),
-        ("xyz.a/f", "x:19", Float(TWO_53 as f64)),
-        ("xyz.a/any", "x:19", UnsignedInt(TWO_53 + 1)),
-        ("xyz.a/f", "x:20", Float(1.0)),
-        ("xyz.a/any", "x:20", UnsignedInt(1)),
-    ])
-    .await?;
-    let expected = set(&["x:11", "x:19"]);
+async fn it_answers_one_rule_alike_in_each_spelling_of_its_number() -> Result<()> {
+    let rule = |number: &str| {
+        format!("(claim (:h/v any) :xyz.h/v)\n(deduce (?p :h/v ?p) (?p :a/f {number}))")
+    };
+    for order in [["1", "1.0"], ["1.0", "1"]] {
+        let mut notebook = notebook(&facts()).await?;
+        for number in order {
+            let (_, said) = notebook.submit(&rule(number)).await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            let (rows, _) = notebook.submit("(select (?p :h/v ?q))").await?;
+            assert_eq!(
+                subjects(&rows),
+                set(&["x:1", "x:2", "x:5"]),
+                "{order:?}, after {number}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Asserting a number into a cardinality-one cell holding that number in
+/// another type changes nothing (the integer `1` over a stored `1.0`),
+/// and asserting it over another number replaces it (the `1` over a
+/// stored `1.5`, which the integer lens read as `1`, and so took for a
+/// no-op, before #1145).
+#[dialog_common::test]
+async fn it_asserts_a_number_over_another_and_not_over_itself() -> Result<()> {
+    let mut notebook = notebook(&facts()).await?;
+    let (_, said) = notebook
+        .submit("(assert (x:1 :a/f 1))\n(assert (x:3 :a/f 1))")
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let (held, _) = notebook.submit("(select (x:1 :a/f ?v))").await?;
+    assert_eq!(held, vec!["(x:1 :a/f 1.0)".to_string()]);
+    let (replaced, _) = notebook.submit("(select (x:3 :a/f ?v))").await?;
+    // The float claim reads the written `1` as `1.0`; before #1145 the
+    // cell kept its `1.5`.
+    assert_eq!(replaced, vec!["(x:3 :a/f 1.0)".to_string()]);
+    Ok(())
+}
+
+/// Each join of a float read, an `any` read, an integer read and a
+/// natural read concludes the same pairs whichever premise comes first
+/// and whatever its variables are named: what a rule does is a function
+/// of its identity, which neither changes.
+/// A number written in a read is compared by its value, and a variable
+/// another read bound is read through each read's own type, a type
+/// reading `2.5` as `2` included, so neither read's place in the body
+/// changes what the join holds of.
+#[dialog_common::test]
+async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
+    use Value::{Float, SignedInt, UnsignedInt};
+    let mut facts = facts();
+    facts.extend([
+        ("xyz.a/any", "x:7", Float(2.5)),
+        ("xyz.r/i", "y:1", SignedInt(2)),
+        ("xyz.r/i", "y:2", SignedInt(1)),
+        ("xyz.r/i", "y:3", SignedInt(-1)),
+        ("xyz.r/n", "z:1", UnsignedInt(1)),
+        ("xyz.r/n", "z:2", UnsignedInt(2)),
+    ]);
+    let joins = [
+        ("(?p :a/any ?v)", "(?q :r/i ?v)"),
+        ("(?p :a/f ?v)", "(?q :r/i ?v)"),
+        ("(?p :a/any ?v)", "(?q :a/f ?v)"),
+        ("(?p :a/f ?v)", "(?q :r/n ?v)"),
+        ("(?p :a/any ?v)", "(?q :r/n ?v)"),
+        ("(?p :a/f ?v)", "(?q :a/f ?w) (?v = ?w)"),
+    ];
     let mut wrong = Vec::new();
-    for (at, body) in [
-        "(?p :a/f ?v) (?v = 9007199254740993)",
-        "(?p :a/f ?v) (?v = 9007199254740992)",
-        "(?p :a/any ?v) (?p :a/f ?v) (?v = 9007199254740993)",
-        "(?p :a/f ?v) (?p :a/any ?v) (?v = 9007199254740992)",
-        "(?p :a/any ?v) (?p :a/f ?w) (?v = ?w) (?w = 9007199254740993)",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
-        let mut found = vec![(
-            "select",
-            subjects(&rows),
-            said.iter().any(|said| said.refusal.is_some()),
-        )];
-        for (spelling, install, read) in [
+    for (at, (first, second)) in joins.into_iter().enumerate() {
+        let mut notebook = notebook(&facts).await?;
+        let (_, said) = notebook
+            .submit("(claim (:r/i integer) :xyz.r/i)\n(claim (:r/n natural) :xyz.r/n)")
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        let renamed = |premise: &str| {
+            premise
+                .replace("?p", "?subject")
+                .replace("?q", "?other")
+                .replace("?v", "?n")
+                .replace("?w", "?m")
+        };
+        let mut answers = Vec::new();
+        for (order, body, head) in [
+            ("ab", format!("{first} {second}"), "?p :j/v* ?q"),
+            ("ba", format!("{second} {first}"), "?p :j/v* ?q"),
             (
-                "deduce",
-                format!(
-                    "(claim (:bd{at}/any any) :xyz.bd{at}/any)\n(deduce (?p :bd{at}/any ?p) {body})"
-                ),
-                format!("(select (?p :bd{at}/any ?q))"),
+                "rab",
+                format!("{} {}", renamed(first), renamed(second)),
+                "?subject :j/v* ?other",
             ),
             (
-                "rule",
-                format!(
-                    "(claim (:br{at}/any any) :xyz.br{at}/any)\n(rule (?p :br{at}/any ?v) {body})"
-                ),
-                format!("(select (?p :br{at}/any ?q))"),
-            ),
-            (
-                "concept",
-                format!("(concept (?p :bc{at}/k {{:v ?v}}) {body})"),
-                format!("(select (?p :bc{at}/k {{:v ?q}}))"),
+                "rba",
+                format!("{} {}", renamed(second), renamed(first)),
+                "?subject :j/v* ?other",
             ),
         ] {
+            let head = head.replace(":j/v*", &format!(":j{at}{order}/v*"));
+            let install = format!(
+                "(claim (:j{at}{order}/v* any) :xyz.j{at}{order}/v)\n(deduce ({head}) {body})"
+            );
             let (_, said) = notebook.submit(&install).await?;
-            let refused = said.iter().any(|said| said.refusal.is_some());
-            let (rows, _) = notebook.submit(&read).await?;
-            found.push((spelling, subjects(&rows), refused));
+            assert!(
+                said.iter().all(|said| said.refusal.is_none()),
+                "{install}: {said:?}"
+            );
+            let (rows, _) = notebook
+                .submit(&format!("(select (?p :j{at}{order}/v* ?q))"))
+                .await?;
+            let mut rows: Vec<String> = rows
+                .iter()
+                .map(|row| row.replace(&format!(":j{at}{order}/v*"), ":j/v*"))
+                .collect();
+            rows.sort();
+            answers.push(rows);
         }
-        for (spelling, answered, refused) in found {
-            if refused || answered != expected {
-                wrong.push(format!("{spelling} {body}: {answered:?} refused {refused}"));
-            }
+        if answers.iter().any(|answer| *answer != answers[0]) {
+            wrong.push(format!(
+                "{first} {second}: as written, reversed, renamed and both: {answers:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

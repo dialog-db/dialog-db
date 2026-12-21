@@ -99,6 +99,11 @@ impl Scanned {
 pub(crate) enum Slot {
     /// A binding handed to the row.
     Bound(Binding),
+    /// A value written out where the row was seeded, a constant a caller
+    /// gave a concept's parameter: compared by the number it is wherever
+    /// it is read, never through a read's type (#1145), where a value
+    /// another read bound is read through it.
+    Written(Binding),
     /// A component of a scanned row, checked when it was read
     /// ([`dialog_corpus::FactView::checked`]), so it materializes.
     Scanned { row: Arc<Scanned>, part: Part },
@@ -125,7 +130,7 @@ impl Slot {
     #[inline]
     pub(crate) fn binding(&self) -> &Binding {
         match self {
-            Slot::Bound(binding) => binding,
+            Slot::Bound(binding) | Slot::Written(binding) => binding,
             Slot::Scanned { row, part } => row.binding(*part),
         }
     }
@@ -133,7 +138,7 @@ impl Slot {
     /// Whether this slot is `Present`, without materializing it.
     pub(crate) fn is_present(&self) -> bool {
         match self {
-            Slot::Bound(binding) => binding.is_present(),
+            Slot::Bound(binding) | Slot::Written(binding) => binding.is_present(),
             Slot::Scanned { .. } => true,
         }
     }
@@ -143,8 +148,10 @@ impl Slot {
     /// if something already did.
     pub(crate) fn view(&self) -> Option<ValueView<'_>> {
         match self {
-            Slot::Bound(Binding::Present(value)) => Some(ValueView::from(value)),
-            Slot::Bound(Binding::Absent) => None,
+            Slot::Bound(Binding::Present(value)) | Slot::Written(Binding::Present(value)) => {
+                Some(ValueView::from(value))
+            }
+            Slot::Bound(Binding::Absent) | Slot::Written(Binding::Absent) => None,
             // A value read through a view is what the cell holds.
             Slot::Scanned {
                 row,
@@ -158,15 +165,24 @@ impl Slot {
         }
     }
 
+    /// The binding handed to the row, bound or written: `None` for a
+    /// scanned component.
+    fn bound(&self) -> Option<&Binding> {
+        match self {
+            Slot::Bound(binding) | Slot::Written(binding) => Some(binding),
+            Slot::Scanned { .. } => None,
+        }
+    }
+
     /// Whether two slots hold the same value, when their bytes settle it
     /// without materializing either: `None` when the values have to be
     /// compared as values (a number read through another number type's
     /// lens, say).
     pub(crate) fn agrees(&self, other: &Slot) -> Option<bool> {
-        match (self, other) {
-            (Slot::Bound(Binding::Absent), Slot::Bound(Binding::Absent)) => Some(true),
-            (Slot::Bound(Binding::Absent), _) | (_, Slot::Bound(Binding::Absent)) => Some(false),
-            (Slot::Bound(_), Slot::Bound(_)) => None,
+        match (self.bound(), other.bound()) {
+            (Some(Binding::Absent), Some(Binding::Absent)) => Some(true),
+            (Some(Binding::Absent), _) | (_, Some(Binding::Absent)) => Some(false),
+            (Some(_), Some(_)) => None,
             _ => {
                 let (left, right) = (self.view()?, other.view()?);
                 match (&left, &right) {

@@ -606,7 +606,10 @@ impl Match {
     /// from the slot, so a value bound in place is not hydrated to say
     /// it is not absent.
     pub fn absent(&self, name: &str) -> bool {
-        matches!(self.find_slot(name), Some(Slot::Bound(Binding::Absent)))
+        matches!(
+            self.find_slot(name),
+            Some(Slot::Bound(Binding::Absent) | Slot::Written(Binding::Absent))
+        )
     }
 
     /// The `Present` value bound to `name`, if any. Used by the merge
@@ -715,20 +718,15 @@ impl Match {
         };
         if let Some(existing) = self.find(key) {
             match existing {
-                // Two numbers agree when either reads as the other through
-                // the lens of the other's type (see `Value::reads_as`),
-                // whichever was bound first: a variable bound to the
-                // integer 4 takes the stored 4, 4.0 and 4.3, as a scan for
-                // the constant 4 admits them, and one bound to the stored
-                // 4.3 takes the constant 4. The first binding is kept,
-                // unless the second is the same number in a narrower type:
-                // then the variable holds the narrowest, whichever premise
-                // bound it first.
+                // Two numbers agree when they are one number, in whatever
+                // types: a variable bound to the integer 4 takes the stored
+                // 4 and 4.0, not 4.3, as a scan for the constant 4 admits
+                // them (#1145). The first binding is kept, unless the
+                // second is the same number in a narrower type: then the
+                // variable holds the narrowest, whichever premise bound it
+                // first.
                 Binding::Present(existing_value) => {
-                    if *existing_value != value
-                        && !value.reads_as(existing_value)
-                        && !existing_value.reads_as(&value)
-                    {
+                    if *existing_value != value && !value.same_number(existing_value) {
                         Err(EvaluationError::Assignment {
                             reason: format!(
                                 "Can not set {:?} to {:?} because it is already set to {:?}.",
@@ -904,11 +902,46 @@ impl Match {
                 self.bind(term, value.clone())?;
                 true
             }
-            Slot::Bound(Binding::Absent) => {
+            // A written value stays written where it is handed on.
+            Slot::Written(Binding::Present(value)) => {
+                self.bind(term, value.clone())?;
+                if let Some(variable) = term.name() {
+                    self.mark_written(variable);
+                }
+                true
+            }
+            Slot::Bound(Binding::Absent) | Slot::Written(Binding::Absent) => {
                 self.bind_absent(term)?;
                 false
             }
         }))
+    }
+
+    /// Bind `name` to `value`, a value written out where the row is
+    /// seeded (a caller's constant for a concept's parameter): compared
+    /// by the number it is wherever a read meets it, never through the
+    /// read's type ([`Slot::Written`], #1145).
+    pub(crate) fn bind_written(&mut self, name: &str, value: Value) -> Result<(), EvaluationError> {
+        self.bind_variable(name, None, value)?;
+        self.mark_written(name);
+        Ok(())
+    }
+
+    /// Mark this row's own binding of `name` written ([`Self::bind_written`]).
+    fn mark_written(&mut self, name: &str) {
+        if let Some((_, slot)) = self
+            .bindings
+            .iter_mut()
+            .find(|(held, _)| held.as_ref() == name)
+            && let Slot::Bound(binding) = slot
+        {
+            *slot = Slot::Written(binding.clone());
+        }
+    }
+
+    /// Whether `name` is bound to a value written out ([`Self::bind_written`]).
+    pub(crate) fn written(&self, name: &str) -> bool {
+        matches!(self.find_slot(name), Some(Slot::Written(_)))
     }
 
     /// The value bound to the variable `name`, read in place: `None` when
@@ -1056,12 +1089,14 @@ mod tests {
                 "{first:?} then {second:?}"
             );
         }
-        // A rebind the lens agrees with but that is another number keeps
-        // the first binding.
+        // A rebind to another number does not agree, whatever types hold
+        // the two (#1145), and keeps the first binding.
         let mut row = Match::new();
         row.bind(&term, Value::SignedInt(4)).expect("binds");
-        row.bind(&term, Value::Float(4.3))
-            .expect("agrees through the lens");
+        assert!(matches!(
+            row.bind(&term, Value::Float(4.3)),
+            Err(EvaluationError::Assignment { .. })
+        ));
         assert_eq!(
             row.lookup(&term)
                 .expect("bound")

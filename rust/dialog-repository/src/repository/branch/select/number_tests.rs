@@ -596,12 +596,12 @@ async fn it_reads_raw_bounds_through_the_lens_of_the_bound() -> Result<()> {
     assert_lens_bounds(&branch, &operator).await
 }
 
-/// A value constant matches the rows its type reads as the constant:
-/// `.is(+4)` and `.is(4)` find a stored `4.3` and `4.9` beside the `4`,
-/// `.is(4.0)` finds the number 4 alone, and `.is(-5)` finds `-4.5`, which
-/// the integer lens reads as `-5`. The entity-pinned route agrees.
+/// A value constant matches the rows that are its number, whatever type
+/// holds them (#1145): `.is(+4)`, `.is(4)` and `.is(4.0)` find the `4`
+/// and not the `4.3` or the `4.9` beside it, and `.is(-5)` finds nothing,
+/// where `-4.5` is stored. The entity-pinned route agrees.
 #[dialog_common::test]
-async fn it_matches_a_constant_through_the_lens_of_its_type() -> Result<()> {
+async fn it_matches_a_constant_by_its_value() -> Result<()> {
     let (operator, _repo, branch) = open().await?;
     let fraction = Entity::new()?;
     let whole = Entity::new()?;
@@ -620,16 +620,15 @@ async fn it_matches_a_constant_through_the_lens_of_its_type() -> Result<()> {
     )
     .await?;
     let is = |constant: Value| Selector::new().is(constant);
-    let through_integer = vec![Value::UnsignedInt(4), Value::Float(4.3), Value::Float(4.9)];
     assert_eq!(
         sizes(&branch, is(Value::SignedInt(4)), &operator).await?,
-        through_integer,
-        "the integer 4 is what 4, 4.3 and 4.9 read as"
+        vec![Value::UnsignedInt(4)],
+        "the integer 4 is the number 4 alone"
     );
     assert_eq!(
         sizes(&branch, is(Value::UnsignedInt(4)), &operator).await?,
-        through_integer,
-        "the natural 4 is what 4, 4.3 and 4.9 read as"
+        vec![Value::UnsignedInt(4)],
+        "the natural 4 is the number 4 alone"
     );
     assert_eq!(
         sizes(&branch, is(Value::Float(4.0)), &operator).await?,
@@ -638,13 +637,13 @@ async fn it_matches_a_constant_through_the_lens_of_its_type() -> Result<()> {
     );
     assert_eq!(
         sizes(&branch, is(Value::SignedInt(-5)), &operator).await?,
-        vec![Value::Float(-4.5)],
-        "the integer lens reads -4.5 as -5"
+        Vec::<Value>::new(),
+        "-4.5 is not -5"
     );
     assert_eq!(
         sizes(&branch, is(Value::SignedInt(-4)), &operator).await?,
         vec![Value::SignedInt(-4)],
-        "-4.5 reads as -5, not -4"
+        "-4.5 is not -4"
     );
     assert_eq!(
         sizes(&branch, is(Value::UnsignedInt(5)), &operator).await?,
@@ -659,8 +658,8 @@ async fn it_matches_a_constant_through_the_lens_of_its_type() -> Result<()> {
             )
             .await?
         ),
-        vec![Value::Float(4.3)],
-        "the entity-pinned route reads 4.3 as the integer 4"
+        Vec::<Value>::new(),
+        "the entity-pinned route finds no 4 where 4.3 is stored"
     );
     let none = select(
         &branch,
@@ -1215,13 +1214,13 @@ async fn observed_size(branch: &Branch, item: &Entity, operator: &Operator) -> R
         .collect())
 }
 
-/// A cardinality-one write through a typed field of a value the field
-/// already observes is a no-op: over a stored `4.3`, an `i64` field
-/// observes `4`, and asserting `4` through it (or the raw natural `4`)
-/// changes no fact and records nothing, while a raw read still sees
-/// `4.3`. Asserting `5` supersedes `4.3` with `5`.
+/// A cardinality-one write is a no-op only over the number its cell
+/// holds (#1145): over a stored `4.3`, an `i64` field observes `4`, but
+/// asserting `4` through it writes the `4`, which supersedes `4.3`;
+/// asserting the raw natural `4` after it changes no fact and records
+/// nothing. Asserting `5` supersedes the `4` with `5`.
 #[dialog_common::test]
-async fn it_treats_a_typed_write_the_field_already_observes_as_a_no_op() -> Result<()> {
+async fn it_treats_a_write_of_the_number_its_cell_holds_as_a_no_op() -> Result<()> {
     let (operator, _repo, branch) = open().await?;
     let item = Entity::new()?;
     branch
@@ -1259,15 +1258,13 @@ async fn it_treats_a_typed_write_the_field_already_observes_as_a_no_op() -> Resu
     branch.refresh(&operator).await?;
     assert_eq!(
         values(&select(&branch, raw.clone(), &operator).await?),
-        vec![Value::Float(4.3)],
-        "the field observes 4 already: the write is a no-op and 4.3 stands"
+        vec![Value::UnsignedInt(4)],
+        "4 is not the number 4.3: the write supersedes it"
     );
     assert_eq!(observed_size(&branch, &item, &operator).await?, vec![4]);
-    assert_eq!(
-        cell_records(&branch, &item, "item/size", &operator).await?,
-        records,
-        "a no-op records nothing"
-    );
+    let written = cell_records(&branch, &item, "item/size", &operator).await?;
+    assert!(written > records, "the supersession is recorded");
+    let records = written;
 
     assert_all(
         &branch,
@@ -1278,12 +1275,13 @@ async fn it_treats_a_typed_write_the_field_already_observes_as_a_no_op() -> Resu
     .await?;
     assert_eq!(
         values(&select(&branch, raw.clone(), &operator).await?),
-        vec![Value::Float(4.3)],
-        "the raw natural 4 is what the cell reads as too"
+        vec![Value::UnsignedInt(4)],
+        "the raw natural 4 is the number the cell holds"
     );
     assert_eq!(
         cell_records(&branch, &item, "item/size", &operator).await?,
-        records
+        records,
+        "a no-op records nothing"
     );
 
     branch
@@ -1300,7 +1298,7 @@ async fn it_treats_a_typed_write_the_field_already_observes_as_a_no_op() -> Resu
     assert_eq!(
         values(&select(&branch, raw, &operator).await?),
         vec![Value::UnsignedInt(5)],
-        "5 is not what the cell reads as: it supersedes 4.3"
+        "5 is not the number the cell holds: it supersedes 4"
     );
     assert_eq!(observed_size(&branch, &item, &operator).await?, vec![5]);
     assert!(

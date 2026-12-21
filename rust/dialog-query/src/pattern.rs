@@ -607,7 +607,7 @@ fn sized_float(term: &Term<Any>) -> Option<&Kind> {
         Term::Variable {
             descriptor: Any(Some(kind @ Kind::Refined(..))),
             ..
-        } if kind.float_view().is_some() => Some(kind),
+        } if kind.reads_numbers_apart() => Some(kind),
         _ => None,
     }
 }
@@ -631,7 +631,7 @@ fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
         return false;
     }
     match term {
-        Term::Constant(constant) => value == constant || value.reads_as(constant),
+        Term::Constant(constant) => value == constant || value.same_number(constant),
         Term::Variable { name: None, .. } => term
             .kind()
             .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),

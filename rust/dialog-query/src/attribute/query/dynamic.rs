@@ -261,7 +261,7 @@ impl DynamicAttributeQuery {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
         let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => super::all::pinned_value(self.is(), value),
+            Ok(value) => super::all::resolved_value(self.is(), value, source),
             Err(_) => self.is().clone(),
         };
         let cause = self.cause().resolve(source);
@@ -279,7 +279,7 @@ impl DynamicAttributeQuery {
         if !self
             .is()
             .kind()
-            .is_some_and(|kind| kind.float_view().is_some())
+            .is_some_and(|kind| kind.reads_numbers_apart())
         {
             return false;
         }
@@ -288,7 +288,7 @@ impl DynamicAttributeQuery {
             .and_then(|binding| binding.content())
             .is_ok_and(|value| {
                 matches!(
-                    super::all::pinned_value(self.is(), value),
+                    super::all::resolved_value(self.is(), value, source),
                     Term::Variable { .. }
                 )
             })

@@ -1144,17 +1144,34 @@ impl Type {
             .then_some(ValueType::Float)
     }
 
+    /// Whether this type reads some stored numbers as another number: a
+    /// sized float or a sized natural or integer ([`Self::sized_view`]),
+    /// or a natural or an integer of no float, which reads `2.5` as `2`.
+    /// A value another read bound to a variable of such a type is found
+    /// among the stored numbers this type reads as it ([`Self::pin`]),
+    /// whichever read binds the variable first.
+    pub(crate) fn reads_numbers_apart(&self) -> bool {
+        if self.float_view().is_some() || self.sized_view().is_some() {
+            return true;
+        }
+        let members = self.primitive_part().required();
+        !members.contains(ValueType::Float)
+            && (members.contains(ValueType::UnsignedInt) || members.contains(ValueType::SignedInt))
+    }
+
     /// The type of a scan's value pinned to `read`, a value this type
-    /// reads through its sized float ([`Self::float_view`]): this type's
-    /// members and views, narrowed to the one value `read`, so the scan
-    /// reads the interval of stored numbers that read as it and keeps
-    /// those that do ([`Self::pinned`]). `None` where this type reads
-    /// through no sized float, or `read` is no finite number of it.
+    /// reads some stored numbers as ([`Self::reads_numbers_apart`]): this
+    /// type's members and views, narrowed to the one value `read`, so the
+    /// scan reads the interval of stored numbers that read as it and keeps
+    /// those that do ([`Self::pinned`]). `None` where this type reads every
+    /// number as it is, or `read` is no finite number of it.
     pub fn pin(&self, read: &Value) -> Option<Type> {
+        if self.float_view().is_none() {
+            return self.pin_whole(read);
+        }
         let Type::Refined(primitive, refinement) = self else {
             return None;
         };
-        self.float_view()?;
         if !matches!(read, Value::Float(float) if float.is_finite()) {
             return None;
         }
@@ -1169,8 +1186,28 @@ impl Type {
             .with_interval(read, true, false)
     }
 
+    /// [`Self::pin`] for a type reading its numbers through no float: a
+    /// natural or an integer, sized or not. Its members are kept as they
+    /// are, where an interval of a number widens them to every number
+    /// ([`Self::with_interval`]): the members are what reads `2.5` as `2`.
+    fn pin_whole(&self, read: &Value) -> Option<Type> {
+        if !self.reads_numbers_apart()
+            || !matches!(read, Value::UnsignedInt(_) | Value::SignedInt(_))
+        {
+            return None;
+        }
+        let encoded = encode_value_owned(read);
+        let point = Interval::bound(read.data_type(), encoded.clone(), true, true)
+            .meet(&Interval::bound(read.data_type(), encoded, true, false))?;
+        let mut refinement = Refinement::interval(point);
+        if let Type::Refined(_, own) = self {
+            refinement.views = own.views;
+        }
+        Some(Type::Refined(self.primitive_part(), refinement))
+    }
+
     /// The value a scan's value is pinned to ([`Self::pin`]): a type
-    /// reading through a sized float whose interval holds that one value.
+    /// reading some numbers as another whose interval holds that one value.
     /// An interval is advisory where a comparison states it, which checks
     /// each row itself; a pin has no comparison behind it, so the scan
     /// checks it.
@@ -1185,7 +1222,9 @@ impl Type {
         if !(lower.inclusive && upper.inclusive && lower.encoded == upper.encoded) {
             return None;
         }
-        self.float_view()?;
+        if !self.reads_numbers_apart() {
+            return None;
+        }
         match decode_value(interval.value_type, &lower.encoded) {
             Some((value, [])) => Some(value),
             _ => None,

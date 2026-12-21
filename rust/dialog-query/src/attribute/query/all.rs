@@ -578,7 +578,7 @@ impl AttributeQueryAll {
         };
         let the = self.the.binding_kind();
         let of = self.of.binding_kind();
-        let is = self.is.kind();
+        let is = read_kind(&self.is);
         Placement {
             in_place: !self
                 .the
@@ -767,7 +767,7 @@ impl AttributeQueryAll {
     }
 
     pub(crate) fn admits(&self, fact: &Fact) -> bool {
-        if let Some(kind) = self.is.kind()
+        if let Some(kind) = read_kind(&self.is)
             && !kind.admits(&fact.is)
         {
             return false;
@@ -791,7 +791,7 @@ impl AttributeQueryAll {
         let the = self.the.resolve(source);
         let of = self.of.resolve(source);
         let is = match source.lookup(&self.is).and_then(|b| b.content()) {
-            Ok(value) => pinned_value(&self.is, value),
+            Ok(value) => resolved_value(&self.is, value, source),
             Err(_) => self.is.clone(),
         };
         let cause = self.cause.resolve(source);
@@ -1438,6 +1438,25 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
         .any(|bound| adapt_bound(interval.value_type, &bound.encoded, data_type).is_some())
 }
 
+/// The term `value`, bound to a scan's `is` in `source`, resolves to: a
+/// value another read bound is pinned by `is`'s type ([`pinned_value`]),
+/// and so is a value written out where `is` reads through a sized float,
+/// which reads a written `0.1` as its nearest `float:32`. A value written
+/// out is otherwise the number it is ([`Match::written`]): a natural or
+/// an integer type would read a stored `1.5` as the written `1` (#1145).
+pub(crate) fn resolved_value(is: &Term<Any>, value: Value, source: &Match) -> Term<Any> {
+    // The sized float pin of a written value is an exception to that,
+    // kept until R78.6 drops the sized float types (`float:32`,
+    // `float:64`) and the pin with them: then every written value is the
+    // number it is.
+    let written = is.name().is_some_and(|name| source.written(name))
+        && !is.kind().is_some_and(|kind| kind.float_view().is_some());
+    match written {
+        true => Term::Constant(value),
+        false => pinned_value(is, value),
+    }
+}
+
 /// The term a value bound to a scan's `is` resolves to: the value itself,
 /// which the scan looks up by its key, or, where `is` reads its numbers
 /// through a sized float, the value pinned ([`Kind::pin`]): many stored
@@ -1445,21 +1464,41 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
 /// the `float:32` nearest it), and a key lookup of the one value finds
 /// only the number stored as it. The pinned scan reads the interval of
 /// stored numbers whose nearest value is the one read ([`widened`]), and
-/// keeps those that read as it ([`AttributeQueryAll::admit`]). Only a
-/// refined kind is asked: a scan of any other kind resolves to the
-/// constant as it did.
+/// keeps those that read as it ([`AttributeQueryAll::admit`]). So does a
+/// natural or an integer of no float, which reads `2.5` as `2`: the value
+/// another read bound is found among the stored numbers the type reads as
+/// it, whichever read binds the variable first. A value written out, a
+/// caller's constant ([`Match::written`]), never comes here: it is the
+/// number it is (#1145).
 pub(crate) fn pinned_value(is: &Term<Any>, value: Value) -> Term<Any> {
     if let Term::Variable {
-        descriptor: Any(Some(kind @ Kind::Refined(..))),
+        descriptor: Any(Some(kind)),
         ..
     } = is
-        && kind.float_view().is_some()
+        && value.data_type().is_number()
+        && kind.reads_numbers_apart()
         && let Some(read) = kind.view(value.clone())
+        // A whole number type pins only a value it reads as that value:
+        // `3.5` is no value of an integer read, which reads a stored `3`
+        // as `3`, so the scan of `3.5` finds no row the read gives.
+        && (kind.float_view().is_some() || read.same_number(&value))
         && let Some(pin) = kind.pin(&read)
     {
         return Term::<Any>::blank().with_kind(pin);
     }
     Term::Constant(value)
+}
+
+/// The type a scan reads its rows through, from its value term: a
+/// variable's type, or a constant's own type where it is no number. A
+/// number constant reads no row through its type: it finds the rows that
+/// are its number, whatever type holds them (#1145), and its own type
+/// would read a stored `4.3` as the integer `4`.
+pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
+    match is {
+        Term::Constant(value) if value.data_type().is_number() => None,
+        term => term.kind(),
+    }
 }
 
 /// Whether `is` is a value pinned under a sized float ([`pinned_value`]).
@@ -2148,16 +2187,17 @@ mod tests {
             .perform(&operator)
             .await?;
 
-        // A constant reads the rows through the lens of its type: an
-        // integer 4 observes the stored 4.3 as 4, a float 4.0 does not.
+        // A constant finds the rows of its number, whatever type holds
+        // it: neither the integer 4 nor the float 4.0 is the stored 4.3
+        // (#1145).
         for (attribute, constant, found) in [
             ("person/age", Value::UnsignedInt(41), 1),
             ("person/age", Value::SignedInt(41), 1),
             ("person/age", Value::Float(41.0), 1),
             ("person/age", Value::SignedInt(-41), 0),
             ("person/age", Value::Float(41.5), 0),
-            ("person/score", Value::UnsignedInt(4), 1),
-            ("person/score", Value::SignedInt(4), 1),
+            ("person/score", Value::UnsignedInt(4), 0),
+            ("person/score", Value::SignedInt(4), 0),
             ("person/score", Value::Float(4.3), 1),
             ("person/score", Value::Float(4.0), 0),
             ("person/score", Value::UnsignedInt(5), 0),
@@ -2198,13 +2238,14 @@ mod tests {
             ("person/age", Value::SignedInt(41), 1),
             ("person/age", Value::Float(41.0), 1),
             ("person/age", Value::Float(41.5), 0),
-            ("person/score", Value::SignedInt(4), 1),
+            ("person/score", Value::SignedInt(4), 0),
             ("person/score", Value::Float(4.3), 1),
             ("person/score", Value::Float(4.0), 0),
             ("person/score", Value::UnsignedInt(5), 0),
         ] {
             let the: Relation = attribute.parse()?;
             for of in [Term::<Entity>::var("e"), Term::from(person.clone())] {
+                let bound = of.is_constant();
                 let query = DynamicAttributeQuery::new(
                     Term::from(the.clone()),
                     of,
@@ -2214,7 +2255,11 @@ mod tests {
                 );
                 let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
                 let results = query.perform(&source).try_vec().await?;
-                assert_eq!(results.len(), found, "{attribute} is {constant:?}");
+                assert_eq!(
+                    results.len(),
+                    found,
+                    "{attribute} is {constant:?}, entity bound: {bound}"
+                );
             }
         }
         Ok(())

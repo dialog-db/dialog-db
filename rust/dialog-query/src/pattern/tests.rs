@@ -66,15 +66,16 @@ fn it_matches_a_number_in_a_record_only_where_it_is_that_number() {
     let record = map(&[("n", Value::Float(4.3)), ("m", text("x"))]);
     let whole = map(&[("n", Value::Float(4.0)), ("m", text("x"))]);
 
-    // A constant. Alone it is matched as a scan reads: the natural 4
-    // reads 4.3 as 4.
+    // A constant. Alone it is matched as a scan reads, by the number it
+    // is: the natural 4 is not 4.3 (#1145).
     let four = Pattern::Map(shape(&[
         ("n", constant(Value::UnsignedInt(4))),
         ("m", var("m")),
     ]));
     assert!(unify(&four, &record).is_none());
     assert!(unify(&four, &whole).is_some());
-    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.3)).is_some());
+    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.3)).is_none());
+    assert!(unify(&constant(Value::UnsignedInt(4)), &Value::Float(4.0)).is_some());
 
     // A number written two ways is one number in a record, which keeps
     // `-0.0` as 0. The pattern builds that record, and matches it.

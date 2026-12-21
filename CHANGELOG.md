@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a number written in a read is compared by its value, whatever type holds it
+
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145. The rule was decided by the coordinator on 2026-12-21, to confirm with the maintainer.
+
+A number written in a read was compared with the stored number through the lens of the written number's type. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5` and reported it as `1`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body (`premise_key`). One rule therefore answered either way, depending on which spelling a process read first, and a peer's rule could change what another branch answered.
+
+Now a number written in a read is compared with what is stored by its value (`Value::same_number`), never through a type's view. The natural `1`, the integer `1` and the float `1.0` are one number, and `1.5` is none of them. A variable is still read through each read's type, and a type's view still rounds down (R69): a value one read binds is found among the stored numbers another read's type reads as it, in either premise order.
+
+What this changes for you:
+
+- **A number written in a read** answers only the stored values that are that number. `(?p :a/f 1)` finds the `1` and the `1.0`, not the `1.5`, in a select, a `deduce` and a concept alike. This holds even where the read's field took a whole-number type from the literal, and for a rule an earlier release stored.
+- **A number under a sized float claim** is unchanged. `(?p :x/f32 0.1)` still finds every stored number that `float32` reads as its nearest `0.1`.
+- **A constant its field cannot hold as itself.** A field read with a constant that the field's type does not read as that number, `2.5` under `natural:`, answers nothing, stored, derived or picked. Before, a stored read answered the stored `2.5`.
+- **A variable bound by one read and read by another** is found through the second read's type, whichever read binds it first. `(?p :a/any ?v) (?q :r/i ?v)` over a stored `2.5` and an integer `2`, with `?v` narrowed to `integer`, joins in both orders. Before, it joined only through the written number's lens.
+- **Joins across number types are by value.** A variable bound to the integer `4` no longer takes a stored `4.3` through the integer lens.
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type (`1` over `1.0`) it is still a no-op.
+- **A peer's fraction under a whole-number claim**, a `4.3` under `integer`, is not found by the constant `(?p :a/i 4)`. A variable read of the claim still reads it as `4`. Before, both found it.
+- **Rust API changes:**
+  - `dialog_corpus::Value::reads_as` is removed; use `Value::same_number`.
+  - `Selector::is` with a number scans that one number across number types, not the numbers its type's lens reads as it.
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+
+Why: a number is one value whatever type holds it (R78). Comparing a written number through its own type made two spellings of one rule, which share an identity, answer differently. That breaks what every content-addressed cache and rule equality assumes (#1145).
+
+#### Compatibility and migration
+
+- **A number written in a read compared by value (#1120).** Nothing stored is rewritten, and no identity moves.
+  - A rule an earlier release stored with a number written in a read keeps its identity and now answers by value. A rule written `(?p :a/f 1)` no longer concludes for a stored `1.5`, whichever spelling stored it, with nothing to retract or resubmit.
+  - A cell that a cardinality-one assertion left in place, because the lens read it as the asserted number (a `4.3` under an asserted `4`), stays as it is until it is written again.
+  - An older release reads what this one writes.
+
 ### Breaking: a read naming no layer reads where it is evaluated, and a claim says no layer
 
 Milestone 1.2, C1 part 4 (decision A'). This decision was taken by

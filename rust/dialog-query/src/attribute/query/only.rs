@@ -227,7 +227,7 @@ fn contend<R: Windowed>(
     if unread(current.view()) {
         return Ok(challenger);
     }
-    let lens = is.kind();
+    let lens = super::all::read_kind(is);
     let lens = lens.as_ref();
     if lens.is_some() {
         if !reads(lens, challenger.view()) {
@@ -395,10 +395,9 @@ fn admitted_placed(
     }) else {
         return Ok(None);
     };
-    // A constant value admits the winner a reader of the constant's
-    // type observes as it (see `Value::reads_as`), as the scan's own
-    // exact bound does.
-    if !constraint.is_none_or(|constraint| winner.is.reads_as(constraint)) {
+    // A constant value admits the winner that is its number, in whatever
+    // type, as the scan's own exact bound does (#1145).
+    if !constraint.is_none_or(|constraint| winner.is.same_number(constraint)) {
         return Ok(None);
     }
     let mut extension = base.clone();
@@ -514,11 +513,11 @@ where
 
         // Only the surviving winner decodes its value; the losing
         // challengers never materialized anything. The candidate's value
-        // may be the query's constant, which the winner matches through
-        // the lens of the constant's type (see `Value::reads_as`), as the
-        // scan that found the candidate did.
+        // may be the query's constant, which the winner matches when it is
+        // that number, in whatever type, as the scan that found the
+        // candidate did (#1145).
         if let Some(winner) = winner
-            && winner.value()?.reads_as(&value)
+            && winner.value()?.same_number(&value)
             && cause
         {
             yield candidate;
@@ -533,9 +532,8 @@ where
 /// stand outside the range: a cell can hold 160 and 5 with 5 the winner, and
 /// a scan of `[150, 170)` finds only 160. The cell elects as every
 /// cardinality-one read does ([`contend`]), and the winner, read through the
-/// field's type, must be the value the candidate bound. The lens of a
-/// constant is not in play: `reads_as` reads a winner of 5.9 as the natural
-/// 5 for a candidate that found a natural 5, and that candidate lost. The
+/// field's type, must be the value the candidate bound: a winner of 5.9
+/// is not the natural 5 a candidate found, and that candidate lost. The
 /// winner goes on the row, as a read of the cell gives it, so the two claims
 /// of a cell that the type reads alike (160 and 160.5 under `natural:`) give
 /// one row, which the caller keeps once per cell.
