@@ -27,7 +27,9 @@ earlier one whole. A word that would have two definitions in force at
 once is refused at the check, each definition listed so its author can
 choose: one document's definitions of a word in both spellings, a rule
 about syntax and a rule of the older spelling `(rule (syntax …) (expand
-…))`, or a document's rule for a namespaced word a prelude defines.
+…))`. So would be a document's rule for a namespaced word of the
+prelude, were there one (a built-in macro's word, `view/html`, is
+refused as `Error::Builtin`, as before).
 And a document's macro word carries a namespace, `app/toggle`: a word
 without one is the dialog core's, the prelude's written forms among
 them, and is refused where the macro is defined.
@@ -55,14 +57,13 @@ What this changes for you:
   a word.
 - A document of which one clause of a word is refused, for whatever
   reason (a refusal code without a namespace, a malformed `deduce`, a
-  name the notation keeps, a spelling not built; a form the reader
-  cannot read is no clause, and spoils nothing, `when:` given twice for
-  one), kept the word's other
+  name the notation keeps, a spelling not built), kept the word's other
   clauses when checked form by form, as the whole definition. Every
   clause of the word is now refused, the sound ones saying a definition
   is taken whole, and nothing of the word is kept: an earlier
   document's definition of it stays in force, as a refused document
-  defines nothing.
+  defines nothing. A form the reader cannot read, such as one giving
+  `when:` twice, is not a clause and spoils nothing.
 - A document whose check is accepted keeps its definitions in the
   analyzer whether or not it is applied after, for macros as for
   concepts; that is not changed here (#1167).

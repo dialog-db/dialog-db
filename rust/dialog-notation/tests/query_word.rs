@@ -407,6 +407,38 @@ fn an_expand_held_as_data_spoils_no_word() {
     assert!(analyzed(&used).contains("\"new\""), "{}", analyzed(&used));
 }
 
+/// A set within a set within `:when`'s set is one premise whose form is
+/// a set, data, as the reader takes it: an `(expand …)` in it names no
+/// word, so a refused clause holding one spoils only the word its own
+/// premise expands, and a sound redefinition of the other word is taken.
+#[dialog_common::test]
+fn an_expand_in_a_set_within_a_set_within_when_spoils_no_word() {
+    let mut analyzer = Analyzer::new().expect("the prelude");
+    let first = check_forms(
+        &mut analyzer,
+        &format!("{CARDS}{}", titling("app/other", "app/other", "old")),
+    );
+    assert_eq!(refused_in(&first), Vec::<Error>::new());
+    let again = check_forms(
+        &mut analyzer,
+        &format!(
+            "{CARDS}{}(deduce {{:when #{{(expand (app/title ?x)) #{{#{{(expand (app/other ?y)) \
+             (:keyword ?y)}}}}}} :assert #{{(syntax ?x)}} :name :app/t2}})\n",
+            titling("app/other", "app/other", "new")
+        ),
+    );
+    let refused = refused_in(&again);
+    assert!(
+        !refused
+            .iter()
+            .any(|error| matches!(error, Error::Refused(why) if why.contains("taken whole"))),
+        "{refused:?}"
+    );
+    let used = check_forms(&mut analyzer, &format!("{CARDS}(app/other)"));
+    assert_eq!(refused_in(&used), Vec::<Error>::new());
+    assert!(analyzed(&used).contains("\"new\""), "{}", analyzed(&used));
+}
+
 /// Checked form by form, a document whose definition of a word anew is
 /// refused (one clause of it is) defines nothing of the word: the
 /// earlier document's definition stays in force, and the document's own

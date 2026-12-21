@@ -735,20 +735,27 @@ impl Rule {
 /// pattern)` among its `:when` names one, read from the form as written
 /// so that it is found however the rest of the rule is refused: what
 /// tells which word's definition a refused clause spoils. `:when` is
-/// read where [`Core::read`] reads it, a key of the map and a named part
-/// alike, and as it reads it: a premise, the members of a set and of a
-/// set within a set; and a vector of premises besides, which it refuses.
-/// What a premise holds, a record or a vector in it, is no premise, and
-/// an `(expand …)` there names no word. A clause the reader itself
-/// drops, a struct that says `when:` twice, never reaches analysis, and
-/// spoils nothing, as reading it works.
+/// read from the places [`Core::read`] reads it, a key of the map and a
+/// named part alike, and as it reads it: a premise, the members of its
+/// set, and the members of a set among those; and a vector of premises
+/// besides, which it refuses. What a premise holds, a record, a vector
+/// or a set within a set within the set, is no premise, and an `(expand
+/// …)` there names no word. It is read too from a `deduce` whose operand
+/// `Core::read` takes for no core form (a map beside another item, an
+/// item beside named parts): that form is refused as unknown, and still
+/// spoils the word, its author having plainly written a clause of it. A
+/// clause the reader itself drops, a struct that says `when:` twice,
+/// never reaches analysis, and spoils nothing, as reading it works.
 pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
-    fn premise(written: &Syntax, words: &mut Vec<String>) {
+    // A member of `:when`'s set that is a set is the facts of one
+    // written with several relations: its members are premises, and a
+    // set within it is one premise, data.
+    fn premise(written: &Syntax, words: &mut Vec<String>, nested: bool) {
         if crate::select::is_set(written) {
-            if let Syntax::Map(members) = written {
+            if let (false, Syntax::Map(members)) = (nested, written) {
                 members
                     .iter()
-                    .for_each(|(_, member)| premise(member, words));
+                    .for_each(|(_, member)| premise(member, words, true));
             }
         } else if written.applies() == Some("expand")
             && let Some(word) = written
@@ -768,8 +775,11 @@ pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
         match when {
             Syntax::Tuple(premises) => premises
                 .iter()
-                .for_each(|written| premise(written, &mut words)),
-            written => premise(written, &mut words),
+                .for_each(|written| premise(written, &mut words, false)),
+            Syntax::Map(members) if crate::select::is_set(when) => members
+                .iter()
+                .for_each(|(_, written)| premise(written, &mut words, false)),
+            written => premise(written, &mut words, false),
         }
     }
     words
