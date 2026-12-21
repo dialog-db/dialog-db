@@ -42,6 +42,8 @@ The pipeline, step by step (the agent's draft over the three phases decided 2026
 | 3. verdict | the relations of step 2 | a form is refused where a `fail` holds, where two expansions differ, or where nothing applies | rules over step 2's relations |
 | 4. compile | a core form | what dialog runs, with its sites back to the form (#1185) | a formula; its result recorded, so later macros change nothing compiled |
 
+Irakli, on how a part is pointed at: "I think one thing I'm thinking about is how clojurescript reader and anlyzer work which I copied in https://github.com/wisp-lang/wisp specifically reading produced just lists but because clojure allows adding metadata to anything analysis where metadata I think in dialog we can do same as relations". Checked in wisp's `src/reader.wisp` and `src/analyzer.wisp` (master, 2026-12-21): `read-form` attaches `{:uri :start {:line :column} :end {:line :column}}` with `with-meta` to every form but booleans, nil and keywords; the analyzer reads `(meta form)` into its nodes (`analyze-special`, `analyze-identifier` and others) and `syntax-error` reads it for the error's line and column. So: data is plain, and where it was written rides beside it as metadata.
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
