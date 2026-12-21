@@ -44,8 +44,15 @@ use dialog_repository::{Branch, Stack};
 /// of them but [`HostError::Unkept`].
 #[derive(Debug)]
 pub enum HostError {
-    /// The notation was refused where it was checked: what it said.
-    Refused(String),
+    /// The notation was refused where it was checked: what it said, and
+    /// the refusal it was, where the check said one, so a caller can tell
+    /// which refusal it met.
+    Refused {
+        /// What was said.
+        said: String,
+        /// The refusal.
+        refusal: Option<dialog_notation::Error>,
+    },
     /// The document selects no view of this host's display, HTML's, or
     /// more than one: a page is one view, which composes the others. A
     /// select of another display's view is that display's host's.
@@ -89,7 +96,7 @@ pub enum HostError {
 impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HostError::Refused(said) => write!(f, "{said}"),
+            HostError::Refused { said, .. } => write!(f, "{said}"),
             HostError::Views(count) => write!(
                 f,
                 "the document selects {count} html views, and a page is one view, which composes \
@@ -117,6 +124,16 @@ impl std::fmt::Display for HostError {
 }
 
 impl std::error::Error for HostError {}
+
+impl HostError {
+    /// The refusal `refused` says, as the host gives it.
+    fn refused(refused: &dialog_notation::Diagnostic) -> Self {
+        HostError::Refused {
+            said: refused.message.clone(),
+            refusal: refused.refusal.clone(),
+        }
+    }
+}
 
 /// The ops a page applies next: those after the last it applied, or, for
 /// a page that holds none of this stream, every op from `Begin`.
@@ -269,7 +286,7 @@ pub const LIMIT: usize = 20_000;
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
-        return Err(HostError::Refused(refused.message.clone()).into());
+        return Err(HostError::refused(refused).into());
     }
     Ok(checked)
 }
@@ -624,7 +641,7 @@ impl Host {
         let checked = check_trees(&mut self.analyzer, vec![send]);
         if let Some(refused) = checked.refusals().next() {
             self.put_back(fired);
-            return Err(HostError::Refused(refused.message.clone()).into());
+            return Err(HostError::refused(refused).into());
         }
         let nonce = self.nonce;
         let mut ops = match self.commit(&checked, env).await {

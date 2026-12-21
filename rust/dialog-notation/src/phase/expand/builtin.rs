@@ -31,6 +31,11 @@ use super::super::claim::Relations;
 
 /// A written form expanded by Rust: the word it expands, the step it
 /// takes, and what it checks once the claims are declared.
+///
+/// A document checked form by form gives a walk taken before by the same
+/// rules again rather than walk it anew, so [`Macro::expand`] may be
+/// called fewer times than a form is walked: it should give what it
+/// gives from the form alone.
 pub trait Macro: Debug + ConditionalSend + ConditionalSync {
     /// The word of the forms it expands, `view/html`: a form that
     /// applies it, `(view/html …)`, is the macro's.

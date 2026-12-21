@@ -26,6 +26,7 @@ use dialog_common::{ConditionalSend, ConditionalSync};
 use crate::Error;
 use crate::syntax::Syntax;
 use crate::view::Attribute;
+use crate::view::markup::Namespace;
 
 /// The display a page renders, HTML's, and the one a view is read
 /// under. That a view is `ui`'s is a proposal, the maintainer's to
@@ -41,6 +42,21 @@ pub trait Policy: Debug + ConditionalSend + ConditionalSync {
     /// Refuse the attribute `name` of an element `tag`, with its value,
     /// if the renderer does not accept it.
     fn attribute(&self, tag: &str, name: &str, value: &Attribute) -> Result<(), Error>;
+
+    /// Refuse the element `tree`, written `[:tag …]`, made in `namespace`
+    /// (`[:svg …]` and what it holds, or a root's `:xmlns`), if the
+    /// renderer does not make elements of its display there. Only HTML's
+    /// is accepted unless a policy says otherwise: a display's policy
+    /// that draws SVG accepts SVG's.
+    fn namespace(&self, tag: &str, namespace: Namespace, tree: &Syntax) -> Result<(), Error> {
+        match namespace {
+            Namespace::Html => Ok(()),
+            Namespace::Svg => Err(Error::Refused(format!(
+                "{tree}: [:{tag} …] would be made in SVG's namespace, \
+                 and this display makes its elements in HTML's"
+            ))),
+        }
+    }
 }
 
 /// The policy of each display that has one.
@@ -91,6 +107,10 @@ pub(crate) mod for_unit_tests {
         }
 
         fn attribute(&self, _: &str, _: &str, _: &Attribute) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn namespace(&self, _: &str, _: Namespace, _: &Syntax) -> Result<(), Error> {
             Ok(())
         }
     }
