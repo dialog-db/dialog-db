@@ -1499,26 +1499,6 @@ where
         Some(stack) => stack.composite.clone(),
         None => Composite::of(view.to_source()),
     };
-    // The layers a write named for them (`in:`) can land in: the
-    // stack's, its own `session:` among them, and any session layer it
-    // creates by the write, and on a line alone, the line's session
-    // overlay as `session:`. A write named for a name that is no layer is
-    // dropped, one named for any other layer is refused before anything
-    // is settled or minted, and one named for `memory:` is the
-    // primary's. A durable layer whose newest claim this replica cannot
-    // read is held too: a write into it is refused there with
-    // `CommitError::LayerUnread`, and its claims are left as they are.
-    let held: Vec<Entity> = stack
-        .iter()
-        .flat_map(|stack| {
-            stack
-                .memories
-                .iter()
-                .map(|(layer, _)| layer.clone())
-                .chain(stack.durables.iter().map(|durable| durable.layer.clone()))
-        })
-        .chain(once(session_layer()))
-        .collect();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -1539,10 +1519,28 @@ where
                 ))
             })
         };
-        if let Some(typed) = typed {
-            typed.await?;
-        }
+        drop(typed);
     }
+    // The layers a write named for them (`in:`) can land in: the
+    // stack's, its own `session:` among them, and any session layer it
+    // creates by the write, and on a line alone, the line's session
+    // overlay as `session:`. A write named for a name that is no layer is
+    // dropped, one named for any other layer is refused before anything
+    // is settled or minted, and one named for `memory:` is the
+    // primary's. A durable layer whose newest claim this replica cannot
+    // read is held too: a write into it is refused there with
+    // `CommitError::LayerUnread`, and its claims are left as they are.
+    let held: Vec<Entity> = stack
+        .iter()
+        .flat_map(|stack| {
+            stack
+                .memories
+                .iter()
+                .map(|(layer, _)| layer.clone())
+                .chain(stack.durables.iter().map(|durable| durable.layer.clone()))
+        })
+        .chain(once(session_layer()))
+        .collect();
     // A fact under a relation only the notation lays is written into no
     // layer.
     refuse_laid_facts(&changes)?;

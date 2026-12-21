@@ -135,6 +135,11 @@ pub enum RuleError {
     /// types are the two least the cycle gives it, by the fixed order of
     /// types; none of it depends on the order rules arrived in or their
     /// premises and variables are spelled.
+    ///
+    /// The limit counts every rule concluding into the cycle's relation,
+    /// one reading nothing on the cycle included: the fixpoint's join
+    /// binds a member table's rows without checking their type. Issue
+    /// #1200 (type-check the recursive fixpoint's join) lifts it.
     TypedRecursion {
         /// The concept the rule concludes.
         concept: Entity,

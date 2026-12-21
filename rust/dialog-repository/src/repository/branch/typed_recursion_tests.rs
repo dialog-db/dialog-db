@@ -553,6 +553,23 @@ async fn refused_scenario<S: PeerSpace>(
         )
         .await?,
     );
+    // A rule of another type concluding into a cycle's relation is
+    // refused even though it reads nothing on the cycle: the limit counts
+    // every rule concluding into the relation, as the fixpoint's join
+    // binds rows without checking their type. Issue #1200, which
+    // type-checks that join, flips this case to accepted.
+    named.push(
+        refused(
+            &repo,
+            operator,
+            "beside",
+            &[&i1, &i2, &r],
+            &[&t],
+            Some(&t),
+            [integer, text],
+        )
+        .await?,
+    );
     // The one rule giving `x/v` both types on its own cycle.
     named.push(
         refused(

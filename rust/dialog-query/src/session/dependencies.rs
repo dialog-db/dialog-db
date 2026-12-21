@@ -222,6 +222,12 @@ pub enum QuarantineReason {
     /// types here, though a read of one reads the other. Every replica
     /// holding the rules sets aside the same ones, whatever order they
     /// arrived in and however their premises and variables are spelled.
+    ///
+    /// The limit counts every rule concluding into the cycle's relation,
+    /// one reading nothing on the cycle included: the fixpoint's join
+    /// binds a member table's rows without checking their type, so a row
+    /// of another type would reach a read of this one unconverted. Issue
+    /// #1200 (type-check the recursive fixpoint's join) lifts it.
     TypedRecursion {
         /// The relation the cycle types twice.
         relation: Entity,
@@ -1070,6 +1076,16 @@ impl Graph {
         selecting_typed: &[(Node, Node, Type)],
         quarantined: &[Quarantine],
     ) -> Option<Quarantine> {
+        // A graph with no cycle, which most programs are, has no relation
+        // on one: an edge between two nodes of one component is what a
+        // cycle has, and this asks nothing else of the graph.
+        let on_cycle = self.adjacency.iter().enumerate().any(|(from, out)| {
+            out.iter()
+                .any(|&to| self.component[to] == self.component[from])
+        });
+        if !on_cycle {
+            return None;
+        }
         let mut size = vec![0usize; self.nodes.len()];
         for &component in &self.component {
             size[component] += 1;

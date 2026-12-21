@@ -45,8 +45,17 @@ as a read declaring no type finds them, and within each cycle counts the
 types the cycle's rules conclude each relation under and the types their
 premises read it under (heads and reads declaring no type count none;
 integer and float count as two). A relation given two is in the refused
-shape. A relation on no cycle takes any number of types, and so does a
-read of a cycle's relation from a rule outside the cycle.
+shape. Every rule concluding into a relation on a cycle counts, so a rule
+of another type that concludes into a cycle's relation is refused even
+when it reads nothing on the cycle: `x/v` as text from `x/s` beside a
+cycle concluding `x/v` as an integer is refused. That is an engine
+limit, enforced at the check: the cycle's fixpoint joins a relation's
+rows without checking their type, so the text rows would reach the
+integer reads unconverted. Issue
+[#1200](https://github.com/dialog-db/dialog-db/issues/1200), which
+type-checks that join, lifts it. A relation on no cycle takes any
+number of types, and so does a read of a cycle's relation from a rule
+outside the cycle.
 
 What this changes for you:
 
