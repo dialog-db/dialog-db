@@ -38,6 +38,10 @@ What this changes for you:
   answer's type and must be declared, or the select is refused,
   `Error::Undeclared`. Through a select asked once and a select kept
   standing alike.
+- Rust API: `dialog_notation::Mistyped` has a new public field,
+  `folds: bool`, true where the misfit is a select's head fold's.
+  Code that builds a `Mistyped` as a struct literal sets it (`false`
+  for a rule's write).
 - The head's relation is not read once a premise binds `?v`: where it
   held values, their election is no longer joined in, and a head
   naming a relation a premise also reads, `(select (?t :c/v* (max ?v))
@@ -90,17 +94,19 @@ What this changes for you:
     write is typed by a concept's read, #1165). A concept over a claim
     declared apart, or one a rule about syntax declares beside it,
     reads as the claim says, and a read of the claim's short name
-    folds; a read naming the concept's relation in full is the
-    concept's, and is refused;
+    folds. A concept written with its relation in full, `(concept (?x
+    :xyz.k/e ?v) …)`, holds a claim of its own, over a claim declared
+    apart too: a read naming that relation in full is the concept's,
+    and is refused;
   - a premise relation no claim declares, beside a head fold, is
     refused as the select refuses it, `Error::Undeclared` or
     `Error::Misnamed`, as before;
   - a head fold beside a premise that folds too, `Error::Unsupported`;
   - a value the head's claim holds none of, `Error::Mistyped`, naming
-    the head and said as its fold. `Mistyped` has a new field, `folds`,
-    true for a head fold's misfit. A value read of `any` is not checked: a row whose value
-    the head's claim does not hold is left out, as a rule writing it
-    leaves it out;
+    the head and said as its fold. `Mistyped` has a new field,
+    `folds`, true for a head fold's misfit. A value read of `any` is
+    not checked: a row whose value the head's claim does not hold is
+    left out, as a rule writing it leaves it out;
   - a value arithmetic makes of a class the head's claim does not
     hold, a `natural` sum into an `integer` head, `Error::Unsupported`,
     naming the head.
