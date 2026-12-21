@@ -14,50 +14,9 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a claim whose value overlaps another claim of its name is refused
-
-[#1187](https://github.com/dialog-db/dialog-db/issues/1187).
-
-Two claims of one name under two attributes are two relations. A read
-of the name picks one by the type of what it reads. Where the two
-values overlap, `(claim (:k/n natural) :xyz.k/n)` beside `(claim (:k/n
-any) :abc.k/n)`, a read typed as either one's value fits both, so no
-read or write of the name could choose between them. Before, such a
-claim was accepted, and a read of the name that answered before it
-was refused afterwards, fitting more than one definition. Now the
-claim is refused at the check, `Error::Overlaps`, and nothing is
-written.
-
-What this changes for you:
-
-- Refused, where it was accepted before: a claim of a name and another
-  attribute whose value overlaps the value of a claim of that name,
-  whether written earlier, in the same document, or inferred by a
-  concept. Two values overlap where a read typed as one fits the other:
-  `any` overlaps every value, and `integer` overlaps `natural`.
-- Kept, as before: claims of one name whose values hold nothing in
-  common, `natural` beside `text`. A typed read picks each, and a bare
-  read, which fits both, is refused listing them.
-- A claim that overlaps several claims of its name names the least of
-  them, by its written form, whatever order they were declared in.
-- The error says what to do instead: give the claim another name, or
-  type its value so the two hold no value in common.
-- New: `Error::Overlaps(claim, earlier, by_concept)`, with the word
-  `overlaps` where refusals are named.
-
-Why: what a check accepts must run. An overlapping claim was accepted
-and then broke the reads of a name that answered before it.
-
-#### Compatibility and migration
-
-- Nothing a replica stores changes, and nothing is rewritten. Claims
-  are the checking session's, and a peer's facts stay under the
-  attribute they name. A document of the refused kind that an earlier
-  release accepted is refused when it is checked again.
-
 ### Breaking: a claim that would take another claim's place is refused
 
-[#1180](https://github.com/dialog-db/dialog-db/issues/1180).
+[#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
 
 A claim names a relation by its short name, `(claim (:k/n natural)
 :xyz.k/n)`. Before, a later claim of the same name and value under
@@ -77,8 +36,9 @@ What this changes for you:
   - a claim of the same value over the relation a concept infers its
     claim of, in a later document, whether written or held by a rule
     about syntax. A claim of another value is kept beside the
-    concept's where the two values hold nothing in common, and refused
-    where they overlap (`Error::Overlaps`, below);
+    concept's, as claims of one name and two values always are, and a
+    read of the name that fits both is refused as before,
+    `Error::Several`: "fits more than one definition";
   - a second claim a rule about syntax holds, of a name and value
     another use already holds under another attribute, in one
     document, with or without a concept between them.
@@ -94,13 +54,13 @@ What this changes for you:
   first and write the concept over it.
 - New: `Error::Supplants(claim, earlier, by_concept)`, with the word
   `supplants` where refusals are named.
-- To confirm: re-pointing a short name to another attribute may later
-  become an explicit operation. Until then it is refused.
 
 Why: what a check accepts must run. A claim that re-points a name
 changes what earlier documents answer without a word, and a peer's
 data cannot do it: the name a claim gives a relation is the checking
 session's, and a peer's facts stay under the attribute they name.
+Re-pointing a name on purpose may later become an operation of its
+own; until then it is refused.
 
 #### Compatibility and migration
 
