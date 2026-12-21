@@ -530,8 +530,11 @@ impl Match {
     /// This is the row-combining step of a set-at-a-time join: two rows
     /// produced independently (rather than one fed into the other) are
     /// joined by unifying their bindings. A shared variable bound to the
-    /// same `Present` value in both, or `Absent` in both, unifies; a
-    /// `Present`/`Absent` clash or two different `Present` values is a
+    /// same `Present` value in both, or `Absent` in both, unifies, and so
+    /// does one number held as two number types (the natural 3 and the
+    /// integer 3), which keeps the narrower, as [`Self::bind_variable`]
+    /// does when one row feeds the other; a `Present`/`Absent` clash or
+    /// two different `Present` values is a
     /// non-match, which yields `None` rather than an error, since a
     /// failed unification is ordinary data-dependent filtering, not a
     /// contract violation.
@@ -551,13 +554,22 @@ impl Match {
         }
         self.bindings.reserve(other.bindings.len());
         for (name, slot) in other.all_bindings() {
-            match self.find_slot(name) {
-                None => self.bindings.push((name.clone(), slot.clone())),
+            let narrower = match self.find_slot(name) {
+                None => {
+                    self.bindings.push((name.clone(), slot.clone()));
+                    continue;
+                }
                 Some(existing)
                     if existing
                         .agrees(slot)
-                        .unwrap_or_else(|| existing.binding() == slot.binding()) => {}
-                Some(_) => return None,
+                        .unwrap_or_else(|| existing.binding() == slot.binding()) =>
+                {
+                    continue;
+                }
+                Some(existing) => one_number(existing.binding(), slot.binding())?,
+            };
+            if let Some(value) = narrower {
+                self.rebind_narrower(name.clone(), value);
             }
         }
         for (name, claim) in other.claims() {
@@ -944,10 +956,80 @@ impl Match {
     }
 }
 
+/// Whether `held` and `incoming`, two bindings of one variable that are
+/// not the same value, are one number held as two number types (the
+/// natural 3 and the integer 3, `0` and `-0.0`): `None` when they are
+/// not, else whether `incoming` is the narrower, which the variable then
+/// holds ([`Match::combine`], as [`Match::bind_variable`] keeps it).
+fn one_number(held: &Binding, incoming: &Binding) -> Option<Option<Value>> {
+    match (held, incoming) {
+        (Binding::Present(held), Binding::Present(incoming))
+            if held.data_type().is_number()
+                && incoming.data_type().is_number()
+                && incoming.same_number(held) =>
+        {
+            Some(incoming.narrower(held).then(|| incoming.clone()))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::corpus::Value;
+
+    /// Two rows joined set-at-a-time (a merge join's) agree on a variable
+    /// bound to one number in two types, as a row fed into the next
+    /// premise does, and the joined row holds the narrower; two numbers
+    /// that are not one do not join.
+    #[dialog_common::test]
+    fn a_combine_of_one_number_in_two_types_joins_on_the_narrowest() {
+        let term: Term<Any> = Term::var("n");
+        let row = |value: Value| {
+            let mut row = Match::new();
+            row.bind(&term, value).expect("binds");
+            row
+        };
+        for (first, second, joined) in [
+            (
+                Value::SignedInt(3),
+                Value::UnsignedInt(3),
+                Value::UnsignedInt(3),
+            ),
+            (
+                Value::UnsignedInt(3),
+                Value::SignedInt(3),
+                Value::UnsignedInt(3),
+            ),
+            (Value::Float(3.0), Value::SignedInt(3), Value::SignedInt(3)),
+            (Value::SignedInt(0), Value::Float(-0.0), Value::SignedInt(0)),
+        ] {
+            let combined = row(first.clone())
+                .combine(&row(second.clone()))
+                .unwrap_or_else(|| panic!("{first:?} joins {second:?}"));
+            assert_eq!(
+                combined
+                    .lookup(&term)
+                    .expect("bound")
+                    .content()
+                    .expect("present"),
+                joined,
+                "{first:?} with {second:?}"
+            );
+        }
+        for (first, second) in [
+            (Value::SignedInt(-5), Value::UnsignedInt(5)),
+            (Value::SignedInt(3), Value::Float(3.5)),
+            (Value::SignedInt(i128::MAX), Value::UnsignedInt(1 << 127)),
+            (Value::UnsignedInt(3), Value::String("3".into())),
+        ] {
+            assert!(
+                row(first.clone()).combine(&row(second.clone())).is_none(),
+                "{first:?} does not join {second:?}"
+            );
+        }
+    }
 
     /// A variable bound to one number in two types, in either order,
     /// holds the narrowest of them, so a join answers one
