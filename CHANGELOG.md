@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
-Draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone 1.2).
+[#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone 1.2).
 
 A rule is stored in its canonical spelling, which renames every
 variable but `this` to `~N`, so a refusal read from a stored body said
