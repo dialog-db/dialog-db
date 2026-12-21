@@ -1430,6 +1430,216 @@ log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
 
+### Breaking: dialog-html makes SVG elements in the SVG namespace
+
+The milestone "Macros as data", delivery (f), the driver half: the
+`dialog-html` driver can draw a display whose elements are SVG's.
+
+A template's elements now carry the namespace a page makes them in. An
+`[:svg …]` element and everything under it is SVG's. A template's root
+may name its namespace with `:xmlns "http://www.w3.org/2000/svg"`, as a
+row view drawn inside another view's `[:svg …]` must, since its template
+is read on its own. `:xmlns` is read as the namespace and never set as an
+attribute. The wire contract is now version 5: an element says its
+namespace, and the page's applier and the in-browser host make an SVG
+element with `createElementNS`.
+
+What this changes for you:
+
+- `dialog_html::HtmlNode::Element` has a new field, `namespace:
+  dialog_html::Namespace` (`Html` or `Svg`). A struct literal of it
+  needs the field, and a pattern needs it or `..`.
+- `dialog_notation::view::Element` has a new field, `namespace`, and the
+  crate exports `Namespace`, `HTML_NAMESPACE` and `SVG_NAMESPACE`.
+- The wire contract is version 5. A page applier of version 4 refuses a
+  version 5 stream whole, as it refuses any other version, so the page's
+  `applier.js` and the host move together. An element read with no
+  `namespace` is HTML's.
+- An `:xmlns` that names a namespace other than HTML's or SVG's, is no
+  constant text, or is written below a template's root, is refused where
+  the template is read.
+- A display's policy decides which namespaces its elements may be made
+  in: `Policy` has a new method, `namespace`, which by default accepts
+  HTML's alone. `dialog-html`'s HTML policy keeps that default, so
+  `view/html` refuses `[:svg …]` as before, and refuses an element an
+  `:xmlns` would make in SVG's namespace. Nothing a document writes
+  today makes an SVG element. A display that does (`view/svg`) comes
+  with a later change, with the safety floor every display keeps (no
+  script, no handler attributes, no `foreignObject`, no SVG animation of
+  another element's attributes).
+- A `Set` that would give a node another namespace than it was made in
+  is refused, as one that changes its tag is.
+
+[#1112](https://github.com/dialog-db/dialog-db/pull/1112).
+
+Why: a second display drawn by the same driver, SVG's, needs its
+elements made where a page draws them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: an element's namespace is read from its
+  template where it is drawn, and no fact or rule holds it.
+- A view whose template writes `:xmlns` below its root, as a variable,
+  or naming SVG's namespace under the HTML display was accepted before
+  (as an attribute) and is now refused. Views landed after v0.5.0, so
+  v0.5.0 stored none (R3). One stored or synced since is refused when it
+  is drawn, as any template its display's policy refuses is, and every
+  other view draws as before; write it again without `:xmlns`.
+- The page wire is version 5. A page applier of version 4 refuses a
+  version 5 stream whole, applying none of it, as it refuses any other
+  version; a host and the `applier.js` its pages load are deployed
+  together. A version 5 applier reads an element with no `namespace` as
+  HTML's.
+
+### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
+
+[#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
+"Macros as data", delivery (a): a peer's looping macro is refused at each
+use).
+
+A document's or a peer's rule about syntax could keep a check running
+long past any time it is given: a set pattern, `#{?a ?b … (:wanted ?x)}`,
+tries every way to take a set's members, a pattern or a member can be
+made as large as its author likes, and a template can copy what a repeat
+binds again and again. Now matching a rule's pattern and filling its
+template burn fuel: one count of the steps they take, as a virtual
+machine meters the instructions it runs. Each part of a pattern or a
+template reached burns one; each turn of every loop over parts, members,
+entries, names or rules burns one; a comparison of two trees burns one
+for each pair of parts it compares and one for each byte of the lesser
+leaf; and a copy burns eight for each part it allocates and one for each
+byte of a name or a constant. So the time a check spends on rules about
+syntax is its fuel times a small constant, whatever the rule. Each walk
+of a form, every rule and step of it, may burn 4,194,304. A document may
+burn 33,554,432, and for each walk of a form its check makes 8,192 more
+and 48 more for each part of the form, a leaf one part however long its
+name or constant. A walk may also burn 8 for each byte of its form's
+leaves, of its own: burnt first, and never given back to the document, so
+a macro can copy the long strings its form carries while a long string
+funds no other form. The allowance funds any work of its own walk, so a
+form holding 512 KiB of string may burn a whole walk's bound; that is
+linear in the bytes written, about 0.02 seconds more a MiB. Checked form
+by form, each form instead has a guaranteed base of 524,288 of its own
+and the same grants for each of its walks, and once that is spent draws on a shared burst pool of
+33,554,432. Base and pool last every pass of the check: a walk taken
+again of the same form by the same rules in force,
+every definition of them, is given again, burning and doing nothing; one
+whose rules differ is taken again and charged. Forms, parts and rules
+are known by their full text, each kept once a check. A built-in macro
+may now be asked fewer times, since walks are given again. A form within
+its base is never starved by the others; a lone form has its base and
+the whole pool, so it gets one verdict checked whole or form by form;
+and a heavy form that needs the pool can be starved by forms that drain
+it, as it would be checked whole. The prelude's own rules burn none.
+A form that runs out is refused as `Error::Endless`, naming the rule,
+with the advice to name a set's wanted members first; a form refused
+because the document's fuel ran out says so.
+
+Measured 2026-12-20 in the dev profile: a walk in this crate's `phases`
+tests burns at most 49,384, and the documents of its `deep_chain` and
+`layered_todo` tests, which write no rule about syntax, burn none. A
+macro of thirty-one conclusions used a hundred times burns at most 7,162
+a walk, and `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one
+members used a thousand times at most 7,071; both are taken. Each attack
+the reviews of #1108 found that is refused is refused in 0.02 to 0.87
+seconds more than its document takes to check without the rule: two
+thousand uses of a rule padded with a hundred thousand parts in 0.78 to
+0.87 seconds, a single form in at most 0.79, four hundred costly uses
+beside a string of four million bytes in 0.26, and a `syntax/bound`
+whose output would be quadratic in its input in 0.28. A thousand distinct
+costly uses take 2.2 seconds checked form by form, against 0.08 for the
+same forms no rule expands and 0.5 checked whole: each costs its base,
+and the pool is spent once.
+
+What this changes for you:
+
+- A form whose expansion would burn past its bound is refused at the
+  check as `Endless`, where the check used to run on: a set pattern's
+  tries, a member pattern of many parts tried against each member, a map
+  pattern tried against a large set, a template that copies more than
+  its fuel. Once the document's fuel runs out, every use of a rule that
+  burns more than its grant a walk is refused, the first use included,
+  since each form is walked again after the others.
+- Whether a set pattern finds its match within the bound can depend on
+  the order the set's members are written in, since they are tried in
+  that order. Put a set pattern's specific members first:
+  `#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}` against sixty-one members
+  finds `[:id …]` at its first try, and a document may use it a thousand
+  times, where `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` burns 366,209 a
+  walk: a document that uses it fifteen times is taken, and of one that
+  uses it twenty times three uses are refused. Checked form by form,
+  each use is walked once a check and fits its base, so all twenty are
+  taken, and five such uses beside twenty forms refused for their fuel
+  are taken too, where checked whole all twenty-five are refused. A walk
+  draws on its grant first, then on its form's base, then on the pool,
+  and leaves what it does not burn of its grant to the pool, as checked
+  whole it leaves it to the document: a check form by form has at least
+  the fuel of the check whole, and its bases besides. So a document taken
+  whole has every form taken form by form, and where checked whole no
+  form is refused for its fuel, every form refused whole is refused form
+  by form. Where checked whole a form runs out of fuel, a refusal that
+  follows from that form may be lifted form by form. And in a document refused
+  whole for fuel, which forms run out follows the order of the walks, so
+  form by form may refuse other forms than whole does. Two hundred such
+  uses against thirty members beside a chain of eighty concepts, each
+  refused in a pass of its own, are checked form by form in 8.0 seconds,
+  against 8.0 for the same document whose rule names `[:id ?i]` first;
+  the pass loop itself is quadratic in such a chain
+  ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
+- A rule whose work grows with the form it walks is taken however often
+  a document uses it, within 48 fuel for each part of the form a walk:
+  `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
+  thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
+  against 7.8 for the document with no rule. A long string or name earns
+  the document no more than a short one, and its own walk an allowance
+  for its bytes: twenty uses of a macro each carrying a string of two
+  hundred thousand bytes are taken, checked whole or form by form.
+- A document's `syntax/bound` burns fuel for every list it puts, so one
+  whose output would be quadratic in its input is refused for its fuel
+  before it is made. The prelude's own `:bound` rule burns none, and a
+  `concept` written that way is still quadratic
+  ([#1132](https://github.com/dialog-db/dialog-db/issues/1132)).
+- Filling a template is linear in what it makes
+  ([#1123](https://github.com/dialog-db/dialog-db/issues/1123)): a
+  repeat's turn no longer copies every binding, and a set's members and
+  a map's keys are told apart by hashing, not by comparing each with
+  every one before it. `(app/q ?big ... ?x)` to `(app/r ... ?x)` at
+  twenty thousand items takes 0.15 seconds where it took 45.8, to
+  `(app/r #{... ?x})` 0.21 where it took 49.4, and a map's `{... ?r}` of
+  twenty thousand entries 0.51 where it took 5.1.
+- A match within the bound is unchanged.
+
+Why: what a check is given must end, whatever rule about syntax a
+document or a peer wrote. Counting at the places a review found costly
+left other places uncounted, review after review; one meter that every
+step of the matcher and the filler burns leaves none.
+
+### Breaking: a rule about syntax refuses with a code its author chooses
+
+[#1105](https://github.com/dialog-db/dialog-db/pull/1105) (the milestone
+"Macros as data", delivery (d)).
+
+A rule about syntax may name a code after its refusal's message:
+`(refusal ?part "why" :svg/unknown-element)`. The form is then refused
+as `Error::Coded(code, message)`, with the code written without its
+leading colon (`svg/unknown-element`), so a caller can tell one refusal
+of a macro from another by `matches!` on the code.
+
+What this changes for you:
+
+- New: `Error::Coded(String, String)`. A `match` on `dialog_notation::Error`
+  that lists every variant needs an arm for it.
+- The analyzer's rows of refusals give a coded refusal's code in `code`,
+  where they gave `refused` before.
+- A refusal that names no code is `Error::Refused`, as before.
+- A refusal whose code has no namespace (`:greeted`) or is no keyword is
+  refused where the rule about syntax is read: a name without a
+  namespace is reserved for the notation's own, as a macro word is.
+
+Why: a display defined as data, `view/svg` for one, checks its own
+vocabulary and must say which check refused, the way a built-in macro's
+refusal says by its variant.
+
 ### Breaking: a value read as two number types holds what both hold, matched by exact value
 
 [#1078](https://github.com/dialog-db/dialog-db/issues/1078).
