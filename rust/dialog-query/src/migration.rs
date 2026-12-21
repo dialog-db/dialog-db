@@ -117,6 +117,7 @@
 //! spelling: such a body is reported as [`Rewritten::Unmapped`] and left
 //! inert, never read with another meaning.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::ops::Not;
@@ -152,7 +153,7 @@ pub fn attribute_uri_v0(attribute: &AttributeDescriptor) -> String {
         /// The type's name before types were entities: `Text`, not
         /// `text:`.
         #[serde(rename = "type")]
-        content_type: Option<&'static str>,
+        content_type: Option<Cow<'static, str>>,
     }
     let name = match attribute.the() {
         The::Relation(the) => the.name(),

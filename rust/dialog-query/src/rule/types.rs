@@ -285,7 +285,7 @@ impl TypeEnv {
             // either way; the required-head check judges that
             // separately.
             let primitive = declared.clone().required().primitive_part();
-            let declared = if primitive.intersect(Primitive::NUMERIC) == Some(primitive) {
+            let declared = if primitive.intersect(Primitive::NUMBERS) == Some(primitive) {
                 declared.clone()
             } else {
                 Kind::from(primitive)

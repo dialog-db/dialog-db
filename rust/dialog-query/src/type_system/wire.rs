@@ -76,7 +76,7 @@ use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinemen
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 12] = [
+const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -84,6 +84,7 @@ const VARIANTS: [(&str, Option<ValueType>); 12] = [
     ("uint", Some(ValueType::UnsignedInt)),
     ("int", Some(ValueType::SignedInt)),
     ("float", Some(ValueType::Float)),
+    ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
     ("list", Some(ValueType::List)),
@@ -798,8 +799,10 @@ fn unordered(primitive: Primitive, bound: &Value) -> Option<String> {
     if !Primitive::COMPARABLE.contains(value_type) {
         return Some(format!("a {} orders no value", value_type.uri()));
     }
-    let ordered = if Primitive::NUMERIC.contains(value_type) {
-        Primitive::NUMERIC
+    // Every number orders against every other, decimals among them, as
+    // `Type::with_interval` admits them.
+    let ordered = if Primitive::NUMBERS.contains(value_type) {
+        Primitive::NUMBERS
     } else {
         Primitive::singleton(value_type)
     };
@@ -966,7 +969,8 @@ fn bound_value(json: &Json) -> Result<Value, String> {
     match json {
         Json::Object(entries) if entries.len() == 1 => match entries.iter().next() {
             Some((tag, Json::String(digits))) => {
-                let value = match ValueType::named(tag).filter(|named| named.uri() == tag) {
+                let value = match ValueType::named(tag).filter(|named| named.uri() == tag.as_str())
+                {
                     Some(ValueType::UnsignedInt) => digits.parse().ok().map(Value::UnsignedInt),
                     Some(ValueType::SignedInt) => digits.parse().ok().map(Value::SignedInt),
                     _ => return tagged(),
@@ -1027,6 +1031,9 @@ fn json_to_value(json: &Json) -> Result<Value, WireError> {
             } else {
                 return Err(WireError::Malformed("bound: number"));
             }
+        }
+        Json::Object(o) if o.contains_key("decimal:") => {
+            serde_json::from_value(json.clone()).map_err(|_| WireError::Malformed("decimal"))?
         }
         Json::String(text) => Value::String(text.clone()),
         Json::Bool(flag) => Value::Boolean(*flag),
@@ -1205,6 +1212,31 @@ mod tests {
         assert_eq!(json.get(">="), Some(&Json::Number(5u64.into())));
         assert_eq!(json.get("<"), Some(&Json::Number(100u64.into())));
         assert_eq!(roundtrip(&kind), kind);
+    }
+
+    /// A decimal orders against every number, as any number does: a
+    /// `decimal:` type bounded by a whole number, and a natural bounded by
+    /// a decimal, are read back from a stored body as they were written.
+    /// An infinite bound at its own end bounds nothing and keeps the
+    /// decimals a `decimal:` type holds.
+    #[dialog_common::test]
+    fn it_reads_back_a_decimal_bound_against_any_number() {
+        let decimal = Value::Decimal("0.5".parse().expect("a decimal"));
+        for kind in [
+            Type::from(ValueType::Decimal).with_interval(&Value::UnsignedInt(0), true, true),
+            Type::from(ValueType::UnsignedInt).with_interval(&decimal, true, true),
+        ] {
+            let kind = kind.expect("a number bounds any number");
+            let json = encode(&kind);
+            assert_eq!(
+                read(&json).unwrap_or_else(|error| panic!("{json}: {error}")),
+                kind
+            );
+        }
+        let unbounded = Type::from(ValueType::Decimal)
+            .with_interval(&Value::Float(f64::INFINITY), true, false)
+            .expect("every decimal is below infinity");
+        assert!(unbounded.primitive_part().contains(ValueType::Decimal));
     }
 
     /// The cliff the `domain` slot exists to remove: a name shape
@@ -1420,10 +1452,12 @@ mod tests {
         let pairs = [
             (
                 Type::from(ValueType::Number),
+                // `number:` is every number, decimals among them (#1050).
                 Type::from(
                     Primitive::from(ValueType::Float)
                         .union(Primitive::from(ValueType::SignedInt))
-                        .union(Primitive::from(ValueType::UnsignedInt)),
+                        .union(Primitive::from(ValueType::UnsignedInt))
+                        .union(Primitive::from(ValueType::Decimal)),
                 ),
             ),
             (

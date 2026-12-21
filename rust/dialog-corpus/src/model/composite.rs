@@ -296,7 +296,7 @@ impl Composite {
             if table.width > 0 && table.offset(bytes, index) != Some(at) {
                 return None;
             }
-            if bytes.get(at) == Some(&(ValueDataType::Composite as u8)) {
+            if bytes.get(at) == Some(&(ValueDataType::Composite.byte())) {
                 return None;
             }
             let end = slot_end(bytes, at, table.end)?;
@@ -407,7 +407,7 @@ impl Composite {
             .map(|(key, _, _)| key);
         [first, last].into_iter().flatten().all(|key| {
             self.key_bytes(key)
-                .is_some_and(|key| key.first() == Some(&(ValueDataType::Symbol as u8)))
+                .is_some_and(|key| key.first() == Some(&(ValueDataType::Symbol.byte())))
         })
     }
 
@@ -568,7 +568,7 @@ impl Composite {
     /// The value in the slot at `slot..end`: a scalar decoded, a nested
     /// composite as a view of this buffer.
     fn value_at(&self, slot: usize, end: usize) -> Option<Value> {
-        if *self.buffer.get(slot)? == ValueDataType::Composite as u8 {
+        if *self.buffer.get(slot)? == ValueDataType::Composite.byte() {
             return Some(Value::Composite(self.nested(slot)));
         }
         let bytes = self.atom_at(slot, end)?;
@@ -580,7 +580,7 @@ impl Composite {
     /// The value in the slot at `slot..end`, its text and bytes borrowed
     /// from the buffer.
     fn view_at(&self, slot: usize, end: usize) -> Option<ValueView<'_>> {
-        if *self.buffer.get(slot)? == ValueDataType::Composite as u8 {
+        if *self.buffer.get(slot)? == ValueDataType::Composite.byte() {
             return Some(ValueView::Composite(self.nested(slot)));
         }
         let bytes = self.atom_at(slot, end)?;
@@ -718,7 +718,7 @@ impl Composite {
         let mut at = table.items;
         for _ in 0..table.count {
             let end = slot_end(&self.buffer, at, table.end).ok_or(CompositeError::Malformed)?;
-            if self.buffer[at] == ValueDataType::Composite as u8 {
+            if self.buffer[at] == ValueDataType::Composite.byte() {
                 return Err(CompositeError::Malformed);
             }
             self.check_scalar(at, end)?;
@@ -732,7 +732,7 @@ impl Composite {
 
     fn check_scalar(&self, slot: usize, end: usize) -> Result<(), CompositeError> {
         let kind = self.buffer[slot];
-        if kind > ValueDataType::Number as u8 {
+        if kind > ValueDataType::Number.byte() {
             return Err(CompositeError::Malformed);
         }
         match decode_value(ValueDataType::from(kind), &self.buffer[slot + 1..end]) {
@@ -778,7 +778,7 @@ impl Composite {
             };
             let end = slot_end(&self.buffer, slot, body.end).ok_or(CompositeError::Malformed)?;
             // A slot is a nested composite or a reference to an atom.
-            let value = if self.buffer[slot] == ValueDataType::Composite as u8 {
+            let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
                 self.read_node_checked(slot + 1, depth + 1)?
             } else {
                 Node::Slot(
@@ -822,7 +822,7 @@ impl Composite {
                 (None, cursor)
             };
             let end = slot_end(&self.buffer, slot, body.end)?;
-            let value = if self.buffer[slot] == ValueDataType::Composite as u8 {
+            let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
                 self.read_node(slot + 1)?
             } else {
                 Node::Slot(self.atom_at(slot, end)?.to_vec())
@@ -896,7 +896,7 @@ impl Composite {
             if let Some(key) = key {
                 visit(key);
             }
-            if self.buffer[slot] == ValueDataType::Composite as u8 {
+            if self.buffer[slot] == ValueDataType::Composite.byte() {
                 self.nested(slot).walk(visit);
             } else if let Some(atom) = self.atom_at(slot, end) {
                 visit(atom);
@@ -949,7 +949,7 @@ impl Composite {
             if key_a != key_b {
                 return false;
             }
-            let nested = ValueDataType::Composite as u8;
+            let nested = ValueDataType::Composite.byte();
             match (
                 self.buffer[slot_a] == nested,
                 other.buffer[slot_b] == nested,
