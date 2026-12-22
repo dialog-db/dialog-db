@@ -5730,6 +5730,26 @@ fn renamed_variables(text: &str, names: &std::collections::BTreeMap<String, Stri
     out
 }
 
+/// `text` with every variable named `?x1`, `?x2`, … in the order each
+/// first appears: what is the same of two texts up to a renaming.
+fn canonical_variables(text: &str) -> String {
+    let mut names = std::collections::BTreeMap::new();
+    for name in text
+        .split('?')
+        .skip(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+                .collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+    {
+        let next = format!("x{}", names.len() + 1);
+        names.entry(name).or_insert(next);
+    }
+    renamed_variables(text, &names)
+}
+
 /// A name for each variable in `text`, in the reverse of their
 /// alphabetical order.
 fn reversed_names(text: &str) -> std::collections::BTreeMap<String, String> {
@@ -5838,7 +5858,8 @@ fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()>
 /// Blocking premises told apart neither by their form nor by where their
 /// variables occur are all named, whatever their variables are named and
 /// whatever order they are in: naming one would choose by the author's
-/// names. They are listed by what tells them apart beside the rest.
+/// names. They are listed one at a time, each the least by what tells it
+/// apart once those listed before it are told apart from the rest.
 #[dialog_common::test]
 fn it_names_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
@@ -5874,73 +5895,52 @@ fn it_names_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> 
             );
         }
     }
-    // Five premises that every round tells alike, a cycle of two and a
-    // cycle of three, though no renaming takes one cycle to the other:
-    // one cycle's premises are listed before the other's, the same one
-    // in every naming and every order. Within a cycle, each premise is the next
-    // one's under a renaming, so nothing but their names orders them.
-    let two = ["(?a < ?b)", "(?b < ?a)"];
-    let three = ["(?p < ?q)", "(?q < ?r)", "(?r < ?p)"];
-    let written: Vec<&str> = two.iter().chain(&three).copied().collect();
-    let listed = |message: &str| -> Vec<String> {
-        let start = message
-            .find("folds the select's rows, and ")
-            .map_or(0, |at| at + "folds the select's rows, and ".len());
-        let end = message.find(" read variables").unwrap_or(message.len());
-        message[start..end]
-            .split(" and ")
-            .flat_map(|part| part.split(", "))
-            .map(ToString::to_string)
-            .collect()
+    // Premises every round tells alike: a cycle of three, two cycles of
+    // two, and a cycle of two beside a cycle of three, which no renaming
+    // takes to each other. Every one is named, and the message is the
+    // same up to a renaming of its variables in every naming and every
+    // order of the premises.
+    let cases: [&[&str]; 3] = [
+        &["(?p < ?q)", "(?q < ?r)", "(?r < ?p)"],
+        &["(?a < ?b)", "(?b < ?a)", "(?c < ?d)", "(?d < ?c)"],
+        &[
+            "(?a < ?b)",
+            "(?b < ?a)",
+            "(?p < ?q)",
+            "(?q < ?r)",
+            "(?r < ?p)",
+        ],
+    ];
+    let head = "(?h :out/m (max ?n))";
+    let select = |head: &str, premises: &[String]| {
+        format!("(select {head} (?h :c/v* ?n) {})", premises.join(" "))
     };
-    let head = "(?c :out/m (max ?n))";
-    let (first, said) = head_fold_refusal(
-        CLAIMS,
-        &format!("(select {head} (?c :c/v* ?n) {})", written.join(" ")),
-    )?;
-    assert!(matches!(first, Some(Error::Unsupported(_))), "{first:?}");
-    let cycles = |listed: &[String], two: &[String]| -> Vec<bool> {
-        listed.iter().map(|premise| two.contains(premise)).collect()
-    };
-    let named = listed(&said);
-    let mut every: Vec<&str> = named.iter().map(String::as_str).collect();
-    every.sort();
-    let mut all = written.clone();
-    all.sort();
-    assert_eq!(every, all, "{said}");
-    let twos: Vec<String> = two.iter().map(ToString::to_string).collect();
-    let sequence = cycles(&named, &twos);
-    let names = reversed_names(&written.join(" "));
-    let renamed: Vec<String> = written
-        .iter()
-        .map(|premise| renamed_variables(premise, &names))
-        .collect();
-    let renamed_twos: Vec<String> = twos
-        .iter()
-        .map(|premise| renamed_variables(premise, &names))
-        .collect();
-    let renamed: Vec<&str> = renamed.iter().map(String::as_str).collect();
-    for order in premise_orders(&renamed) {
-        let (second, message) = head_fold_refusal(
-            CLAIMS,
-            &format!(
-                "(select {} (?c :c/v* ?n) {})",
-                renamed_variables(head, &names),
-                order.join(" ")
-            ),
-        )?;
-        assert!(matches!(second, Some(Error::Unsupported(_))), "{second:?}");
-        let relisted = listed(&message);
-        let mut every: Vec<String> = relisted.clone();
-        every.sort();
-        let mut all: Vec<String> = renamed.iter().map(ToString::to_string).collect();
-        all.sort();
-        assert_eq!(every, all, "{order:?}: {message}");
-        assert_eq!(
-            cycles(&relisted, &renamed_twos),
-            sequence,
-            "{order:?}: {message} against {said}"
-        );
+    for written in cases {
+        let as_written: Vec<String> = written.iter().map(ToString::to_string).collect();
+        let (first, said) = head_fold_refusal(CLAIMS, &select(head, &as_written))?;
+        assert!(matches!(first, Some(Error::Unsupported(_))), "{first:?}");
+        for premise in written {
+            assert!(said.contains(premise), "{premise}: {said}");
+        }
+        let canonical = canonical_variables(&said);
+        let names = reversed_names(&written.join(" "));
+        let renamed: Vec<String> = written
+            .iter()
+            .map(|premise| renamed_variables(premise, &names))
+            .collect();
+        let renamed: Vec<&str> = renamed.iter().map(String::as_str).collect();
+        for order in premise_orders(written)
+            .into_iter()
+            .chain(premise_orders(&renamed))
+        {
+            let (second, message) = head_fold_refusal(CLAIMS, &select(head, &order))?;
+            assert!(matches!(second, Some(Error::Unsupported(_))), "{second:?}");
+            assert_eq!(
+                canonical_variables(&message),
+                canonical,
+                "{order:?}: {message} against {said}"
+            );
+        }
     }
     Ok(())
 }

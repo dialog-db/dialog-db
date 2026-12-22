@@ -726,35 +726,36 @@ fn lift_head(
     // orders as it pleases, and a variable's name is the author's, so
     // which premises are refused, and why, is the same whatever order
     // they are written in and whatever their variables are named. Those
-    // named are listed by what tells them apart beside the rest, and
-    // last, where nothing but their names does, by their written forms.
+    // named are listed one at a time, each the least by what tells it
+    // apart once those listed before it are told apart from the rest
+    // (`Unnamed::listed`), so the list is the same up to a renaming.
     let least = |blocks: &dyn Fn(&Syntax) -> bool| -> Vec<&Syntax> {
         let found: Vec<usize> = (0..rest.len()).filter(|at| blocks(&rest[*at])).collect();
+        if let [only] = found[..] {
+            return vec![&rest[only]];
+        }
         if found.is_empty() {
             return Vec::new();
         }
         let unnamed = Unnamed::new(head, rest);
-        let forms: Vec<(usize, (String, String))> =
-            found.into_iter().map(|at| (at, unnamed.form(at))).collect();
+        let forms: Vec<(usize, (String, String))> = found
+            .into_iter()
+            .map(|at| (at, unnamed.form(&unnamed.names, at)))
+            .collect();
         let Some(least) = forms.iter().map(|(_, form)| form).min() else {
             return Vec::new();
         };
-        let mut named: Vec<(Vec<String>, String, &Syntax)> = Vec::new();
+        let mut written = BTreeSet::new();
         let alike: Vec<usize> = forms
             .iter()
-            .filter(|(_, form)| form == least)
+            .filter(|(at, form)| form == least && written.insert(rest[*at].to_string()))
             .map(|(at, _)| *at)
             .collect();
-        for at in &alike {
-            let beside = match alike.len() {
-                1 => Vec::new(),
-                _ => unnamed.beside(*at),
-            };
-            named.push((beside, rest[*at].to_string(), &rest[*at]));
-        }
-        named.sort_by(|one, other| (&one.0, &one.1).cmp(&(&other.0, &other.1)));
-        named.dedup_by(|one, other| one.1 == other.1);
-        named.into_iter().map(|(_, _, premise)| premise).collect()
+        unnamed
+            .listed(alike)
+            .into_iter()
+            .map(|at| &rest[at])
+            .collect()
     };
     let supplied = |premise: &Syntax| {
         super::formula_parts(premise)
@@ -1482,43 +1483,82 @@ impl<'a> Unnamed<'a> {
     }
 
     /// The `at`th premise's form with no variable named, then with each
-    /// variable named here.
-    fn form(&self, at: usize) -> (String, String) {
+    /// variable named by `names`.
+    fn form(&self, names: &BTreeMap<String, usize>, at: usize) -> (String, String) {
         let tree = self.trees[at + 1];
         (
             self.shapes[at + 1].clone(),
-            spelled(tree, &|variable| self.names[variable].to_string()),
+            spelled(tree, &|variable| names[variable].to_string()),
         )
     }
 
-    /// What tells apart premises of one [`Unnamed::form`]: the forms of
-    /// every premise once the `at`th premise's variables are each told
-    /// apart from every other, in the order of where they occur in it,
-    /// and that is told round by round to the rest. Premises alike in
-    /// this too are each the other's under a renaming of the select, as
-    /// far as this can tell.
-    fn beside(&self, at: usize) -> Vec<String> {
-        let mut names = self.names.clone();
+    /// `names` once the `at`th premise's variables are each told apart
+    /// from every other, in the order of where they occur in it, and
+    /// that is told round by round to the rest.
+    fn told_apart(&self, names: &BTreeMap<String, usize>, at: usize) -> BTreeMap<String, usize> {
+        let mut apart = names.clone();
         let fresh = names.values().max().map_or(0, |most| most + 1);
         let mut found: Vec<(&Vec<String>, &String)> = self.occurrences[at + 1]
             .iter()
             .map(|(path, variable)| (path, variable))
             .collect();
-        found.sort_by_key(|(path, variable)| (*path, self.names[variable.as_str()]));
+        found.sort_by_key(|(path, variable)| (*path, names[variable.as_str()]));
         let mut told = 0;
         for (_, variable) in found {
-            if names[variable.as_str()] < fresh {
-                names.insert(variable.clone(), fresh + told);
+            if apart[variable.as_str()] < fresh {
+                apart.insert(variable.clone(), fresh + told);
                 told += 1;
             }
         }
-        let names = self.refined(names);
+        self.refined(apart)
+    }
+
+    /// What tells apart premises of one [`Unnamed::form`] under `names`:
+    /// the forms of every premise once the `at`th premise's variables
+    /// are told apart.
+    fn beside(&self, names: &BTreeMap<String, usize>, at: usize) -> Vec<String> {
+        let names = self.told_apart(names, at);
         let mut forms: Vec<String> = self.trees[1..]
             .iter()
             .map(|tree| spelled(tree, &|variable| names[variable].to_string()))
             .collect();
         forms.sort();
         forms
+    }
+
+    /// The premises `alike`, of one form, listed one at a time: each the
+    /// least, by its form and then by what tells it apart, once those
+    /// listed before it are told apart from the rest. Where several are
+    /// least alike, each is the other's under a renaming of the select as
+    /// far as this can tell, so whichever is taken the list is the same
+    /// up to a renaming; the least written form is taken.
+    fn listed(&self, alike: Vec<usize>) -> Vec<usize> {
+        let mut names = self.names.clone();
+        let mut left = alike;
+        let mut listed = Vec::new();
+        while !left.is_empty() {
+            let keyed = left.iter().enumerate().map(|(place, at)| {
+                let beside = match left.len() {
+                    1 => Vec::new(),
+                    _ => self.beside(&names, *at),
+                };
+                (
+                    (
+                        self.form(&names, *at),
+                        beside,
+                        self.trees[at + 1].to_string(),
+                    ),
+                    place,
+                )
+            });
+            let Some((_, place)) = keyed.min() else {
+                break;
+            };
+            let at = left.remove(place);
+            names = self.told_apart(&names, at);
+            listed.push(at);
+        }
+        listed
     }
 }
 

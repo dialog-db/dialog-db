@@ -41,9 +41,10 @@ What this changes for you:
   reads what nothing binds.
 - Blocking premises nothing but their variables' names tells apart,
   `(?a < ?b) (?b < ?a)`, are all named: `(?a < ?b) and (?b < ?a) read
-  variables no other premise binds`. They are listed by what tells
-  them apart beside the other premises, and by their written forms only
-  where nothing else does.
+  variables no other premise binds`. They are listed one at a time,
+  each the least by what tells it apart once those listed before it
+  are told apart from the rest, so the list is the same up to a
+  renaming of its variables in every naming and order.
 - A head fold with a fold in a premise as well names the head and that
   premise, `(?t :out/m (max ?v)) folds the select's rows, and the
   premise (?t :c/v* (count ?n)) folds as well`, where it named the whole
