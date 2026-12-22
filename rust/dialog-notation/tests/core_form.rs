@@ -6,9 +6,8 @@
 //! shape, a key for each kind of effect, `(app/do {:assert #{…} :retract #{…}
 //! :deduce #{…} :when #{…}})` (`fixtures/core-form-keys.clj`).
 //!
-//! The words are a document's own: `deduce`, `induce`, `assert*`,
-//! `retract*` and `deduce*` are the notation's (its prelude's rules about
-//! syntax come first), so a document's word for a deduction here is
+//! The words are a document's own: `deduce`, `induce` and `deduce*` are
+//! the notation's, so a document's word for a deduction here is
 //! `app/derive`, and for several facts `app/…-each`: a document's macro
 //! word carries a namespace, a word without one being the dialog core's.
 

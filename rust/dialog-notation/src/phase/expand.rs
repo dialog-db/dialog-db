@@ -1,5 +1,6 @@
 //! Expanding: a written form rewritten by rules about syntax, one rule
-//! at a time, until it is a core form, `deduce` or `induce`, still in
+//! at a time, until it is a core form, `deduce`, `induce`, `assert` or
+//! `retract` ([`super::core`]), still in
 //! short names (`guide/src/definitions.md`, "Expanding").
 //!
 //! A rule about syntax is written in the notation, and is a core form
@@ -10,22 +11,13 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(effect head :name name attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation :name name attribute…})`, the head's relation its trigger (`syntax/effect`); no head, no `:name` or no write, refused | `effect` |
-//! | `(assert head attribute…)` | `(induce {:when #{} :assert #{head} attribute…})`, a write made once | `assert` |
-//! | `(retract head attribute…)` | `(induce {:when #{} :retract #{head} …})`, a write made once | `retract` |
-//! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
-//! | any of those four with premises after its attributes | refused, `Error::PremisedWrite`: retired once `effect` landed (R58), before any rule takes it ([`premised_write`]) | |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
 //! | `(concept (?s :rel {:at (min ?at) …}) premise…)`, one field of the head's record `(min ?var)` | as `max-field`, the concept reading the candidate of the least rank (`claim/min`) as the whole record: design A3, extended 2026-12-13 | `min-field` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
-//! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
-//! | a send, a fact of any claim written with no subject, `(:todo/create {…})` or `(:note/text "x")`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
-//! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
-//! | `(?a != ?b)` among the premises | `(?a = ?b)` in `:unless`: the engine has no "not equal" | `unequal` |
 //!
 //! An attribute is a keyword and a value written right after the head,
 //! `:name :grocery/flip`: the pattern `... {?key ?value}` tells it from
@@ -54,8 +46,7 @@
 //!    ([`super::Core::read`]). Pinned by the test
 //!    `it_reads_a_fact_of_several_relations_before_any_rule_applies`
 //!    (`tests/phases.rs`): no rule of the prelude names a fact's parts,
-//!    and the step that expands such a fact is the `fact` rule, its
-//!    form already the set.
+//!    and what an `(assert …)` of such a fact writes is already the set.
 //! 2. **Where each member was written** is found by looking for it in
 //!    the written form ([`locate`]), not carried by the rules: a member
 //!    is a part the pattern took and the template put in a set as it
@@ -74,18 +65,15 @@
 //!    order the template writes them and the attributes in the order
 //!    written. This is printing, not rewriting: the core form read back
 //!    is the one the template filled.
-//! 4. **A send held in a value, a handler in markup**, `(?view = [:input
-//!    {:onchange (:grocery/toggle {:item ?item})}])`, is written as the
-//!    fact of its invocation, and the derivation of that entity is put
-//!    among the premises ([`sends`]), as the prelude's `send` rule does
-//!    for a send a rule concludes. A rule about syntax applies to a whole
-//!    form, and its pattern takes the members of a core form's sets, so
-//!    no rule reaches a part inside a member's value. A query's markup,
-//!    which no rule expands, is lowered by the same function
-//!    ([`super::ask`]). Pinned by
+//! 4. **What the core reads itself**: `(unless premise…)` among a rule's
+//!    premises, the writes made once, `(assert FACT)` and `(retract
+//!    FACT)`, and a command on its own, `(:todo/create! {…})`
+//!    ([`super::core`]). They are core forms, so nothing rewrites them.
+//!    A fact written with no subject is given its entity where the core
+//!    form is resolved ([`super::subject`]), in a head, a write, a
+//!    command and a handler alike. Pinned by
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
-//!    (`tests/commands.rs`): the handler, the send a rule concludes and
-//!    the send as data derive one entity.
+//!    (`tests/commands.rs`).
 //! 5. **A formula over syntax**, `(input syntax/max-field output)`
 //!    among a rule's premises, computes what a pattern cannot say
 //!    ([`formula`]): `syntax/max-field` finds the one
@@ -123,7 +111,7 @@
 //! rule for a word away and that word expands to nothing
 //! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
 pub mod builtin;
@@ -303,9 +291,8 @@ pub(crate) fn forget_walks() -> impl Drop {
 }
 
 /// How many steps one form may take to its core form. The prelude takes
-/// a step for a send on its own, one for its written form, and one for
-/// each `(unless …)`; a form that takes this many is one whose expansion
-/// does not end.
+/// one for each written form, whatever it holds; a form that takes this
+/// many is one whose expansion does not end.
 pub(crate) const STEPS: usize = 32;
 
 /// How deep a tree may nest, given to the expander or made by it: as
@@ -356,33 +343,6 @@ pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
             .is_some_and(crate::phase::claim::attribute_shape),
         _ => false,
     }
-}
-
-/// The refusal of `form` where it is a top-level write with premises,
-/// `(assert (?todo :todo/status ?next) (?c :todo/toggle! {:item ?todo})
-/// …)`, or an `assert*`, `retract` or `retract*` so written, retired once
-/// `effect` landed (R58): a top-level write writes once, and a rule that
-/// writes when a fact comes to hold is an effect,
-/// [`Error::PremisedWrite`]. What follows the head is its attributes,
-/// each a keyword and its value, then its premises, as the prelude read
-/// it; one with no premise writes once and is no refusal. Asked of each
-/// form a step is taken at, a form a rule about syntax writes as much as
-/// one written, so no template brings the retired form back.
-pub(crate) fn premised_write(form: &Syntax) -> Option<Error> {
-    let word = form
-        .applies()
-        .filter(|word| matches!(*word, "assert" | "retract" | "assert*" | "retract*"))?;
-    let operand = form.operand()?;
-    let (head, mut rest) = operand.items.split_first()?;
-    while let [key, _, after @ ..] = rest
-        && key.as_label().is_some()
-    {
-        rest = after;
-    }
-    if rest.is_empty() {
-        return None;
-    }
-    Some(Error::PremisedWrite(format!("({word} {head} …)")))
 }
 
 /// What one form may grow to on its way to its core form: no deeper than
@@ -459,8 +419,7 @@ enum Answer {
 /// A rule about syntax:
 ///
 /// ```clj
-/// (deduce {:when   #{(expand pattern) test…}
-///          :unless #{test…}
+/// (deduce {:when   #{(expand pattern) test… (unless test…)…}
 ///          :assert #{(syntax template)}
 ///          :name   :word})
 /// ```
@@ -468,6 +427,9 @@ enum Answer {
 pub struct Rule {
     /// What the rule is called, by its `:name`: what a step says it is.
     pub name: String,
+    /// The word its pattern applies: a form of that word is one the rule
+    /// may take.
+    word: String,
     pattern: Syntax,
     when: Vec<(String, Syntax)>,
     unless: Vec<(String, Syntax)>,
@@ -633,19 +595,28 @@ impl Rule {
                 )),
             ));
         };
+        // Its word is what a form is found by, so a rule for every form
+        // is no rule.
+        let Some(word) = pattern.applies().map(str::to_string) else {
+            return Err((
+                vec![Segment::Item(0)],
+                Error::Refused(format!(
+                    "{form}: a rule about syntax is for a word, `(expand (app/toggle ?x))`, \
+                     and its pattern applies none"
+                )),
+            ));
+        };
         let name = match core.key("name") {
             Some(name) => match (name.as_label(), name) {
                 (Some(label), _) => label.to_string(),
                 (None, Syntax::Constant(dialog_corpus::Value::String(text))) => text.clone(),
                 (None, other) => other.to_string(),
             },
-            None => pattern
-                .applies()
-                .map(str::to_string)
-                .unwrap_or_else(|| pattern.to_string()),
+            None => word.clone(),
         };
         Ok(Some(Rule {
             name,
+            word,
             pattern,
             when,
             unless,
@@ -656,7 +627,7 @@ impl Rule {
     }
 
     /// What the rule's pattern binds of `form`, where every test of it
-    /// holds and none of its `:unless` does, and what each of its
+    /// holds and none under `(unless …)` does, and what each of its
     /// formulas over syntax binds after it ([`formula`]): a variable
     /// only the rule names is named apart by `fresh`, as the template
     /// names it. A formula that gives nothing leaves the rule unapplied;
@@ -795,11 +766,6 @@ impl Rule {
         }
         Ok(Some(bindings))
     }
-
-    /// The word the rule's pattern applies, where it applies one.
-    fn word(&self) -> Option<&str> {
-        self.pattern.applies()
-    }
 }
 
 /// Whether a macro word carries a namespace, `app/toggle`: a word and
@@ -844,9 +810,6 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 ///
 /// A form is taken by the definition of its head word: the clauses of
 /// it that apply are its candidates, and [`elect`] chooses between them.
-/// The prelude's rules whose pattern applies no word, `?send` and `(?core
-/// …)`, are tried at a form whose word's definition elects nothing, in
-/// the order written.
 ///
 /// A word has one definition in force: the clauses one document writes
 /// for it, whatever each is named. A later document's definition of the
@@ -859,9 +822,6 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 pub struct Rules {
     /// Each word's definition, by the word.
     words: BTreeMap<String, Definition>,
-    /// The prelude's rules whose pattern applies no word, in the order
-    /// written.
-    headless: Vec<Rule>,
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
     /// The number these rules are known by in a check form by form
@@ -882,29 +842,25 @@ struct Definition {
     prelude: bool,
 }
 
-/// `rules`, taken as a prelude's, each word's clauses in the order
-/// written: the definitions by word, and the rules that apply no word.
-fn taken_as_prelude(rules: Vec<Rule>) -> (BTreeMap<String, Definition>, Vec<Rule>) {
+/// `rules`, taken as a prelude's: the definitions by word, each word's
+/// clauses in the order written.
+fn taken_as_prelude(rules: Vec<Rule>) -> BTreeMap<String, Definition> {
     let mut words: BTreeMap<String, Definition> = BTreeMap::new();
-    let mut headless = Vec::new();
     for rule in rules {
-        match rule.word().map(str::to_string) {
-            Some(word) => words
-                .entry(word)
-                .or_insert_with(|| Definition {
-                    clauses: Vec::new(),
-                    written: Vec::new(),
-                    prelude: true,
-                })
-                .clauses
-                .push(rule),
-            None => headless.push(rule),
-        }
+        words
+            .entry(rule.word.clone())
+            .or_insert_with(|| Definition {
+                clauses: Vec::new(),
+                written: Vec::new(),
+                prelude: true,
+            })
+            .clauses
+            .push(rule);
     }
-    (words, headless)
+    words
 }
 
-/// Whether `word` is starred, `assert*` or `app/mark*`: a word whose
+/// Whether `word` is starred, `deduce*` or `app/mark*`: a word whose
 /// every candidate takes the form ([`elect`]).
 fn starred(word: &str) -> bool {
     word.len() > 1 && word.ends_with('*')
@@ -914,8 +870,7 @@ fn starred(word: &str) -> bool {
 /// each clause of the word's definition that applies there with what it
 /// bound, in the order written: the one place a word's candidates are
 /// chosen between. `candidates` is drawn as it is needed, a clause tried
-/// (and its fuel burnt) only when it is drawn; `word` is `None` for the
-/// prelude's rules that apply no word.
+/// (and its fuel burnt) only when it is drawn.
 ///
 /// A starred word, `app/mark*`, keeps every candidate: the form becomes
 /// the forms of each, in the order written, as a rule concluding several
@@ -926,11 +881,11 @@ fn starred(word: &str) -> bool {
 /// candidate in the order written. Written order is not the rule: it is a stand-in
 /// until the election decides between a word's candidates.
 fn elect<'r>(
-    word: Option<&str>,
+    word: &str,
     mut candidates: impl Iterator<Item = Result<(&'r Rule, Bindings), Box<Refused>>>,
 ) -> Result<Vec<(&'r Rule, Bindings)>, Box<Refused>> {
     match word {
-        Some(word) if starred(word) => candidates.collect(),
+        word if starred(word) => candidates.collect(),
         // Interim, replaced by later macro work (#1127).
         _ => candidates
             .next()
@@ -1097,7 +1052,8 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
     }
 }
 
-/// The core form among `forms`, and the claims beside it.
+/// The core form among the forms `form` stands for, and the claim beside
+/// it.
 fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let forms = several(form)
         .map(<[Syntax]>::to_vec)
@@ -1107,7 +1063,7 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     for form in forms {
         match form.applies() {
             Some("claim") => claim = Some(form),
-            Some("deduce" | "induce") => core = Some(form),
+            Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
         }
     }
@@ -1173,17 +1129,22 @@ fn nodes_of(tree: &Syntax) -> Vec<&Syntax> {
     found
 }
 
-/// The way to the part of `tree` at `index` in the order of
-/// [`parts_of`].
-fn path_of(tree: &Syntax, index: usize) -> Path {
+/// The ways to the parts of `tree` at `places`, each a place in the order
+/// of [`parts_of`]: one walk of the form for all of them, which makes a
+/// way only for those.
+fn paths_of(tree: &Syntax, places: BTreeSet<usize>) -> HashMap<usize, Path> {
+    let mut found = HashMap::new();
     let mut path = Path::new();
     let mut open: Vec<(usize, Option<Segment>, &Syntax)> = vec![(0, None, tree)];
     let mut at = 0;
     while let Some((depth, segment, node)) = open.pop() {
+        if found.len() == places.len() {
+            break;
+        }
         path.truncate(depth.saturating_sub(1));
         path.extend(segment);
-        if at == index {
-            return path;
+        if places.contains(&at) {
+            found.insert(at, path.clone());
         }
         at += 1;
         open.extend(
@@ -1193,7 +1154,7 @@ fn path_of(tree: &Syntax, index: usize) -> Path {
                 .map(|(segment, child)| (depth + 1, Some(segment), child)),
         );
     }
-    path
+    found
 }
 
 /// Every part of `tree` with the way to it, the tree first.
@@ -1264,29 +1225,76 @@ fn alike(one: &Syntax, other: &Syntax) -> bool {
     }
 }
 
+/// What tells most parts of a form apart without comparing them: equal
+/// parts have one digest. With `words` false, parts [`alike`] do too.
+/// Each part of `found`, a form's in the order of [`parts_of`], is
+/// digested from its children's, so the whole takes a time linear in the
+/// form.
+fn digests(found: &[&Syntax], words: bool) -> Vec<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut digests = vec![0u64; found.len()];
+    // A part's first child follows it, and each next child follows all of
+    // the one before: `sizes` says how many parts that is.
+    let mut sizes = vec![1usize; found.len()];
+    for at in (0..found.len()).rev() {
+        let mut hasher = DefaultHasher::new();
+        std::mem::discriminant(found[at]).hash(&mut hasher);
+        match found[at] {
+            Syntax::Reference(name) if words => name.hash(&mut hasher),
+            Syntax::Variable(name) => name.hash(&mut hasher),
+            // Text and names are told apart by what they say. A number
+            // is not: two that are equal may be written apart.
+            Syntax::Constant(dialog_corpus::Value::String(text)) => text.hash(&mut hasher),
+            Syntax::Constant(dialog_corpus::Value::Entity(entity)) => {
+                entity.as_str().hash(&mut hasher)
+            }
+            _ => {}
+        }
+        for _ in children(found[at]) {
+            let child = at + sizes[at];
+            digests[child].hash(&mut hasher);
+            sizes[at] += sizes[child];
+        }
+        digests[at] = hasher.finish();
+    }
+    digests
+}
+
+/// The parts of a form by their digest, each digest's in the order of
+/// [`parts_of`], and how many of them a member took.
+type Found = HashMap<u64, (Vec<usize>, usize)>;
+
 /// Where in `written` each member of `core` was written ([`origin`]):
 /// `read` is what the reader made of `written`, the form the rules took.
 /// Each written part is taken by one member where it can be, in the
-/// order of the heads and then the premises.
+/// order of the heads and then the premises. It takes a time linear in
+/// the form and the members, however many there are.
 fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
-    // The parts are listed without their ways, and the way to a part is
-    // made only for the one a member takes: a large form is not copied
-    // into a way for each of its parts at every step.
     let found = nodes_of(read);
+    let by = |words: bool| -> Found {
+        let mut by = Found::new();
+        for (at, digest) in digests(&found, words).into_iter().enumerate() {
+            by.entry(digest).or_default().0.push(at);
+        }
+        by
+    };
+    let mut same = by(true);
+    let mut shaped: Option<Found> = None;
     let mut taken = vec![false; found.len()];
-    let mut place = |form: &Syntax| -> Option<Path> {
-        let mut pick = |same: &dyn Fn(&Syntax) -> bool| {
-            let free = found
-                .iter()
-                .enumerate()
-                .find(|(at, node)| !taken[*at] && same(node))
-                .or_else(|| found.iter().enumerate().find(|(_, node)| same(node)));
-            free.map(|(at, _)| {
-                taken[at] = true;
-                path_of(read, at)
-            })
-        };
-        pick(&|node| node == form).or_else(|| pick(&|node| alike(node, form)))
+    // The first part of `by` equal to `form` that no member took, or the
+    // first where every one is taken.
+    let mut pick = |by: &mut Found, digest: u64, same: &dyn Fn(&Syntax) -> bool| {
+        let (parts, next) = by.get_mut(&digest)?;
+        while parts.get(*next).is_some_and(|at| taken[*at]) {
+            *next += 1;
+        }
+        let free = parts[*next..]
+            .iter()
+            .find(|at| !taken[**at] && same(found[**at]))
+            .or_else(|| parts.iter().find(|at| same(found[**at])))
+            .copied()?;
+        taken[free] = true;
+        Some(free)
     };
     let Core {
         when,
@@ -1295,18 +1303,38 @@ fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
         retract,
         ..
     } = core;
-    for member in assert
+    let mut members: Vec<&mut Member> = assert
         .iter_mut()
         .chain(retract.iter_mut())
         .chain(when.iter_mut())
         .chain(unless.iter_mut())
-    {
-        match place(&member.form) {
-            Some(path) => {
+        .collect();
+    let places: Vec<Option<usize>> = members
+        .iter()
+        .map(|member| {
+            let parts = nodes_of(&member.form);
+            pick(&mut same, digests(&parts, true)[0], &|node| {
+                *node == member.form
+            })
+            .or_else(|| {
+                pick(
+                    shaped.get_or_insert_with(|| by(false)),
+                    digests(&parts, false)[0],
+                    &|node| alike(node, &member.form),
+                )
+            })
+        })
+        .collect();
+    let mut ways = paths_of(read, places.iter().flatten().copied().collect());
+    for (member, place) in members.iter_mut().zip(places) {
+        match place.and_then(|place| ways.remove(&place).map(|way| (place, way))) {
+            Some((place, path)) => {
                 let (at, pair, _) = origin(written, &path);
                 member.at = at;
                 member.pair = pair;
                 member.made = false;
+                // Two members of one part are each said there.
+                ways.insert(place, path);
             }
             None => {
                 member.at = Path::new();
@@ -1350,10 +1378,8 @@ impl Rules {
     /// the order given: a set of written forms other than the agreed
     /// spelling's. No built-in macro is among them.
     pub fn of(rules: Vec<Rule>) -> Rules {
-        let (words, headless) = taken_as_prelude(rules);
         Rules {
-            words,
-            headless,
+            words: taken_as_prelude(rules),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1415,12 +1441,11 @@ impl Rules {
     }
 
     /// Every rule: each word's clauses in the order written, the words
-    /// in their order, then the prelude's rules that apply no word.
+    /// in their order.
     pub fn rules(&self) -> impl Iterator<Item = &Rule> {
         self.words
             .values()
             .flat_map(|definition| definition.clauses.iter())
-            .chain(self.headless.iter())
     }
 
     /// The clauses of `word`'s definition in force, in the order
@@ -1431,14 +1456,12 @@ impl Rules {
             .map(|definition| definition.clauses.as_slice())
     }
 
-    /// The prelude's rules, those of its words and those that apply no
-    /// word.
+    /// The prelude's rules.
     fn prelude_rules(&self) -> impl Iterator<Item = &Rule> {
         self.words
             .values()
             .filter(|definition| definition.prelude)
             .flat_map(|definition| definition.clauses.iter())
-            .chain(self.headless.iter())
     }
 
     /// Keep the rule about syntax `form` is, after the ones kept, as the
@@ -1478,7 +1501,7 @@ impl Rules {
         for (at, form) in forms {
             match self.read(form) {
                 Ok(rule) => {
-                    let word = rule.word().unwrap_or_default().to_string();
+                    let word = rule.word.clone();
                     match words.iter_mut().find(|(kept, _)| *kept == word) {
                         Some((_, clauses)) => clauses.push((form, rule)),
                         None => words.push((word, vec![(form, rule)])),
@@ -1521,15 +1544,7 @@ impl Rules {
             ));
         };
         let at_pattern = || vec![Segment::Item(0)];
-        let Some(word) = rule.word() else {
-            return Err((
-                at_pattern(),
-                Error::Refused(format!(
-                    "{form}: a document's rule about syntax is for a word, `(expand (app/toggle \
-                     ?x))`, and its pattern applies none"
-                )),
-            ));
-        };
+        let word = rule.word.as_str();
         if self.builtin(word).is_some() {
             return Err((
                 at_pattern(),
@@ -1707,24 +1722,20 @@ impl Rules {
                     builtin: true,
                 }));
             }
-            // A top-level write with premises is retired: refused before
-            // any rule takes it, a document's own as much as the
+            // What is no longer written, or never on its own, is refused
+            // before any rule takes it, a document's own as much as the
             // prelude's.
-            if let Some(error) = premised_write(site) {
+            if let Some(error) = super::core::unwritten(site) {
                 return Err(refused(site, error));
             }
-            // The form's word's definition gives its candidates; the
-            // prelude's rules that apply no word are tried where it
-            // elects none.
-            let word = site.applies();
-            let clauses = word
-                .and_then(|word| self.words.get(word))
-                .map(|definition| definition.clauses.as_slice())
-                .unwrap_or_default();
-            let mut elected = elect(word, candidates(clauses, site, &tag, bound))?;
-            if elected.is_empty() {
-                elected = elect(None, candidates(&self.headless, site, &tag, bound))?;
-            }
+            // The form's word's definition gives its candidates.
+            let Some((word, definition)) = site
+                .applies()
+                .and_then(|word| Some((word, self.words.get(word)?)))
+            else {
+                continue;
+            };
+            let elected = elect(word, candidates(&definition.clauses, site, &tag, bound))?;
             if elected.is_empty() {
                 continue;
             }
@@ -2045,7 +2056,9 @@ impl Rules {
         for each in forms {
             match each.applies() {
                 Some("claim") => claims.push(each),
-                Some("deduce" | "induce") => written.push(each),
+                Some(word) if Kind::of(word).is_some() => written.push(each),
+                // A command on its own is the write of it.
+                None if matches!(Core::read(&each), Ok(Some(_))) => written.push(each),
                 // One of several forms that is no core form is refused as
                 // a single one is, said as that form: none is dropped.
                 _ if of_several => {
@@ -2083,7 +2096,11 @@ impl Rules {
                 return Ok(None);
             };
             locate(&mut core, form, &read);
-            handlers(&mut core)?;
+            for member in &core.when {
+                if let Some(refused) = unheld_handler(&member.form) {
+                    return Err((member.written(&[]), refused));
+                }
+            }
             cores.push(core);
         }
         Ok(Some(Expanded { cores, claims }))
@@ -2145,38 +2162,6 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
                 == Some(name)
         })
         .cloned()
-}
-
-/// `core` with each send a value of its `:when` holds, a handler in
-/// markup an `=` constraint binds, written as the fact of its
-/// invocation, and the derivation of that entity among the premises
-/// after it ([`sends`]).
-fn handlers(core: &mut Core) -> Result<(), Refusal> {
-    let mut names = Invocations::of(&core.form());
-    let mut derived = Vec::new();
-    for member in &mut core.when {
-        let Some((left, "=", right)) = super::formula_parts(&member.form) else {
-            continue;
-        };
-        if let Some(refused) = unheld_handler(&member.form) {
-            return Err((member.written(&[]), refused));
-        }
-        let mut derivations = Vec::new();
-        let lowered = sends(right, &mut names, &mut derivations);
-        if derivations.is_empty() && lowered == *right {
-            continue;
-        }
-        let right = lowered;
-        member.form = super::apply_parts(left.clone(), "=", right);
-        derived.extend(derivations.into_iter().map(|derivation| Member {
-            form: derivation,
-            at: member.at.clone(),
-            pair: None,
-            made: true,
-        }));
-    }
-    core.when.extend(derived);
-    Ok(())
 }
 
 /// The refusal of `premise`, `(?x = markup)`, or `(== ?x is: markup)` as
@@ -2283,108 +2268,6 @@ fn unheld(markup: &Syntax) -> Option<String> {
             operand.items.iter().find_map(unheld)
         }
         _ => None,
-    }
-}
-
-/// `value` with each send an attribute of it holds, `(:grocery/toggle
-/// {:item ?item})`, written as the fact of its invocation,
-/// `(?invocation :grocery/toggle {:item ?item})`, and the derivation of
-/// that entity, `({:relation :grocery/toggle :payload {:item ?item}}
-/// entity/from ?invocation)`, put in `derivations`, each entity named by
-/// `names`. What is held in a list, a map or a spread of rows is looked
-/// through.
-pub(crate) fn sends(
-    value: &Syntax,
-    names: &mut Invocations,
-    derivations: &mut Vec<Syntax>,
-) -> Syntax {
-    let mut each = |item: &Syntax| sends(item, names, derivations);
-    match value {
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(&mut each).collect()),
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
-                .collect(),
-        ),
-        Syntax::Application(operator, operand) if crate::view::shape::spread::is_rows(value) => {
-            Syntax::Application(
-                operator.clone(),
-                crate::syntax::Parameters {
-                    items: operand.items.iter().map(each).collect(),
-                    terms: Default::default(),
-                },
-            )
-        }
-        other => other.clone(),
-    }
-}
-
-/// `entry`, an attribute's value in markup: a send written as the fact
-/// of its invocation ([`sends`]), or what it holds looked through.
-fn sent(entry: &Syntax, names: &mut Invocations, derivations: &mut Vec<Syntax>) -> Syntax {
-    // The reader reads a record of field names applied as the call of
-    // its fields; the payload is the record.
-    let (Syntax::Application(relation, operand), Some(payload)) =
-        (entry, super::subjectless_value(entry))
-    else {
-        return sends(entry, names, derivations);
-    };
-    // A send's payload is a record, or a variable bound to one, as the
-    // prelude's `send` says.
-    let record = operand.items.is_empty() && !operand.terms.is_empty();
-    let bound =
-        matches!(operand.items.as_slice(), [Syntax::Variable(_)]) && operand.terms.is_empty();
-    if !record && !bound {
-        return sends(entry, names, derivations);
-    }
-    let payload = &payload;
-    let invocation = names.next();
-    derivations.push(super::apply_parts(
-        Syntax::Map(vec![
-            (Syntax::Reference("relation".into()), (**relation).clone()),
-            (Syntax::Reference("payload".into()), payload.clone()),
-        ]),
-        "entity/from",
-        invocation.clone(),
-    ));
-    Syntax::Application(
-        Box::new(invocation),
-        crate::syntax::Parameters {
-            items: vec![(**relation).clone(), payload.clone()],
-            terms: Default::default(),
-        },
-    )
-}
-
-/// The names the entities of a form's handlers are derived into:
-/// `?invocation`, `?invocation-2`, …, each one no variable of the form
-/// has. A handler is kept in a stored value with its entity's variable
-/// ([`super::handler`]), so it is a name that reads back.
-pub(crate) struct Invocations {
-    used: std::collections::BTreeSet<String>,
-}
-
-impl Invocations {
-    /// The names no variable of `form` has.
-    pub(crate) fn of(form: &Syntax) -> Self {
-        let mut names = Vec::new();
-        form.variables(&mut names);
-        Invocations {
-            used: names.into_iter().collect(),
-        }
-    }
-
-    fn next(&mut self) -> Syntax {
-        let name = (1..)
-            .map(|at| match at {
-                1 => "invocation".to_string(),
-                at => format!("invocation-{at}"),
-            })
-            .find(|name| !self.used.contains(name))
-            .unwrap_or_default();
-        self.used.insert(name.clone());
-        Syntax::Variable(name)
     }
 }
 

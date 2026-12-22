@@ -14,6 +14,80 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
+
+[#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
+[#1232](https://github.com/dialog-db/dialog-db/issues/1232).
+
+The core reads `(unless …)` among a rule's premises and writes once what a
+top-level `(assert FACT)` or `(retract FACT)` says; none of them is a rule
+of the prelude any more. A fact written with no subject, `(:todo/note
+{:text "x"})`, is of the entity its relation and value derive, and one
+place in the compiler gives it that entity: in a rule's head, in a
+top-level `assert`, as a command on its own and in a markup handler. A
+fact on its own at the top level is only a command, a relation whose name
+ends in `!`.
+
+What this changes for you:
+
+- **Rewrite** the `:unless` key of a core form as premises of its
+  `:when`: `{:when #{P} :unless #{Q R} …}` is `{:when #{P (unless Q)
+  (unless R)} …}`. The key is refused, `Error::Retired`. A rule about
+  syntax says its tests the same way.
+- **Rewrite** `(assert* [F G])` as `(assert F) (assert G)`, and `retract*`
+  alike. The starred forms are refused, `Error::Retired`; with premises
+  they are refused as before, `Error::PremisedWrite`.
+- **Rewrite** a fact on its own that is no command, `(:todo/title "x")`,
+  as `(assert (:todo/title "x"))`. It is refused, `Error::Bare`, and so is
+  one with a subject, which was refused as `Error::Unknown`. A command
+  with no subject, `(:todo/add! {…})`, is sent on its own as before, and
+  the same one twice in a submission is one.
+- `Error` has two new variants, `Bare(form)` and `Retired(form,
+  instead)`: a `match` that lists every variant needs an arm for each. The
+  analyzer's rows of refusals say `bare` and `retired`.
+- `phase::Kind` has two new variants, `Assert` and `Retract`. `phase::expand`
+  gives a top-level write as `(assert FACT)`, not as an `induce` with no
+  premises, and takes no step to; `phase::handler::send` and the primitive
+  form of a send say the entity itself, not a premise that derives it.
+  `syntax/expand` answers so too. What must not hold prints as `(unless P)`
+  in `:when`.
+- A refusal of a fact with no subject says the fact as written, not
+  `(?invocation :todo/note …)`, and one that leaves a variable open says
+  so in place of Dialog-DB's own error. So does a top-level write whose
+  entity is a variable, `(assert (?t :todo/title "x"))`, which said only
+  the domain.
+- `(assert FACT)` takes a primitive fact, `(:memory claim/one {…})`, as
+  `induce` does.
+- A rule about syntax is for a word: `phase::Rule::read` refuses one whose
+  pattern applies none, `(expand ?form)`. A document's was refused
+  already. `phase::Rules::rules` gives each word's clauses and nothing
+  after them.
+- A rule is no longer limited to about thirty `(unless …)`, more of which
+  were refused, `Error::Endless`. It is compiled in a time linear in how
+  many, in the notation and in the planner, which plans every rule as it
+  did. Reading a rule of a few hundred premises, of any kind, can overflow
+  the stack, as it did before
+  ([#1277](https://github.com/dialog-db/dialog-db/issues/1277)).
+
+Why: rules with no word were tried at every form there is, and one of
+them took a step of the expansion for each `unless`, so the bound on how
+many steps a form may take was a limit on how many a rule could have. The
+four rules for a fact with no subject and the Rust for handlers beside
+them were one decision written five times.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes, and nothing is rewritten. A
+  rule keeps what must not hold as it did, and every rule keeps its
+  identity: the rule each written form of the prelude compiles to is
+  pinned (`tests/prelude_identities.rs`), so a rule an older release
+  stored is the one this release compiles, and it keeps answering. An
+  older release reads what this one writes.
+- A command and any other fact with no subject derive the entity they did.
+- Notation text kept by an app, a script or a page that sends facts, is
+  checked again each time it is submitted: rewrite the four spellings
+  above in it.
+
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).

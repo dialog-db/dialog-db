@@ -2,8 +2,10 @@
 //! (`guide/src/definitions.md`, "The primitive forms, completely").
 //!
 //! ```clj
-//! rule     ::= (deduce {:when set :unless set? :assert set})
-//!           |  (induce {:when set :unless set? :assert set? :retract set?})
+//! form     ::= rule | (assert fact) | (retract fact)
+//! rule     ::= (deduce {:when set :assert set})
+//!           |  (induce {:when set :assert set? :retract set?})
+//! member   ::= premise | (unless premise)
 //! premise  ::= fact | formula | constraint
 //! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
 //! layer    ::= entity | _ | ?name
@@ -370,10 +372,11 @@ impl Premise {
     }
 }
 
-/// A primitive rule: a core form whose every member is primitive.
+/// A primitive core form: a rule, or a write made once, whose every
+/// member is primitive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Definition {
-    /// `deduce` or `induce`.
+    /// Which form it is.
     pub kind: Kind,
     /// What must hold.
     pub when: Vec<Premise>,
@@ -432,7 +435,9 @@ impl Definition {
         let core = Core::read(written)?.ok_or_else(|| {
             (
                 Path::new(),
-                Error::Refused(format!("{written} is no `deduce` or `induce`")),
+                Error::Refused(format!(
+                    "{written} is no core form, `deduce`, `induce`, `assert` or `retract`"
+                )),
             )
         })?;
         Definition::of(&core)

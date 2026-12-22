@@ -194,9 +194,8 @@ pub fn handlers(markup: &Syntax) -> Vec<Fact> {
 /// compiles to the one write.
 ///
 /// ```clj
-/// (induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
-///          :assert #{(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
-///                                        :is {:item item:1}})}})
+/// (assert (:channel claim/one {:the :demo.grocery/toggle :of invocation:…
+///                              :is {:item item:1}}))
 /// ```
 ///
 /// A handler is a command, as a rule builds it: it writes into the
@@ -225,20 +224,16 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
     {
         return Err(forged());
     }
-    let entity = Syntax::Variable("invocation".into());
-    let derivation = super::claim::invocation(the, &handler.is, &entity);
-    if let Syntax::Constant(Value::Entity(held)) = &handler.of {
-        match super::compile::derived(&derivation)? {
-            Some(derived) if &derived == held => {}
-            _ => return Err(forged()),
-        }
+    if !matches!(&handler.of, Syntax::Variable(_)) && !super::subject::derives(handler) {
+        return Err(forged());
     }
+    let entity = super::subject::entity(the, &handler.is)?.ok_or_else(forged)?;
     Ok(Definition {
-        kind: Kind::Induce,
-        when: vec![derivation],
+        kind: Kind::Assert,
+        when: Vec::new(),
         unless: Vec::new(),
         assert: vec![Fact {
-            of: entity,
+            of: Syntax::Constant(Value::Entity(entity)),
             ..handler.clone()
         }],
         retract: Vec::new(),

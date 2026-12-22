@@ -592,7 +592,7 @@ async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
 /// as it would alone. A value that is no form is said to be one.
 #[dialog_common::test]
 async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
-    let refused = "(assert* (i:1 :grocery/done true))";
+    let refused = "(deduce* (?i :grocery/done true) (?i :grocery/name ?n))";
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
         matches!(&phase, Err((path, Error::Refused(why)))
@@ -709,9 +709,9 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
         rows[0].starts_with("(x:1 :cell/expanded {:at 0 :is [{")
-            && rows[0].contains(":name /induce")
+            && rows[0].contains(":name /assert")
             && rows[0].ends_with(":said []})"),
-        "the assert expands to its `induce`, with nothing said: {rows:?}"
+        "the assert is a core form, given as it is, with nothing said: {rows:?}"
     );
     assert_eq!(rows[1], "(x:1 :cell/expanded {:at 1 :is [] :said []})");
     Ok(())

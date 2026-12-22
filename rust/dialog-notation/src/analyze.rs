@@ -224,7 +224,7 @@ impl State {
         }
         self.sent.clear();
         for (at, definition) in &definitions {
-            if definition.kind != crate::phase::core::Kind::Induce {
+            if definition.kind == crate::phase::core::Kind::Deduce {
                 continue;
             }
             for fact in &definition.assert {
@@ -233,18 +233,22 @@ impl State {
                 else {
                     continue;
                 };
-                let invoked = definition.when.iter().any(|premise| {
-                    matches!(
-                        premise,
-                        Premise::Formula { input: Syntax::Map(entries), name, output }
-                            if name == "entity/from"
-                                && *output == fact.of
-                                && matches!(output, Syntax::Variable(_))
-                                && entries.iter().any(|(key, _)| {
-                                    crate::phase::member(key) == Some("relation")
-                                })
-                    )
-                });
+                // A command sent where it stands holds the entity its
+                // relation and payload derive; one a rule sends holds the
+                // variable a premise derives it into.
+                let invoked = crate::phase::subject::derives(fact)
+                    || definition.when.iter().any(|premise| {
+                        matches!(
+                            premise,
+                            Premise::Formula { input: Syntax::Map(entries), name, output }
+                                if name == "entity/from"
+                                    && *output == fact.of
+                                    && matches!(output, Syntax::Variable(_))
+                                    && entries.iter().any(|(key, _)| {
+                                        crate::phase::member(key) == Some("relation")
+                                    })
+                        )
+                    });
                 if !invoked || self.handled.contains(attribute) {
                     continue;
                 }
@@ -311,17 +315,29 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
     None
 }
 
-/// Whether `rule`, a primitive tree, writes where it stands: an `induce`
-/// with no premise, the form `(assert (x:1 :n/v 1))` and `(retract …)`
-/// expand to; an `induce` with premises is a rule, installed once
-/// however often it is written.
+/// Whether `rule`, a primitive tree, writes where it stands, so that
+/// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
+/// or an `induce` with no premise. An `induce` with premises is a rule,
+/// installed once however often it is written, and a command of the
+/// entity its relation and payload derive is one invocation, sent once
+/// however often a document sends it. A command of any other entity is a
+/// write like the rest: of several to one entity the last is the one
+/// that holds, so a repeat of the first is no repeat after another.
 fn writes(rule: &Syntax) -> bool {
-    if let Ok(Some(core)) = crate::phase::core::Core::read(rule) {
-        return core.kind == crate::phase::core::Kind::Induce
-            && core.when.is_empty()
-            && core.unless.is_empty();
+    use crate::phase::core::Kind;
+    use crate::phase::primitive::Definition;
+    let Ok(definition) = Definition::read(rule) else {
+        return false;
+    };
+    match definition.kind {
+        Kind::Deduce => false,
+        Kind::Induce => definition.when.is_empty() && definition.unless.is_empty(),
+        Kind::Retract => true,
+        Kind::Assert => definition.assert.iter().any(|fact| {
+            fact.layer.as_label() != Some(crate::primitive::CHANNEL)
+                || !crate::phase::subject::derives(fact)
+        }),
     }
-    false
 }
 
 /// The second phase, with the definitions it has been given.
