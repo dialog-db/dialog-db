@@ -36,7 +36,8 @@ fn layers() -> Vec<Entity> {
 }
 
 /// `doc/tag` of `doc:1`, with the value and the layer variables, read as
-/// `cardinality`, in `layer`: a constant one binds no variable to select.
+/// `cardinality`, in `layer`: a constant or a blank one binds no variable to
+/// select.
 fn tags(cardinality: Cardinality, layer: Term<Entity>) -> Result<PremiseQuery> {
     let read = AttributeQuery::new(
         Term::<Relation>::from(Relation::from(
@@ -49,8 +50,8 @@ fn tags(cardinality: Cardinality, layer: Term<Entity>) -> Result<PremiseQuery> {
     )
     .with_layer(layer.clone());
     let selected: &[&str] = match layer {
-        Term::Constant(_) => &["tag"],
-        _ => &["tag", "layer"],
+        Term::Variable { name: Some(_), .. } => &["tag", "layer"],
+        _ => &["tag"],
     };
     Ok(PremiseQuery::new(
         vec![Premise::Assert(Proposition::from(read))],
@@ -257,4 +258,83 @@ async fn it_elects_one_claim_in_each_layer() -> Result<()> {
 async fn it_elects_one_claim_in_each_layer_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     a_row_a_layer(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// One claim stands in two durable layers at different versions, and a read
+/// across the layers elects over it at the newer one: whichever layer holds
+/// which copy, whatever order the layers were declared in, live, told to a
+/// subscription and on a stack opened again.
+async fn elects_at_the_newest_copy<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let (a, z) = ("memory:a", "memory:z");
+    for (declared, [old, new]) in [
+        ([a, z], [a, z]),
+        ([a, z], [z, a]),
+        ([z, a], [a, z]),
+        ([z, a], [z, a]),
+    ] {
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let branch = repo.branch("main").open().perform(env).await?;
+        let live = branch.stack().perform(env).await?;
+        for layer in declared {
+            live.assert(LayerDeclaration::new(entity(layer), LayerType::Branch))
+                .perform(env)
+                .await?;
+        }
+        let across = || tags(Cardinality::One, Term::blank());
+        let mut reader = live.subscribe(across()?);
+        // `y` is newer than the first `x`, and older than the second.
+        let pad = dialog_query::the!("doc/pad")
+            .of(entity("doc:1"))
+            .is("1".to_string())
+            .at(entity(new));
+        live.assert(tagged("x", old, true)).perform(env).await?;
+        live.assert(pad).perform(env).await?;
+        live.assert(tagged("y", new, true)).perform(env).await?;
+        live.assert(tagged("x", new, true)).perform(env).await?;
+        live.settle(env).await?;
+
+        let values = |rows: &[PremiseRow]| -> Vec<Option<Value>> {
+            rows.iter().map(|row| row.get("tag").cloned()).collect()
+        };
+        let mut told = Vec::new();
+        for delta in reader.poll() {
+            let gone = values(&delta.retracted);
+            told.retain(|value| !gone.contains(value));
+            told.extend(values(&delta.asserted));
+        }
+        let rows: Vec<PremiseRow> = live
+            .query()
+            .select(across()?)
+            .perform(env)
+            .try_vec()
+            .await?;
+        let branch = repo.branch("main").open().perform(env).await?;
+        let again = branch.stack().perform(env).await?;
+        let after: Vec<PremiseRow> = again
+            .query()
+            .select(across()?)
+            .perform(env)
+            .try_vec()
+            .await?;
+        let newest = vec![Some(Value::String("x".into()))];
+        assert_eq!(
+            [values(&rows), told, values(&after)],
+            [newest.clone(), newest.clone(), newest],
+            "declared {declared:?}, the older copy in {old}: live, told and opened again"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_elects_at_the_newest_copy_of_a_claim() -> Result<()> {
+    elects_at_the_newest_copy(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_elects_at_the_newest_copy_of_a_claim_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    elects_at_the_newest_copy(filesystem_session_with_peer(root.path()).await?).await
 }

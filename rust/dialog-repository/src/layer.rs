@@ -25,6 +25,7 @@
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -97,8 +98,14 @@ use futures_util::{Stream, StreamExt, stream};
 /// Every input runs in `order`. Under [`Order::Descending`] each input runs
 /// from its greatest sort key down, as a reverse scan reads, and the merge
 /// takes the greatest head first. It dedupes within each `(the, of)` run as
-/// the ascending merge does, and on a tie it takes the head of the first
-/// stream, so the precedence of the streams is the same in each order.
+/// the ascending merge does, and it takes the same copy of a claim.
+///
+/// # Copies
+///
+/// Of a claim several inputs hold, the copy that stands highest comes out,
+/// whatever the order of the inputs: an election over the rows weighs the
+/// claim at its newest version. Among copies that stand equal it is the one
+/// of the first input.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,
@@ -123,6 +130,7 @@ pub(crate) fn merge_grouped<'a>(
             keys,
             |view, _| view,
             |tail, _| tail,
+            newer,
             before,
         )),
         Order::Descending => Box::pin(merged(
@@ -131,6 +139,7 @@ pub(crate) fn merge_grouped<'a>(
             keys,
             |view, _| view,
             |tail, _| tail,
+            newer,
             after,
         )),
     }
@@ -146,16 +155,22 @@ pub(crate) enum Order {
     Descending,
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in an
-/// ascending merge.
-fn before(key: &SortKey, best: &SortKey) -> bool {
-    key < best
+/// How a head of key `key` goes beside the head of key `best` in an
+/// ascending merge: `Less` before it.
+fn before(key: &SortKey, best: &SortKey) -> Ordering {
+    key.cmp(best)
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in a
-/// descending merge.
-fn after(key: &SortKey, best: &SortKey) -> bool {
-    key > best
+/// How a head of key `key` goes beside the head of key `best` in a
+/// descending merge: `Less` before it.
+fn after(key: &SortKey, best: &SortKey) -> Ordering {
+    best.cmp(key)
+}
+
+/// Whether `copy` of a claim stands higher than `kept`, another copy of it,
+/// as an election compares them.
+fn newer(copy: &FactView, kept: &FactView) -> bool {
+    copy.standing() > kept.standing()
 }
 
 /// [`merge_grouped`], with each row paired with the layer it was read
@@ -181,9 +196,16 @@ pub(crate) fn merge_grouped_in<'a>(
     let named = layers.clone();
     let emit = move |view: FactView, index: usize| (view, layers[index]);
     let identify = move |tail: Vec<u8>, index: usize| (tail, named[index]);
+    // The copies of a claim in two layers are each a row, and the inputs of
+    // one layer run from the highest standing down.
+    let first = |_: &FactView, _: &FactView| false;
     match order {
-        Order::Ascending => Box::pin(merged(streams, manifest, keys, emit, identify, before)),
-        Order::Descending => Box::pin(merged(streams, manifest, keys, emit, identify, after)),
+        Order::Ascending => Box::pin(merged(
+            streams, manifest, keys, emit, identify, first, before,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams, manifest, keys, emit, identify, first, after,
+        )),
     }
 }
 
@@ -191,16 +213,18 @@ pub(crate) fn merge_grouped_in<'a>(
 /// over two or more inputs; `emit` makes each yielded row from the
 /// winning head and the index of the input it was read from; `identify`
 /// makes, from its value tail and that index, what tells its claim apart
-/// from the others of its `(the, of)` run; and `goes` says whether one
-/// head goes before another: [`before`] for an ascending merge, [`after`]
-/// for a descending one. Generic over them, so each merge compiles to its
+/// from the others of its `(the, of)` run; `newer` says whether a copy of a
+/// claim is yielded in place of the copy of an earlier input; and `goes`
+/// says how one head goes beside another: [`before`] for an ascending merge,
+/// [`after`] for a descending one. Generic over them, so each merge compiles to its
 /// own and none pays for another.
-fn merged<'a, Row, Emit, Claim, Identify, Goes>(
+fn merged<'a, Row, Emit, Claim, Identify, Newer, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
     identify: Identify,
+    newer: Newer,
     goes: Goes,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
@@ -208,7 +232,8 @@ where
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
     Claim: Eq + Hash + ConditionalSend + 'a,
     Identify: Fn(Vec<u8>, usize) -> Claim + ConditionalSend + 'a,
-    Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
+    Newer: Fn(&FactView, &FactView) -> bool + ConditionalSend + 'a,
+    Goes: Fn(&SortKey, &SortKey) -> Ordering + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
         // One head slot per input: the stream's current front row paired
@@ -238,11 +263,15 @@ where
         loop {
             let mut min_idx: Option<usize> = None;
             for (i, slot) in heads.iter().enumerate() {
-                if let Some((key, _)) = slot {
+                if let Some((key, view)) = slot {
                     let beats = match min_idx {
                         Some(min) => {
-                            let (min_key, _) = heads[min].as_ref().expect("min slot filled");
-                            goes(key, min_key)
+                            let (min_key, kept) = heads[min].as_ref().expect("min slot filled");
+                            match goes(key, min_key) {
+                                Ordering::Less => true,
+                                Ordering::Equal => newer(view, kept),
+                                Ordering::Greater => false,
+                            }
                         }
                         None => true,
                     };
