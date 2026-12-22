@@ -367,6 +367,8 @@ fn word(error: &Error) -> &str {
         Error::Untriggerable(_) => "untriggerable",
         Error::Ambiguous(..) => "ambiguous",
         Error::PremisedWrite(_) => "premised-write",
+        Error::Bare(_) => "bare",
+        Error::Retired(..) => "retired",
     }
 }
 

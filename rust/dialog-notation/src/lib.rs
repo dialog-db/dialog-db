@@ -309,7 +309,7 @@ impl Error {
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
-            Error::Concluded(a) => Error::Concluded(a),
+            Error::Concluded(a) => Error::Concluded(say(&a)),
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
@@ -341,6 +341,8 @@ impl Error {
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
+            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::StarredView(relation) => Error::StarredView(relation),
@@ -1064,11 +1066,11 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
-    /// A top-level `assert`, `retract`, `assert*` or `retract*` written
-    /// with premises, the form as written: retired once `effect` landed
-    /// (R58). A top-level write writes once, and what is written whenever
-    /// a fact comes to hold is an effect, which names the fact it fires on
-    /// and is called by a name a revoke takes.
+    /// A top-level `assert` or `retract` written with premises, the form
+    /// as written: retired once `effect` landed (R58). A top-level write
+    /// writes once, and what is written whenever a fact comes to hold is
+    /// an effect, which names the fact it fires on and is called by a name
+    /// a revoke takes.
     #[error(
         "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
          writes once: write what is written when a fact comes to hold as an effect, \
@@ -1076,6 +1078,20 @@ pub enum Error {
          :todo/status ?next)))`"
     )]
     PremisedWrite(String),
+    /// A fact written on its own that is no command, the fact as written:
+    /// only a command with no subject, a relation whose name ends in `!`,
+    /// is sent so. Nothing says whether any other fact is asserted or
+    /// asked for.
+    #[error(
+        "{0} is a fact on its own, and only a command is written so, naming no entity, \
+         `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
+         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+    )]
+    Bare(String),
+    /// A spelling an earlier release read and this one does not: what was
+    /// written, and what is written instead.
+    #[error("{0} is no longer written: {1}")]
+    Retired(String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

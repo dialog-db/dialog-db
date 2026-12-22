@@ -52,6 +52,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
+use crate::constraint::Constraint;
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
@@ -448,6 +449,36 @@ pub(crate) fn canonicalize_writes(
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
+    respell(writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
+}
+
+/// The canonical spelling of a rule making `writes` from `premises`,
+/// encoded with each premise as it answers ([`Keyed::Exactly`]).
+pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<u8>, TypeError> {
+    respell(writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
+}
+
+/// What a premise is told apart by as a set of writes is labelled and
+/// spelled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Keyed {
+    /// As a rule's identity tells it: a number is the value it is, and an
+    /// equality has a first side and a second.
+    Identity,
+    /// As it answers: a number constant of one type is not the same as
+    /// one of another, and the sides of an equality are a set. Two
+    /// premises an identity holds as one are two here, so no order they
+    /// were given in is left for the spelling to keep.
+    Exactly,
+}
+
+/// [`canonicalize_writes`], with each premise told apart as `keyed` says,
+/// beside the encoding the labelling chose the spelling by.
+fn respell(
+    writes: &Writes,
+    premises: &[Premise],
+    keyed: Keyed,
+) -> Result<(Vec<u8>, Canonical), TypeError> {
     let in_head: BTreeSet<&str> = writes
         .iter()
         .flat_map(|(_, write)| write.variables())
@@ -535,9 +566,11 @@ pub(crate) fn canonicalize_writes(
     let mut atoms = Vec::with_capacity(premises.len() + plain.len());
     let holed = rename_premises(premises, &holes)?;
     for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
-        let shape = premise_key(shape).ok_or_else(|| TypeError::TypeInference {
-            reason: format!("a premise with no wire form: {premise}"),
-        })?;
+        let shape = keyed
+            .premise(shape)
+            .ok_or_else(|| TypeError::TypeInference {
+                reason: format!("a premise with no wire form: {premise}"),
+            })?;
         let parameters = premise.parameters();
         let mut slots = if parameters.has_shapes() {
             let addressed = parameters.addressed();
@@ -547,6 +580,12 @@ pub(crate) fn canonicalize_writes(
         };
         if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
             class_slots(&mut slots, classes);
+        }
+        if keyed == Keyed::Exactly && sides(premise).is_some() {
+            for (key, _) in &mut slots {
+                *key = "side".to_string();
+            }
+            slots.sort();
         }
         atoms.push(Atom { shape, slots });
     }
@@ -592,7 +631,7 @@ pub(crate) fn canonicalize_writes(
     }
 
     let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
-        spell_writes(&plain, &attributes, premises, &classes, names)
+        spell_writes(&plain, &attributes, premises, &classes, names, keyed)
     };
     // Every variable is labelled alike, a head's entities among them. The
     // one entity a head of one subject is about (a concept's head) is the
@@ -629,7 +668,7 @@ pub(crate) fn canonicalize_writes(
     // bodies before writes did, so a rule read back plans its premises
     // as one read back before did, ties broken alike. The order is no
     // part of the identity, whose premises are a set.
-    let (_, identity) = spell(&names)?;
+    let (encoded, identity) = spell(&names)?;
 
     // The working spelling renames the locals the head does not name,
     // under a prefix none of the head's names could be mistaken for.
@@ -645,11 +684,72 @@ pub(crate) fn canonicalize_writes(
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
     let premises = rename_premises(given, &working)?;
-    Ok(Canonical {
-        premises,
-        reduce: Vec::new(),
-        identity,
-    })
+    Ok((
+        encoded,
+        Canonical {
+            premises,
+            reduce: Vec::new(),
+            identity,
+        },
+    ))
+}
+
+impl Keyed {
+    /// The key of `premise`: [`premise_key`], or that of the premise as
+    /// it answers. An equality of two terms is keyed by the set of its
+    /// sides. A premise holding a pattern is encoded by its reference,
+    /// which holds a number as the value it is, so its constants are
+    /// beside it, each at its address.
+    fn premise(self, premise: &Premise) -> Option<Vec<u8>> {
+        if self == Keyed::Identity {
+            return premise_key(premise);
+        }
+        let mut bytes = Vec::new();
+        let mut part = |part: &[u8]| {
+            bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(part);
+        };
+        if let Some((one, other)) = sides(premise) {
+            let mut sides = [encode(one).ok()?, encode(other).ok()?];
+            sides.sort();
+            part(match premise {
+                Premise::Assert(_) => b"==",
+                Premise::Unless(_) => b"unless ==",
+            });
+            sides.iter().for_each(|side| part(side));
+            return Some(bytes);
+        }
+        part(&encode_premise(premise)?);
+        let parameters = premise.parameters();
+        if parameters.has_shapes() {
+            let mut constants = parameters
+                .addressed()
+                .into_iter()
+                .filter(|(_, term)| matches!(term, Term::Constant(_)))
+                .map(|(address, term)| Some((address, encode(term).ok()?)))
+                .collect::<Option<Vec<_>>>()?;
+            constants.sort();
+            for (address, constant) in &constants {
+                part(address.as_bytes());
+                part(constant);
+            }
+        }
+        Some(bytes)
+    }
+}
+
+/// The two sides of `premise`, an equality of two terms.
+fn sides(premise: &Premise) -> Option<(&Term<Any>, &Term<Any>)> {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    match proposition {
+        Proposition::Constraint(Constraint::Equality(equality)) => {
+            match (&equality.this, &equality.is) {
+                (Pattern::Term(one), Pattern::Term(other)) => Some((one, other)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether `term` is a number constant: one value whatever number type
@@ -780,6 +880,7 @@ fn spell_writes(
     premises: &[Premise],
     classes: &[Option<Rename>],
     names: &Rename,
+    keyed: Keyed,
 ) -> Result<(Vec<u8>, Identity), TypeError> {
     let renamed = writes.map_terms(|term| rename_term(term, names));
     // `attributes` holds the retractions' keys first, as `Writes::iter`
@@ -815,9 +916,11 @@ fn spell_writes(
     let mut keys = Vec::with_capacity(premises.len());
     for premise in &premises {
         keys.push(
-            premise_key(premise).ok_or_else(|| TypeError::TypeInference {
-                reason: "a premise that encoded stopped encoding under other names".to_string(),
-            })?,
+            keyed
+                .premise(premise)
+                .ok_or_else(|| TypeError::TypeInference {
+                    reason: "a premise that encoded stopped encoding under other names".to_string(),
+                })?,
         );
     }
     sort_in_step(&mut keys, &mut premises);
@@ -2867,7 +2970,7 @@ mod tests {
     fn it_keeps_the_layer_a_one_valued_read_alone_names() {
         let read = |cardinality: &str, layer: Value| {
             json!({
-                "assert": { "the": "social/seen", "cardinality": cardinality },
+                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
                 "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
             })
         };
@@ -2900,7 +3003,7 @@ mod tests {
     fn it_stores_one_body_for_an_attribute_premise_written_twice() {
         let read = |of: &str, is: Value| {
             json!({
-                "assert": { "the": "social/seen", "cardinality": "many" },
+                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": "many" },
                 "where": { "of": { "?": { "name": of } }, "is": is }
             })
         };

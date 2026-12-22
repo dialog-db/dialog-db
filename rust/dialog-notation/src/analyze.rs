@@ -134,6 +134,16 @@ impl State {
         }
         let mut primitives = Vec::new();
         for (at, rules) in done {
+            // A select answers as it is written, by the relation its head
+            // names, so one is a repeat only of the same select: two may
+            // come to one rule and name two claims of one attribute. It
+            // repeats the first form written alike, itself where none is.
+            let alike = (trees[at].applies() == Some("select")).then(|| {
+                trees[..at]
+                    .iter()
+                    .position(|earlier| *earlier == trees[at])
+                    .unwrap_or(at)
+            });
             let folds = phased.folds.get(&at);
             for rule in rules {
                 let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
@@ -142,7 +152,13 @@ impl State {
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
                 let stored_fold = own_fold && !phased.laid.contains(&at);
-                match primitives.iter().position(|kept| *kept == rule) {
+                let kept = primitives
+                    .iter()
+                    .zip(&self.origin)
+                    .position(|(kept, origin)| {
+                        *kept == rule && alike.is_none_or(|first| *origin == first || *origin == at)
+                    });
+                match kept {
                     Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
                         self.origin.push(at);
@@ -225,7 +241,7 @@ impl State {
         }
         self.sent.clear();
         for (at, definition) in &definitions {
-            if definition.kind != crate::phase::core::Kind::Induce {
+            if definition.kind == crate::phase::core::Kind::Deduce {
                 continue;
             }
             for fact in &definition.assert {
@@ -234,18 +250,22 @@ impl State {
                 else {
                     continue;
                 };
-                let invoked = definition.when.iter().any(|premise| {
-                    matches!(
-                        premise,
-                        Premise::Formula { input: Syntax::Map(entries), name, output }
-                            if name == "entity/from"
-                                && *output == fact.of
-                                && matches!(output, Syntax::Variable(_))
-                                && entries.iter().any(|(key, _)| {
-                                    crate::phase::member(key) == Some("relation")
-                                })
-                    )
-                });
+                // A command sent where it stands holds the entity its
+                // relation and payload derive; one a rule sends holds the
+                // variable a premise derives it into.
+                let invoked = crate::phase::subject::derives(fact)
+                    || definition.when.iter().any(|premise| {
+                        matches!(
+                            premise,
+                            Premise::Formula { input: Syntax::Map(entries), name, output }
+                                if name == "entity/from"
+                                    && *output == fact.of
+                                    && matches!(output, Syntax::Variable(_))
+                                    && entries.iter().any(|(key, _)| {
+                                        crate::phase::member(key) == Some("relation")
+                                    })
+                        )
+                    });
                 if !invoked || self.handled.contains(attribute) {
                     continue;
                 }
@@ -312,17 +332,29 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
     None
 }
 
-/// Whether `rule`, a primitive tree, writes where it stands: an `induce`
-/// with no premise, the form `(assert (x:1 :n/v 1))` and `(retract …)`
-/// expand to; an `induce` with premises is a rule, installed once
-/// however often it is written.
+/// Whether `rule`, a primitive tree, writes where it stands, so that
+/// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
+/// or an `induce` with no premise. An `induce` with premises is a rule,
+/// installed once however often it is written, and a command of the
+/// entity its relation and payload derive is one invocation, sent once
+/// however often a document sends it. A command of any other entity is a
+/// write like the rest: of several to one entity the last is the one
+/// that holds, so a repeat of the first is no repeat after another.
 fn writes(rule: &Syntax) -> bool {
-    if let Ok(Some(core)) = crate::phase::core::Core::read(rule) {
-        return core.kind == crate::phase::core::Kind::Induce
-            && core.when.is_empty()
-            && core.unless.is_empty();
+    use crate::phase::core::Kind;
+    use crate::phase::primitive::Definition;
+    let Ok(definition) = Definition::read(rule) else {
+        return false;
+    };
+    match definition.kind {
+        Kind::Deduce => false,
+        Kind::Induce => definition.when.is_empty() && definition.unless.is_empty(),
+        Kind::Retract => true,
+        Kind::Assert => definition.assert.iter().any(|fact| {
+            fact.layer.as_label() != Some(crate::primitive::CHANNEL)
+                || !crate::phase::subject::derives(fact)
+        }),
     }
-    false
 }
 
 /// The second phase, with the definitions it has been given.

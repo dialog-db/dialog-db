@@ -490,7 +490,7 @@ fn rules(
     }
     let kind = match definition.kind {
         Kind::Deduce => crate::compile::Kind::Deduce,
-        Kind::Induce => crate::compile::Kind::Induce,
+        Kind::Induce | Kind::Assert | Kind::Retract => crate::compile::Kind::Induce,
     };
     crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
 }

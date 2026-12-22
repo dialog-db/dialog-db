@@ -1850,11 +1850,11 @@ impl Relations {
 /// the send written without one.
 ///
 /// Written, a send names its relation by its short name, `{:relation
-/// :todo/create …}` (the expansion writes it so, `prelude.clj`, and so
+/// :todo/create …}` (a fact given its entity is written so, and so
 /// may a rule that binds the invocation itself); resolving gives the
 /// attribute here. This is the one place the derivation is built: a
-/// send resolved, and a handler sent from markup
-/// ([`super::handler::send`]), both build it here. Nothing is checked
+/// fact given its entity ([`super::subject`]), and a handler sent from
+/// markup ([`super::handler::send`]), both build it here. Nothing is checked
 /// when one is delivered; a check, when there is one, will assert more
 /// facts on the same entity, a refusal among them.
 pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitive::Premise {

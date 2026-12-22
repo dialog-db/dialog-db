@@ -1,5 +1,5 @@
 //! The forms over facts in the agreed spelling
-//! (`design/relations/haiku/guide.md`): `assert*` and `retract*`,
+//! (`design/relations/haiku/guide.md`): `assert*` and `retract*` refused,
 //! attributes after a head, formulas and constraints, `concept` named
 //! in the spelling of a fact, a concept reading another, keyed
 //! collections, and a relation named by a variable refused. And the
@@ -172,14 +172,30 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     Ok(())
 }
 
-/// `assert*` takes its heads in a list, and each is a fact.
+/// `assert*` and `retract*` are no longer written, each fact being
+/// written in a form of its own; a head that is no fact is refused.
 #[dialog_common::test]
-fn it_refuses_starred_heads_not_in_a_list() -> Result<()> {
-    let refused = refusals("(assert* (i:1 :grocery/done true))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("in a list")),
-        "{refused:?}"
-    );
+fn it_refuses_a_starred_write_and_a_head_that_is_no_fact() -> Result<()> {
+    for (text, word, one) in [
+        (
+            "(assert* [(i:1 :grocery/done true)])",
+            "`assert*`",
+            "assert",
+        ),
+        ("(assert* (i:1 :grocery/done true))", "`assert*`", "assert"),
+        (
+            "(retract* [(i:1 :grocery/done true)])",
+            "`retract*`",
+            "retract",
+        ),
+    ] {
+        let refused = refusals(text)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Retired(form, instead)]
+                if form == word && instead.contains(&format!("`({one} …)`"))),
+            "{text}: {refused:?}"
+        );
+    }
     let refused = refusals(
         "(induce {:when   #{(?i :grocery/name \"x\")}
                                      :assert #{(?i :grocery/done)}})",

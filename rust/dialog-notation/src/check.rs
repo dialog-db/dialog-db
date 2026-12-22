@@ -306,7 +306,6 @@ fn checked_leaving(
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
-        as_written(diagnostic, &trees, &checked.written);
     }
     if checked.refusals().next().is_none() {
         // In the document's order, as the branch applies it: a clause
@@ -934,7 +933,6 @@ fn check_forms_leaving(
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
-        as_written(diagnostic, &trees, &checked.written);
     }
     unread(&mut checked, &trees, analyzer, &refused);
     Ok(checked)
@@ -943,28 +941,6 @@ fn check_forms_leaving(
 /// `diagnostic` as a person reads it: a derived attribute it names is
 /// written as the name it is written by, `names` holding Dialog-DB's
 /// name for each the document's trees wrote, never the hash of it.
-/// `diagnostic` with the write an [`Error::Unlisted`] is about said as
-/// its author wrote it, `(:k/set! {:subject ?t :to ?l})`, not as the fact
-/// a rule about syntax made of it, `(?invocation :k/set! …)`.
-fn as_written(diagnostic: &mut Diagnostic, trees: &[Syntax], written: &Written) {
-    let Some(Error::Unlisted(unlisted)) = &mut diagnostic.refusal else {
-        return;
-    };
-    let Some((Segment::Item(at), inside)) = diagnostic.path.split_first() else {
-        return;
-    };
-    let Some(node) = trees
-        .get(*at)
-        .and_then(|tree| crate::phase::node_at(tree, inside))
-    else {
-        return;
-    };
-    if let Some(said) = crate::print::print_at(node, &diagnostic.path, written) {
-        unlisted.write = said;
-        diagnostic.message = Error::Unlisted(unlisted.clone()).to_string();
-    }
-}
-
 fn spell(diagnostic: &mut Diagnostic, names: &BTreeMap<String, String>) {
     // A reserved name is said as the document wrote it.
     if matches!(diagnostic.refusal, Some(Error::Reserved(_))) {
@@ -1034,6 +1010,14 @@ fn clashes<'s>(
 fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
     let said = crate::written::description(written.comments(&[Segment::Item(origin)]));
     let mut analyzed = analyzed.clone();
+    // A write made once takes it as it does any attribute, after its fact.
+    let once = analyzed
+        .applies()
+        .and_then(crate::phase::Kind::of)
+        .is_some_and(crate::phase::Kind::once);
+    if let (true, Some(said)) = (once, &said) {
+        return crate::phase::read::described(analyzed, said.clone());
+    }
     if let (Some(said), Syntax::Application(_, operand)) = (said, &mut analyzed) {
         operand
             .terms
@@ -1390,6 +1374,8 @@ mod tests {
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
             Error::PremisedWrite(_) => "premised-write",
+            Error::Bare(_) => "bare",
+            Error::Retired(..) => "retired",
         }
     }
 

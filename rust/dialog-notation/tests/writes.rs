@@ -80,8 +80,6 @@ async fn it_refuses_an_attribute_beside_a_write_that_nothing_reads() -> Result<(
         (format!("(assert {fact} :in :session)"), &["`:in`"][..]),
         (format!("(retract {fact} :in :session)"), &["`:in`"]),
         ("(retract (z:4 :a/title _) :in :session)".into(), &["`:in`"]),
-        (format!("(assert* [{fact}] :in :session)"), &["`:in`"]),
-        (format!("(retract* [{fact}] :in :session)"), &["`:in`"]),
         (
             r#"(assert (:a/make! {:n "x"}) :in :session)"#.into(),
             &["`:in`"],

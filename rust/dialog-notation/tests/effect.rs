@@ -751,14 +751,6 @@ fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
             "(assert (?todo :todo/seen true) :in :session)",
             "`:in` goes inside the fact",
         ),
-        (
-            "(assert* [(?todo :todo/seen true)])",
-            "is no write of an effect",
-        ),
-        (
-            "(retract* [(?todo :todo/seen _)])",
-            "is no write of an effect",
-        ),
     ] {
         let refused = refusal(&format!(
             "(effect (?c :todo/toggle! {{:item ?todo}}) :name :app.todo/flip
@@ -767,6 +759,20 @@ fn a_miswritten_effect_write_is_refused_saying_how() -> Result<()> {
         ))?;
         assert!(
             matches!(&refused, Error::Refused(why) if why.contains(says)),
+            "{write}: {refused:?}"
+        );
+    }
+    for (write, word) in [
+        ("(assert* [(?todo :todo/seen true)])", "`assert*`"),
+        ("(retract* [(?todo :todo/seen _)])", "`retract*`"),
+    ] {
+        let refused = refusal(&format!(
+            "(effect (?c :todo/toggle! {{:item ?todo}}) :name :app.todo/flip
+               (?todo :todo/status ?s)
+               {write})"
+        ))?;
+        assert!(
+            matches!(&refused, Error::Retired(form, _) if form == word),
             "{write}: {refused:?}"
         );
     }
