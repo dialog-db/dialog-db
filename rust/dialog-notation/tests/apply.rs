@@ -225,6 +225,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::Asked => "asked".into(),
                     Did::Repeats(earlier) => format!("same as {earlier}"),
                     Did::Uninstalled(rule) => format!("uninstalled {rule}"),
+                    Did::NoRule(rule) => format!("no rule {rule}"),
                     Did::Shaped => "shaped".into(),
                     Did::Strayed(rule, stray) => format!("strayed {rule} {stray:?}"),
                     Did::Revoked { rules, .. } => format!("revoked {}", rules.len()),
