@@ -23,7 +23,7 @@
 //! identity, `0` for `count` and `#{}` for `distinct`. A select lays the
 //! rule over its read alone; a definition stores it beside its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::data;
@@ -483,8 +483,9 @@ fn plain(premise: &Syntax) -> bool {
 /// comparison, and each input of a formula the engine computes. A rule
 /// derives only what its premises bind, so a laid rule holding `(?q =
 /// ?r)` with neither side read would not be one; a head fold beside such
-/// a premise is refused. Any other premise is settled.
-fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
+/// a premise is refused. Any other premise is settled. `bound` keeps what
+/// was found of each variable, so a pass over the premises asks it once.
+fn settled(premise: &Syntax, premises: &[Syntax], bound: &mut BTreeMap<String, bool>) -> bool {
     let Some((input, name, output)) = super::formula_parts(premise) else {
         return true;
     };
@@ -498,7 +499,22 @@ fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
     } else if engine {
         input.variables(&mut read);
     }
-    read.iter().all(|variable| head_binds(variable, premises))
+    read.into_iter().all(|variable| match bound.get(&variable) {
+        Some(binds) => *binds,
+        None => {
+            let binds = head_binds(&variable, premises);
+            bound.insert(variable, binds);
+            binds
+        }
+    })
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many times [`head_binds`] has read a select's premises for a
+    /// variable on this thread, which a test reads: the work a refusal
+    /// does over many premises.
+    static BINDINGS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a premise among `premises` binds `variable` for a head fold: a
@@ -507,6 +523,8 @@ fn settled(premise: &Syntax, premises: &[Syntax]) -> bool {
 /// written out or to a variable such a read binds. An equality that only
 /// tests two variables nothing else binds binds neither.
 fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
+    #[cfg(test)]
+    BINDINGS_ASKED.with(|asked| asked.set(asked.get() + 1));
     let read = |variable: &str| read_binds(variable, premises);
     if read(variable) {
         return true;
@@ -705,36 +723,47 @@ fn lift_head(
         ))));
     }
     // The premises are the laid rule's too: each one is a form both
-    // read alike, and reads only what another binds.
-    let blocking = |premise: &Syntax, why: &str| -> Refusal {
-        (
-            at_head(),
-            Error::Unsupported(format!(
-                "{head} folds the select's rows, and {premise} {why}: a head fold's premises \
-                 are each {PLAIN}"
-            )),
-        )
+    // read alike, and reads only what another binds. Each check is a pass
+    // over every premise, so which premise is refused, and why, is the
+    // same whatever order they are written in and whatever their
+    // variables are named ([`blocked`]).
+    let blocking = |(premises, several): (String, bool), one: &str, more: &str| -> Refusal {
+        let why = if several { more } else { one };
+        refuse(Error::Unsupported(format!(
+            "{head} folds the select's rows, and {premises} {why}: a head fold's premises are \
+             each {PLAIN}"
+        )))
     };
-    for premise in rest {
-        if super::formula_parts(premise)
+    let supplied = |premise: &Syntax| {
+        super::formula_parts(premise)
             .is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
-        {
-            return Err(blocking(premise, "asks a supplied formula"));
-        }
-        if !plain(premise) {
-            return Err(blocking(premise, "is none of these"));
-        }
+    };
+    if let Some(found) = blocked(rest, supplied) {
+        return Err(blocking(
+            found,
+            "asks a supplied formula",
+            "ask a supplied formula",
+        ));
     }
-    if rest.iter().any(folds) {
+    if let Some(found) = blocked(rest, |premise| !plain(premise)) {
+        return Err(blocking(found, "is none of these", "are none of these"));
+    }
+    if let Some((premises, several)) = blocked(rest, folds) {
+        let (the, fold, read) = match several {
+            false => ("the premise ", "folds", "the premise's read"),
+            true => ("", "fold", "each premise's read"),
+        };
         return Err(refuse(Error::Unsupported(format!(
-            "{tree} folds in its head and in a premise: fold the premise's read in a concept, \
-             and select the fold over the concept"
+            "{head} folds the select's rows, and {the}{premises} {fold} as well: fold {read} in \
+             a concept, and select the fold over the concept"
         ))));
     }
-    if let Some(premise) = rest.iter().find(|premise| !settled(premise, rest)) {
+    let mut bound = BTreeMap::new();
+    if let Some(found) = blocked(rest, |premise| !settled(premise, rest, &mut bound)) {
         return Err(blocking(
-            premise,
+            found,
             "reads a variable no other premise binds, by a read, a formula or a tie to either",
+            "read variables no other premise binds, by a read, a formula or a tie to either",
         ));
     }
     if !head_binds(&out, rest) {
@@ -1299,6 +1328,77 @@ fn placed(tree: Syntax, name: &str, value: &Syntax) -> Syntax {
     }
 }
 
+/// What a refusal says of the premises `blocks` finds among `premises`,
+/// and whether they are several; `None` where it finds none. One is
+/// quoted as its author wrote it. Several are grouped by their form
+/// [`unnamed`], and the group of the least form is said: a group of one
+/// is quoted, and one of several is counted, "2 premises of the form
+/// `(? < ?)`". Only the author's names, or the order they are written in,
+/// would choose one of them to quote.
+fn blocked(premises: &[Syntax], mut blocks: impl FnMut(&Syntax) -> bool) -> Option<(String, bool)> {
+    let mut found = premises.iter().filter(|premise| blocks(premise));
+    let first = found.next()?;
+    let Some(second) = found.next() else {
+        return Some((first.to_string(), false));
+    };
+    let mut groups: BTreeMap<String, (&Syntax, usize)> = BTreeMap::new();
+    for premise in [first, second].into_iter().chain(found) {
+        let form = unnamed(premise).to_string();
+        groups.entry(form).or_insert((premise, 0)).1 += 1;
+    }
+    let (form, (premise, count)) = groups.pop_first()?;
+    Some(match count {
+        1 => (premise.to_string(), false),
+        _ => (format!("{count} premises of the form `{form}`"), true),
+    })
+}
+
+/// `tree` with every variable written `?`, and what is written in an
+/// order that carries no meaning, the members of a set and of an
+/// `unless`, the fields of a struct and the relations of a fact of
+/// several ([`super::read::several`]), in the order of their own such
+/// forms, at every depth. The order of a tuple and of a formula's
+/// positions is kept.
+fn unnamed(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Variable(_) => Syntax::Variable(String::new()),
+        Syntax::Application(operator, operand) => {
+            let items: Vec<Syntax> = operand.items.iter().map(unnamed).collect();
+            // How many items are moved as one.
+            let run = if tree.applies() == Some("unless") {
+                1
+            } else if super::read::several(tree).is_some() {
+                2
+            } else {
+                items.len().max(1)
+            };
+            let mut runs: Vec<&[Syntax]> = items.chunks(run).collect();
+            runs.sort_by_cached_key(|run| run.iter().map(Syntax::to_string).collect::<Vec<_>>());
+            Syntax::Application(
+                Box::new(unnamed(operator)),
+                crate::syntax::Parameters {
+                    items: runs.concat(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), unnamed(term)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => {
+            let mut entries: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .map(|(key, value)| (unnamed(key), unnamed(value)))
+                .collect();
+            entries.sort_by_cached_key(|(key, value)| (key.to_string(), value.to_string()));
+            Syntax::Map(entries)
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(unnamed).collect()),
+        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => tree.clone(),
+    }
+}
+
 /// `tree` with the variable `from` named `to`.
 fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
     match tree {
@@ -1329,5 +1429,46 @@ fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
                 .collect(),
         ),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{BINDINGS_ASKED, lift_head};
+    use crate::{Analyzer, Error, check, parse};
+
+    /// A head fold's refusal asks once of each variable whether a premise
+    /// binds it, however many premises name it: `?a` below is named by
+    /// every tie. Each asking reads every premise, so one for each
+    /// mention would take time that grows with the cube of the premises.
+    /// The askings are counted, as a clock would say what else the
+    /// machine does.
+    #[dialog_common::test]
+    fn it_asks_once_whether_each_variable_of_a_head_fold_is_bound() {
+        const TIES: usize = 40;
+        let mut analyzer = Analyzer::new().unwrap();
+        let checked = check(
+            &mut analyzer,
+            "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
+        );
+        assert_eq!(checked.refusals().count(), 0);
+        let ties: String = (0..TIES).map(|at| format!(" (?a = ?b{at})")).collect();
+        let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");
+        let tree = parse(&select).unwrap().remove(0);
+        let before = BINDINGS_ASKED.with(std::cell::Cell::get);
+        let lifted = lift_head(&tree, analyzer.relations(), &BTreeSet::new());
+        let asked = BINDINGS_ASKED.with(std::cell::Cell::get) - before;
+        let Err((_, error)) = lifted else {
+            panic!("not refused: {select}");
+        };
+        assert!(
+            matches!(&error, Error::Unsupported(why)
+                if why.contains("40 premises of the form `(? = ?)`")),
+            "{error:?}"
+        );
+        // `?a`, which no premise binds, so no tie's other side is asked.
+        assert_eq!(asked, 1);
     }
 }
