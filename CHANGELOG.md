@@ -14,6 +14,63 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: what a write says is read, and what a retract of a rule takes is told
+
+[#1239](https://github.com/dialog-db/dialog-db/pull/1239) (fixes #1230,
+#1170, #1165).
+
+An attribute written beside the facts of an `assert` or a `retract` was
+ignored. `(assert (todo:1 :todo/title "milk") :in :session)` wrote into
+the primary, since a layer is written inside the fact. It is now refused
+at the check. Retracting a rule the branch does not hold failed when the
+document was applied; it now takes nothing and says so. A rule that
+writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
+as mistyped, the value taken for a record, `{}`; it is now checked by the
+type the concept's body gives the value.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` is new, with the word `unread` where
+  refusals are named. It refuses `assert`, `retract`, `assert*`,
+  `retract*`, a send, and an `induce` with no premises, written with any
+  attribute but `:description` beside its facts: `:in`, `:name`, or one
+  the notation does not know. It names each, sorted. `:on` there is
+  refused as before, `Error::Untriggered`. A comment on a write, and the
+  `:description` it is another spelling of, stay accepted.
+- `(retract rule:…)` of an entity no rule is stored under is applied,
+  with the rest of its document. It writes nothing, and the report says
+  `Did::NoRule(entity)`, which is new. `ApplyError::NotARule` and
+  `Error::Unruled` are gone: a rule a revoke of the same document takes
+  may be retracted by its entity too.
+- A rule may write what a concept's read binds, whatever binds it in the
+  concept's body: a claim, a fold, a formula or another concept. A value
+  the claim takes none of is refused as before, `Error::Mistyped`, which
+  now names the value's type. Where a concept's definitions give its
+  value several types, a write of it is not refused, and each value is
+  concluded where it fits.
+- A `float32` read of a concept is compared with a number written out as
+  one read of its claim is: `(?v = 0.1)` finds the `0.1` it holds, and
+  `(?v > 0.1)` no longer does.
+
+Why: what a check accepts must run, and mean what it says. A layer
+written in the wrong place wrote a fact into a history it was kept out
+of on purpose. A rule gone already is what its retraction asks for, as a
+revoke that matches nothing is.
+
+#### Compatibility and migration
+
+- Nothing a replica stores is rewritten, and an older release reads what
+  this one writes. There is nothing to run. A document of the refused
+  kind that an earlier release accepted is refused when it is checked
+  again; the facts it wrote stay.
+- A rule that reads a concept's plain value keeps its identity, with two
+  exceptions, where installing the document again installs a rule of
+  another identity beside the one stored: a rule that compares such a
+  value of a sized float type with a number written out, and a rule that
+  reads a record's member which another concept binds from such a value.
+  The stored rule answers as it did. Retract it by its entity to leave
+  the new one alone: the first kind differs in its answers, as above.
+
 ### Breaking: a claim that would take another claim's place is refused
 
 [#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
@@ -1051,12 +1108,8 @@ What this changes for you:
   no relation's name, `Error::Unnamed`; and when its premises read a
   short `:on` as two attributes, `Error::Ambiguous`. A `deduce` with
   `:on` is `Error::Untriggerable`.
-- A `(retract rule:…)` of a rule that an earlier form of the same
-  document has retracted already, by a revoke or another retraction, is
-  refused at the check, `Error::Unruled`. Before, it failed at apply as
-  `ApplyError::NotARule`.
-- `Error::Untriggered`, `Unnamed`, `Untriggerable`, `Ambiguous` and
-  `Unruled` are new variants.
+- `Error::Untriggered`, `Unnamed`, `Untriggerable` and `Ambiguous` are
+  new variants.
 - An `induce` with `:on` is a different rule from the same body without
   it: its name and trigger are part of its identity.
 - An `induce` with no `:on` compiles to the rule it compiled to before,
@@ -1070,8 +1123,6 @@ What this changes for you:
   to, and `apply` stages it.
 - `Did::Revoked { trigger, name, rules }` is new. A revoke reports what
   it took, the list empty where nothing matched, which is no error.
-  `(retract rule:…)` across documents still refuses an entity that holds
-  no rule, `ApplyError::NotARule`.
 - `Did::Strayed(rule, Stray)` and `apply::Stray` are new. A revoke
   reports what it finds under the trigger index that the rule's body
   does not bear out: a `dialog.rule/name` the body does not hold, whether
