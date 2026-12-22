@@ -326,6 +326,7 @@ impl Error {
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             Error::Inert(a) => Error::Inert(say(&a)),
             Error::Builtin(word, why) => Error::Builtin(word, say(&why)),
+            Error::Unnamespaced(word, why) => Error::Unnamespaced(word, say(&why)),
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
@@ -957,11 +958,18 @@ pub enum Error {
     /// else that expands it: the word, and why. A host's macro for a word
     /// a rule about syntax already expands, or a built-in macro already
     /// registered expands (`Analyzer::with_macro`); a document's rule
-    /// about syntax for a built-in macro's word, or named by it. The
+    /// about syntax for a built-in macro's word, or named by it, or for a
+    /// namespaced word of the prelude, which every replica holds. The
     /// macro is tried first, so the other would never apply, or a step
     /// it took would be read as the macro's.
     #[error("{1}")]
     Builtin(String, String),
+    /// A macro word without a namespace defined outside the dialog core,
+    /// `(expand (toggle …))`: the word, and why. A word without a
+    /// namespace is the core's, the prelude's written forms among them,
+    /// and a document's macro carries a namespace, `app/toggle`.
+    #[error("{1}")]
+    Unnamespaced(String, String),
     /// A head field bound by more than one `=` among a concept's
     /// premises, one of them to a list written out, `(?h = [:h1 …]) (?h
     /// = [:h2 …])`, or bound to a list and equated to a variable the
