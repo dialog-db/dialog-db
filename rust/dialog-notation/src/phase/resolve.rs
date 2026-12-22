@@ -2075,7 +2075,7 @@ fn narrowest_numbers(mut kinds: Vec<Type>) -> Vec<Type> {
 /// ?v))`. The undeclared read is a hole the other reads fill (#1071):
 /// Dialog-DB reads it through the inferred type where the variable stays
 /// a variable, but a variable tied to a number is that number in every
-/// read of it ([`crate::expand::closure`]), which a read of `any` would
+/// read of it ([`crate::phase::closure`]), which a read of `any` would
 /// compare exactly. Every other premise is as it is.
 pub(crate) fn hole_lenses(premises: &[Syntax], relations: &Relations) -> Vec<Syntax> {
     let numeric = |value: &Syntax| {
@@ -2245,7 +2245,7 @@ pub(crate) fn any_reads(
 /// written out to a variable that facts of claims of two number types
 /// read, `any` counted as one, with the refusal of it: `(?p :a/any ?x)
 /// (?p :a/f32 ?x) (?x = 0.1)`. A variable tied to a constant is that
-/// constant in every read of it (`crate::expand::closure`), and each read
+/// constant in every read of it (`crate::phase::closure`), and each read
 /// matches the constant as its own claim holds it, while the reads joined
 /// through the variable compare in the type they share
 /// (`dialog_query`'s meet of the two): the two need not agree, so the

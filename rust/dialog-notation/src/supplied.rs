@@ -356,6 +356,7 @@ fn word(error: &Error) -> &str {
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",
         Error::Builtin(..) => "builtin",
+        Error::Unnamespaced(..) => "unnamespaced",
         Error::BoundTwice(..) => "bound-twice",
         Error::Unsubstituted(..) => "unsubstituted",
         Error::Unmarked(..) => "unmarked",
