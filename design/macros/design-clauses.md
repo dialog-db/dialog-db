@@ -91,6 +91,11 @@ Decided, Irakli: "reuse type names, (text ?x) in any rule". The value types a cl
 
 Irakli: "We already use that spelling in type refinement like :foo/bar (text ?t)". Checked: a read refines the type of its value in place, `(select (?p :a/any (text ?x)) (?q :a/n ?x))` (`tests/joined_reads.rs`), and so does an `induce`'s premise (`tests/phases.rs`). The test is that spelling; Decided, Irakli ("A is fine"): it is written in place, in the form's pattern, as a read refines its value: `` (?f :syntax/form `(app/greet ~(entity ?who) ~(text ?text))) ``. Inside a backtick, `~( … )` marks the refinement as the rule's own, as `~?x` marks a variable.
 
+Minimal macros for 0.6. Irakli: "lets move things that can while we're figuring these out. We can also do minimal macros we need in a way that we'll be able to evolve". Checked: only the prelude defines macros (29 clauses in `phase/prelude.clj`, plus two test fixtures); tonk's library defines none. So 0.6 needs the prelude's words to work in every order, and nothing more. The plan, the agent's, to confirm:
+- Today's expander runs every clause that matches a form, expands each candidate fully, compares complete expansions by canonical rule identity, keeps one when they agree and refuses the form at the check naming both when they differ. That is the decided meaning; only where it runs (an expander, not rules over `:syntax/*`) differs, and moving it later changes no accepted document's meaning.
+- The prelude is rewritten so its clauses are disjoint or agree, with the three needs found above (complete expansions compared; a formula classifying a concept's head; a test for an absent labelled part), and the notation suite passes with the prelude's clauses reversed.
+- Deferred: the relational spelling and the backtick, user-defined and stored macros (#1189), the sugar.
+
 Calls the agent takes to unblock, to confirm:
 - Expansion that does not end (a macro whose expansion holds itself) is refused at the check by a bound on the work a form may take, the same in every order, as today's expander bounds it.
 - Two expansions of one form differ when what they compile to differs, compared by canonical rule identity, which already ignores names and order and closes a rule over its equalities.
