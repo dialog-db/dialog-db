@@ -6,7 +6,7 @@
 //! as a rule is written and stored:
 //!
 //! ```json
-//! { "assert": { "the": "todo/item", "cardinality": "many" },
+//! { "assert": { "the": { "symbol:": "todo/item" }, "cardinality": "many" },
 //!   "where": { "of": { "?": { "name": "list" } },
 //!              "is": { "match": { "map": [
 //!                  [{ "text:": "title" }, { "?": { "name": "title" } }]

@@ -60,6 +60,7 @@ pub(crate) mod ask;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub(crate) mod subject;
 pub(crate) mod view;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
@@ -99,9 +100,9 @@ pub fn is_type_word(word: &str) -> bool {
 /// part is a relation only where the subject is an entity: a pattern of
 /// a rule about syntax, `(?name ?this … ?fields)`, is no fact. A send,
 /// a relation and its payload written with no entity,
-/// `(:todo/create {…})`, is a fact too ([`subjectless`]): the `fact` rule
-/// asserts it, and the `send` rule writes it as the fact of its
-/// invocation.
+/// `(:todo/create {…})`, is a fact too ([`subjectless`]): where it is
+/// written, resolving gives it the entity of its invocation
+/// ([`subject`]).
 pub(crate) fn is_fact(tree: &Syntax) -> bool {
     if subjectless(tree) {
         return true;
@@ -129,9 +130,8 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 /// Whether `tree` is a fact written with no subject, `(:todo/create
 /// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
 /// and its value alone: a send, whose entity, the invocation, the
-/// expansion derives from the relation and the payload (`prelude.clj`,
-/// `send`). A keyword with no `/`, `(:text ?n)`,
-/// is a wrapper of the older spelling, no relation.
+/// compiler derives from the relation and the payload ([`subject`]). A
+/// keyword with no `/`, `(:text ?n)`, is a wrapper of the older spelling, no relation.
 ///
 /// The reader gives a call written as one record of field names as the
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`

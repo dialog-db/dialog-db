@@ -441,6 +441,25 @@ pub enum TypeError {
         reason: String,
     },
 
+    /// A premise of a rule holds a constant that names nothing it could
+    /// read: a relation that is no symbol, an entity or a layer that is no
+    /// entity, or a cause that is no byte string. Reading by it fails,
+    /// which would fail every read of what the rule concludes and every
+    /// commit that wakes the rule.
+    #[error("A premise has {value} as its \"{slot}\", which is no {expected}")]
+    UnreadableConstant {
+        /// The slot, as the premise spells it: `the`, `of`, `in` or
+        /// `cause` of a direct read, `this` of a concept, or `in` for the
+        /// layer of one of its fields, whether the field names it or a
+        /// parameter of the premise does.
+        slot: String,
+        /// The constant, as a rule spells it.
+        value: String,
+        /// What the slot takes: a symbol, an entity, a byte string or a
+        /// boolean.
+        expected: String,
+    },
+
     /// A rule application omits a required parameter.
     #[error("Rule {rule} application omits required parameter \"{parameter}\"")]
     OmittedParameter {

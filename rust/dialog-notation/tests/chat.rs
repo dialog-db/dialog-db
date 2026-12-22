@@ -641,8 +641,8 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
             }) as fn(&Error) -> bool,
         ),
         (
-            "(:chat/delete {:channel channel:general})",
-            |error| matches!(error, Error::Undeclared(name) if name == ":chat/delete"),
+            "(:chat/delete! {:channel channel:general})",
+            |error| matches!(error, Error::Undeclared(name) if name == ":chat/delete!"),
         ),
         (
             r#"(induce {:assert #{(_ claim/one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,

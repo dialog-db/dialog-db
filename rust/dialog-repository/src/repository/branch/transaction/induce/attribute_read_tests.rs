@@ -26,7 +26,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
@@ -34,14 +34,18 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::error::TypeError;
+use dialog_query::query::Output as _;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeDescriptor, AttributeQuery, ConceptDescriptor, DeductiveRule, InductiveRule, Negation,
-    Premise, Proposition, Statement, Term, the,
+    AttributeDescriptor, AttributeQuery, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    InductiveRule, InductiveRuleDescriptor, Negation, Parameters, Premise, Proposition, Statement,
+    Term, the,
 };
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
+use std::slice::from_ref;
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -546,4 +550,580 @@ async fn it_refuses_a_stored_inductive_rule_reading_a_variable_relation() -> Res
         assert!(rows.is_empty(), "nothing is written");
     }
     Ok(())
+}
+
+/// An inductive rule whose only premise reads an attribute directly fires
+/// on it (#1017): invoked through a stack, a command it reads fires it.
+async fn fires_on_its_only_premise<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = open(session, peer).await?;
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "out": { "the": "probe/out", "as": "entity:" } } },
+        "when": [{
+            "assert": { "the": { "symbol:": "cmd.ping/target" }, "cardinality": "many" },
+            "where": { "of": var("this"), "is": var("out") }
+        }]
+    }))?;
+    commit(&branch, session, rule).await?;
+    let stack = branch.stack().perform(session).await?;
+    let target = Value::Entity("doc:1".parse()?);
+    let mut ping = Changes::new();
+    ping.associate(
+        "cmd.ping/target".parse()?,
+        thing(),
+        target.clone(),
+        Cardinality::One,
+    );
+    stack.invoke(ping).perform(session).await?;
+    branch.refresh(session).await?;
+    assert_eq!(out(&branch, session).await?, vec![target]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_an_inductive_rule_on_its_only_premise_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    fires_on_its_only_premise(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_fires_an_inductive_rule_on_its_only_premise_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_inductive_rule_on_its_only_premise_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    fires_on_its_only_premise(&session, &peer).await
+}
+
+/// A rule of `kind`, `deduce` or `assert!`, concluding under `out` what
+/// `thing/color` of a thing says, beside the premises given.
+fn painted(kind: &str, out: &str, when: &[Json], unless: &[Json]) -> Json {
+    let mut premises = vec![json!({
+        "assert": { "with": { "out": { "the": "thing/color", "as": "text:" } } },
+        "where": { "this": var("this"), "out": var("out") }
+    })];
+    premises.extend(when.iter().cloned());
+    json!({
+        kind: { "with": { "out": { "the": out, "as": "text:" } } },
+        "when": premises,
+        "unless": unless
+    })
+}
+
+/// Compile a body of either kind, for the entity it is named by.
+fn compiled(body: &Json) -> Result<Entity, TypeError> {
+    if body.get("deduce").is_some() {
+        serde_json::from_value::<DeductiveRuleDescriptor>(body.clone())
+            .expect("a deduction's descriptor")
+            .compile()
+            .map(|rule| rule.this())
+    } else {
+        serde_json::from_value::<InductiveRuleDescriptor>(body.clone())
+            .expect("an induction's descriptor")
+            .compile()
+            .map(|rule| rule.this())
+    }
+}
+
+/// A slot of a premise that is read by a value of one type.
+struct Slot {
+    /// The slot as the error names it.
+    name: &'static str,
+    /// The premise holding a term in it.
+    premise: fn(Json) -> Json,
+    /// Whether `unless` takes the premise.
+    negates: bool,
+    /// Whether the slot takes a variable of the rule: the layer a field
+    /// names is the concept's own, and a parameter of it names the rule's.
+    joins: bool,
+}
+
+/// A direct read of `p/b`, with `held` under `slot` and `spelled` beside
+/// what names the relation.
+fn direct(slot: &str, held: Json, spelled: Json) -> Json {
+    let mut read = json!({
+        "assert": { "the": { "symbol:": "p/b" } },
+        "where": { "of": var("this"), "is": { "?": {} } }
+    });
+    for (key, value) in spelled.as_object().expect("a map") {
+        read["assert"][key] = value.clone();
+    }
+    match slot {
+        "the" => read["assert"]["the"] = held,
+        slot => read["where"][slot] = held,
+    }
+    read
+}
+
+/// A read of the concept of `field`, with `held` under `slot`.
+fn read_concept(slot: &str, held: Json, field: Json) -> Json {
+    let mut read = json!({
+        "assert": { "with": { "x": field } },
+        "where": { "this": var("this"), "x": { "?": {} } }
+    });
+    read["where"][slot] = held;
+    read
+}
+
+/// Every slot a premise is read by, by the kind of the premise.
+fn slots() -> Vec<Slot> {
+    fn slot(name: &'static str, premise: fn(Json) -> Json, negates: bool, joins: bool) -> Slot {
+        Slot {
+            name,
+            premise,
+            negates,
+            joins,
+        }
+    }
+    vec![
+        // A direct read of every claim, of the newest, of one or none, and
+        // of an entry of a keyed collection.
+        slot(
+            "the",
+            |c| direct("the", c, json!({ "cardinality": "many" })),
+            true,
+            true,
+        ),
+        slot(
+            "of",
+            |c| direct("of", c, json!({ "cardinality": "many" })),
+            true,
+            true,
+        ),
+        slot(
+            "in",
+            |c| direct("in", c, json!({ "cardinality": "many" })),
+            true,
+            true,
+        ),
+        slot(
+            "cause",
+            |c| direct("cause", c, json!({ "cardinality": "many" })),
+            true,
+            true,
+        ),
+        slot(
+            "the",
+            |c| direct("the", c, json!({ "cardinality": "one" })),
+            true,
+            true,
+        ),
+        slot(
+            "of",
+            |c| direct("of", c, json!({ "cardinality": "one" })),
+            true,
+            true,
+        ),
+        slot(
+            "in",
+            |c| direct("in", c, json!({ "cardinality": "one" })),
+            true,
+            true,
+        ),
+        slot(
+            "cause",
+            |c| direct("cause", c, json!({ "cardinality": "one" })),
+            true,
+            true,
+        ),
+        slot("of", |c| direct("of", c, optional()), false, true),
+        slot("in", |c| direct("in", c, optional()), false, true),
+        slot("cause", |c| direct("cause", c, optional()), false, true),
+        slot("of", |c| keyed("of", c), false, true),
+        slot("in", |c| keyed("in", c), false, true),
+        slot("cause", |c| keyed("cause", c), false, true),
+        // A concept's entity, the layer a field of it names, a required or
+        // an optional one, or one of the concept a field conforms to, and
+        // the layer a parameter gives.
+        slot(
+            "this",
+            |c| read_concept("this", c, json!({ "the": "p/c" })),
+            true,
+            true,
+        ),
+        slot(
+            "in",
+            |c| read_concept("x", json!({ "?": {} }), json!({ "the": "p/c", "in": c })),
+            true,
+            false,
+        ),
+        slot(
+            "in",
+            |c| {
+                json!({
+                    "assert": { "with": {
+                        "color": { "the": "thing/color", "as": "text:" },
+                        "x": { "the": "p/c", "as": "text:", "optional": true, "in": c }
+                    } },
+                    "where": { "this": var("this"), "color": var("out"), "x": var("out") }
+                })
+            },
+            true,
+            false,
+        ),
+        slot(
+            "in",
+            |c| {
+                let target = json!({ "with": { "c": { "the": "p/c", "in": c } } });
+                let field = json!({ "the": "p/e", "as": "entity:", "conforms": target });
+                read_concept("x", json!({ "?": {} }), field)
+            },
+            true,
+            false,
+        ),
+        slot(
+            "in",
+            |c| read_concept("at", c, json!({ "the": "p/c", "in": var("at") })),
+            true,
+            true,
+        ),
+    ]
+}
+
+/// What spells a direct read that answers a row with no value.
+fn optional() -> Json {
+    json!({ "cardinality": "one", "optional": true })
+}
+
+/// A direct read of the entry `c` of a keyed collection.
+fn keyed(slot: &str, held: Json) -> Json {
+    let collection = json!({ "domain": "p", "keyed": "dictionary" });
+    let mut read = direct(
+        slot,
+        held,
+        json!({ "the": collection, "cardinality": "many" }),
+    );
+    read["where"]["key"] = json!("c");
+    read
+}
+
+/// A constant that names nothing in a slot a premise is read by is refused
+/// as the rule compiles (#1011, #1245): in each such slot, by each kind of
+/// premise that has it, under `when` and `unless`, in either kind of rule.
+/// Accepted, it failed every read of what the rule concludes, or every
+/// commit that wakes it. A constant of the slot's own type compiles.
+///
+/// An induction reading a relation that is no constant relation is refused
+/// before, as one that names no relation to wake by.
+#[dialog_common::test]
+fn it_refuses_a_constant_naming_nothing_in_every_slot_a_premise_is_read_by() {
+    for (at, slot) in slots().into_iter().enumerate() {
+        let constants = [
+            json!(5),
+            json!("no entity"),
+            json!(true),
+            json!({ "symbol:": "p/b" }),
+            json!({ "bytes:": [1, 2] }),
+            json!("thing:1"),
+        ];
+        let takes = match slot.name {
+            "the" => 3,
+            "cause" => 4,
+            _ => 5,
+        };
+        for (which, constant) in constants.into_iter().enumerate() {
+            // `"thing:1"` is an entity where one goes and a text elsewhere.
+            let read = (slot.premise)(constant);
+            for kind in ["deduce", "assert!"] {
+                for negated in [false, true] {
+                    if negated && !slot.negates {
+                        continue;
+                    }
+                    let body = if negated {
+                        painted(kind, "probe/out", &[], from_ref(&read))
+                    } else {
+                        painted(kind, "probe/out", from_ref(&read), &[])
+                    };
+                    let said = compiled(&body);
+                    let expected = if which == takes {
+                        said.is_ok()
+                    } else if kind == "assert!" && slot.name == "the" {
+                        matches!(&said, Err(TypeError::UnnamedRelation { .. }))
+                    } else {
+                        matches!(
+                            &said,
+                            Err(TypeError::UnreadableConstant { slot: named, .. })
+                                if named == slot.name
+                        )
+                    };
+                    assert!(expected, "slot {at}, {}: {body}: {said:?}", slot.name);
+                }
+            }
+        }
+    }
+}
+
+/// Of two constants naming nothing the error names the same one in either
+/// order of the premises, and prints it as a rule spells it.
+#[dialog_common::test]
+fn it_names_the_same_constant_in_either_order_of_the_premises() {
+    let many = || json!({ "cardinality": "many" });
+    let (one, other) = (
+        direct("of", json!({ "symbol:": "p/b" }), many()),
+        direct("the", json!("p/b"), many()),
+    );
+    for reads in [[one.clone(), other.clone()], [other, one]] {
+        let said = compiled(&painted("deduce", "probe/out", &reads, &[])).expect_err("refused");
+        assert_eq!(
+            said.to_string(),
+            r#"A premise has {"symbol:":"p/b"} as its "of", which is no entity"#
+        );
+    }
+}
+
+/// A value that reaches such a slot through a variable is not seen as the
+/// rule compiles: one an equality gives the variable, or a fact. The
+/// premise then matches nothing. Under `when` the rule concludes nothing,
+/// and under `unless` nothing is denied and it concludes what it reads. No
+/// read fails, no commit does, and an unrelated rule answers beside them.
+///
+/// An induction's relation is a constant, so `the` is a deduction's alone.
+#[dialog_common::test]
+async fn it_matches_nothing_by_a_variable_holding_what_a_slot_does_not_take() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let branch = open(&session, &peer).await?;
+    let given = [
+        json!({ "assert": "==", "where": { "this": var("k"), "is": 5 } }),
+        json!({
+            "assert": { "the": { "symbol:": "thing/size" }, "cardinality": "many" },
+            "where": { "of": var("this"), "is": var("k") }
+        }),
+    ];
+    let mut concluded = Vec::new();
+    for slot in slots().into_iter().filter(|slot| slot.joins) {
+        let read = (slot.premise)(var("k"));
+        for given in &given {
+            for kind in ["deduce", "assert!"] {
+                if kind == "assert!" && slot.name == "the" {
+                    continue;
+                }
+                for negated in [false, true] {
+                    if negated && !slot.negates {
+                        continue;
+                    }
+                    let out = format!("probe/out-{}", concluded.len());
+                    let body = if negated {
+                        painted(kind, &out, from_ref(given), from_ref(&read))
+                    } else {
+                        painted(kind, &out, &[given.clone(), read.clone()], &[])
+                    };
+                    if kind == "deduce" {
+                        let rule: DeductiveRule = serde_json::from_value(body.clone())?;
+                        commit(&branch, &session, rule).await?;
+                    } else {
+                        let rule: InductiveRule = serde_json::from_value(body.clone())?;
+                        commit(&branch, &session, rule).await?;
+                    }
+                    concluded.push((out, body, negated));
+                }
+            }
+        }
+    }
+    let mut facts = Changes::new();
+    for (the, is) in [
+        ("thing/color", Value::String("red".into())),
+        ("thing/size", Value::UnsignedInt(5)),
+        ("p/b", Value::String("b".into())),
+        ("p/c", Value::String("c".into())),
+    ] {
+        facts.associate(the.parse()?, thing(), is, Cardinality::Many);
+    }
+    commit(&branch, &session, facts).await?;
+    for (out, body, negated) in concluded {
+        let rows = answers(&branch, &session, &out).await?;
+        let expected = if negated {
+            vec![(thing(), Value::String("red".into()))]
+        } else {
+            vec![]
+        };
+        assert_eq!(rows, expected, "{body}");
+    }
+    Ok(())
+}
+
+/// The bodies a peer's rules hold below, each with the entity it is named
+/// by. This release refuses to compile them, so it names none: the names
+/// were measured with the check that refuses them taken out, where each of
+/// the deductions fails every read of `probe/out` over the facts below, and
+/// each of the inductions the commit that wakes it.
+fn misreading() -> Vec<(&'static str, Json)> {
+    let many = || json!({ "cardinality": "many" });
+    vec![
+        (
+            "rule:6mZAUFU1RwjVstgg4fKENstSGiP5ioSUGkUQ6rBo2ujT",
+            painted(
+                "deduce",
+                "probe/out",
+                &[direct("the", json!("p/b"), many())],
+                &[],
+            ),
+        ),
+        (
+            "rule:DXP8aTj9JW1cRVRWkAmGzSMKypJhHv6nhbWiC1eaSPyS",
+            painted(
+                "deduce",
+                "probe/out",
+                &[json!({
+                    "assert": { "the": { "symbol:": "p/b" }, "cardinality": "one" },
+                    "where": { "of": var("this"), "is": "red", "cause": 5 }
+                })],
+                &[],
+            ),
+        ),
+        (
+            "rule:2ZCpDfMVqsrDCwv9MGHF73QmGGkR8Bz9efmEHXKs7pt7",
+            painted(
+                "deduce",
+                "probe/out",
+                &[read_concept("this", json!(5), json!({ "the": "p/c" }))],
+                &[],
+            ),
+        ),
+        (
+            "rule:vECTxsGLsfSioo6kxDPLozJoQYDZRN9iHuDoNSRoNwY",
+            painted(
+                "assert!",
+                "probe/out",
+                &[direct("of", json!(5), many())],
+                &[],
+            ),
+        ),
+        (
+            "rule:Ctjd9HzXGpQVBujxMZYTk7dREJ3s9jxThiyLTJQCmYvA",
+            painted(
+                "assert!",
+                "probe/out",
+                &[direct("in", json!(5), many())],
+                &[],
+            ),
+        ),
+        (
+            "rule:AZHUfixmw1gEXvs3xaxaJAbJPM7MD7YAxgqCjSwVA8i8",
+            painted(
+                "assert!",
+                "probe/out",
+                &[read_concept(
+                    "x",
+                    json!({ "?": {} }),
+                    json!({ "the": "p/c", "in": 5 }),
+                )],
+                &[],
+            ),
+        ),
+    ]
+}
+
+/// A peer's rules reading through such constants, which a release before
+/// this one stored, answer nothing and are reported under
+/// `dialog.rule/invalid`, each stored under its own identity with the
+/// index entries that release wrote. The rest of the branch answers as
+/// before: a rule concluding the same relation still derives, a commit of
+/// what the peer's rules read lands, one of an unrelated relation too, and
+/// the branch opens afresh.
+async fn sets_aside_a_peers_misreading_rule<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let sound: DeductiveRule = serde_json::from_value(painted("deduce", "probe/out", &[], &[]))?;
+    commit(&branch, session, sound).await?;
+    let mut arrived = Changes::new();
+    for (rule, body) in misreading() {
+        let rule: Entity = rule.parse()?;
+        let source = serde_ipld_dagcbor::to_vec(&json!({ "format": TERMS_FORMAT, "rule": body }))?;
+        let deduces = body.get("deduce").is_some();
+        let (concludes, wakes) = if deduces {
+            ("dialog.rule/derives", "dialog.rule/reads")
+        } else {
+            ("dialog.rule/induces", "dialog.rule/on")
+        };
+        for (the, is) in [
+            ("dialog.rule/source", Value::Bytes(source)),
+            (concludes, Value::Entity("on:probe/out".parse()?)),
+            (wakes, Value::Entity("on:thing/color".parse()?)),
+            (wakes, Value::Entity("on:p/b".parse()?)),
+            (wakes, Value::Entity("on:p/c".parse()?)),
+        ] {
+            arrived.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
+        }
+    }
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+    for the in ["thing/color", "p/b", "p/c", "other/relation"] {
+        let mut facts = Changes::new();
+        let is = Value::String("red".into());
+        facts.associate(the.parse()?, thing(), is, Cardinality::Many);
+        commit(&branch, session, facts).await?;
+    }
+
+    let reopened = repo.branch("main").open().perform(session).await?;
+    for branch in [&branch, &reopened] {
+        for the in ["probe/out", "other/relation"] {
+            assert_eq!(
+                answers(branch, session, the).await?,
+                vec![(thing(), Value::String("red".into()))],
+                "{the}"
+            );
+        }
+        let reported = answers(branch, session, "dialog.rule/invalid").await?;
+        for (rule, body) in misreading() {
+            let rule: Entity = rule.parse()?;
+            assert!(
+                reported.iter().any(|(of, why)| *of == rule
+                    && matches!(why, Value::String(why) if why.contains("which is no"))),
+                "{body}: {reported:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The rows a query of the text under `the` answers.
+async fn answers<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<(Entity, Value)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(
+                json!({ "with": { "text": { "the": the, "as": "text:" } } }),
+            )?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| Some((row.entity().clone(), row.source().value_of("text")?.clone())))
+        .collect())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sets_aside_a_peers_misreading_rule(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sets_aside_a_peers_misreading_rule(&session, &peer).await
 }

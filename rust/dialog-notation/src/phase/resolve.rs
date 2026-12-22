@@ -32,11 +32,10 @@
 //!   `(option ?x)` reads a member that may be missing.
 //! - A keyed collection's entry is a relation of the collection's
 //!   domain at the key: `{:domain :app.list.item :name ?position}`.
-//! - Every fact names its entity. A send, a fact of any claim written
-//!   as its relation and its value, a command's among them, is gone by
-//!   the time a form gets here: the expansion wrote it as a fact of the
-//!   invocation and the derivation of that entity (`prelude.clj`,
-//!   [`super::expand`]). A premise may leave its entity out, `(:todo/toggle!
+//! - Every fact names its entity. One written as its relation and its
+//!   value, of any claim, a command's among them, is given the entity
+//!   the two derive before anything else here, with the derivation of it
+//!   a premise ([`super::subject`]). A premise may leave its entity out, `(:todo/toggle!
 //!   {:item ?todo})`, read as `(_ :todo/toggle! {:item ?todo})`, of any
 //!   claim; any other fact still written with no entity, a retract, is
 //!   refused, [`Error::Subjectless`], or [`Error::Undeclared`] where no
@@ -49,14 +48,14 @@
 //!
 //!   ```clj
 //!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
-//!            :assert #{(?invocation[0] :todo/create
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
+//!            :assert #{(?invocation :todo/create
 //!                        {:list list:home :title "Buy milk" :position "a"})}})
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
 //!            :assert #{(:channel claim/one
-//!                        {:the :app.todo/create :of ?invocation[0]
+//!                        {:the :app.todo/create :of ?invocation
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
 //!
@@ -157,7 +156,7 @@ pub struct Resolved {
 /// How a fact is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// Read, in `:when` or `:unless`.
+    /// Read, among the premises or under `(unless …)`.
     Read,
     /// Asserted by an `induce`.
     Write,
@@ -188,7 +187,7 @@ impl Unmarked {
     pub(crate) fn of(kind: Kind) -> Self {
         match kind {
             Kind::Deduce => Unmarked::Within,
-            Kind::Induce => Unmarked::Memory,
+            Kind::Induce | Kind::Assert | Kind::Retract => Unmarked::Memory,
         }
     }
 
@@ -211,8 +210,22 @@ impl Unmarked {
     }
 }
 
-/// Resolve `core` through the claims `relations` declares.
+/// Resolve `core` through the claims `relations` declares: a fact it
+/// writes with no subject is given its entity first ([`super::subject`]).
 pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let given = super::subject::given(core);
+    resolve_given(&given.core, relations)
+        .and_then(|mut resolved| {
+            if core.kind.once() {
+                super::subject::settle(&mut resolved.primitive, core)?;
+            }
+            Ok(resolved)
+        })
+        .map_err(|(at, error)| (at, given.said(error)))
+}
+
+/// [`resolve`], where every fact `core` asserts names its entity.
+fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
     let mut primitive = Definition {
         kind: core.kind,
@@ -273,7 +286,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 return Err((
                     member.written(&[]),
                     Error::Refused(format!(
-                        "{} holds a handler under `:unless`, which binds nothing: markup is \
+                        "{} holds a handler under `unless`, which binds nothing: markup is \
                          bound in `:when`",
                         member.form
                     )),
@@ -295,7 +308,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     }
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
-        Kind::Induce => Role::Write,
+        Kind::Induce | Kind::Assert | Kind::Retract => Role::Write,
     };
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, whatever its result flows into.
@@ -1118,8 +1131,8 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
 /// resolves through its claim as a fact a rule writes does: the write,
 /// `(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
-/// derives its entity, when it was written as a send, the expansion put
-/// in `:when` ([`super::expand`]). A refusal of a handler is said at the
+/// derives its entity, when it was written with none, is among the
+/// premises already ([`super::subject`]). A refusal of a handler is said at the
 /// handler as written. How a handler is kept in a stored value is
 /// [`super::handler`]'s.
 fn sends(
@@ -1215,10 +1228,9 @@ fn within(
                     if is_fact(entry) && matches!(Fact::read(entry), Ok(None)) {
                         let handler = Member::at(entry.clone(), member.written(&path));
                         // A handler is refused at the handler as
-                        // written: one written as a send, `(:relation
-                        // {…})`, the expansion made the fact of its
-                        // invocation, so its parts are not where the
-                        // fact has them.
+                        // written: one written with no subject,
+                        // `(:relation {…})`, was given one, so its parts
+                        // are not where the fact has them.
                         let (fact, mut used) =
                             fact(&handler, relations, Role::Write, Unmarked::Within)
                                 .map_err(|(_, error)| (member.written(&path), error))?;
@@ -1242,7 +1254,7 @@ fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
     Fact::read(&member.form).map_err(|error| (member.written(&[]), error))
 }
 
-/// A premise of `:when` or `:unless`, and its use where it names a
+/// A premise, one under `(unless …)` or not, and its use where it names a
 /// relation.
 pub(crate) fn premise(
     member: &Member,
@@ -1392,8 +1404,8 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
 }
 
 /// The fact `member`, a fact of one relation in short names, resolves
-/// to as `role`, and its use. A fact written with no entity is a send
-/// the expansion left where a rule reads, and is refused
+/// to as `role`, and its use. A fact written with no entity that was
+/// given none ([`super::subject`]), one a rule retracts, is refused
 /// ([`Error::Subjectless`]).
 pub(crate) fn fact(
     member: &Member,
@@ -1419,8 +1431,8 @@ fn resolved(
         ));
     };
     let value = &value;
-    // Every fact names its entity: a send was written as a fact of its
-    // invocation where it was expanded, and one left with none is no
+    // Every fact names its entity: one written with none was given its
+    // own before this ([`super::subject`]), and one left with none is no
     // fact, but for a premise, `(:todo/toggle! {:item ?todo})`, which
     // reads as `(_ :todo/toggle! {:item ?todo})` of any claim: whatever
     // its subject.
