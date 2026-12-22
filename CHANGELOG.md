@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes the integers above its bound, and a rule keeps what it needs written out
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1005,
+[#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
 #1011, #1129).
 
 Three faults of the rule engine:
