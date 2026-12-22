@@ -318,8 +318,11 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
 /// Whether `rule`, a primitive tree, writes where it stands, so that
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
-/// installed once however often it is written, and a command is one
-/// invocation, sent once however often a document sends it.
+/// installed once however often it is written, and a command of the
+/// entity its relation and payload derive is one invocation, sent once
+/// however often a document sends it. A command of any other entity is a
+/// write like the rest: of several to one entity the last is the one
+/// that holds, so a repeat of the first is no repeat after another.
 fn writes(rule: &Syntax) -> bool {
     use crate::phase::core::Kind;
     use crate::phase::primitive::Definition;
@@ -330,10 +333,10 @@ fn writes(rule: &Syntax) -> bool {
         Kind::Deduce => false,
         Kind::Induce => definition.when.is_empty() && definition.unless.is_empty(),
         Kind::Retract => true,
-        Kind::Assert => definition
-            .assert
-            .iter()
-            .any(|fact| fact.layer.as_label() != Some(crate::primitive::CHANNEL)),
+        Kind::Assert => definition.assert.iter().any(|fact| {
+            fact.layer.as_label() != Some(crate::primitive::CHANNEL)
+                || !crate::phase::subject::derives(fact)
+        }),
     }
 }
 

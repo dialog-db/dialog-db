@@ -1079,7 +1079,7 @@ pub enum Error {
     #[error(
         "{0} is a fact on its own, and only a command is written so, naming no entity, \
          `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: to write the fact, say `(assert {0})`"
+         sent: to write the fact once, with no variable in it, say `(assert {0})`"
     )]
     Bare(String),
     /// A spelling an earlier release read and this one does not: what was

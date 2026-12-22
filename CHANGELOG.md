@@ -53,22 +53,25 @@ What this changes for you:
   in `:when`.
 - A refusal of a fact with no subject says the fact as written, not
   `(?invocation :todo/note …)`, and one that leaves a variable open says
-  so in place of Dialog-DB's own error.
-- A handler written with no subject may hold any value, `{:onclick
-  (:todo/title "x")}`; only a record or a variable was given an entity.
+  so in place of Dialog-DB's own error. So does a top-level write whose
+  entity is a variable, `(assert (?t :todo/title "x"))`, which said only
+  the domain.
 - `(assert FACT)` takes a primitive fact, `(:memory claim/one {…})`, as
   `induce` does.
 - A rule about syntax is for a word: `phase::Rule::read` refuses one whose
   pattern applies none, `(expand ?form)`. A document's was refused
   already. `phase::Rules::rules` gives each word's clauses and nothing
   after them.
-- A rule of many `(unless …)` is compiled in a time linear in how many, in
-  the notation and in the planner, which plans every rule as it did.
+- A rule may have any number of `(unless …)`: one of more than about
+  thirty was refused, `Error::Endless`. It is compiled in a time linear in
+  how many, in the notation and in the planner, which plans every rule as
+  it did.
 
 Why: rules with no word were tried at every form there is, and one of
-them took a step for each `unless`, so a rule of many took a time that
-grew with the square of them. The four rules for a fact with no subject and
-the Rust for handlers beside them were one decision written five times.
+them took a step of the expansion for each `unless`, so the bound on how
+many steps a form may take was a limit on how many a rule could have. The
+four rules for a fact with no subject and the Rust for handlers beside
+them were one decision written five times.
 
 #### Compatibility and migration
 
