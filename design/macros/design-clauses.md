@@ -129,6 +129,77 @@ Calls the agent takes to unblock, to confirm:
 
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
+## Iterating: everything in Cinch's style, transformation included (2026-12-22, being worked out)
+
+Irakli: "I'm intrigued by Cinch style, I'm not sure I love it exactly but there is certain simplicity about it makes me also wonder if perhaps there is a way to express transformation also in the same style. Separately I was already thinking that two expansions one that derives claim and other that derives rule aren't really at conflict … this :syntax/word :syntax/head etc... makes me think of it also as in deriving different things. I think we need to iterate more on this."
+
+Sugar for authoring macros, Irakli's sketch (layer 3, a prelude word), reading like `deduce`, its head what is derived and `(source …)` the form matched:
+
+```clj
+(syntax (deduce {:when   #{... ?premise}
+                 :assert #{(?s ?r ?v)}
+                 :name   ?r})
+  (source (concept (?s ?r ?v) ... ?premise))
+  (keyword ?r)
+  (unless (relation ?r)))
+```
+
+The agent's sketch, to examine: a form's parts are facts, and every macro derives the parts of the form it means, part by part. The compiler builds a rule from `:rule/*` facts and a claim from `:claim/*` facts.
+
+```clj
+;; read: a deduce, one fact per part
+(form:R :syntax/word   :deduce)
+(form:R :deduce/when   (?i :grocery/item ?x))
+(form:R :deduce/when   (unless (?i :grocery/done true)))
+(form:R :deduce/assert (:grocery/toggle {:item ?i}))
+
+;; a plain premise
+(deduce (?f :rule/premise ?p)
+  (?f :deduce/when ?p)
+  (fact ?p))
+
+;; unless
+(deduce (?f :rule/negated ?n)
+  (?f :deduce/when (unless ?n)))
+
+;; a plain head
+(deduce (?f :rule/head (?s ?r ?v))
+  (?f :deduce/assert (?s ?r ?v)))
+
+;; a send in the head: a head and a premise
+(deduce (?f :rule/head (?invocation ?r ?v))
+  (?f :deduce/assert (?r ?v))
+  (keyword ?r)
+  (:invocation syntax/fresh ?invocation))
+
+(deduce (?f :rule/premise ({:relation ?r :payload ?v} entity/from ?invocation))
+  (?f :deduce/assert (?r ?v))
+  (keyword ?r)
+  (:invocation syntax/fresh ?invocation))
+```
+
+What follows from it:
+- Transformation is per part: each part is translated by the rule its shape matches. A plain head has three parts and a send two, so the rules are disjoint by shape, with no negation and no order. `unless` and `send` are independent rules, so gap 3 and the 2ⁿ intermediate forms are gone: nothing rewrites a whole form.
+- A macro composes by deriving another word's parts, so its output is translated by that word's rules (Silver's forwarding, attribute grammars):
+
+```clj
+(form:C :syntax/word     :concept)
+(form:C :concept/head    (?i :grocery/item {:name ?n}))
+(form:C :concept/premise (?i :grocery/name ?n))
+
+(deduce (?f :deduce/assert ?h)  (?f :concept/head ?h))
+(deduce (?f :deduce/when ?p)    (?f :concept/premise ?p))
+(deduce (?f :rule/name ?r)      (?f :concept/head (?s ?r ?v)))
+(deduce (?f :claim/declared {:the ?r :value ?v})
+  (?f :concept/head (?s ?r ?v))
+  (relation ?r))
+```
+
+- A claim and a rule from one concept are outputs into different relations, so they never conflict (Irakli's point). Gap 1 is gone with it: conflict is per output relation, as its claim's cardinality says, as Cinch's tables say.
+- It revisits 2026-11-11 ("a form is a record (C)"; option A, a form as facts, rejected because "a form is whole: no part of it can be retracted from under it"). Here the facts are read into a temporary layer and deduced, never retracted piecemeal, so that reason may not hold. Irakli to decide.
+- Still hard: an election inside a head, `{:at (max ?t)}`. The plain-head rule copies every head; a `max` head needs different `:rule/*` parts, so the plain rule must not match it. The shape of the head has to tell them apart.
+- Open: what the reader asserts. `:deduce/when` and `:concept/head` are per word; a reader knows only the tree (operator, items, labelled terms). Either each word has rules naming its parts from the generic tree (parsing as deduction), or the reader is told each word's parts.
+
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
 
 Each: what an author writes, what it expands to, and the macro written as the base spelling (relations, backtick, refinement in place). `~@?x` is the splice Irakli's 2026-11-26 decision allows "if it comes for free"; it stands for today's `... ?x`.
