@@ -650,11 +650,12 @@ async fn it_leaves_declared_and_withdrawn_layers_as_links_apart_do_on_the_filesy
     over(filesystem_session_with_peer(root.path()).await?, 20).await
 }
 
-/// A rule that derives into a layer the chain, or its own commit, has
-/// withdrawn is set aside alone: `session:` says why under
-/// `dialog.rule/set-aside` of the rule, the commit lands, and the other
-/// rules it fires write. What the layer held is kept, and is read again
-/// once it is declared again, with what the rule writes from then on.
+/// A rule that derives into a layer an earlier link of the chain has
+/// withdrawn is set aside alone. One that derives into a layer its own
+/// commit withdraws writes there, and no read answers it. `session:` says
+/// which under `dialog.rule/set-aside` of the rule, the commit lands, and
+/// the other rules it fires write. What the layer holds is read again once
+/// it is declared again, with what the rule writes from then on.
 async fn sets_the_rule_aside<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let (notes, other) = (entity("memory:notes"), entity("memory:other"));
@@ -665,10 +666,16 @@ async fn sets_the_rule_aside<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -
         "tag",
         vec![tagged("memory:")],
     )?;
-    for links in [
-        vec![vec![Withdraw("memory:notes")], vec![Tag("p", "memory:")]],
-        vec![vec![Withdraw("memory:notes"), Tag("p", "memory:")]],
-        vec![vec![Drop("memory:notes"), Tag("p", "memory:")]],
+    for (links, written) in [
+        (
+            vec![vec![Withdraw("memory:notes")], vec![Tag("p", "memory:")]],
+            false,
+        ),
+        (
+            vec![vec![Withdraw("memory:notes"), Tag("p", "memory:")]],
+            true,
+        ),
+        (vec![vec![Drop("memory:notes"), Tag("p", "memory:")]], true),
     ] {
         let mut held_rules = vec![noting_rule()?, kept.clone()];
         held_rules.extend([
@@ -721,7 +728,11 @@ async fn sets_the_rule_aside<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -
         let tag = format!("{notes} doc/tag {:?}", Some(Value::String("held".into())));
         assert!(rows.contains(&tag), "{links:?}: {rows:?}");
         assert!(rows.contains(&copied(&notes, "q")), "{links:?}: {rows:?}");
-        assert!(!rows.contains(&copied(&notes, "p")), "{links:?}: {rows:?}");
+        assert_eq!(
+            rows.contains(&copied(&notes, "p")),
+            written,
+            "{links:?}: {rows:?}"
+        );
     }
     Ok(())
 }
@@ -822,4 +833,174 @@ async fn it_names_the_least_write_it_refuses() -> Result<()> {
 async fn it_names_the_least_write_it_refuses_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     names_the_least(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A rule reading `read` of an entity in `from`, and asserting the value as
+/// `write` of it into `into`.
+fn copying(read: &str, from: &str, write: &str, into: &str) -> Result<InductiveRule> {
+    let text = |the: &str, layer: &str| json!({ "the": the, "as": "text:", "in": layer, "cardinality": "many" });
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "tag": text(write, into) } },
+        "when": [{
+            "assert": { "with": { "tag": text(read, from) } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "tag": { "?": { "name": "tag" } }
+            }
+        }]
+    }))?)
+}
+
+/// A rule retracting the declaration of a layer that has a `doc/copy` in
+/// `from`.
+fn retiring(from: &str) -> Result<InductiveRule> {
+    let kind = json!({ "the": "dialog.layer/type", "as": "Entity" });
+    let copy = json!({ "the": "doc/copy", "as": "text:", "in": from, "cardinality": "many" });
+    Ok(serde_json::from_value(json!({
+        "retract!": { "with": { "kind": kind } },
+        "when": [
+            {
+                "assert": { "with": { "kind": kind } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "kind": { "?": { "name": "kind" } }
+                }
+            },
+            {
+                "assert": { "with": { "tag": copy } },
+                "where": { "this": { "?": { "name": "this" } } }
+            }
+        ]
+    }))?)
+}
+
+/// Rules that write into a layer and then, reading what they wrote,
+/// withdraw it do both: the withdrawal stands, and what every rule wrote is
+/// hidden until the layer is declared again. Each rule that wrote is
+/// reported. So it is for two layers whose copies withdraw each other.
+async fn lets_a_withdrawal_by_rules_stand<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let (notes, other) = ("memory:notes", "memory:other");
+    let text = |text: &str| Value::String(text.into());
+    let read = async |stack: &Stack, the: &str, of: &Entity, layer: &str| -> Result<Vec<Value>> {
+        let query = AttributeQuery::new(
+            Term::from(QueryRelation::from(the.parse::<Relation>()?)),
+            Term::from(of.clone()),
+            Term::var("v"),
+            Term::blank(),
+            Some(dialog_query::Cardinality::Many),
+        )
+        .with_layer(Term::Constant(Value::Entity(entity(layer))));
+        let query = PremiseQuery::new(
+            vec![Premise::Assert(Proposition::Attribute(Box::new(query)))],
+            ["v"],
+        )?;
+        let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get("v").cloned())
+            .collect())
+    };
+
+    // `doc/copy` into `memory:notes` retires it; `doc/echo` is unrelated.
+    let copy = copying("doc/tag", "memory:", "doc/copy", notes)?;
+    let echo = copying("doc/tag", "memory:", "doc/echo", notes)?;
+    let retire = retiring(notes)?;
+    let rules = vec![copy.clone(), echo.clone(), retire.clone()];
+    let one = (
+        rules,
+        vec![notes],
+        vec![other],
+        vec!["doc/copy", "doc/echo"],
+    );
+    // Each layer has a copy of the other's entity, which retires the other.
+    let into_notes = copying("doc/tag", "memory:", "doc/copy", notes)?;
+    let into_other = copying("doc/tag", "memory:", "doc/copy", other)?;
+    let rules = vec![into_notes, into_other, retiring(notes)?, retiring(other)?];
+    let both = (rules, vec![notes, other], vec![], vec!["doc/copy"]);
+
+    for (rules, retired, kept, relations) in [one, both] {
+        let stack = fixture(&peers, rules.clone()).await?;
+        let mut write = Changes::new();
+        for layer in &retired {
+            write.associate(
+                "doc/tag".parse()?,
+                entity(layer),
+                text("p"),
+                Cardinality::Many,
+            );
+        }
+        stack.assert(write).perform(env).await?;
+        for layer in &retired {
+            assert!(!stack.layers().contains(&entity(layer)), "{layer}");
+        }
+        for layer in &kept {
+            assert!(stack.layers().contains(&entity(layer)), "{layer}");
+        }
+        for rule in &rules {
+            let said = read(&stack, "dialog.rule/set-aside", &rule.this(), "session:").await?;
+            let into = retired.iter().find(|layer| {
+                relations.iter().any(|the| {
+                    copying("doc/tag", "memory:", the, layer)
+                        .is_ok_and(|copying| copying.this() == rule.this())
+                })
+            });
+            assert_eq!(said.is_empty(), into.is_none(), "{said:?}");
+            for why in &said {
+                let Value::String(why) = why else {
+                    panic!("{why:?}");
+                };
+                let layer = into.expect("a rule that wrote");
+                assert!(
+                    why.contains(&format!(
+                        "into {layer}, whose declaration the commit withdraws"
+                    )),
+                    "{why}"
+                );
+            }
+        }
+        for layer in &retired {
+            assert!(
+                read(&stack, "doc/copy", &entity(retired[0]), layer)
+                    .await?
+                    .is_empty()
+            );
+        }
+
+        // Declared again, with the retiring rules gone, it holds the lot.
+        let mut again = Changes::new();
+        for rule in &rules {
+            rule.clone().retract(&mut again);
+        }
+        for layer in &retired {
+            declaration(layer).assert(&mut again);
+        }
+        stack.assert(again).perform(env).await?;
+        for layer in &retired {
+            for the in &relations {
+                for of in &retired {
+                    assert_eq!(
+                        read(&stack, the, &entity(of), layer).await?,
+                        [text("p")],
+                        "{the} of {of} in {layer}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_lets_a_withdrawal_by_rules_stand() -> Result<()> {
+    lets_a_withdrawal_by_rules_stand(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lets_a_withdrawal_by_rules_stand_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    lets_a_withdrawal_by_rules_stand(filesystem_session_with_peer(root.path()).await?).await
 }

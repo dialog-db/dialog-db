@@ -795,11 +795,7 @@ pub(crate) fn set_aside_report(aside: Vec<(Entity, String)>, session: &Ephemeral
 ///   the write, so only a durable layer it does not name is set aside; a
 ///   branch alone creates none, and holds only the primary, its overlay
 ///   as `session:` and the loopback `channel:`, so a write into any other
-///   layer is set aside. `None` holds every layer;
-/// - an assertion into a durable layer the commit withdraws, as its rules
-///   leave the declarations (`held.withdrawn`): the stack drops the layer
-///   as the commit publishes, and no read would answer it. A retraction
-///   from one loses nothing, and lands.
+///   layer is set aside. `None` holds every layer.
 ///
 /// Every test is a comparison of the cell's attribute or layer, so a
 /// match deriving nothing a commit refuses pays for no more.
@@ -829,15 +825,6 @@ pub(crate) fn set_aside_cell(
         return Some(format!(
             "rule {rule} derived {the} of {of} into {layer}, which {holder} does not hold, and \
              that match was set aside"
-        ));
-    }
-    if let (Some(layer), Some(held)) = (layer, held)
-        && !retract
-        && held.withdrawn.contains(layer)
-    {
-        return Some(format!(
-            "rule {rule} derived {the} of {of} into {layer}, whose declaration the commit \
-             withdraws, and that match was set aside"
         ));
     }
     let refused = if *the == crate::layer_type_attr() {
@@ -891,9 +878,36 @@ pub(crate) struct Held<'a> {
     /// not hold yet creates it: through a stack it does, and on a branch
     /// alone nothing does.
     pub(crate) creates: bool,
-    /// The durable layers of `layers` the commit withdraws the declaration
-    /// of, which take retractions alone.
-    pub(crate) withdrawn: &'a [Entity],
+    /// The durable layers of `layers`. What a rule asserts into one is
+    /// noted ([`Derived`]), since the commit may turn out to withdraw it.
+    pub(crate) durable: &'a [Entity],
+}
+
+/// An assertion a rule derived into a durable layer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Derived {
+    pub(crate) rule: Entity,
+    pub(crate) the: Relation,
+    pub(crate) of: Entity,
+    pub(crate) layer: Entity,
+}
+
+impl Derived {
+    /// Why no read answers what the rule derived, where the commit leaves
+    /// the layer withdrawn. The assertion is in the layer, and is read once
+    /// the layer is declared again.
+    pub(crate) fn hidden(&self) -> String {
+        let Derived {
+            rule,
+            the,
+            of,
+            layer,
+        } = self;
+        format!(
+            "rule {rule} derived {the} of {of} into {layer}, whose declaration the commit \
+             withdraws: no read answers it until the layer is declared again"
+        )
+    }
 }
 
 /// The relation a rule body is stored under, built once.

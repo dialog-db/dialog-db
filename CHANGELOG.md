@@ -241,6 +241,32 @@ read in, and a reader asking where a claim is held was not told.
   layer elsewhere, answers by layer from the upgrade on. One that uses
   the layer variable nowhere else answers as before.
 
+### Breaking: a claim that stands in several layers is elected at its newest version
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246).
+
+A read across the layers (`:in _`, or a read naming no layer) takes a
+claim that several durable layers hold once. It kept the copy of the
+layer read first, with that copy's version, so an old copy could hide a
+newer one from an election. With `x` written in one layer, then `y` and
+then `x` again in another, a single-valued read could answer `y`. It now
+keeps the copy that stands highest, and answers `x`.
+
+What this changes for you:
+
+- A single-valued read across the layers, and a `last`, can answer
+  another value than before, where the layers hold one claim at several
+  versions.
+- The answer no longer depends on the names of the layers, nor on the
+  order they were declared in, which a stack forgot once opened again.
+
+Why: neither a layer's name nor the order layers were declared in may
+change an answer.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten.
+
 ### A later link of a transaction batch reads and writes the stack's layers
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1039).
@@ -273,21 +299,18 @@ What this changes for you:
   them: a rule that declares the layer again makes the commit accepted,
   and one that withdraws it makes it refused. A commit that retracts
   from a layer and withdraws it is accepted, as before.
-- What a rule asserts into a layer the commit withdraws is set aside,
-  and `dialog.rule/set-aside` of the rule, read in `session:`, says why.
-  The commit lands.
-- What a withdrawn layer holds stays in it, what such a commit left
-  there before the upgrade too, and is read again once the layer is
-  declared again.
+- What a rule asserts into a layer the commit withdraws lands in the
+  layer, as before, and no read answers it until the layer is declared
+  again. New: `dialog.rule/set-aside` of the rule, read in `session:`,
+  says so.
+- What a rule asserts into a layer an earlier link withdrew is set aside,
+  and is reported there too. The commit lands.
 - `CommitError::UnboundLayer` names the least of the layers refused, and
   the least attribute written into it, by name. Which it named could
   change from run to run.
 - `Stack::layers()` gives the durable layers in the order of their
-  names, not in the order they were declared.
-  A live stack that declared them out of name order can answer
-  differently now, as it would once opened again: in which of several
-  values at one version a read across the layers elects, and in which
-  layer an error names when several do not read.
+  names, not in the order they were declared. When several do not read,
+  the layer an error names follows that order too.
 - A later link whose write meets a tree that does not read is refused
   with `CommitError::LayerUnread`, as a first link is.
 
