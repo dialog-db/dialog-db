@@ -323,6 +323,13 @@ Decided, Irakli (2026-12-22): "No, as written only", asked whether the form arou
 
 After the first session reviewed the handoff (`handoff-2026-12-22.md`, which holds its points and the second session's answers), Irakli said "Keep editing here": the second session edits specification 001. It merged `3d31337` and kept that commit's four calls. It removed the bound of 4,096 matches, which both sessions hold to depend on the method, and made the error of a bound name the bound and the form and no rule. Three questions of the first session are still with him, and each is an "Open:" note with a proposal: whether a declared claim wins over the one a `concept` gives, whether a bound on the distinct forms reached stands beside the chain, and whether the backtick stays. The cases of the specification run on a model, `simulator/conformance.py`: 40 of 41 pass and one is not modelled, after two cases were corrected.
 
+Irakli then said "Also I want you to implement it". The session took task #1233, the first of the chain that its own decisions shaped, on the branch `feat/macro-inner-forms`, which stands on `feat/core-forms` (#1248). Building it found two things that the specification did not say, and each is an "Open:" note there now:
+
+- A core form can hold an application as part of its own syntax. `(retract (effect :todo/toggle! :name :app.todo/flip))` is one, and expanding the `effect` inside it refuses a form that is correct. "Any depth, outside every backtick" is too wide for a core form.
+- A rule that concludes several forms had no meaning for a form inside. The implementation puts each of them in that place where several can stand.
+
+The model `simulator/conformance.py` has neither, because it has no core form that holds an application of its own.
+
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)

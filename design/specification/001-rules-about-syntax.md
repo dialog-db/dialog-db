@@ -536,6 +536,20 @@ Open: a form inside whose operator has rules, none of which matches. The
 exploration proposes that it is refused as unmatched, with the known forms of
 its operator, unless it is a core form.
 
+Open: a core form that holds an application as part of its own syntax. The
+form `(retract (effect :todo/toggle! :name :app.todo/flip))` names an effect to
+revoke. The `effect` inside it is no form to expand, and the rules for `effect`
+refuse it for having no head. The first implementation looks for forms inside
+only where a core form holds premises, facts and their values, and leaves such
+a part as written. Proposed: the specification of the core forms says which
+parts of a core form are its own syntax, and no form is looked for in those.
+
+Open: a rule that concludes several forms, matched on a form inside. Proposed:
+each of them stands in the place of that form, where several can stand: among
+the premises of a rule, the members of a list and the parts of an application.
+Where one form must stand, as the value of a field, the form is refused. The
+first implementation does this.
+
 Open: where a diagnostic of a form inside points. The exploration proposes the
 path of that form in the top-level form, followed by the path of the part in
 it. A form that an expansion wrote has no span, and points at the form that
