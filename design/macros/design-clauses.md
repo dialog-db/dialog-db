@@ -51,6 +51,11 @@ Irakli, reconciling: "Source maps should be retained. What I meant earlier is if
 - Held in a temporary layer while a document is analysed, then dropped: the occurrences and their metadata, and with them what analysis deduces about forms, `:syntax/expansion`, `:syntax/fail`, `:syntax/warn` and what macros read (types and the like). What compilation gives, with its source map, is kept. This also settles whether `:syntax/expansion` is live or recorded: it lives only while the document is analysed.
 - Irakli, refining it: "I guess they need to be deductions that way we compute as needed but don't retain". Expansions, diagnostics and what macros read are deduced, never asserted: computed when asked for, kept nowhere. Only what the reader gives, the forms and their occurrences, is asserted, into the temporary layer.
 
+How a macro is written. Irakli: "I think I'd do B as expanded version and have macro in prelude like we have view/html or something more like macros in lisp not sure". Read as three layers, the agent's reading to confirm:
+1. the relations, `(?f :syntax/form …)` and `(?f :syntax/expansion …)`, which a rule about syntax means;
+2. the rule about syntax as written today, `(deduce {:when #{(expand P)} :assert #{(syntax T)}})`, the form a macro definition expands to ("B as expanded version");
+3. a word of the prelude that defines a macro, as `concept` defines a relation over `claim` and `deduce`, in the manner of Lisp's macro definitions. Its spelling is not decided ("not sure").
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
