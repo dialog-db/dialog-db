@@ -65,6 +65,15 @@ Irakli, next: "overall it seems like perhaps sugar could be deferred". Taken: th
 
 Taken: no quote. What is written where `:syntax/form` or `:syntax/expansion` holds its value is read as a form, because the relation holds forms. A variable a premise binds is filled in; any other variable in an expansion is the expansion's own and is named apart at each use, as a template's are today (`primitive.md`). A form written there is syntax all the way down: `(max ?r)` or `(option ?n)` inside it is the form, not an election or an optional read. Prelude macros keep simple cases short.
 
+Then, asked whether "form" is a type a claim declares so that the compiler knows to read a value as a form, Irakli: "I'm onboard with backticks". The agent's reading, to confirm: the base spelling quotes syntax with the backtick decided 2026-11-26, so the quote, not the relation, says a value is a form, and no form type is needed to read it:
+
+```clj
+(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
+  (?f :syntax/form `(app/greet ~?who ~?text)))
+```
+
+This replaces the unquoted spelling above, if confirmed.
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
