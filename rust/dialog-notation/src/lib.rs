@@ -335,10 +335,10 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
+            Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
-            Error::Unruled(rule, by) => Error::Unruled(rule, say(&by)),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -1025,6 +1025,18 @@ pub enum Error {
          relation's name, `:app.todo/flip`"
     )]
     Unnamed(String, String),
+    /// Attributes written on a form that writes once, beside its facts,
+    /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
+    /// :session)`: their names, `:in`, in order. A rule is called by its
+    /// `:name` and fires on its `:on`; a write is neither, and a fact's
+    /// layer is part of the fact.
+    #[error(
+        "{attributes} is written beside the facts of a form that writes once, where nothing \
+         reads it: a layer is written inside the fact, `(assert (todo:1 :todo/title \"milk\" \
+         :in :session))`, and anything else said of it is another fact",
+        attributes = .0.join(" and ")
+    )]
+    Unread(Vec<String>),
     /// A `deduce` written with `:on`, the value given as written: a
     /// deduction holds while its premises hold and fires on nothing. An
     /// effect, an `induce`, fires on a relation.
@@ -1044,12 +1056,6 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
-    /// A stored rule's retraction, `(retract rule:…)`, the rule given, of
-    /// a rule a form before it in the document retracts already, the
-    /// form given as written: a revoke of the effect, or another
-    /// retraction. Applied, it would find no rule to retract.
-    #[error("{0} is retracted already, by {1}, earlier in the document: a rule is retracted once")]
-    Unruled(String, String),
     /// A top-level `assert`, `retract`, `assert*` or `retract*` written
     /// with premises, the form as written: retired once `effect` landed
     /// (R58). A top-level write writes once, and what is written whenever

@@ -361,10 +361,10 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::Untriggered(_) => "untriggered",
+        Error::Unread(_) => "unread",
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
         Error::Ambiguous(..) => "ambiguous",
-        Error::Unruled(..) => "unruled",
         Error::PremisedWrite(_) => "premised-write",
     }
 }

@@ -538,9 +538,32 @@ pub struct Claim {
     /// it as arithmetic of the variable is
     /// ([`super::view::arithmetic_misfit`]).
     pub(crate) read_as: BTreeMap<String, Vec<Type>>,
+    /// Of a concept whose head's value is a variable, `(concept (?x :k/w
+    /// ?v) …)`, the type its body binds the variable to, `any` where that
+    /// is not known or its definitions bind it to several: `value` is the
+    /// record of no members there, which types no read and keeps the
+    /// identity of a rule that reads it, and what a read binds is checked
+    /// by this ([`reads`](Self::reads)).
+    pub(crate) bare: Option<Type>,
 }
 
 impl Claim {
+    /// The type of what a read of the whole value binds: the claim's own,
+    /// or of a concept that concludes a variable, the variable's
+    /// ([`bare`](Self::bare)).
+    pub(crate) fn reads(&self) -> &Type {
+        self.bare.as_ref().unwrap_or(&self.value)
+    }
+
+    /// Take `other` as one more definition of this concept: where either
+    /// concludes a variable, a read binds what any definition concludes,
+    /// so it is of the type they share, or `any`, whichever is met first.
+    pub(crate) fn join(&mut self, other: &Claim) {
+        if (self.bare.is_some() || other.bare.is_some()) && self.reads() != other.reads() {
+            self.bare = Some(Type::Any);
+        }
+    }
+
     /// What it is called where a use names it: `claim:` or `concept:`
     /// and the reference of the form that declared it.
     pub fn refers(&self) -> String {
@@ -957,6 +980,7 @@ impl Claim {
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
+            bare: None,
         };
         Ok((claim, name_at))
     }
@@ -1030,6 +1054,7 @@ impl Claim {
             form,
             concept: true,
             read_as: BTreeMap::new(),
+            bare: None,
         }
     }
 }
@@ -1238,10 +1263,11 @@ impl Relations {
         }
         for claim in inferred {
             let claims = self.claims.entry(claim.name.clone()).or_default();
-            if claims
-                .iter()
-                .any(|known| known.concept && refines(&known.value, &claim.value))
+            if let Some(known) = claims
+                .iter_mut()
+                .find(|known| known.concept && refines(&known.value, &claim.value))
             {
+                known.join(&claim);
                 continue;
             }
             claims.retain(|known| !(known.concept && refines(&claim.value, &known.value)));

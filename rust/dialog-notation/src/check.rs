@@ -285,13 +285,6 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             error,
         ));
     }
-    for (origin, error) in retracted_again(&steps, &forms, &stored, &trial, &trees) {
-        checked.diagnostics.push(Diagnostic::refused(
-            trees.get(origin).cloned(),
-            vec![Segment::Item(origin)],
-            error,
-        ));
-    }
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
@@ -595,63 +588,6 @@ fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> 
             UNREVOCABLE = crate::diagnostic::UNREVOCABLE
         ),
     ))
-}
-
-/// Each `(retract rule:…)` among `steps`, at the forms `forms` gives,
-/// of a rule a step before it in the document retracts already and none
-/// installs again between: a revoke that takes the effect, as `analyzer`
-/// knows the rules kept on the branch with `stored`, the rules the
-/// document installs, or another retraction. Applied, it would find no
-/// rule ([`crate::ApplyError::NotARule`]), so it is refused here,
-/// [`Error::Unruled`], naming the form that retracts it first.
-fn retracted_again(
-    steps: &[Step],
-    forms: &[usize],
-    stored: &[(usize, Syntax, Vec<dialog_corpus::Entity>)],
-    analyzer: &Analyzer,
-    trees: &[Syntax],
-) -> Vec<(usize, Error)> {
-    if !steps.iter().any(|step| matches!(step, Step::Revoke { .. })) {
-        return Vec::new();
-    }
-    let mut trial = analyzer.clone();
-    let mut stored = stored.to_vec();
-    stored.sort_by_key(|(origin, _, _)| *origin);
-    let mut pending = stored.into_iter().peekable();
-    let mut taken: BTreeMap<dialog_corpus::Entity, usize> = BTreeMap::new();
-    let mut refused = Vec::new();
-    for (step, origin) in steps.iter().zip(forms) {
-        match step {
-            Step::Deduce(rule) => {
-                taken.remove(&rule.this());
-            }
-            Step::Induce(rule) => {
-                taken.remove(&rule.this());
-            }
-            Step::Unrule(_) | Step::Revoke { .. } => {
-                while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                    trial.keep_stored(at, &tree, rules);
-                }
-                if let Step::Unrule(rule) = step
-                    && let Some(earlier) = taken.get(rule)
-                    && earlier != origin
-                {
-                    let by = trees
-                        .get(*earlier)
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
-                    refused.push((*origin, Error::Unruled(rule.to_string(), by)));
-                    continue;
-                }
-                for rule in trial.retracting(step) {
-                    trial.unrule(&rule);
-                    taken.insert(rule, *origin);
-                }
-            }
-            _ => {}
-        }
-    }
-    refused
 }
 
 /// Keep under `analyzer` every shape the forms `trees` of one document
@@ -1397,10 +1333,10 @@ mod tests {
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
             Error::Untriggered(_) => "untriggered",
+            Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
-            Error::Unruled(..) => "unruled",
             Error::PremisedWrite(_) => "premised-write",
         }
     }

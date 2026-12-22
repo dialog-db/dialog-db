@@ -563,6 +563,14 @@ fn infer(
             }
         }
     }
+    // A definition an earlier document gave a concept still answers.
+    for claim in &mut inferred {
+        for known in prior.claims(&claim.name) {
+            if known.concept && known.the == claim.the {
+                claim.join(known);
+            }
+        }
+    }
     relations.infer(inferred);
     refused
 }
@@ -643,10 +651,12 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
+    let bare = resolve::bare_type(&head.form, &core.when, relations);
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {
                 claim.read_as = read_as;
+                claim.bare = bare;
                 Some(claim)
             })
             .map_err(|(_, error)| error),
@@ -661,6 +671,7 @@ fn declare_concept(
                 },
             );
             claim.read_as = read_as;
+            claim.bare = bare;
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }

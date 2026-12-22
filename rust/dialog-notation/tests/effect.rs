@@ -843,38 +843,46 @@ async fn a_name_without_a_trigger_is_warned_and_its_revoke_reports_nothing_taken
     Ok(())
 }
 
-/// A rule retracted by its entity after a revoke in the same document
-/// took it is refused at the check, `Error::Unruled`, naming the revoke,
-/// and the document writes nothing: applied, it would find no rule.
+/// A rule a revoke of the same document took is retracted by its entity
+/// too, in either order: the one applied second takes nothing and says
+/// so, `Did::NoRule` or a `Did::Revoked` of no rule, and the rest is
+/// written.
 #[dialog_common::test]
-async fn a_rule_retracted_after_its_revoke_is_refused_at_the_check() -> Result<()> {
-    let (operator, branch) = volatile().await?;
-    let mut desk = Desk::new(operator, branch)?;
-    desk.apply(CLAIMS).await?;
-    let flip = desk.install(FLIP).await?;
-    let before = desk.branch.revision();
-    let text = format!(
-        "(assert (todo:1 :todo/status false))
-         (retract (effect :todo/toggle! :name :app.todo/flip))
-         (retract {flip})"
-    );
-    let checked = check(&mut desk.analyzer.clone(), &text);
-    let refused = checked
-        .refusals()
-        .next()
-        .and_then(|refused| refused.refusal.clone());
-    assert!(
-        matches!(&refused, Some(Error::Unruled(rule, by))
-            if *rule == flip.to_string() && by.contains("retract (effect")),
-        "{refused:?}"
-    );
-    assert!(desk.apply(&text).await.is_err());
-    assert_eq!(desk.branch.revision(), before, "nothing is written");
-    // Defined again between the two, the rule is there to retract.
-    desk.apply(&format!(
-        "(retract (effect :todo/toggle! :name :app.todo/flip)) {FLIP} (retract {flip})"
-    ))
-    .await?;
+async fn a_rule_retracted_twice_in_a_document_is_taken_once() -> Result<()> {
+    let revoke = "(retract (effect :todo/toggle! :name :app.todo/flip))";
+    for revoke_first in [true, false] {
+        let (operator, branch) = volatile().await?;
+        let mut desk = Desk::new(operator, branch)?;
+        desk.apply(CLAIMS).await?;
+        let flip = desk.install(FLIP).await?;
+        let retract = format!("(retract {flip})");
+        let both = match revoke_first {
+            true => format!("{revoke} {retract}"),
+            false => format!("{retract} {revoke}"),
+        };
+        let (did, _) = desk
+            .apply(&format!(
+                "{both} {retract} (assert (todo:1 :todo/status false))"
+            ))
+            .await?;
+        let taken = did
+            .iter()
+            .map(|did| match did {
+                Did::Uninstalled(rule) => usize::from(*rule == flip),
+                Did::Revoked { rules, .. } => rules.iter().filter(|rule| **rule == flip).count(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        let nothing = did
+            .iter()
+            .filter(|did| matches!(did, Did::NoRule(rule) if *rule == flip))
+            .count();
+        assert_eq!((taken, nothing), (1, usize::from(revoke_first)), "{did:?}");
+        assert!(
+            did.iter().any(|did| matches!(did, Did::Asserted(_))),
+            "{did:?}"
+        );
+    }
     Ok(())
 }
 

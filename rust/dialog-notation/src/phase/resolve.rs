@@ -283,6 +283,9 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             }
         }
     }
+    if let Some(unread) = unread(&primitive) {
+        return Err((Vec::new(), unread));
+    }
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
@@ -485,6 +488,27 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
             ),
         )),
     }
+}
+
+/// The attributes of `definition` nothing reads, where it writes once
+/// ([`Definition::writes_once`]), [`Error::Unread`]: a rule is called by
+/// its `:name` and fires on its `:on`, and a write is neither. All of
+/// them are named, sorted, so the order they are written in changes
+/// nothing. A `:description` is let through: it is what a comment on the
+/// form says, which is for whoever reads the document.
+fn unread(definition: &Definition) -> Option<Error> {
+    if !definition.writes_once() {
+        return None;
+    }
+    let mut unread: Vec<String> = definition
+        .keys
+        .iter()
+        .filter(|(key, _)| key != "description")
+        .map(|(key, _)| format!("`:{key}`"))
+        .collect();
+    unread.sort();
+    unread.dedup();
+    (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -1875,6 +1899,39 @@ fn unelected(member: &Member) -> Option<Member> {
     })
 }
 
+/// The type the body `written` of a concept binds the variable that is
+/// the whole value of `head` to, `(?x :k/w ?v)`, as a rule reading the
+/// body itself would check it ([`super::view::bound_types`],
+/// [`Claim::bare`]): of several types, the one that holds the rest, and
+/// `any` where none does or none is known. A list or a record written out
+/// is of the claim's own, `{}`. `None` where the value is no variable.
+pub(crate) fn bare_type(head: &Syntax, written: &[Member], relations: &Relations) -> Option<Type> {
+    use super::view::Bound;
+    let Some((_, _, Syntax::Variable(name))) = fact_parts(head) else {
+        return None;
+    };
+    let premises: Vec<Syntax> = written.iter().map(|member| member.form.clone()).collect();
+    let mut types = super::view::bound_types(&premises, relations);
+    if let Some(bound) = types.remove(&name) {
+        return Some(match bound {
+            Bound::Typed(kind) => kind,
+            Bound::All(kinds) => super::view::holding(&kinds).unwrap_or(Type::Any),
+            Bound::Written(Syntax::Constant(constant)) => constant_type(&constant),
+            Bound::Written(Syntax::Tuple(_) | Syntax::Map(_)) => Type::Record(Vec::new()),
+            Bound::Written(_) | Bound::Set | Bound::Number | Bound::Float => Type::Any,
+        });
+    }
+    // What a fact is of is an entity.
+    let subject = premises.iter().any(|premise| {
+        fact_parts(premise)
+            .is_some_and(|(subject, _, _)| subject == Some(&Syntax::Variable(name.clone())))
+    });
+    Some(match subject {
+        true => Type::Word("entity".into()),
+        false => Type::Any,
+    })
+}
+
 /// Of the record `head` concludes, each member whose variable the facts
 /// of `written`, a concept's body, read as two number types or more,
 /// `any` counted as one, with those types ([`Claim::read_as`]).
@@ -2946,7 +3003,7 @@ fn claimed(written: &[Member], relations: &Relations) -> Vec<(String, Type, bool
         else {
             continue;
         };
-        bind(&value, &claim.value, false, &mut known);
+        bind(&value, claim.reads(), false, &mut known);
         // A member of a concept read as several number types is read as
         // each of them ([`Claim::read_as`]).
         if let Syntax::Map(entries) = &value {

@@ -767,10 +767,8 @@ fn lift_head(
     }
     // What the premises bind `out` to is what the head's relation holds,
     // refused here in the author's terms as a rule's write would be.
-    // A concept's read binds its value as the concept reports it, which
-    // a rule's write is not typed by yet (#1165), so the laid rule would
-    // be refused in its own words: a value a concept's read binds, or one
-    // tied to it, is refused here in the head's. A concept or a view the
+    // A value a concept's read binds, or one tied to it, is refused: what
+    // type it is of is not known here. A concept or a view the
     // document defines, however written, a rule about syntax's expansion
     // among them, is declared only after the fold is lifted: `defined`
     // names it. A relation nothing declares or defines is refused by the
