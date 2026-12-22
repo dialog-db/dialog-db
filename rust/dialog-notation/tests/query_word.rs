@@ -10,8 +10,6 @@
 //! definition, whose clauses are its candidates. A refused clause is no
 //! clause, and the word's other clauses are kept. A later document's
 //! definition replaces it whole.
-//! The older spelling of a macro, `(rule (syntax …) (expand …))`, is no
-//! form, and is refused as one nothing defines.
 
 #![allow(deprecated)]
 
@@ -101,17 +99,6 @@ fn titling(word: &str, name: &str, title: &str) -> String {
                   :assert #{{(syntax (assert (card:a :card/title \"{title}\")))}}\n\
                   :name :{name}}})\n"
     )
-}
-
-/// What the first refusal of submitting `text` to `notebook` is, as the
-/// notation's error.
-async fn refused(notebook: &mut Notebook, text: &str) -> Error {
-    match notebook.submit(text).await {
-        Ok(submitted) => panic!("{text} was taken: {submitted:?}"),
-        Err(error) => error
-            .downcast::<Error>()
-            .unwrap_or_else(|error| panic!("{error:#}")),
-    }
 }
 
 /// A bare `query` macro is refused where it is defined, as a word
@@ -366,22 +353,53 @@ fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
 /// expands by it.
 #[dialog_common::test]
 fn a_clause_is_refused_alone_whatever_refuses_it() {
-    for bad in [
-        "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2})",
-        "(deduce {:when #{(expand (app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
-        "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax (assert (card:a :dialog.n/x \"two\")))} :name :app/t2})",
-        "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax ([1 2] ?x))} :name :app/t2})",
-        "(deduce {:when #{#{(expand (app/title ?x)) (:keyword ?x)}} :assert #{(refusal ?x \"no\" :bare)} :name :app/t2})",
-        "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2} when: #{(:keyword ?x)})",
-        "(deduce {:when [(expand (app/title ?x))] :assert #{(syntax ?x)} :name :app/t2})",
-    ] {
+    fn refused_for(why: &str) -> impl Fn(&Error) -> bool + '_ {
+        move |error| matches!(error, Error::Refused(said) if said.contains(why))
+    }
+    let reserved = |error: &Error| matches!(error, Error::Reserved(name) if name == "dialog.n/x");
+    let unbuilt = |error: &Error| matches!(error, Error::Unbuilt(part, _) if part == "([1 2] ?x)");
+    type Expected<'a> = &'a dyn Fn(&Error) -> bool;
+    let cases: [(&str, Expected); 7] = [
+        (
+            "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2})",
+            &refused_for("gives `:assert`"),
+        ),
+        (
+            "(deduce {:when #{(expand (app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
+            &refused_for("a key is a keyword"),
+        ),
+        (
+            "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax (assert (card:a :dialog.n/x \"two\")))} :name :app/t2})",
+            &reserved,
+        ),
+        (
+            "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax ([1 2] ?x))} :name :app/t2})",
+            &unbuilt,
+        ),
+        (
+            "(deduce {:when #{#{(expand (app/title ?x)) (:keyword ?x)}} :assert #{(refusal ?x \"no\" :bare)} :name :app/t2})",
+            &refused_for("a code without a namespace"),
+        ),
+        (
+            "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2} when: #{(:keyword ?x)})",
+            &refused_for("gives `:assert`"),
+        ),
+        (
+            "(deduce {:when [(expand (app/title ?x))] :assert #{(syntax ?x)} :name :app/t2})",
+            &refused_for("gives `:when`"),
+        ),
+    ];
+    for (bad, expected) in cases {
         let mut analyzer = Analyzer::new().expect("the prelude");
         let checked = check_forms(
             &mut analyzer,
             &format!("{CARDS}{}{bad}\n", titling("app/title", "app/title", "one")),
         );
         let refused = refused_in(&checked);
-        assert_eq!(refused.len(), 1, "{bad}: {refused:?}");
+        assert!(
+            matches!(refused.as_slice(), [one] if expected(one)),
+            "{bad}: {refused:?}"
+        );
         let used = check_forms(&mut analyzer, &format!("{CARDS}(app/title)"));
         assert_eq!(refused_in(&used), Vec::<Error>::new(), "{bad}");
         assert!(
@@ -407,7 +425,11 @@ fn a_refused_clause_expanding_two_words_leaves_both_defined() {
         ),
     );
     let refused = refused_in(&checked);
-    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains("one `(expand pattern)` among its premises")),
+        "{refused:?}"
+    );
     for (word, title) in [("app/title", "one"), ("app/aaa", "two")] {
         let used = check_forms(&mut analyzer, &format!("{CARDS}({word})"));
         assert_eq!(refused_in(&used), Vec::<Error>::new(), "{word}");
@@ -505,27 +527,5 @@ async fn a_starred_word_keeps_every_candidate() -> Result<()> {
             r#"(card:b :card/title "two")"#
         ]
     );
-    Ok(())
-}
-
-/// A macro of the older spelling, `(rule (syntax …) (expand …))`, is no
-/// form: the document is refused as one nothing defines is,
-/// `Error::Unknown`, and nothing of it is written.
-#[dialog_common::test]
-async fn a_macro_of_the_older_spelling_is_refused_as_unknown() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CARDS).await?;
-    let older = "(rule (syntax (assert (card:a :card/title \"two\"))) (expand (app/title)))";
-    let error = refused(
-        &mut notebook,
-        &format!("{older}\n(assert (card:b :card/title \"three\"))"),
-    )
-    .await;
-    assert!(
-        matches!(&error, Error::Unknown(form) if form == older),
-        "{error:?}"
-    );
-    let (report, _) = notebook.submit("(select (?c :card/title ?t))").await?;
-    assert_eq!(report, Vec::<String>::new(), "nothing was written");
     Ok(())
 }

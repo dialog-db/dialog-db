@@ -205,9 +205,8 @@ fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, 
 /// refuses is [`crate::check`]'s.
 pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refusal)> {
     let mut rules = Rules::prelude();
-    let (held, mut refused) = hold(trees, Rule::is);
-    let (_, defined) = define(&held, &mut rules);
-    let trees = held;
+    let (trees, mut refused) = hold(trees, Rule::is);
+    let (_, defined) = define(&trees, &mut rules);
     refused.extend(defined);
     let (trees, held) = hold(&trees, |_| true);
     refused.extend(held);

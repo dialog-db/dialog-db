@@ -852,8 +852,9 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 /// for it, whatever each is named. A later document's definition of the
 /// word replaces it whole, and a refused document defines nothing. A
 /// document's word carries a namespace, `app/toggle`: one without is the
-/// dialog core's ([`Error::Unnamespaced`]); and a word of the prelude, or
-/// of a built-in macro, is refused ([`Error::Builtin`]).
+/// dialog core's ([`Error::Unnamespaced`]), the prelude's bare words among
+/// them; a namespaced word of a prelude, or the word of a built-in macro,
+/// is refused as built in ([`Error::Builtin`]).
 #[derive(Clone, Debug)]
 pub struct Rules {
     /// Each word's definition, by the word.
@@ -920,9 +921,9 @@ fn starred(word: &str) -> bool {
 /// the forms of each, in the order written, as a rule concluding several
 /// `(syntax …)` makes several ([`SEVERAL`]).
 ///
-/// Interim: replaced by the A2 election in #1127; never lands on
-/// integration in this form. Any other word keeps its first candidate in
-/// the order written. Written order is not the rule: it is a stand-in
+/// Interim: this lands on integration as a stand-in, replaced by later
+/// macro work (the A2 election in #1127). Any other word keeps its first
+/// candidate in the order written. Written order is not the rule: it is a stand-in
 /// until the election decides between a word's candidates.
 fn elect<'r>(
     word: Option<&str>,
@@ -930,7 +931,7 @@ fn elect<'r>(
 ) -> Result<Vec<(&'r Rule, Bindings)>, Box<Refused>> {
     match word {
         Some(word) if starred(word) => candidates.collect(),
-        // Interim: replaced by the A2 election in #1127; never lands on integration in this form.
+        // Interim, replaced by later macro work (#1127).
         _ => candidates
             .next()
             .transpose()

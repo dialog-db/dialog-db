@@ -1164,9 +1164,9 @@ mod tests {
                 "syntax.meta",
             ),
             (
-                "(deduce {:when #{(expand (mine ?x))}
+                "(deduce {:when #{(expand (app/mine ?x))}
                           :assert #{(syntax (claim (:r/x text) :dialog.n.query.row/x))}
-                          :name :mine})",
+                          :name :app/mine})",
                 "dialog.n.query.row/x",
             ),
         ];

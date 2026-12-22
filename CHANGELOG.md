@@ -36,7 +36,9 @@ election of #1127 (A2) replaces: a starred word, `app/mark*`, keeps
 every candidate, the form becoming the forms of each as a rule
 concluding several `(syntax …)` does; any other word keeps its first
 candidate in the order written. Do not rely on written order: it is a
-stand-in, not the rule.
+stand-in, not the rule. Later macro work refuses, at the check, two
+clauses of a word that expand one form to different results, naming
+both, so a document whose clauses overlap that way is refused then.
 
 What this changes for you:
 
@@ -70,9 +72,6 @@ What this changes for you:
 - `phase::Rules::rules` gives an iterator, each word's clauses in turn
   and then the prelude's rules with no word, not a slice in the order
   tried; `phase::Rules::definition(word)` gives one word's clauses.
-- The older spelling of a macro, `(rule (syntax …) (expand …))`, is no
-  longer read as a definition: a document writing one is refused as a
-  form nothing defines, `Error::Unknown`.
 - A document whose check is accepted keeps its definitions in the
   analyzer whether or not it is applied after, for macros as for
   concepts; that is not changed here (#1167).
@@ -87,16 +86,17 @@ can replace. One author's later definition is an edit, and replaces.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten. Rules about syntax are not stored yet:
-  a document's macros live in the analyzer's memory, and what a use
+- Nothing stored is rewritten. Rules about syntax are not stored until a
+  later pull request in this release (rules about syntax are stored and
+  synced in 0.6, R33): until then a document's macros live in the
+  analyzer's memory, and what a use
   expands to is compiled and stored as before, without the macro's
   word, so no stored rule identity moves.
 - A document that defined a bare macro word checked before and is now
   refused at its check. Rename its macro words under a namespace,
-  `app/word`. A document that defined a macro in the older spelling is
-  refused; write it as a rule about syntax, `(deduce {:when #{(expand
-  (app/word …))} :assert #{(syntax …)}})`.
-- Data from peers: stored macros do not exist yet. How a replica treats
+  `app/word`.
+- Data from peers: rules about syntax are not stored until a later pull
+  request in this release (R33). How a replica treats
   a peer's macro that is unnamespaced comes with stored macros (plan
   pull request 4), which sets such a definition aside and reports it
   rather than refusing what a peer has already written.
