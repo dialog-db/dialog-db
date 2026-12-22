@@ -91,9 +91,10 @@ fn challenged(
     let claim = candidate.prove(source)?;
     let attribute = CorpusRelation::try_from(Value::from(claim.the().clone()))?;
     let selector = Selector::new().the(attribute).of(claim.of().clone());
-    // A read that binds each row's layer elects within the layer: the
-    // challengers are the layer's own, read from the candidate's `in`
-    // binding. Any other read elects across the layers as one cell.
+    // A read of one layer, and one that binds each row's, elects within
+    // the layer: the challengers are the layer's own, the one the read
+    // names or the candidate's `in` binding. Any other read elects across
+    // the layers as one cell.
     Ok(match layer {
         Some(term) => {
             let layer = candidate.lookup(&Term::<Any>::from(term))?.content()?;
@@ -496,7 +497,7 @@ where
 
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
 
@@ -553,7 +554,7 @@ where
         let claim = candidate.prove(selector.source())?;
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
         let mut winner: Option<FactView> = None;
@@ -940,9 +941,9 @@ impl AttributeQueryOnly {
                     // premise probing the same entities only ever hints
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
-                    let bound_layer = selector.bound_layer().cloned();
+                    let elected_layer = selector.elected_layer().cloned();
                     let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
-                        challenged(&source, candidate, bound_layer.as_ref()).ok()
+                        challenged(&source, candidate, elected_layer.as_ref()).ok()
                     }));
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity)> = HashSet::new();
