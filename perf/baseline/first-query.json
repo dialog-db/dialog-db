@@ -20,13 +20,13 @@
     "span.settle": 0,
     "span.write_instructions": 0
   },
-  "instructions": 1770907,
-  "instructions_outside_allocator": 1328058,
+  "instructions": 1635377,
+  "instructions_outside_allocator": 1307186,
   "allocations": {
-    "alloc.bytes": 449220,
-    "alloc.calls": 926,
-    "free.calls": 712,
-    "realloc.calls": 89,
-    "realloc.from.bytes": 5137
+    "alloc.bytes": 442404,
+    "alloc.calls": 927,
+    "free.calls": 705,
+    "realloc.calls": 81,
+    "realloc.from.bytes": 3857
   }
 }
