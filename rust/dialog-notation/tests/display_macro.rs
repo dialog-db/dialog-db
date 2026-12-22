@@ -1174,9 +1174,9 @@ fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
 /// the handler inside a view is accepted, and so is its use.
 #[dialog_common::test]
 fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
-    let rule = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p)) (:t syntax/fresh ?t)}
+    let rule = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p))}
                          :assert #{(?f :syntax/expansion* `(concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
-                                               (?p :app/title ?t)))}
+                                               (?p :app/title _)))}
                          :name   :panel})"#;
     let alone = refusals_of(rule)?;
     assert!(alone.is_empty(), "{alone:?}");
@@ -1185,7 +1185,7 @@ fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result
         matches!(refusals.as_slice(), [(Error::Handler(handler, _), _)] if handler.contains(":onclick")),
         "{refusals:?}"
     );
-    let view = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p)) (:t syntax/fresh ?t)}
+    let view = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p))}
                          :assert #{(?f :syntax/expansion* `(view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
                                                (?p :app/title ?t)))}
                          :name   :panel})

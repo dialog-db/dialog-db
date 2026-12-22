@@ -654,7 +654,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
 /// own named first, and runs: the command flips the flag.
 #[dialog_common::test]
 async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
-    const TOGGLE: &str = r#"(deduce {:when   #{(?f :syntax/form `(app/toggle ?flag ?command)) (:item syntax/fresh ?item) (:was syntax/fresh ?was) (:flipped syntax/fresh ?flipped)}
+    const TOGGLE: &str = r#"(deduce {:when   #{(?f :syntax/form `(app/toggle ?flag ?command))}
          :assert #{(?f :syntax/expansion* `(effect (_ ?command {:item ?item}) :name :grocery/flip
                              (?item ?flag ?was)
                              (?was boolean/not ?flipped)
@@ -1812,7 +1812,7 @@ fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
             .collect();
         format!(
             "(claim (:g/done boolean) :xyz.g/done) (claim (:g/seen integer) :xyz.g/seen)
-             (deduce {{:when #{{(?f :syntax/form `(app/many)) (:x syntax/fresh ?x)}} :assert #{{{}}} :name :many}})
+             (deduce {{:when #{{(?f :syntax/form `(app/many))}} :assert #{{{}}} :name :many}})
              (app/many)",
             conclusions.join(" ")
         )

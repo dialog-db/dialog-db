@@ -1043,7 +1043,7 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
         .join(" ");
     let mut text = format!(
         "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
-         (deduce {{:when #{{(?form :syntax/form `(app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}})) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}} \
+         (deduce {{:when #{{(?form :syntax/form `(app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
          :assert #{{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
          (app/mk :memo/note #{{[:id \"x\"] {fields}}})\n\
          (select (?t :memo/note ?x))"

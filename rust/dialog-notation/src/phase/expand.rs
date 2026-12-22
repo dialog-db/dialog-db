@@ -9,11 +9,12 @@
 //! `expansion)` ([`Rule`]; specification 001,
 //! `design/specification/001-rules-about-syntax.md`, "Rules about
 //! syntax"). A backtick holds syntax, which the reader gives as
-//! `(quasiquote form)`. A test of a part is a premise, `(keyword ?k)`,
-//! and a variable the expansion introduces is bound by `(:hint
-//! syntax/fresh ?variable)`: a variable of an expansion that no premise
-//! binds refuses the rule. The written forms of the agreed spelling are
-//! the rules of the prelude, [`PRELUDE`] (`src/phase/prelude.clj`):
+//! `(quasiquote form)`. A test of a part is a premise, `(keyword ?k)`.
+//! A variable that only the expansion names is the expansion's own, new
+//! at each use of the rule; one it names once refuses the rule, as a
+//! variable of the pattern misspelt. The written forms of the agreed
+//! spelling are the rules of the prelude, [`PRELUDE`]
+//! (`src/phase/prelude.clj`):
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
@@ -358,11 +359,6 @@ pub const FORM: &str = "syntax/form";
 /// that matches a form concludes one.
 pub const EXPANSION: &str = "syntax/expansion*";
 
-/// The premise that binds a variable an expansion introduces,
-/// `(:invocation syntax/fresh ?invocation)`: a hint for its name, and
-/// the variable.
-pub const FRESH: &str = "syntax/fresh";
-
 /// The tests a rule about syntax asks of a part beside its pattern:
 /// `(keyword ?k)` and the rest ([`is_shaped`]). `keyword` and `text`
 /// test the value a part is; `variable`, `application`, `map`, `set`,
@@ -507,10 +503,6 @@ pub struct Rule {
     /// The formulas over syntax among its premises, `(input name
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
-    /// The variables its expansion introduces, each with the hint it is
-    /// named by, `(:hint syntax/fresh ?variable)`: two of one hint are
-    /// one variable.
-    fresh: Vec<(String, String)>,
     answer: Answer,
     /// Whether it is a rule of the prelude, whose matches are not
     /// counted against the bound of a form's work ([`WORK`]).
@@ -699,7 +691,6 @@ impl Rule {
         let mut pattern = None;
         let mut when = Vec::new();
         let mut formulas = Vec::new();
-        let mut fresh: Vec<(String, String)> = Vec::new();
         // The form each conclusion and the pattern are about: one
         // variable, the rule's form.
         let mut about: Vec<(&Syntax, &Member)> = core
@@ -708,29 +699,6 @@ impl Rule {
             .filter_map(|member| Some((fact_of(&member.form, EXPANSION)?.0, member)))
             .collect();
         for premise in &core.when {
-            // `(:hint syntax/fresh ?variable)`: a variable the expansion
-            // introduces, named by the hint.
-            if let Some((hint, _, variable)) =
-                super::formula_parts(&premise.form).filter(|(_, name, _)| *name == FRESH)
-            {
-                match (hint.as_label(), variable) {
-                    (Some(hint), Syntax::Variable(variable)) => {
-                        fresh.push((hint.to_string(), variable.clone()));
-                    }
-                    _ => {
-                        return refuse(
-                            premise,
-                            format!(
-                                "{} binds no variable an expansion introduces: it is a hint \
-                                 for the variable's name and the variable, `(:invocation \
-                                 syntax/fresh ?invocation)`",
-                                premise.form
-                            ),
-                        );
-                    }
-                }
-                continue;
-            }
             if let Some((input, name, output)) =
                 super::formula_parts(&premise.form).filter(|(_, name, _)| formula::is_formula(name))
             {
@@ -824,9 +792,8 @@ impl Rule {
             },
             None => word.clone(),
         };
-        // Every variable of an expansion is bound by a premise: by the
-        // pattern, by what a formula gives, or by `syntax/fresh`, which
-        // says the expansion introduces it.
+        // What the premises bind: the parts the pattern took, and what a
+        // formula gives.
         let mut bound: Vec<String> = Vec::new();
         pattern.variables(&mut bound);
         // The form the rule is about is no part of it.
@@ -845,42 +812,53 @@ impl Rule {
         for (_, _, output) in &formulas {
             output.variables(&mut bound);
         }
-        for premise in &core.when {
-            let Some((_, _, Syntax::Variable(variable))) =
-                super::formula_parts(&premise.form).filter(|(_, name, _)| *name == FRESH)
-            else {
-                continue;
-            };
-            if bound.contains(variable) {
-                return refuse(
-                    premise,
-                    format!(
-                        "{} says the expansion introduces ?{variable}, which the pattern or a \
-                         formula of the rule binds",
-                        premise.form
-                    ),
-                );
+        // A variable that only the expansions name is the expansion's
+        // own, new at each use of the rule. One they name once joins
+        // nothing: it is a variable of the pattern misspelt, or a part
+        // that `_` says (specification 001, "Variables an expansion
+        // introduces"). A refusal says a part of the form, so every
+        // variable of one is the pattern's.
+        let mut own: Vec<(String, Path)> = Vec::new();
+        for conclusion in &core.assert {
+            let expansion = fact_of(&conclusion.form, EXPANSION).is_some();
+            for (inside, node) in parts_of(&conclusion.form) {
+                let Syntax::Variable(name) = node else {
+                    continue;
+                };
+                if bound.contains(name) {
+                    continue;
+                }
+                // The form's own variable is the subject of the fact.
+                if expansion && inside.first() != Some(&Segment::Item(1)) {
+                    continue;
+                }
+                if !expansion {
+                    return Err((
+                        conclusion.written(&inside),
+                        Error::Refused(format!(
+                            "{form} is a rule about syntax: it refuses ?{name}, which is no \
+                             part of its pattern"
+                        )),
+                    ));
+                }
+                own.push((name.clone(), conclusion.written(&inside)));
             }
         }
-        bound.extend(fresh.iter().map(|(_, variable)| variable.clone()));
-        for conclusion in &core.assert {
-            // Of a conclusion about the form, its expansion: the form's
-            // own variable is the fact's subject, and bound by the pattern.
-            let expansion = fact_of(&conclusion.form, EXPANSION).is_some();
-            let unbound = parts_of(&conclusion.form)
-                .into_iter()
-                .filter(|(inside, _)| !expansion || inside.first() == Some(&Segment::Item(1)))
-                .find(|(_, node)| matches!(node, Syntax::Variable(name) if !bound.contains(name)));
-            if let Some((inside, variable)) = unbound {
-                return Err((
-                    conclusion.written(&inside),
-                    Error::Refused(format!(
-                        "{form} is a rule about syntax: its expansion holds {variable}, which \
-                         no premise binds. A variable the expansion introduces is bound by \
-                         `(:hint syntax/fresh {variable})`, the hint a keyword it is named by"
-                    )),
-                ));
-            }
+        own.sort();
+        let once = own
+            .iter()
+            .find(|(name, _)| own.iter().filter(|(other, _)| other == name).count() == 1);
+        if let Some((name, at)) = once {
+            return Err((
+                at.clone(),
+                Error::Refused(format!(
+                    "{form} is a rule about syntax: its expansion names ?{name} once, and no \
+                     part of its pattern is ?{name}. A variable that only the expansion \
+                     names is new at each use of the rule, and one named once joins \
+                     nothing: it is a variable of the pattern misspelt, or a part that `_` \
+                     says"
+                )),
+            ));
         }
         Ok(Some(Rule {
             name,
@@ -889,7 +867,6 @@ impl Rule {
             when,
             unless,
             formulas,
-            fresh,
             answer,
             prelude: false,
         }))
@@ -979,14 +956,6 @@ impl Rule {
         let Some(mut bindings) = matched else {
             return Ok(None);
         };
-        // A variable the expansion introduces is this use's own: named
-        // by its hint and the tag of the use.
-        for (hint, variable) in &self.fresh {
-            bindings.insert(
-                variable.clone(),
-                Binding::One(Syntax::Variable(crate::syntax::tagged(hint, fresh))),
-            );
-        }
         // Each test looks at the part it names, a set's or a map's keys
         // among it.
         let holds = |(kind, part): &(String, Syntax)| {

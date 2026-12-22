@@ -6,8 +6,8 @@
 //! A rule about syntax is a `deduce` that reads a form by `:syntax/form`
 //! and concludes what it expands to by `:syntax/expansion*`. A backtick
 //! holds the syntax of the pattern and of the expansion. A test is a
-//! premise, and a variable the expansion introduces is bound by
-//! `syntax/fresh`.
+//! premise. A variable that only the expansion names is new at each use,
+//! and one it names once refuses the rule.
 
 #![allow(deprecated)]
 
@@ -141,15 +141,44 @@ fn a_test_is_a_premise_beside_the_pattern() -> Result<()> {
     Ok(())
 }
 
-/// "A variable no premise binds refuses the rule": the rule is refused
-/// when it is defined, with an error at that variable.
+/// "A fresh variable is new in each use": a variable that only the
+/// expansion names is the expansion's own. Two uses of the rule share
+/// none, one of them under `unless` included, and the forms one use
+/// gives share theirs.
 #[dialog_common::test]
-fn a_variable_no_premise_binds_refuses_the_rule() {
+fn a_variable_only_the_expansion_names_is_new_at_each_use() -> Result<()> {
+    let rules = rules(&["(deduce {:when #{(?f :syntax/form `(app/due-soon ?t))} \
+                  :assert #{(?f :syntax/expansion* `(?t :todo/due ?due)) \
+                            (?f :syntax/expansion* `(?due :due/soon true))}})"])?;
+    let core = core(
+        &rules,
+        "(deduce (?a :app/both ?b) (app/due-soon ?a) (app/due-soon ?b) (unless (app/due-soon ?a)))",
+    )?;
+    let mut premises = shown(&core.when);
+    premises.extend(shown(&core.unless));
+    let text = premises.join(" ");
+    let named: Vec<&str> = text
+        .split(['(', ')', ' '])
+        .filter(|part| part.starts_with("?due["))
+        .collect();
+    let own: std::collections::BTreeSet<&str> = named.iter().copied().collect();
+    assert_eq!(own.len(), 3, "{premises:?}");
+    // Each use names its variable twice, once in each form it gives.
+    assert_eq!(named.len(), 6, "{premises:?}");
+    Ok(())
+}
+
+/// "A variable the expansion names once refuses the rule": a variable of
+/// the pattern misspelt is refused when the rule is defined, with an
+/// error at that variable.
+#[dialog_common::test]
+fn a_variable_the_expansion_names_once_refuses_the_rule() -> Result<()> {
     let (at, why) = refused(
-        "(deduce (?f :syntax/expansion* `(?t :todo/due ?due)) (?f :syntax/form `(app/has-due ?t)))",
+        "(deduce (?f :syntax/expansion* `(?t :todo/title ?titel)) \
+           (?f :syntax/form `(app/titled ?t ?title)))",
     );
-    assert!(why.contains("?due, which no premise binds"), "{why}");
-    assert!(why.contains("(:hint syntax/fresh ?due)"), "{why}");
+    assert!(why.contains("names ?titel once"), "{why}");
+    assert!(why.contains("misspelt"), "{why}");
     // The head, its value, what the backtick holds, and the fact's value.
     assert_eq!(
         at,
@@ -162,73 +191,30 @@ fn a_variable_no_premise_binds_refuses_the_rule() {
     );
     // Written as a core form, the same variable of the same expansion.
     let (at, _) = refused(
-        "(deduce {:when #{(?f :syntax/form `(app/has-due ?t))} \
-                  :assert #{(?f :syntax/expansion* `(?t :todo/due ?due))}})",
+        "(deduce {:when #{(?f :syntax/form `(app/titled ?t ?title))} \
+                  :assert #{(?f :syntax/expansion* `(?t :todo/title ?titel))}})",
     );
     assert_eq!(at.last(), Some(&Segment::Item(1)));
     assert!(at.len() > 3, "{at:?}");
-}
-
-/// A variable the expansion introduces is bound by `syntax/fresh`, and is
-/// its own at each use of the rule: two uses share none, one of them
-/// under `unless` included.
-#[dialog_common::test]
-fn two_uses_of_a_rule_never_share_a_variable_the_expansion_introduces() -> Result<()> {
-    let rules = rules(&["(deduce (?f :syntax/expansion* `(?t :todo/due ?due)) \
-           (?f :syntax/form `(app/has-due ?t)) (:due syntax/fresh ?due))"])?;
-    let core = core(
-        &rules,
-        "(deduce (?a :app/both ?b) (app/has-due ?a) (app/has-due ?b) (unless (app/has-due ?a)))",
-    )?;
-    let mut premises = shown(&core.when);
-    premises.extend(shown(&core.unless));
-    assert_eq!(premises.len(), 3);
-    let own: std::collections::BTreeSet<&str> = premises
-        .iter()
-        .filter_map(|premise| premise.rsplit_once(' ').map(|(_, variable)| variable))
-        .collect();
-    assert_eq!(own.len(), 3, "{premises:?}");
-    assert!(own.iter().all(|variable| variable.starts_with("?due[")));
-    Ok(())
-}
-
-/// The variable is named by its hint: two premises with one hint give one
-/// variable, and two hints give two.
-#[dialog_common::test]
-fn a_variable_an_expansion_introduces_is_named_by_its_hint() -> Result<()> {
-    let rules = rules(&[
-        "(deduce (?f :syntax/expansion* `(?t :app/pair [?a ?b ?c])) \
-           (?f :syntax/form `(app/pair ?t)) \
-           (:left syntax/fresh ?a) (:left syntax/fresh ?b) (:right syntax/fresh ?c))",
-    ])?;
-    let when = shown(&core(&rules, "(deduce (?t :app/x true) (app/pair ?t))")?.when);
-    let [premise] = when.as_slice() else {
-        panic!("{when:?}");
-    };
-    let names: Vec<&str> = premise
-        .split(['[', ']', ' ', ')'])
-        .filter(|part| part.starts_with('?') && *part != "?t")
-        .collect();
-    assert_eq!(names, ["?left", "?left", "?right"], "{premise}");
-    Ok(())
-}
-
-/// What `syntax/fresh` binds is a variable the pattern does not, by a
-/// keyword it is named by.
-#[dialog_common::test]
-fn a_fresh_variable_is_one_the_pattern_does_not_bind() {
-    let (at, why) = refused(
-        "(deduce (?f :syntax/expansion* `(?t :todo/due ?t)) \
-           (?f :syntax/form `(app/has-due ?t)) (:due syntax/fresh ?t))",
+    // Where any value will do, `_` says so.
+    let rules = rules(&["(deduce (?f :syntax/expansion* `(?t :todo/due _)) \
+           (?f :syntax/form `(app/has-due ?t)))"])?;
+    assert_eq!(
+        shown(&core(&rules, "(deduce (?t :app/x true) (app/has-due ?t))")?.when),
+        ["(?t :todo/due _)"]
     );
-    assert!(why.contains("introduces ?t, which the pattern"), "{why}");
-    assert_eq!(at, [Segment::Item(2)]);
+    Ok(())
+}
+
+/// A refusal says a part of the form: a variable of one is the pattern's.
+#[dialog_common::test]
+fn a_refusal_names_a_part_of_the_pattern() {
     let (_, why) = refused(
-        "(deduce (?f :syntax/expansion* `(?t :todo/due ?due)) \
-           (?f :syntax/form `(app/has-due ?t)) (?t syntax/fresh ?due))",
+        "(deduce {:when #{(?f :syntax/form `(app/titled ?t ?title))} \
+                  :assert #{(refusal ?titel \"has no title\")}})",
     );
     assert!(
-        why.contains("(:invocation syntax/fresh ?invocation)"),
+        why.contains("refuses ?titel, which is no part of its pattern"),
         "{why}"
     );
 }
@@ -295,8 +281,7 @@ fn a_backtick_inside_a_backtick_is_refused_in_a_documents_rule() {
     let (at, why) = refused(
         "(deduce (?f :syntax/expansion* \
                     `(deduce (?g :syntax/expansion* `?output) (?g :syntax/form `?pattern))) \
-           (?f :syntax/form `(app/define ?output (source ?pattern))) \
-           (:g syntax/fresh ?g))",
+           (?f :syntax/form `(app/define ?output (source ?pattern))))",
     );
     assert!(why.contains("a backtick inside a backtick"), "{why}");
     // The head, its value, what the outer backtick holds, the head of the

@@ -46,13 +46,25 @@ What changed:
   `(variable ?x)`, `(application ?a)`, `(map ?m)`, `(set ?s)`, `(list ?l)`
   and `(fact ?f)`. `(:vector ?v)` is `(list ?v)`. `(:send ?x)` is gone; no
   rule used it.
-- A variable that the expansion introduces is bound by a premise,
-  `(:due syntax/fresh ?due)`: a keyword the variable is named by, and the
-  variable. Each use of the rule gets a variable of its own. Two premises
-  with one hint give one variable.
-- A rule whose expansion holds a variable that no premise binds is refused
-  when it is defined, with an error at that variable. Before, such a variable
-  was made the use's own without being asked for.
+- A variable that only the expansion names is the expansion's own. Each use of
+  the rule gets a variable of its own, as before, and nothing declares it.
+- A rule whose expansions name such a variable only once is refused when it is
+  defined, with an error at that variable. It joins nothing, so it is a
+  variable of the pattern misspelt, or a part that `_` says. Before, such a
+  variable was made the use's own without a word:
+
+  ```clj
+  ; refused: `?titel` is named once, and the pattern binds `?title`
+  (deduce (?f :syntax/expansion* `(?t :todo/title ?titel))
+    (?f :syntax/form `(app/titled ?t ?title)))
+
+  ; where any value will do
+  (deduce (?f :syntax/expansion* `(?t :todo/due _))
+    (?f :syntax/form `(app/has-due ?t)))
+  ```
+
+  A rule that concludes several expansions counts a variable across all of
+  them. A variable in `(refusal ?part "why")` is a part of the pattern.
 - The reader reads `` `form `` as `(quasiquote form)`, the way it reads `'x`
   as `(quote x)`, and prints it back with the backtick. `quasiquote` is a
   word the notation keeps, as `expand` was. No form after a backtick is

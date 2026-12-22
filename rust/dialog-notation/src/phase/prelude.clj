@@ -10,9 +10,9 @@
 ;
 ; A backtick holds syntax: the pattern holds of a form of its shape, and
 ; the form becomes the expansion, filled with what the pattern took. A
-; variable that only the expansion names is bound by `(:hint syntax/fresh
-; ?variable)`, and is its own at each use; a variable no premise binds
-; refuses the rule. A test says what a part is: `(keyword ?k)`, `(text
+; variable that only the expansion names is the expansion's own, new at
+; each use; one it names once refuses the rule, as a variable of the
+; pattern misspelt. A test says what a part is: `(keyword ?k)`, `(text
 ; ?t)`, `(application ?a)`, `(list ?v)`, `(set ?s)`, `(map ?m)`,
 ; `(variable ?x)`, `(fact ?f)` (a fact, `(subject :relation value)`, or
 ; the set the reader reads a fact of several relations as) and `(relation
@@ -144,8 +144,7 @@
                              ... {?key ?attribute} ... ?premise))
                    (keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
-                    [?rank ?record ?ranks ?records])
-                   (:slot syntax/fresh ?slot) (:winner syntax/fresh ?winner)}
+                    [?rank ?record ?ranks ?records])}
          :assert #{(?form :syntax/expansion* `(deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
                                      (_ claim/many {:the ?records :of ?slot :is ?record})]
                              ... ?premise
@@ -164,8 +163,7 @@
                              ... {?key ?attribute} ... ?premise))
                    (keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
-                    [?rank ?record ?ranks ?records])
-                   (:slot syntax/fresh ?slot) (:winner syntax/fresh ?winner)}
+                    [?rank ?record ?ranks ?records])}
          :assert #{(?form :syntax/expansion* `(deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
                                      (_ claim/many {:the ?records :of ?slot :is ?record})]
                              ... ?premise

@@ -488,26 +488,27 @@ fn a_refusal_of_a_form_inside_is_said_where_it_was_written() -> Result<()> {
 }
 
 /// A variable that only a rule's expansion names is its own at each
-/// use: two uses of one rule inside a form never share it.
+/// use: two uses of one rule inside a form never share it, and the two
+/// forms one use gives share theirs.
 #[dialog_common::test]
 fn two_uses_of_a_rule_inside_a_form_share_no_variable() -> Result<()> {
-    let rules = rules(&[
-        "(deduce {:when #{(?f :syntax/form `(app/has-due ?t)) (:due syntax/fresh ?due)} \
-         :assert #{(?f :syntax/expansion* `(?t :todo/due ?due))} :name :app/has-due})",
-    ])?;
+    let rules = rules(&["(deduce {:when #{(?f :syntax/form `(app/due-soon ?t))} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/due ?due)) \
+                   (?f :syntax/expansion* `(?due :due/soon true))} :name :app/due-soon})"])?;
     let core = core(
         &rules,
-        "(deduce (?a :app/both ?b) (app/has-due ?a) (app/has-due ?b) (unless (app/has-due ?a)))",
+        "(deduce (?a :app/both ?b) (app/due-soon ?a) (app/due-soon ?b) (unless (app/due-soon ?a)))",
     )?;
     let mut premises = shown(&core.when);
     premises.extend(shown(&core.unless));
-    assert_eq!(premises.len(), 3);
-    let own: std::collections::BTreeSet<&str> = premises
-        .iter()
-        .filter_map(|premise| premise.rsplit_once(' ').map(|(_, variable)| variable))
+    let text = premises.join(" ");
+    let named: Vec<&str> = text
+        .split(['(', ')', ' '])
+        .filter(|part| part.starts_with("?due["))
         .collect();
+    let own: std::collections::BTreeSet<&str> = named.iter().copied().collect();
     assert_eq!(own.len(), 3, "{premises:?}");
-    assert!(own.iter().all(|variable| variable.starts_with("?due[")));
+    assert_eq!(named.len(), 6, "{premises:?}");
     Ok(())
 }
 
