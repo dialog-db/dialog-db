@@ -23,9 +23,11 @@
 //! names ([`printed`]). Any other rule holds none. A commit refuses such
 //! a deduction, so no rule a commit installs stores a map: the commit and
 //! a query a rule is laid over read the map the rule brings with it, and
-//! a stored map is what a peer or another release wrote. A name is a map of its own so that it can carry more later (a
-//! span in the text it was written in): a reader takes the keys it knows
-//! and passes over the rest. Maps carry names only for now.
+//! a stored map is what a peer or another release wrote.
+//!
+//! A name is a map of its own so that it can carry more later (a span in
+//! the text it was written in): a reader takes the keys it knows and
+//! passes over the rest. Maps carry names only for now.
 //!
 //! The encoding is bytes, not a composite value: building a composite and
 //! its reference for every rule installed cost a rule install a third of

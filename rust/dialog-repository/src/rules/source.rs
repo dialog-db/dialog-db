@@ -73,6 +73,43 @@ pub(crate) fn read_map(
     Ok(map)
 }
 
+/// The map one value holds, read against `bodies`, the variables of each
+/// body its entity holds that decodes: an entity may hold two (one rule
+/// beside another a peer moved there), and a map describes one of them,
+/// so it reads if it reads against any. Where it reads against none, why
+/// it does not read against the first; where no body decodes there, it
+/// describes no rule here ([`SourceMapError::Orphaned`]), as one whose
+/// body a peer withdrew alone.
+pub(crate) fn read_against(
+    value: &Value,
+    bodies: &[BTreeSet<String>],
+) -> Result<SourceMap, SourceMapError> {
+    let Some(first) = bodies.first() else {
+        return Err(SourceMapError::Orphaned);
+    };
+    let error = match read_map(value, Some(first)) {
+        Ok(map) => return Ok(map),
+        Err(error) => error,
+    };
+    bodies[1..]
+        .iter()
+        .find_map(|variables| read_map(value, Some(variables)).ok())
+        .ok_or(error)
+}
+
+/// The map a rule is said by, of `maps` sorted by [`order`]: the first
+/// that reads against the first of `bodies` it reads against, `bodies`
+/// being the variables of each body the rule's entity holds (`None` for
+/// one that does not decode, which any map that decodes reads against).
+pub(crate) fn pick_against(
+    maps: Vec<Value>,
+    bodies: &[Option<BTreeSet<String>>],
+) -> Option<SourceMap> {
+    bodies
+        .iter()
+        .find_map(|variables| pick(maps.clone(), variables.as_ref()).map)
+}
+
 /// What the maps of one rule say: the map read, the first in order that
 /// reads, and every map passed over, with why.
 #[derive(Debug, Default)]
@@ -102,9 +139,10 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{map_values, pick};
+    use super::{map_values, pick, pick_against, read_against};
     use dialog_corpus::{Fact, Value};
     use dialog_query::rule::source::{Name, SourceMap, SourceMapError, names_attr};
+    use std::collections::BTreeSet;
 
     fn map(written: &str) -> Value {
         SourceMap::new([Name {
@@ -136,6 +174,52 @@ mod tests {
         assert!(matches!(
             picked.invalid.as_slice(),
             [(value, SourceMapError::Undecodable { .. })] if *value == corrupt
+        ));
+    }
+
+    fn variables(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// A map that names a variable only the second of an entity's two
+    /// bodies holds reads, in either order of the bodies; one naming a
+    /// variable neither holds is refused with why it does not read
+    /// against the first; with no body it is orphaned.
+    #[dialog_common::test]
+    fn it_reads_a_map_against_each_body() {
+        let small = variables(&["this", "~0"]);
+        let large = variables(&["this", "~0", "~1"]);
+        let fits_large = SourceMap::new([Name {
+            stored: "~1".into(),
+            written: "layer".into(),
+        }])
+        .expect("a map")
+        .encode();
+        for bodies in [
+            vec![small.clone(), large.clone()],
+            vec![large.clone(), small.clone()],
+        ] {
+            assert!(read_against(&fits_large, &bodies).is_ok(), "{bodies:?}");
+            let options: Vec<_> = bodies.into_iter().map(Some).collect();
+            assert!(
+                pick_against(vec![fits_large.clone()], &options).is_some(),
+                "{options:?}"
+            );
+        }
+        let fits_none = SourceMap::new([Name {
+            stored: "~7".into(),
+            written: "far".into(),
+        }])
+        .expect("a map")
+        .encode();
+        assert!(matches!(
+            read_against(&fits_none, &[small.clone(), large.clone()]),
+            Err(SourceMapError::Unknown { .. })
+        ));
+        assert!(pick_against(vec![fits_none], &[Some(small), Some(large)]).is_none());
+        assert!(matches!(
+            read_against(&fits_large, &[]),
+            Err(SourceMapError::Orphaned)
         ));
     }
 

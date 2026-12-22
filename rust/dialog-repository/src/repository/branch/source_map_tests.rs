@@ -26,6 +26,8 @@
 //!   asserts is refused, beside a rule's body or not.
 //! - A map is read against each body its entity holds: one good for any
 //!   of them is neither passed over nor reported.
+//! - A placed deduction written into a channel lands (a channel runs no
+//!   rule); a map written into a session layer is refused.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -1025,11 +1027,16 @@ async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> 
 }
 
 /// A map is read against each body its entity holds, not the first: a
-/// peer's entity holding a placed deduction's body beside another rule's
-/// body, and the deduction's map, which names a variable the other body
-/// does not hold. The map is not reported under `dialog.source/invalid`,
-/// and a refusal of the deduction laid over the branch is said by the
-/// laid map, `?place`, read against the body it describes.
+/// peer's entity holding a placed deduction's body beside an effect's
+/// body, and the deduction's map, which names a variable the effect's
+/// body does not hold. The map is not reported under
+/// `dialog.source/invalid`, and a refusal of the deduction laid over the
+/// branch is said by the laid map, `?place`, read against the body it
+/// describes. A stored body's variables are `this` and `~0` to `~N`, so
+/// one body's are among another's and no map reads against the smaller
+/// body alone; which body the branch holds first is not this test's to
+/// choose, and the reading is pinned in either order of the bodies by
+/// `rules::source::tests::it_reads_a_map_against_each_body`.
 async fn two_bodies_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1101,4 +1108,109 @@ async fn it_reads_a_map_against_each_body_its_entity_holds_on_a_filesystem_branc
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     two_bodies_scenario(&session, &peer).await
+}
+
+/// Through a stack, a commit's layered writes: a placed deduction written
+/// into a channel lands, its map carried as the channel's data for one
+/// tick (a channel runs no rule, so its refusal does not apply); a
+/// hand-made map written into a session layer, as a `RuleFact` and as a
+/// batch recording one, is refused with `ReservedRelation`, and nothing
+/// is written there or to the branch.
+async fn layered_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let rule = placed("layer", "text")?;
+    let map = rule.source_map().expect("a map");
+    let mail: Entity = "channel:mail".parse()?;
+    let committed = stack
+        .transaction()
+        .assert(rule.clone().at(mail))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        committed.is_ok(),
+        "a deduction written into a channel lands: {committed:?}"
+    );
+
+    let tab: Entity = "session:tab".parse()?;
+    let head = branch.revision();
+    let held_in_tab = || {
+        stack
+            .layer(&tab)
+            .and_then(|layer| layer.ephemeral().cloned())
+            .map(|layer| layer.scan(&Selector::new().the(names_attr())))
+            .unwrap_or_default()
+    };
+    fn refused<T>(committed: &StdResult<T, CommitError>) -> bool {
+        matches!(
+            committed,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
+                if the.starts_with("dialog.source/names")
+        )
+    }
+    let committed = stack
+        .transaction()
+        .assert(
+            RuleFact {
+                the: names_attr(),
+                of: rule.this(),
+                is: map.encode(),
+            }
+            .at(tab.clone()),
+        )
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        refused(&committed),
+        "a RuleFact into a layer: {committed:?}"
+    );
+    assert!(
+        held_in_tab().is_empty(),
+        "nothing is written into the layer"
+    );
+
+    let mut recorded = Changes::new();
+    recorded.record_in(
+        tab.clone(),
+        names_attr(),
+        rule.this(),
+        map.encode(),
+        dialog_corpus::Cardinality::Many,
+    );
+    let committed = stack
+        .transaction()
+        .assert(recorded)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        refused(&committed),
+        "a recorded map into a layer: {committed:?}"
+    );
+    assert!(
+        held_in_tab().is_empty(),
+        "nothing is written into the layer"
+    );
+    branch.refresh(operator).await?;
+    assert_eq!(branch.revision(), head, "nothing is written to the branch");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_lands_a_channel_rule_and_refuses_a_layered_map_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    layered_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lands_a_channel_rule_and_refuses_a_layered_map_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    layered_scenario(&session, &peer).await
 }

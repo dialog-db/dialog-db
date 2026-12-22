@@ -676,8 +676,12 @@ impl<Q: Application> Subscription<Q> {
     /// make, each once and in one order, so the order they were laid in
     /// does not name it apart. Two
     /// subscriptions of one query with different statements laid answer
-    /// differently, and are named apart. `None` when the query, or what
-    /// is laid, has no encoding to hash.
+    /// differently, and are named apart. A rule's source map is no part
+    /// of what names it ([`laid_writes`]): one rule laid under two
+    /// spellings is one identity, and the two subscriptions answer alike,
+    /// though a refusal of the rule may be said in either spelling
+    /// (`EvaluationError::RefusedRule`'s text differs). `None` when the
+    /// query, or what is laid, has no encoding to hash.
     pub fn identity(&self) -> Option<QueryHash>
     where
         Q: Serialize,

@@ -422,9 +422,9 @@ impl Statement for RuleFact {
 /// over the body's attributes that lets commit-time dispatch close its
 /// trigger footprint over derivation. Beside them, the rule's source
 /// map, where it has one ([`SourceMap`](crate::rule::source::SourceMap)):
-/// its variables as its author wrote them, an entity of its own that is
-/// no part of the rule's identity. Retracting the same rule erases those
-/// facts, uninstalling it.
+/// its variables as its author wrote them, one `dialog.source/names` fact
+/// on the rule's own entity that is no part of the rule's identity.
+/// Retracting the same rule erases those facts, uninstalling it.
 ///
 /// A rule that holds a pattern is stored as any other, its body in
 /// format 5 (see [`body`](crate::rule::body)).

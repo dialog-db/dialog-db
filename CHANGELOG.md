@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
-[#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone 1.2).
+[#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone "0.6 · Source maps").
 
 A rule is stored in its canonical spelling, which renames every
 variable but `this` to `~N`, so a refusal read from a stored body said
@@ -57,7 +57,9 @@ What this changes for you:
 - A rule laid over a query (`QueryLayer::with`, a subscription's
   `with`) writes its map into the query's overlay beside its body, as
   `QueryLayer::changes` shows, and a subscription's identity leaves maps
-  out: two spellings of one rule laid are one subscription.
+  out: two spellings of one rule laid are one subscription, whose
+  `EvaluationError::RefusedRule` may name the variable in either
+  spelling.
 - A rule with no map, one decoded from its stored body or stored by an
   earlier release, is said in its stored names, `?~1`, as before.
   `Branch::upgrade_rules` writes no map.
@@ -75,8 +77,11 @@ What this changes for you:
 - `dialog.source/*` is reserved: a `dialog.source/names` fact a local
   commit asserts is refused, `CommitError::Fact(ReservedRelation)`,
   however it is written (an application's write, a hand-made
-  `RuleFact`, a batch recording one) and beside a rule's body or not,
-  since no rule a commit accepts carries a map. `RuleFact` asserts a map
+  `RuleFact`, a batch recording one), into the primary or a session or
+  durable layer, and beside a rule's body or not, since no rule a commit
+  accepts there carries a map. A channel is not checked: a rule written
+  into one is the channel's data for a tick, runs nowhere, and lands with
+  the map its statement writes. `RuleFact` asserts a map
   as an application's write and withdraws one as the engine's own.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`

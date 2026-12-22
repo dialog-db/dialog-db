@@ -3768,16 +3768,18 @@ impl<'a> QueryEnv<'a> {
                 }
             }
         };
+        let picked = |maps: Vec<Value>| source::pick_against(maps, &bodies);
+        // The overlay first: the layers are read only where it holds no
+        // map that reads.
         let laid = source::map_values(self.overlay.scan(&source::maps_of(rule)));
-        let held = source::map_values(self.held_facts(source::maps_of(rule)).await?);
-        for maps in [laid, held] {
-            for variables in &bodies {
-                if let Some(map) = source::pick(maps.clone(), variables.as_ref()).map {
-                    return Ok(error.written(&map));
-                }
-            }
+        if let Some(map) = picked(laid) {
+            return Ok(error.written(&map));
         }
-        Ok(error)
+        let held = source::map_values(self.held_facts(source::maps_of(rule)).await?);
+        Ok(match picked(held) {
+            Some(map) => error.written(&map),
+            None => error,
+        })
     }
 
     /// [`said_as_written`](Self::said_as_written), boxed and asked only
@@ -3825,21 +3827,7 @@ impl<'a> QueryEnv<'a> {
             let known = bodies
                 .as_ref()
                 .map_or(&[][..], |(_, known)| known.as_slice());
-            // A map on an entity holding no body that reads describes no
-            // rule here: one whose body a peer withdrew alone, say.
-            let Some(first) = known.first() else {
-                errors.push((subject, SourceMapError::Orphaned));
-                continue;
-            };
-            // A map reads if it reads against any body held there: an
-            // entity may hold two, and a map describes one of them.
-            if known
-                .iter()
-                .any(|variables| source::read_map(&value, Some(variables)).is_ok())
-            {
-                continue;
-            }
-            if let Err(error) = source::read_map(&value, Some(first)) {
+            if let Err(error) = source::read_against(&value, known) {
                 errors.push((subject, error));
             }
         }
@@ -4012,8 +4000,12 @@ impl<'a> QueryEnv<'a> {
                 )
             {
                 // Said as the caller wrote it: the rule's map is laid
-                // into the overlay with it.
-                let reason = self.said_boxed(rule, reason.clone(), None).await?;
+                // into the overlay with it, and read against the body
+                // refused, the one the overlay gave.
+                let body = source_bytes(self.overlay.scan(&source_selector(rule)));
+                let reason = self
+                    .said_boxed(rule, reason.clone(), body.as_deref())
+                    .await?;
                 return Err(EvaluationError::RefusedRule {
                     rule: rule.to_string(),
                     reason: reason.to_string(),

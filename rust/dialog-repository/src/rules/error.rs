@@ -611,17 +611,21 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
 }
 
 /// Refuse every source map a commit's writes `written` assert, bound for
-/// the primary or into a layer. A map is written only beside a rule whose
-/// head names a layer variable ([`SourceMap`]), and every such rule is
-/// refused by [`refuse_body`], which runs first and reads the map to say
-/// its refusal as written: so no commit that reaches this check installs
-/// a rule carrying a map, and a map it asserts is a write into what
-/// Dialog-DB keeps, a hand-made
+/// the primary or into a session or durable layer. A map is written only
+/// beside a rule whose head names a layer variable ([`SourceMap`]), and
+/// every such rule bound there is refused by [`refuse_body`], which runs
+/// first and reads the map to say its refusal as written: so no commit
+/// that reaches this check installs a rule carrying a map there, and a
+/// map it asserts there is a write into what Dialog-DB keeps, a hand-made
 /// [`RuleFact`](dialog_query::rule::statement::RuleFact) or a batch
 /// recording one, refused as one
 /// ([`DialogCorpusError::ReservedRelation`]). A retraction of a map
-/// passes: a rule's retraction withdraws its own. A map a peer writes
-/// arrives past this check and is read as data (`dialog.source/invalid`).
+/// passes: a rule's retraction withdraws its own. A channel is passed
+/// over, as [`refuse_invalid_rules`] and [`refuse_reserved_shares`] pass
+/// it over: what is written into one is a dispatch, data for one tick
+/// that runs no rule, and a rule written into one carries the map its
+/// statement writes beside its body. A map a peer writes arrives past
+/// this check and is read as data (`dialog.source/invalid`).
 fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
     let names = names_attr();
     let refuse = |of: &Entity| {
@@ -637,7 +641,10 @@ fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
     {
         return refuse(&fact.of);
     }
-    for (_, share) in written.shares() {
+    for (layer, share) in written.shares() {
+        if is_channel(layer) {
+            continue;
+        }
         for (of, the, change) in share.iter() {
             if *the == names && matches!(change, Change::Assert(..)) {
                 return refuse(of);
