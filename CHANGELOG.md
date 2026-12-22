@@ -51,9 +51,14 @@ What this changes for you:
 - Two sums that make one variable, or are tied to one, are both what it
   is: one of naturals and one of integers fit a `natural` and not an
   `integer`.
-- Arithmetic over a variable tied to kinds it cannot compute with is
-  `Error::Unsupported` in every order. The refusal says the same premise
-  and lists the kinds in the same order whatever is written first.
+- A rule's write follows the same meaning where formulas or folds make
+  the variable: `?n` made by a quotient of naturals and by `text/length`,
+  written into a `float32`, is `Error::Mistyped` in every order.
+- Arithmetic over a variable tied to two number types it cannot compute
+  as one, `?n` an integer and a float, is `Error::Unsupported` in every
+  order. One tied to what is no number, a text or a set, is
+  `Error::Mistyped` in every order. The refusal says the same premise and
+  lists the types in the same order whatever is written first.
   Several premises alike but for their variables' names are counted and
   their form is said, as a head fold's refusal does.
 
