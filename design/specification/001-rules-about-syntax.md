@@ -240,6 +240,8 @@ to it:
   (assert (?todo :todo/done true)))
 ```
 
+The section "Forms inside a form" states where such a form is looked for.
+
 An operator without a namespace, such as `concept` or `deduce`, belongs to
 Dialog. Only the implementation's own rules may be for such an operator.
 
@@ -291,8 +293,11 @@ forms that the form becomes. It happens when a document is compiled.
 6. Expansion ends at core forms. An expansion is itself a form, and it is
    expanded in turn. A form that no rule expands must be a core form, or it is
    refused as unmatched.
-7. Expansion is bounded. A form that does not reach core forms within a bound
-   is refused. The bound counts matches, so it is the same in every order.
+7. Expansion is bounded. A step is one match applied to one form. A form is
+   refused when a chain of steps from it to its core forms is longer than a
+   bound. The bound counts the steps of one chain, and never every match that
+   was tried. So it is the same in every order of the rules, and for every
+   method of expanding.
 8. Compiled forms stay. Expansion happens only when a document is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
@@ -318,6 +323,62 @@ form is ambiguous.
 Two rules for `concept` can stand together when one ends at a `claim` and the
 other ends at a `deduce`. Two rules that each rewrite another part of one form
 agree when both orders of rewriting end at the same core forms.
+
+Every match must end at core forms. Suppose a plain rule for `deduce` takes any
+head, and so also matches a head that is written without a subject. Its
+expansion ends at a form that is no core form. The form is then refused, though
+the rule of the section "Operators and who may define them" expands it. So the
+pattern of the plain rule names a head of three parts,
+`(deduce (?s ?r ?v) ... ?premises)`, and the two rules match different forms.
+
+### Forms inside a form
+
+A form inside a form is an application whose operator is a reference. It can
+stand at any depth of the tree, outside every backtick. A rule about syntax
+matches it as it matches a top-level form.
+
+- A form inside a backtick is syntax that a rule holds. It is not expanded
+  where it stands. It is expanded once a match has written it into an
+  expansion.
+- A match on a form inside puts its expansion in the place where that form
+  stood. Nothing else of the form around it changes.
+- A form inside that no rule matches stays as it is. What compiles the core
+  form around it accepts it or refuses it.
+- An application that an author means as data must be written inside a
+  backtick. Outside one, a rule for its operator expands it.
+
+For example, with a rule that expands `(app/overdue ?t)` to
+`(?t :todo/overdue true)`, the `unless` of this form holds that fact once the
+form is compiled:
+
+```clj
+(deduce (?t :app/on-time true)
+  (?t :todo/title ?x)
+  (unless (app/overdue ?t)))
+```
+
+A form is expanded before the forms inside it, as the section "Operators and
+who may define them" states. So a form inside is expanded only when no rule
+matches a form around it.
+
+Open: whether the forms around a form inside are tried again once it is
+expanded. The exploration proposes that they are. A library's form in a head
+can expand to a head that is written without a subject, and the rule for
+`deduce` that gives such a head its subject has to apply after it. The
+algorithm below follows this proposal.
+
+Open: two matches on one form inside. The exploration proposes that they are
+two readings of one place, and that they are compared as invariant 4 states,
+by the core forms that the top-level form ends at under each.
+
+Open: a form inside whose operator has rules, none of which matches. The
+exploration proposes that it is refused as unmatched, with the known forms of
+its operator, unless it is a core form.
+
+Open: where a diagnostic of a form inside points. The exploration proposes the
+path of that form in the top-level form, followed by the path of the part in
+it. A form that an expansion wrote has no span, and points at the form that
+the expansion replaced.
 
 ### Ambiguity
 
@@ -373,26 +434,39 @@ when no expansion holds for the form:
 
 ### Algorithm
 
-To expand a form, given a form `F` (a tree) and the rules about syntax in force
-`R` (a set), perform the following steps. They return a set of core forms, or
-the errors that refuse `F`.
+To expand a form, given a form `F` (a tree), the rules about syntax in force
+`R` (a set) and a count of steps `n` that starts at zero, perform the following
+steps. They return a set of core forms, or the errors that refuse `F`.
 
-1. Find every match of a rule in `R` that concludes an expansion of `F`.
-2. Find every match of a rule in `R` that concludes an error or a warning of
-   `F`, with the expansions of step 1 known.
-3. If step 2 found an error, return every error that it found.
-4. If step 1 found no match, return `F` when it is a core form.
-5. If step 1 found no match, return the unmatched error.
-6. For each match of step 1, expand every form of its expansion with these
-   steps, and count each match against the bound. The core forms they return are
-   the result of the match.
-7. If the count passes the bound, return the bound error.
-8. If step 6 returned an error for a form, return that error.
-9. For each kind of core form, compare the core forms of that kind among the
-   results that hold one. If two results differ, return the ambiguity error for
-   their rules.
-10. Return the core forms of every result, each equal one once, with the
+1. If `n` is greater than the bound, return the bound error.
+2. Find every match of a rule in `R` that concludes an expansion of `F`.
+3. Find every match of a rule in `R` that concludes an error or a warning of
+   `F`, with the expansions of step 2 known.
+4. If step 3 found an error, return every error that it found.
+5. If step 2 found a match, then for each match expand every form of its
+   expansion with these steps and the count `n + 1`. The core forms they return
+   are the result of the match. Continue at step 10.
+6. Find the forms inside `F` that a rule in `R` matches, and that stand inside
+   no other such form.
+7. If step 6 found none, return `F` when it is a core form, and the unmatched
+   error when it is not.
+8. Find every match that concludes an error or a warning of a form that step 6
+   found. If one concludes an error, return every such error.
+9. For each form that step 6 found, and each match that concludes an expansion
+   of it, put that expansion in the place of the form. Expand the form that
+   this gives with these steps and the count `n + 1`. The core forms returned
+   are the result of the match.
+10. If a step returned an error for a form, return that error.
+11. For each kind of core form, compare the core forms of that kind among the
+    results that hold one. If two results differ, return the ambiguity error for
+    their rules.
+12. Return the core forms of every result, each equal one once, with the
     occurrence of `F`.
+
+Steps on two forms that stand in different parts of `F` give the same result
+in either order, unless a rule matches a form around them after the first
+step. So an implementation need not take every order. It reports the bound as
+these steps count it.
 
 ## Diagnostics
 
@@ -446,6 +520,9 @@ are committed.
   invariant 7 refuses the form.
 - A peer cannot change Dialog's own forms, because a peer's rule for an
   operator without a namespace is set aside.
+- A rule for an operator expands a form of that operator wherever it stands
+  outside a backtick, also inside a form that another library defines. An
+  author who means such a form as data writes it inside a backtick.
 - A rule reads only its form and the claims in force. So a rule cannot copy
   other data of the database into a compiled form.
 - The database never stores the source text. A source map keeps the names as
@@ -547,6 +624,26 @@ Setup: one rule expands `(app/outer (app/inner ?x))` to a `deduce` that holds
 `(app/outer (app/inner 1))`. Pass: the first rule applies, and the second does
 not.
 
+### A form inside is expanded at any depth
+
+Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds
+`(unless (app/overdue ?t))` among its premises. Pass: the compiled rule holds
+that fact as a premise that must not hold.
+
+### A form inside a backtick is not expanded
+
+Setup: a rule for `app/overdue`, and a second rule about syntax whose pattern
+holds `(app/overdue ?t)` inside its backtick. Pass: the second rule is stored
+with its pattern as written.
+
+### A plain rule and a rule for a head without a subject match different forms
+
+Setup: the rule of the section "Operators and who may define them", and a rule
+that expands `(deduce (?s ?r ?v) ... ?premises)` to its core form. Compile
+`(deduce (:grocery/toggle {:item ?i}) (?i :grocery/item ?x))`. Pass: the form
+compiles to one record, and its head has the subject that the first rule
+introduced.
+
 ### A document's rule for an operator without a namespace is refused
 
 Setup: a document asserts a rule for `greet`. Pass: the rule is refused, with
@@ -563,6 +660,13 @@ the rule as set aside.
 Setup: a rule that expands `(app/loop ?x)` to `(app/loop (app/loop ?x))`.
 Pass: the form is refused at the bound, with the same error in every order of
 the rules.
+
+### The bound counts one chain of steps
+
+Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds eight
+such forms among its premises, each with another variable. Pass: the least
+bound that accepts the form is eight more than the least bound that accepts
+the same form without those premises.
 
 ### A fresh variable is new in each use
 

@@ -232,6 +232,35 @@ Proposal 2. A rule about syntax takes only forms of its own operator, never the 
 
 What stays possible under both: a member's rule that adds a form of another kind, an `induce` beside a badge's `deduce`, is kept without an error.
 
+## Forms inside a form, and a review of specification 001 (a second session, 2026-12-22)
+
+A second session reviewed specification 001 at `f88e952` and again at `f72dfa1`, and put three questions to Irakli. What it ran is in [simulator/bound.py](simulator/bound.py).
+
+Decided, Irakli (2026-12-22):
+- "Libraries too", asked whether a library can define sugar that sits inside another form. Read with the rule above: a library's rule says what its own form becomes where it stands, and changes nothing of the form around it. The question said "as `unless` does", and `unless` moved a premise to another part of its rule, which the rule above gives no library. To confirm that in place is all he meant.
+- "Complete expansions", to the question proposal 1 above answers, asked before the session had read his answer on this branch.
+- "Anywhere outside quote", asked where the forms inside a form are looked for. The other option, which the session recommended, was only where a core form takes a premise or a head. So an application whose operator is a reference is expanded at any depth outside a backtick, and a form that is meant as data is quoted.
+
+Taken by the session, to confirm. Each is an "Open:" note or a changed line of specification 001:
+- The bound counts the steps of one chain, and not every match that was tried. Counting matches makes the bound depend on the method. With n parts of one form, each rewritten by a match of its own, the algorithm read literally counts 64 matches at n = 4, 109,600 at 8 and 1.3 billion at 12. Expanding each distinct form once counts 32, 1,024 and 24,576. The longest chain is n. The model `expand.py` already counts a chain (`fuel`).
+- Outer first is decided above ("a macro reads the parts of its form as written"). Added to it: after a form inside is expanded, the forms around it are tried again. A library's form in a head can expand to a head without a subject, and the `deduce` rule that gives it one has to apply after it.
+- Two matches on one form inside are two readings of one place, compared by what the top-level form ends at under each. A form inside has no kind of its own. A premise that two libraries expand differently is then refused and never merged, which is the pitfall Irakli named ("an incoherent set").
+- A form inside whose operator has rules, none of which matches, is refused as unmatched. One whose operator has no rule is left to what compiles the core form around it.
+- A diagnostic of a form inside points at that form's path in the top-level form, followed by the part's path in it. A form that an expansion wrote points at the form the expansion replaced, as `Member::made` does today (`phase/core.rs` on `feat/notation-integration`).
+- Every match must end at core forms, so a plain rule beside a more specific one names what it takes. Modelled: the specification's rule for a head without a subject, beside a plain `deduce` rule that takes any head, refuses every such head. With the plain rule taking a head of three parts, the form compiles. This follows from proposal 1. The specification states it as a consequence, with a conformance case.
+
+Found by the session and not yet answered in the specification, to examine one at a time:
+1. Negation is not stratified. `unless` over `:syntax/expansion` is allowed in any rule, and in a rule that concludes an expansion it says `p` holds when `p` does not. The algorithm gives it only to rules that conclude an error or a warning.
+2. Which rules about syntax are in force for the document that defines them, above all a rule that an expansion of the same document gives.
+3. A stored fact of `:syntax/expansion` or `:syntax/error`. `form:F` is named by content, so a peer can assert one about a form it knows. Nothing says these relations are read only from the temporary layer and from deduction.
+4. `:at ?part` binds a node and not a place: in `(f 1 1)` it cannot say which `1`.
+5. `(relation ?r)`. The prelude's test is of a shape, "a relation written in full, a dotted domain and a name" (`phase/prelude.clj`). The specification calls it a claim in force, and under that reading a concept compiles differently once its claim exists.
+6. The reader has no grammar. The tree has no node for a set, though `#{}` is used, and none for the backtick. No labelled term is shown, and `?_` is written beside `_`.
+7. "Two core forms are equal when they compile to the same record" rests on a specification of the core forms that is not written, and specification 001 builds only on 000.
+8. `expand.py`'s `lift_unless` returns the first `unless` only, so no case ran two bindings of one rule, and no case has a form inside a form.
+
+Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
+
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
 
 Each: what an author writes, what it expands to, and the macro written as the base spelling (relations, backtick, refinement in place). `~@?x` is the splice Irakli's 2026-11-26 decision allows "if it comes for free"; it stands for today's `... ?x`.
