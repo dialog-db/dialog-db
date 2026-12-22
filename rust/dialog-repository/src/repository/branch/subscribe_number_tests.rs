@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_corpus::{Entity, Value};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::{AttributeStatement, Relation};
 use dialog_query::concept::descriptor::{ConceptConclusion, ConceptDescriptor};
 use dialog_query::concept::query::ConceptQuery;
@@ -285,4 +286,181 @@ async fn it_follows_a_number_a_recursive_relation_is_joined_by() -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+/// Where a claim beside the number arrives from.
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    /// A commit of the branch itself.
+    Commit,
+    /// The session's own layer over the branch.
+    Layer,
+    /// A pull of what another branch holds.
+    Peer,
+}
+
+/// Every entity marked and holding `value` in its one-valued cell.
+fn select_pair(value: Term<Any>) -> Result<ConceptQuery> {
+    let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
+        "mark": { "the": "mark/value", "as": "boolean:", "cardinality": "many" },
+        "value": { "the": "cell/value", "as": "natural:", "cardinality": "one" }
+    } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("mark".into(), Term::var("mark"));
+    terms.insert("value".into(), value);
+    Ok(ConceptQuery { predicate, terms })
+}
+
+/// The rule that puts the concept of [`select_pair`] on a cycle: it concludes
+/// `head` from the concept itself. No `none/next` is stored, so it concludes
+/// nothing and changes no answer.
+fn cycling(head: &[&str]) -> Result<DeductiveRule> {
+    let pair = serde_json::to_value(select_pair(Term::var("value"))?.predicate)?;
+    let mut with = serde_json::Map::new();
+    for field in head {
+        with.insert(field.to_string(), pair["with"][field].clone());
+    }
+    let mut again = serde_json::Map::new();
+    again.insert("this".into(), variable("next"));
+    again.insert("mark".into(), variable("mark"));
+    again.insert("value".into(), variable("value"));
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": with },
+        "when": [
+            premise(Spelled::Concept, "none/next", "entity:", "this", variable("next")),
+            { "assert": pair, "where": again },
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A one-valued cell holds a `1`. A claim beside it that its `natural` type
+/// does not read, a text or a `-3`, takes no part in the cell: wherever it
+/// comes from, while it is there and once it is taken back, the entity
+/// answers. A `1.5` beside it is read as `1`, and is not the number `1`.
+/// Each is asked through a concept on a cycle of rules, live and anew, and
+/// answers as the concept on none does.
+async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let held = Entity::new()?;
+    let cell = the!("cell/value");
+    let mut index = 0;
+    for from in [Origin::Commit, Origin::Layer, Origin::Peer] {
+        for head in [&["mark", "value"][..], &["mark"][..]] {
+            for beside in [
+                Value::String("x".into()),
+                Value::SignedInt(-3),
+                Value::Float(1.5),
+            ] {
+                let read = matches!(beside, Value::Float(_));
+                let beside = fact(&cell, &held, beside);
+                index += 1;
+                let branch = repo
+                    .branch(&*format!("read-{index}"))
+                    .open()
+                    .perform(session)
+                    .await?;
+                let source = repo
+                    .branch(&*format!("peer-{index}"))
+                    .open()
+                    .perform(session)
+                    .await?;
+                let written = match from {
+                    Origin::Peer => &source,
+                    _ => &branch,
+                };
+                written
+                    .transaction()
+                    .assert(fact(&the!("mark/value"), &held, Value::Boolean(true)))
+                    .assert(fact(&cell, &held, Value::UnsignedInt(1)))
+                    .commit()
+                    .publish()
+                    .perform(session)
+                    .await?;
+                if matches!(from, Origin::Peer) {
+                    branch.set_upstream(&source).perform(session).await?;
+                    branch
+                        .pull(crate::Download::MinimalRanges)
+                        .perform(session)
+                        .await?;
+                }
+
+                let rule = cycling(head)?;
+                let mut lives = Vec::new();
+                for (written_out, term) in [
+                    (false, Term::var("value")),
+                    (true, Term::Constant(Value::UnsignedInt(1))),
+                ] {
+                    let query = select_pair(term)?;
+                    let live = branch.subscribe(query.clone()).with(rule.clone());
+                    lives.push((written_out, query, live, BTreeSet::new()));
+                }
+                for present in [false, true, false] {
+                    match (from, present) {
+                        (Origin::Layer, true) => {
+                            branch.overlay().assert(beside.clone())?;
+                        }
+                        (Origin::Layer, false) => {
+                            branch.overlay().retract(beside.clone())?;
+                        }
+                        _ => {
+                            let transaction = written.transaction();
+                            let transaction = match present {
+                                true => transaction.assert(beside.clone()),
+                                false => transaction.retract(beside.clone()),
+                            };
+                            transaction.commit().publish().perform(session).await?;
+                        }
+                    }
+                    if matches!(from, Origin::Peer) {
+                        branch
+                            .pull(crate::Download::MinimalRanges)
+                            .perform(session)
+                            .await?;
+                    }
+                    for (written_out, query, live, standing) in &mut lives {
+                        let case = format!(
+                            "{from:?} {head:?} {:?} present: {present} written out: {written_out}",
+                            beside.is
+                        );
+                        if let Some(delta) = live.poll(session).await? {
+                            for gone in entities(&delta.retracted) {
+                                standing.remove(&gone);
+                            }
+                            standing.extend(entities(&delta.asserted));
+                        }
+                        let anew = branch.query().with(rule.clone()).select(query.clone());
+                        let anew = entities(&anew.perform(session).try_vec().await?);
+                        let off = branch.query().select(query.clone());
+                        let off = entities(&off.perform(session).try_vec().await?);
+                        // The `1.5` is the newer number while it is there.
+                        let found = !(read && present && *written_out);
+                        assert_eq!(off.contains(&held), found, "on no cycle: {case}");
+                        assert_eq!(anew, off, "asked anew: {case}");
+                        assert_eq!(*standing, off, "live: {case}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`beside_scenario`] on the volatile provider.
+#[dialog_common::test]
+async fn it_elects_a_number_beside_other_claims_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    beside_scenario(&session, &peer).await
+}
+
+/// [`beside_scenario`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_elects_a_number_beside_other_claims_on_a_volatile_branch`
+/// runs the same scenario.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_elects_a_number_beside_other_claims_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    beside_scenario(&session, &peer).await
 }

@@ -160,11 +160,11 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::as_stored`].
-    pub(crate) fn as_stored(self) -> Self {
+    /// See [`AttributeQueryAll::holding_stored`].
+    pub(crate) fn holding_stored(self) -> Self {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.as_stored()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.as_stored()),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.holding_stored()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.holding_stored()),
         }
     }
 

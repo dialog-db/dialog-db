@@ -123,7 +123,7 @@ pub struct AttributeQueryAll {
     /// interval without it keeps the meaning it has with no comparison.
     ranged: bool,
     /// Whether a number is bound as it is stored rather than as the type of
-    /// `is` reads it, set with [`as_stored`](Self::as_stored). The type
+    /// `is` reads it, set with [`holding_stored`](Self::holding_stored). The type
     /// decides which rows are read, and which one an election picks, either
     /// way.
     stored: bool,
@@ -381,7 +381,7 @@ impl AttributeQueryAll {
     }
 
     /// The value term as a row binds it: with no type where a number is
-    /// bound [as it is stored](Self::as_stored).
+    /// bound [as it is stored](Self::holding_stored).
     pub(crate) fn bound_is(&self) -> Term<Any> {
         match self.is.name() {
             Some(name) if self.stored => Term::<Any>::var(name),
@@ -392,7 +392,7 @@ impl AttributeQueryAll {
     /// Return a copy that binds a number as it is stored, for a reader that
     /// reads it through the type itself. It reads and elects among the rows
     /// this scan does: a claim its type does not read takes no part.
-    pub(crate) fn as_stored(self) -> Self {
+    pub(crate) fn holding_stored(self) -> Self {
         Self {
             stored: true,
             ..self

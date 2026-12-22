@@ -114,8 +114,15 @@ impl Conjunction {
     pub(crate) fn reading_stored(&self) -> Self {
         let mut plan = self.clone();
         for step in &mut plan.steps {
-            if let Plan::Scan(_, query) = step {
-                **query = (**query).clone().as_stored();
+            match step {
+                Plan::Scan(_, query) => **query = (**query).clone().holding_stored(),
+                Plan::Concept(header, query) => {
+                    if let Some((stored, narrowing)) = query.holding_stored() {
+                        *query = stored;
+                        header.narrowing = Some(narrowing);
+                    }
+                }
+                _ => {}
             }
         }
         plan

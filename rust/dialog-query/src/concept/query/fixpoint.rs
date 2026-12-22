@@ -565,6 +565,16 @@ pub(crate) fn read_out(rows: Vec<Answer>, descriptor: &ConceptDescriptor) -> Vec
         .collect()
 }
 
+/// Each of `rows` holding its numbers as they were stored or concluded, as
+/// they were before their types read them ([`read_out`]).
+pub(crate) fn hold(rows: &mut [Answer]) {
+    for answer in rows {
+        if let Some(held) = answer.held.take() {
+            answer.row = *held;
+        }
+    }
+}
+
 /// Mark each of `rows` ([`read_out`]) that reads as a row before it: two
 /// numbers of one cell that a field's type reads as one are one row to a
 /// read of the field, and two only to a number written out.
@@ -901,7 +911,7 @@ where
                         queue.push(query.predicate.clone());
                         occurrences.push(query);
                     }
-                    None if stored => base.push(as_stored(premise)),
+                    None if stored => base.push(holding_stored(premise)),
                     None => base.push(premise.clone()),
                 }
             }
@@ -930,10 +940,10 @@ where
 }
 
 /// `premise`, a scan of stored facts, with its value read as it is stored.
-fn as_stored(premise: &Premise) -> Premise {
+fn holding_stored(premise: &Premise) -> Premise {
     match premise {
         Premise::Assert(Proposition::Attribute(query)) => Premise::Assert(Proposition::Attribute(
-            Box::new((**query).clone().as_stored()),
+            Box::new((**query).clone().holding_stored()),
         )),
         premise => premise.clone(),
     }
@@ -1021,9 +1031,9 @@ where
     // has nothing left to join (a stage over no rows costs its plan and
     // nothing else), so the rows after it only replay.
     // The concept's own rule reads each value as it is stored.
-    let as_stored = Arc::new(TypeEnv::default());
+    let untyped = Arc::new(TypeEnv::default());
     let types = match split.stored {
-        true => &as_stored,
+        true => &untyped,
         false => &split.rule.analysis().types,
     };
     while !base.is_empty() || !siblings.is_empty() {
@@ -1037,6 +1047,10 @@ where
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
+            let plan = match split.stored {
+                true => plan.reading_stored(),
+                false => plan,
+            };
             partials = evaluate_stage(&plan, partials, env, descent).await?;
             scope.extend(&plan.binds);
             stages.push(Stage::Plan(plan));
@@ -1498,7 +1512,7 @@ fn pattern_slot<T: Typed>(
         && operands.contains(name)
     {
         // The row holds what the premise read of the value: a concept's own
-        // rule holds it as it is stored ([`as_stored`]).
+        // rule holds it as it is stored ([`holding_stored`]).
         let value = match term.kind() {
             Some(kind) => match kind.view(value) {
                 Some(read) => read,

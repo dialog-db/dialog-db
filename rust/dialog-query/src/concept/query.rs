@@ -176,7 +176,7 @@ fn read_as(kind: &Kind, value: &mut Value) -> bool {
 /// `false` when `kind` does not read it. A row that binds no value, or
 /// binds it absent, is left to the caller's terms. The value is read
 /// in place, and copied only when `kind` has to view it.
-fn read_bound_as(kind: &Kind, row: &mut Match) -> Result<bool, EvaluationError> {
+fn read_bound_as(kind: &Kind, row: &mut Match, stored: bool) -> Result<bool, EvaluationError> {
     match row.view(ConceptDescriptor::VALUE) {
         None | Some(None) => return Ok(true),
         Some(Some(view)) => {
@@ -193,7 +193,9 @@ fn read_bound_as(kind: &Kind, row: &mut Match) -> Result<bool, EvaluationError> 
     if !read_as(kind, &mut value) {
         return Ok(false);
     }
-    row.rebind(ConceptDescriptor::VALUE, value);
+    if !stored {
+        row.rebind(ConceptDescriptor::VALUE, value);
+    }
     Ok(true)
 }
 
@@ -225,6 +227,19 @@ pub struct ConceptNarrowing {
     /// numeric value read through the field's declared lens, so
     /// `merge_parameters` must check `Value::same_number` on those fields.
     pub(crate) exact_fields: Vec<String>,
+    /// Whether the read of an attribute concept binds a number as it is
+    /// stored or concluded, for a reader that reads it through the type the
+    /// field declares itself: a concept's own rule, whose row a number
+    /// written out is met by ([`ConceptQuery::holding_stored`]). The type decides
+    /// which rows are read and elected among either way.
+    pub(crate) stored: bool,
+}
+
+impl ConceptNarrowing {
+    /// Whether `narrowing` reads numbers [as stored](Self::stored).
+    fn reads_stored(narrowing: Option<&Self>) -> bool {
+        narrowing.is_some_and(|narrowing| narrowing.stored)
+    }
 }
 
 fn is_whole_number(vt: Type) -> bool {
@@ -1052,7 +1067,10 @@ impl ConceptQuery {
                         table = election.elect_rows(table, name)?;
                     }
                 }
-                fixpoint::mark_repeats(&mut table);
+                match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
+                    true => fixpoint::hold(&mut table),
+                    false => fixpoint::mark_repeats(&mut table),
+                }
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1067,9 +1085,10 @@ impl ConceptQuery {
                         }
                     }
                     if widen && !matched {
-                        if let Some(row) = widened(&input, &app.terms)? {
-                            yield row;
-                        }
+                        let Some(row) = widened(&input, &app.terms)? else {
+                            continue;
+                        };
+                        yield row;
                     }
                 }
                 return;
@@ -1108,10 +1127,11 @@ impl ConceptQuery {
                 evaluations::note();
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
+                let stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
                 let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, exact }, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact }, descent) {
                     yield merged?;
                 }
                 return;
@@ -1156,7 +1176,7 @@ impl ConceptQuery {
                     );
                     let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                     let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, exact }, descent)
+                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact }, descent)
                 };
                 for await merged in read {
                     yield merged?;
@@ -1188,14 +1208,15 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, exact: exact.clone() }, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone() }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
                     if !matched {
-                        if let Some(row) = widened(&input, &app.terms)? {
-                            yield row;
-                        }
+                        let Some(row) = widened(&input, &app.terms)? else {
+                            continue;
+                        };
+                        yield row;
                     }
                 }
             } else {
@@ -1210,7 +1231,7 @@ impl ConceptQuery {
                         stream::iter(rows)
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, exact }, descent);
+                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1245,6 +1266,9 @@ impl ConceptQuery {
         bounds: &[(String, Kind)],
         narrowing: Option<&ConceptNarrowing>,
     ) -> Arc<Disjunction> {
+        if ConceptNarrowing::reads_stored(narrowing) && rules.plans_implicit() {
+            return Arc::new(rules.plan(seeds, row).reading_stored());
+        }
         if bounds.is_empty() {
             return narrow_arc_disjunction(rules.plan(seeds, row), narrowing);
         }
@@ -1290,7 +1314,7 @@ impl ConceptQuery {
                 let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
-                let reading = Reading { elect: None, widen: false, declared: None, exact };
+                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact };
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
@@ -1332,6 +1356,7 @@ impl ConceptQuery {
             elect,
             widen,
             declared,
+            stored,
             exact,
         } = reading;
         let key_operand = entry_key();
@@ -1364,7 +1389,7 @@ impl ConceptQuery {
                         )
                     })?;
                     if let Some(kind) = &declared
-                        && !read_bound_as(kind, &mut result)?
+                        && !read_bound_as(kind, &mut result, stored)?
                     {
                         return Ok(None);
                     }
@@ -1406,7 +1431,7 @@ impl ConceptQuery {
                     continue;
                 }
                 if let Some(kind) = &declared
-                    && !read_bound_as(kind, &mut result)?
+                    && !read_bound_as(kind, &mut result, stored)?
                 {
                     continue;
                 }
@@ -1495,9 +1520,10 @@ impl ConceptQuery {
                 let callers = mem::take(&mut *callers.lock().expect("callers lock"));
                 for caller in callers {
                     if !matched.contains(&(Arc::as_ptr(&caller) as usize)) {
-                        if let Some(row) = widened(&caller, &back)? {
-                            yield row;
-                        }
+                        let Some(row) = widened(&caller, &back)? else {
+                            continue;
+                        };
+                        yield row;
                     }
                 }
             }
@@ -1573,6 +1599,7 @@ impl ConceptQuery {
             // Which conjunction of the plan reads the stored claims; each
             // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
+            let holds = ConceptNarrowing::reads_stored(narrowing.as_deref());
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1640,7 +1667,7 @@ impl ConceptQuery {
                                     layered.plan(&app.seeds(true), &input),
                                     narrowing.as_deref(),
                                 );
-                                let plan = match (written.is_some(), stored_first) {
+                                let plan = match (holds || written.is_some(), stored_first) {
                                     (true, true) => Arc::new(plan.reading_stored()),
                                     _ => plan,
                                 };
@@ -1654,7 +1681,7 @@ impl ConceptQuery {
                     None => {
                         let plan = stored.get_or_insert_with(|| {
                             let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
-                            match (written.is_some(), stored_first) {
+                            match (holds || written.is_some(), stored_first) {
                                 (true, true) => Arc::new(plan.reading_stored()),
                                 _ => plan,
                             }
@@ -1837,7 +1864,10 @@ impl ConceptQuery {
                     }
                 }
                 if let Some(kind) = &declared {
-                    candidates.retain_mut(|candidate| read_as(kind, &mut candidate.value));
+                    candidates.retain_mut(|candidate| match holds {
+                        true => kind.reads(&candidate.value),
+                        false => read_as(kind, &mut candidate.value),
+                    });
                 }
                 if let Some(kind) = &lens {
                     candidates.retain(|candidate| kind.reads(&candidate.value));
@@ -2036,6 +2066,27 @@ impl ConceptQuery {
     /// that rounds or narrows a number takes none
     /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
     /// The comparison still filters each row, as it does for every field here.
+    /// This read binding its number as it is stored or concluded, and the
+    /// narrowing that says so; `None` where it reads no relation declared as
+    /// a number, and so binds what it holds already.
+    pub(crate) fn holding_stored(&self) -> Option<(Self, Arc<ConceptNarrowing>)> {
+        let (name, field) = self.predicate.attribute_field()?;
+        field
+            .content_type()
+            .filter(|declared| declared.is_number())?;
+        let mut query = self.clone();
+        if let Some(bound) = self.terms.get(name).and_then(Term::name) {
+            let bound = Term::var(bound.to_string());
+            query.terms.insert(name.to_string(), bound);
+        }
+        let narrowing = ConceptNarrowing {
+            fields: Vec::new(),
+            exact_fields: Vec::new(),
+            stored: true,
+        };
+        Some((query, Arc::new(narrowing)))
+    }
+
     /// Plan-time narrowing for this concept read: undeclared fields narrowed
     /// by the surrounding rule's `TypeEnv` (keyed by canonical field name),
     /// and whether any declared field is bound to a caller variable carrying a
@@ -2107,6 +2158,7 @@ impl ConceptQuery {
             None
         } else {
             Some(Arc::new(ConceptNarrowing {
+                stored: false,
                 fields,
                 exact_fields,
             }))
@@ -2731,6 +2783,9 @@ struct Reading {
     /// ([`read_as`]) where a rule derives the rows; `None` for a plan of
     /// the stored scan alone, which already reads through it.
     declared: Option<Kind>,
+    /// Whether a value `declared` reads is left as it was concluded
+    /// ([`ConceptNarrowing::stored`]).
+    stored: bool,
     /// The declared fields a caller's narrowed variable must read
     /// exactly ([`ConceptNarrowing::exact_fields`]); `None` when it reads
     /// none.

@@ -721,10 +721,10 @@ impl AttributeQueryOnly {
         self.query.bound_is()
     }
 
-    /// See [`AttributeQueryAll::as_stored`].
-    pub(crate) fn as_stored(self) -> Self {
+    /// See [`AttributeQueryAll::holding_stored`].
+    pub(crate) fn holding_stored(self) -> Self {
         Self {
-            query: self.query.as_stored(),
+            query: self.query.holding_stored(),
             ranking: self.ranking,
         }
     }
