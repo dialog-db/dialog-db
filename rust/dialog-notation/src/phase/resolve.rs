@@ -156,7 +156,7 @@ pub struct Resolved {
 /// How a fact is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// Read, in `:when` or `:unless`.
+    /// Read, among the premises or under `(unless …)`.
     Read,
     /// Asserted by an `induce`.
     Write,
@@ -276,7 +276,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 return Err((
                     member.written(&[]),
                     Error::Refused(format!(
-                        "{} holds a handler under `:unless`, which binds nothing: markup is \
+                        "{} holds a handler under `unless`, which binds nothing: markup is \
                          bound in `:when`",
                         member.form
                     )),
@@ -1242,7 +1242,7 @@ fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
     Fact::read(&member.form).map_err(|error| (member.written(&[]), error))
 }
 
-/// A premise of `:when` or `:unless`, and its use where it names a
+/// A premise, one under `(unless …)` or not, and its use where it names a
 /// relation.
 pub(crate) fn premise(
     member: &Member,

@@ -348,7 +348,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
 }
 
 /// A command written with no subject where a rule reads, in `:when` or
-/// in `:unless`, is read as the fact of any invocation, `(_
+/// under `(unless …)`, is read as the fact of any invocation, `(_
 /// :todo/complete! {:todo ?todo})`: the rule is the one written with `_`,
 /// and it fires on what is sent. A fact of a relation that is no command
 /// is still refused there (`tests/relations.rs`, `tests/star.rs`).

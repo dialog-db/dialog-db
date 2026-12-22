@@ -2,8 +2,10 @@
 //! (`guide/src/definitions.md`, "The primitive forms, completely").
 //!
 //! ```clj
-//! rule     ::= (deduce {:when set :unless set? :assert set})
-//!           |  (induce {:when set :unless set? :assert set? :retract set?})
+//! form     ::= rule | (assert fact) | (retract fact)
+//! rule     ::= (deduce {:when set :assert set})
+//!           |  (induce {:when set :assert set? :retract set?})
+//! member   ::= premise | (unless premise)
 //! premise  ::= fact | formula | constraint
 //! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
 //! layer    ::= entity | _ | ?name

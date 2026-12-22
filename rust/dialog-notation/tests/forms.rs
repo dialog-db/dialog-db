@@ -1,5 +1,5 @@
 //! The forms over facts in the agreed spelling
-//! (`design/relations/haiku/guide.md`): `assert*` and `retract*`,
+//! (`design/relations/haiku/guide.md`): `assert*` and `retract*` refused,
 //! attributes after a head, formulas and constraints, `concept` named
 //! in the spelling of a fact, a concept reading another, keyed
 //! collections, and a relation named by a variable refused. And the

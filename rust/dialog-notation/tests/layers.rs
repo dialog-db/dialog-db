@@ -578,7 +578,7 @@ async fn it_refuses_a_write_into_any_layer() -> Result<()> {
 /// A layer named by a constant whose name says it is no layer, `:active`
 /// (`active:`, the alias an earlier release had) or `:mail`, is refused
 /// as [`Error::UnknownLayer`] when the document is checked, read in a
-/// rule's `:when` or `:unless`, or written, rather than when Dialog-DB
+/// rule's premises, under `(unless …)` or not, or written, rather than when Dialog-DB
 /// refuses the rule at install.
 #[dialog_common::test]
 async fn it_refuses_a_layer_of_no_scheme() -> Result<()> {
