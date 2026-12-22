@@ -3434,6 +3434,10 @@ impl Scope {
             Some(Term::Entity(layer)) if !field.on_channel() => {
                 terms.insert("in".into(), json!({ "entity:": layer }));
             }
+            // Every layer, said: the engine tells it from no layer said.
+            Some(Term::Blank) => {
+                terms.insert("in".into(), json!({ "?": {} }));
+            }
             Some(_) => return unsupported("is read on a layer a variable or a command names"),
         }
         Ok(json!({ "assert": head, "where": terms }))

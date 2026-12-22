@@ -44,7 +44,7 @@ use serde::de::{self, Deserializer};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::attribute::{Relation, The};
+use crate::attribute::{Relation, The, layer};
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{CorpusRelation, Value};
 use crate::error::TypeError;
@@ -218,7 +218,7 @@ impl Read {
             parameters.insert("key".to_string(), key.clone());
         }
         parameters.insert("cause".to_string(), Term::<Any>::from(&self.cause));
-        parameters.insert("in".to_string(), Term::<Any>::from(&self.layer));
+        parameters.insert("in".to_string(), layer::spelled(&self.layer));
         if self.deduced.name().is_some() {
             parameters.insert("deduced".to_string(), Term::<Any>::from(&self.deduced));
         }
@@ -247,7 +247,7 @@ impl Read {
             cause: change(&Term::<Any>::from(&self.cause))
                 .narrow::<Vec<u8>>()
                 .unwrap_or_else(|_| self.cause.clone()),
-            layer: entity(&self.layer),
+            layer: layer::respelled(&self.layer, entity(&self.layer)),
             deduced: change(&Term::<Any>::from(&self.deduced))
                 .narrow::<bool>()
                 .unwrap_or_else(|_| self.deduced.clone()),
@@ -558,7 +558,8 @@ struct ReadTerms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "plain_blank"
+        skip_serializing_if = "layer::unsaid",
+        with = "layer"
     )]
     layer: Term<Entity>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]

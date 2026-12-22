@@ -16,6 +16,7 @@
 //! reporting is uniform across both kinds.
 
 use crate::Constraint;
+use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -524,6 +525,10 @@ fn compile_rule_as<T: Compile>(
     spelling: Spelling,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
+    let premises = match T::KIND {
+        RuleKind::Inductive => unlayered(premises),
+        RuleKind::Deductive => premises,
+    };
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
     // A rule the engine writes for itself (no `head`) is a concept's head,
     // whose writes are its fields'; they are spelled out only where its
@@ -879,10 +884,11 @@ fn compile_rule_as<T: Compile>(
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
             reduce: authored_reduce.clone(),
-            ..canonical::canonicalize_writes(writes, spelled)?
+            ..canonical::canonicalize_writes(T::KIND, writes, spelled)?
         },
-        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
+        Some(writes) => canonical::canonicalize_writes(T::KIND, writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
+            T::KIND,
             &Writes::of_concept(&conclusion, Polarity::Assert),
             spelled,
         )?,

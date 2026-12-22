@@ -50,6 +50,7 @@ use std::mem;
 
 use crate::Entity;
 use crate::attribute::The;
+use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Value;
@@ -58,7 +59,9 @@ use crate::negation::Negation;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
+use crate::rule::RuleKind;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -445,6 +448,7 @@ pub(crate) fn canonicalize(
 /// given, since an evaluation reads the head by those names, and renames
 /// the body's other locals.
 pub(crate) fn canonicalize_writes(
+    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
@@ -478,8 +482,15 @@ pub(crate) fn canonicalize_writes(
             break named;
         }
         // An optional field a blank now stands for is dropped, as
-        // `canonicalize` drops it.
-        let next = distinct(narrowed(blank_premises(current, &once)?))?;
+        // `canonicalize` drops it. No read is evaluated within a layer of
+        // an inductive rule, so a read of its across every layer is one
+        // that says none.
+        let blanked = blank_premises(current, &once)?;
+        let blanked = match kind {
+            RuleKind::Inductive => unlayered(blanked),
+            RuleKind::Deductive => blanked,
+        };
+        let next = distinct(narrowed(blanked))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
         let settled =
@@ -2116,6 +2127,12 @@ fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
             let query = query.query();
             query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
         }
+        Premise::Assert(Proposition::Shaped(shaped)) => match &**shaped {
+            Shaped::Read(read) => {
+                read.cardinality == crate::Cardinality::One && read.layer.name() == Some(name)
+            }
+            _ => false,
+        },
         _ => false,
     })
 }
@@ -2859,7 +2876,7 @@ mod tests {
     /// A one-valued attribute read in a layer variable it alone names
     /// reads one value a layer (R45): the variable is kept, so the rule is
     /// not the one reading the layer as a blank, which elects across
-    /// every layer. A many-valued read keeps spelling it as a blank. A
+    /// every layer. A many-valued read spells it as a blank. A
     /// body stored in the blank spelling, as
     /// every once-used layer was before, decodes under the identity it
     /// was stored under.
@@ -2891,6 +2908,40 @@ mod tests {
             many_blank.this(),
             "a many-valued read blanks it"
         );
+    }
+
+    /// A read saying nothing of its layer and one across every layer are
+    /// two rules, since a read within a layer fills the first alone
+    /// (#1139): two identities, each its own once stored and read back.
+    /// The first spells no `in`, as every body stored before did, so
+    /// those keep their identity. A layer variable a many-valued read
+    /// alone names reads each layer, so it is the second.
+    #[dialog_common::test]
+    fn it_tells_a_read_of_every_layer_from_one_naming_none() {
+        for cardinality in ["one", "many"] {
+            let read = |layer: Option<Value>| {
+                let mut read = json!({
+                    "assert": { "the": "social/seen", "cardinality": cardinality },
+                    "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} } }
+                });
+                if let Some(layer) = layer {
+                    read["where"]["in"] = layer;
+                }
+                rule(vec![knows("this", "friend"), read])
+            };
+            let unsaid = read(None);
+            let every = read(Some(json!({ "?": {} })));
+            assert_ne!(unsaid.this(), every.this(), "{cardinality}");
+            for rule in [&unsaid, &every] {
+                let stored = DeductiveRule::decode(&rule.encode()).expect("decodes");
+                assert_eq!(stored.this(), rule.this(), "{cardinality}");
+                assert_eq!(stored.encode(), rule.encode(), "{cardinality}");
+            }
+            if cardinality == "many" {
+                let free = read(Some(json!({ "?": { "name": "layer" } })));
+                assert_eq!(free.this(), every.this());
+            }
+        }
     }
 
     /// An attribute premise written twice, under `when` or under

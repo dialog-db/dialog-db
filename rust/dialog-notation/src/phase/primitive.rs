@@ -6,7 +6,7 @@
 //!           |  (induce {:when set :unless set? :assert set? :retract set?})
 //! premise  ::= fact | formula | constraint
 //! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
-//! layer    ::= entity | _ | ?name
+//! layer    ::= entity | _ | * | ?name
 //! selector ::= claim/one | claim/many | claim/max | claim/min
 //! relation ::= keyword | {:domain keyword :name term} | ?name
 //! value    ::= term | (option term) | record
@@ -14,6 +14,11 @@
 //! formula  ::= (input name output)
 //! constraint ::= (term name term)
 //! ```
+//!
+//! A read's layer `_` says nothing of it: the read is in the layer its
+//! definition is read in. `*` is every layer, one value elected across
+//! them, whatever layer the definition is read in: a premise an author
+//! writes `:in _`.
 //!
 //! `{:domain :app.list.item :name ?k}` is an entry of a keyed
 //! collection (the first of the two spellings the chapter proposes;
@@ -141,8 +146,9 @@ impl The {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
     /// The layer: an entity (`:memory`, `:session`, `:channel`, or a
-    /// name under one), `_` for any, which a read names and a write of an
-    /// `induce` does not, or a variable.
+    /// name under one), `_` where the fact says none, which a read may
+    /// and a write of an `induce` does not, [`every`] for a read of
+    /// every layer, or a variable.
     pub layer: Syntax,
     /// How its claims are read or written.
     pub selector: Selector,
@@ -154,6 +160,12 @@ pub struct Fact {
     pub is: Syntax,
     /// Whether the fact was deduced, where the author asked.
     pub deduced: Option<Syntax>,
+}
+
+/// The layer of a read of every layer, `*`: what a premise of a
+/// definition written `:in _` reads (see the module).
+pub fn every() -> Syntax {
+    Syntax::Reference("*".into())
 }
 
 impl Fact {
@@ -197,10 +209,11 @@ impl Fact {
         if !matches!(
             &**layer,
             Syntax::Constant(Value::Entity(_)) | Syntax::Blank | Syntax::Variable(_)
-        ) {
+        ) && **layer != every()
+        {
             return Err(Error::Refused(format!(
-                "{written} is in the layer {layer}: a layer is an entity, `:memory`, `_` for any, \
-                 or a variable"
+                "{written} is in the layer {layer}: a layer is an entity, `:memory`, `_` where \
+                 none is said, `*` for every one, or a variable"
             )));
         }
         let mut the = None;

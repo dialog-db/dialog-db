@@ -18,9 +18,9 @@
 //! read within the layer too: a negated one as SPARQL's `FILTER NOT
 //! EXISTS` inside a `GRAPH`, the deduction holding in a layer where the
 //! layer holds no match of it, and an optional one as an `OPTIONAL`
-//! inside it. A member written `:in _` cannot be told from one naming no
-//! layer, as both are stored as a blank, and so is read in the layer the
-//! outer read fills.
+//! inside it. A member written `:in _` says which layers it reads, every
+//! one, and keeps them as a member naming its layer keeps it (see
+//! [`layer`](crate::attribute::layer)).
 //!
 //! Which layer [`LAYER`] holds is [`Within`]: for a read naming one layer,
 //! that layer, bound before any member runs; for a read binding each
@@ -43,6 +43,7 @@
 //! layer is not decided: a rule that folds is not rewritten.
 
 use super::DeductiveRule;
+use crate::attribute::layer::unsaid;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
@@ -207,12 +208,6 @@ fn binds_layer(proposition: &Proposition) -> bool {
     }
 }
 
-/// Whether `layer` names no layer: the blank a member written without
-/// `:in` carries.
-fn unnamed(layer: &Term<Entity>) -> bool {
-    matches!(layer, Term::Variable { name: None, .. })
-}
-
 /// The variable term [`LAYER`].
 fn layer() -> Term<Entity> {
     Term::var(LAYER)
@@ -222,14 +217,14 @@ fn layer() -> Term<Entity> {
 /// layer or reads none.
 fn layered(proposition: &Proposition) -> Result<Option<Proposition>, TypeError> {
     let layered = match proposition {
-        Proposition::Attribute(query) if unnamed(query.layer()) => {
+        Proposition::Attribute(query) if unsaid(query.layer()) => {
             Proposition::Attribute(Box::new((**query).clone().with_layer(layer())))
         }
-        Proposition::OptionalAttribute(query) if unnamed(query.query().layer()) => {
+        Proposition::OptionalAttribute(query) if unsaid(query.query().layer()) => {
             Proposition::OptionalAttribute(Box::new((**query).clone().with_layer(layer())))
         }
         Proposition::Shaped(shaped) => match &**shaped {
-            Shaped::Read(read) if unnamed(&read.layer) => {
+            Shaped::Read(read) if unsaid(&read.layer) => {
                 let mut read = read.clone();
                 read.layer = layer();
                 Proposition::Shaped(Box::new(Shaped::Read(read)))

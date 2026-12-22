@@ -732,8 +732,11 @@ impl DeductiveRule {
                 Some(_) => None,
                 None => {
                     let canonical = match analysis.writes() {
-                        Some(writes) => canonicalize_writes(writes, &analysis.premises),
+                        Some(writes) => {
+                            canonicalize_writes(RuleKind::Deductive, writes, &analysis.premises)
+                        }
                         None if analysis.reduce.is_empty() => canonicalize_writes(
+                            RuleKind::Deductive,
                             &Writes::of_concept(&analysis.conclusion, Polarity::Assert),
                             &analysis.premises,
                         ),

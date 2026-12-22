@@ -7,6 +7,10 @@
 //! layer, as before. Its identity is unchanged: the rule is held under
 //! the identity it had before this change, the one pinned here.
 //!
+//! A peer's rule whose body reads every layer, `"in": {"?": {}}` in what
+//! is stored, is another rule, and keeps reading every one in whatever
+//! layer the concept is read (#1139).
+//!
 //! Each runs on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -51,6 +55,18 @@ fn concept_rule() -> Result<DeductiveRule> {
         "when": [{
             "assert": { "with": { "title": { "the": TITLE, "as": "text:" } } },
             "where": { "this": variable("this"), "title": variable("shown") }
+        }]
+    }))?)
+}
+
+/// [`concept_rule`] with its body reading the title in every layer, the
+/// `in` a member written `:in _` stores.
+fn every_layer_rule() -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "shown": { "the": SHOWN, "as": "text:" } } },
+        "when": [{
+            "assert": { "the": TITLE, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": variable("shown"), "in": { "?": {} } }
         }]
     }))?)
 }
@@ -122,15 +138,13 @@ fn title(value: &str) -> Result<AttributeStatement> {
     })
 }
 
-/// A peer's concept rule, arriving already written and pulled, over a
-/// title in the primary and one in the session.
-async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let rule = concept_rule()?;
-    assert_eq!(
-        rule.this().to_string(),
-        IDENTITY,
-        "the rule's identity is the one it had before"
-    );
+/// A stack over a branch that pulled `rule` from a peer, already
+/// written, with a title in the primary and one in the session.
+async fn peered<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rule: &DeductiveRule,
+) -> Result<Stack> {
     let repo = test_repo(session, peer).await;
     let local = repo.branch("peered").open().perform(session).await?;
     local
@@ -142,7 +156,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         .await?;
     let remote = repo.branch("remote").open().perform(session).await?;
     let mut changes = Changes::new();
-    (&rule).assert(&mut changes);
+    rule.assert(&mut changes);
     arrive(&remote, session, changes).await?;
     local
         .pull(crate::Download::MinimalRanges)
@@ -150,9 +164,8 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         .perform(session)
         .await?;
     let local = repo.branch("peered").open().perform(session).await?;
-    let identity: Entity = IDENTITY.parse()?;
     assert!(
-        !rule_facts(&local, session, &identity).await?.is_empty(),
+        !rule_facts(&local, session, &rule.this()).await?.is_empty(),
         "the peer's rule is held under its identity"
     );
     let stack = local.stack().perform(session).await?;
@@ -163,6 +176,18 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         .publish()
         .perform(session)
         .await?;
+    Ok(stack)
+}
+
+/// A peer's concept rule naming no layer, over the two titles.
+async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule = concept_rule()?;
+    assert_eq!(
+        rule.this().to_string(),
+        IDENTITY,
+        "the rule's identity is the one it had before"
+    );
+    let stack = peered(session, peer, &rule).await?;
     let session_name = session_layer().to_string();
 
     assert_eq!(
@@ -224,4 +249,51 @@ async fn it_reads_a_peers_concept_in_each_layer_on_a_filesystem_branch() -> Resu
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     peer_scenario(&session, &peer).await
+}
+
+/// A peer's rule reading every layer, over the two titles: the session's
+/// title, elected across them, whichever layer the concept is read in,
+/// where [`concept_rule`]'s answers what that layer holds.
+async fn every_layer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = every_layer_rule()?;
+    assert_ne!(rule.this().to_string(), IDENTITY, "another rule");
+    let stack = peered(session, peer, &rule).await?;
+    for layer in [
+        None,
+        Some("memory:".to_string()),
+        Some(session_layer().to_string()),
+    ] {
+        assert_eq!(
+            answered(
+                &stack,
+                session,
+                concept_read(layer.clone().map(Json::from))?,
+                &["this", "shown"]
+            )
+            .await?,
+            ["id:a session"],
+            "read in {layer:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_peers_rule_of_every_layer_across_them_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    every_layer_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_a_peers_rule_of_every_layer_across_them_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_peers_rule_of_every_layer_across_them_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    every_layer_scenario(&session, &peer).await
 }
