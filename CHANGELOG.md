@@ -1443,8 +1443,9 @@ reads the primary, and that finds its subject by the value, `(?t
 by an entry of a keyed relation, `(?t :rec/keyed {"k" ?x})`, left out
 every subject whose value another layer overruled. The read found the
 claim in the layer it names, and then elected its cell again across every
-layer: a title written in the session hid the primary's from a read of
-the primary, and nothing was reported. The cell is now elected in the
+layer: a title written in the session, or carried by a command in the
+channel, hid the primary's from a read of the primary, and nothing was
+reported. The cell is now elected in the
 layer the read names.
 
 What this changes for you:
@@ -1453,7 +1454,7 @@ What this changes for you:
   subscription and a rule's premise. The same read with the subject
   written out or bound by another premise answered them already.
 - In Rust, so does an attribute query of cardinality one whose layer is a
-  constant.
+  constant. 0.5.0 leaves them out too.
 - It reads less: the claims of one layer are read to elect the cell,
   where every layer's were. A value read of 1,500 subjects in the primary,
   each held by three other layers too, reads 23 blocks cold, from 52.

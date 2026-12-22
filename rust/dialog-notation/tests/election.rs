@@ -2335,6 +2335,7 @@ const OVERRULED: &str = r#"
 (claim (:rec/one {:a text :b text}) :app.rec/one)
 (claim (:todo/shown {:html any}) :app.todo/shown)
 (claim (:todo/kind text) :app.todo/kind)
+(claim (:todo/none text) :app.todo/none)
 (claim (:todo/poke {:item text}) :app.todo/poke)
 (claim (:todo/seen* text) :app.todo/seen)
 "#;
@@ -2379,6 +2380,8 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
             let mut replica = Replica::open(&format!(
                 r#"{OVERRULED}
                    (concept (?t :todo/found {{:kind ?k}}) (?t :todo/kind ?k) {find})
+                   (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
+                   (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
                    (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
                    (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
                      (assert (?t :todo/seen* ?i)))"#
@@ -2394,6 +2397,19 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
             replica.write(r#"(:todo/poke! {:item "found"})"#).await?;
             for (select, expected) in [
                 (format!("(select {find})"), "t:1"),
+                (
+                    format!("(select {find} (?t :todo/none (option ?n)))"),
+                    "t:1",
+                ),
+                (
+                    format!(r#"(select {find} (unless (?t :todo/none "no")))"#),
+                    "t:1",
+                ),
+                (
+                    "(select (?t :todo/alone {:none (option ?n)}))".to_string(),
+                    "t:1",
+                ),
+                ("(select (?t :todo/without* {:x ?y}))".to_string(), "t:1"),
                 ("(select (?t :todo/found {:kind ?k}))".to_string(), "t:1"),
                 ("(select (?t :todo/unfound {:kind ?k}))".to_string(), "t:2"),
                 ("(select (?t :todo/seen* ?x))".to_string(), "t:1"),
@@ -2448,5 +2464,40 @@ async fn a_subscription_keeps_what_the_primary_holds_as_the_sessions_value_comes
             "{find}, the session holding nothing"
         );
     }
+    Ok(())
+}
+
+/// A value a command carries in the channel is no rival of the primary's:
+/// a rule reading the primary while such a command is heard finds the
+/// subject by what the primary holds.
+#[dialog_common::test]
+async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> Result<()> {
+    let mut wrong = Vec::new();
+    for find in FINDS {
+        let mut replica = Replica::open(&format!(
+            r#"{OVERRULED}
+               (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                 (assert (?t :todo/seen* ?i)))
+               (effect (?t :todo/title! ?c) :name :app.todo/hearing
+                 (assert (?t :todo/none ?c)))"#
+        ))
+        .await?;
+        replica.write(&overruling("mine", 3, ":memory")).await?;
+        let sent = overruling("theirs", 9, ":channel");
+        replica
+            .write(&format!(r#"{sent} (:todo/poke! {{:item "found"}})"#))
+            .await?;
+        let heard = replica.rows("(select (?t :todo/none ?c))").await?;
+        assert_eq!(
+            heard,
+            [r#"(t:1 :todo/none "theirs")"#],
+            "the channel's is heard"
+        );
+        let rows = replica.rows("(select (?t :todo/seen* ?x))").await?;
+        if rows != [r#"(t:1 :todo/seen* "found")"#] {
+            wrong.push(format!("{find}: {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
