@@ -45,6 +45,7 @@ use dialog_query::{
 };
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
+use std::slice::from_ref;
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -645,7 +646,7 @@ fn it_refuses_a_direct_read_through_a_constant_naming_nothing() -> Result<()> {
         ("in", direct(relation(), var("this"), json!("no entity"))),
         ("in", direct(relation(), var("this"), json!(5))),
     ] {
-        for body in [misread(&[read.clone()], &[]), misread(&[], &[read.clone()])] {
+        for body in [misread(from_ref(&read), &[]), misread(&[], from_ref(&read))] {
             let compiled = refused(body);
             assert!(
                 matches!(
@@ -656,7 +657,7 @@ fn it_refuses_a_direct_read_through_a_constant_naming_nothing() -> Result<()> {
             );
         }
         if slot != "the" {
-            let mut induced = misread(&[read.clone()], &[]);
+            let mut induced = misread(from_ref(&read), &[]);
             let head = induced["deduce"].take();
             induced = json!({ "assert!": head, "when": induced["when"] });
             let compiled = serde_json::from_value::<InductiveRuleDescriptor>(induced)?
