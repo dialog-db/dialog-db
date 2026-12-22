@@ -172,8 +172,10 @@ In a rule that may hold one, these rules hold as well:
   backtick. The inner backtick is written out as a backtick.
 - What is filled in is not read again for variables. So a variable of the form
   that has the name of one of the rule's variables stays as it is.
-- A variable of the rule that the expansion gives is bound by `syntax/fresh`,
-  as the section "Variables an expansion introduces" states.
+- A variable that only the expansion names is the expansion's own, as the
+  section "Variables an expansion introduces" states. In a rule that the
+  expansion gives, that is every variable of the given rule which the pattern
+  does not bind.
 
 A rule about syntax holds a backtick. So only such a rule of Dialog's own can
 give a rule about syntax. For example, Dialog can define a short form for a
@@ -185,8 +187,7 @@ rule about syntax by this rule:
       `(deduce (?g :syntax/expansion* `?output)
                (?g :syntax/form `?pattern)
                ... ?premises))
-  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises))
-  (:g syntax/fresh ?g))
+  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises)))
 ```
 
 With it, `(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))`
@@ -268,45 +269,67 @@ expansion for each form, and the `deduce` shown here has one conclusion.
 
 ### Variables an expansion introduces
 
-Every variable in an expansion must be bound by a premise. A variable that the
-expansion introduces is bound by the premise `syntax/fresh`, with a hint for
-its name:
-
-```clj
-(:invocation syntax/fresh ?invocation)
-```
-
+A variable in an expansion that the pattern binds is replaced by what it bound.
+Any other variable in an expansion is the expansion's own. Nothing declares it.
 Each use of the rule gets a variable that no other part of the compiled form
-uses. A rule whose expansion holds a variable that no premise binds is refused
-when it is asserted, with an error at that variable.
-
-The name is derived from the entity of the form being expanded, the path of that
-form in the top-level form, and the hint. It never depends on the order that
-rules are tried in, or on what arrived first. The name must be one that a reader
-cannot read, so that no author can write it. Two `syntax/fresh` premises with
-one hint, in one rule, give one variable. A rule that needs two variables uses
-two hints.
-
-Open: an expansion that is a whole rule. Every variable of that rule is a
-variable of the expansion, so the rule about syntax binds each one with
-`syntax/fresh`:
+uses, so a variable of the expansion never meets a variable of the form that
+has the same name.
 
 ```clj
 (deduce
   (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
-  (?f :syntax/form `(app/memo-kind ?name))
-  (:t syntax/fresh ?t)
-  (:x syntax/fresh ?x))
+  (?f :syntax/form `(app/memo-kind ?name)))
 ```
 
-Found by building. Of the rules about syntax that the tests of the
-implementation write, 18 needed one to three such premises. The refusal
-catches a variable whose name is misspelt. Its cost is one premise for each
-variable of a rule that the expansion writes. Not decided: whether it stays
-as it is, or one premise may bind several variables.
+Here `?name` is what the pattern bound, and `?t` and `?x` are the expansion's
+own.
 
-Open: how the name of a fresh variable is derived. The implementation names it
-by the hint and a number, the least that no variable of the top-level form
+A rule whose expansions name one of their own variables only once is refused
+when it is asserted, with an error at that variable. A variable that is named
+once joins nothing. So it is either a variable of the pattern whose name is
+misspelt, or a part where any value will do, which `_` says:
+
+```clj
+; refused: `?titel` is named once, and the pattern binds `?title`
+(deduce
+  (?f :syntax/expansion* `(?t :todo/title ?titel))
+  (?f :syntax/form `(app/titled ?t ?title)))
+
+; any value will do
+(deduce
+  (?f :syntax/expansion* `(?t :todo/due _))
+  (?f :syntax/form `(app/has-due ?t)))
+```
+
+A rule that concludes several expansions counts a variable across all of them,
+because the forms that one use gives can stand in one place and share the
+variable.
+
+The name of the expansion's own variable is derived from the entity of the form
+being expanded, the path of that form in the top-level form, and the name that
+the rule gives the variable. It never depends on the order that rules are tried
+in, or on what arrived first. The name must be one that a reader cannot read,
+so that no author can write it.
+
+Decided by Irakli on 2026-12-22, to revisit if it ends up a pitfall. It replaces
+a premise, `(:hint syntax/fresh ?variable)`, that bound each such variable. The
+premise cost one line for each variable of a rule that an expansion writes.
+
+What the check does not catch: a misspelt name that is written the same way
+twice, and a variable that is named once in each of two top-level forms of one
+rule. What it refuses although the author meant it: a variable that is named
+once for the reader's sake, such as `?c` in `(?c :todo/toggle! {:item ?todo})`.
+Found by building: of 25 rules whose expansion has variables of its own, 4 were
+refused. One named a variable once where any value would do. One named the
+subject of a command once, as above. One was a test of this section. One meant
+its variable to meet a variable of the form, which no expansion can do.
+
+Open: renaming a variable in a rule changes the name that each use derives, and
+so the identity of every rule that the expansion gave. The premise it replaces
+had a hint apart from the variable's name, which did not have this.
+
+Open: how the name is derived today. The implementation names the variable by
+its own name and a number, the least that no variable of the top-level form
 carries yet. So the name depends on the order of the steps. That order is fixed
 while one rule expands a form. It is not fixed once every matching rule runs,
 and the name must then be derived as this section states.
@@ -859,11 +882,12 @@ Setup: the rules of the case above, and the rule of the section "Unmatched
 forms" that concludes an error when no expansion holds. Pass: the form is
 refused with that rule's reason, at the span of `:grocery/item`.
 
-### A variable that no premise binds refuses the rule
+### A variable that the expansion names once refuses the rule
 
-Setup: assert a rule whose expansion holds `?x`, which no premise binds. Pass:
-the rule is refused when it is asserted, with an error at `?x`. Nothing is
-stored.
+Setup: assert a rule whose expansion holds `?x` once, where the pattern does not
+bind `?x`. Pass: the rule is refused when it is asserted, with an error at `?x`.
+Nothing is stored. The same rule with `_` in place of `?x` is accepted, and so
+is one whose expansion holds `?x` twice.
 
 ### A pattern whose operator is a variable refuses the rule
 
@@ -1021,8 +1045,8 @@ bound on a chain that accepts the form is the least that accepts the same
 
 ### A fresh variable is new in each use
 
-Setup: a rule that binds `?invocation` with `syntax/fresh`, used by two forms
-of one source text. Pass: the two compiled records use different variables, and
+Setup: a rule whose expansion names `?invocation` twice and whose pattern does
+not bind it, used by two forms of one source text. Pass: the two compiled records use different variables, and
 compiling the source text again gives the same two variables.
 
 ### A fact of an expansion is refused

@@ -16,7 +16,7 @@ it can run, and says so:
 - Two core forms are equal when they are the same up to the names of their
   variables and the order of their premises. The specification rests this on
   a specification of core forms that is not written.
-- A fresh variable is named by the hint, the rule and the form matched.
+- A variable that only the expansion names is named by its own name, the rule and the form matched.
 - STRICT: a form that a pass refuses gives nothing to the next pass. LENIENT is
   the proposal of the open note: errors and ambiguity are judged on the last
   pass, and a refused form still gives its rules and claims.
@@ -247,9 +247,11 @@ class Rule:
         if self.kind == "expansion":
             if atom(concl) or concl[0] != "quote": raise Refused("the expansion is no syntax", show(concl))
             self.expansion = concl[1]
-            for x in walk(self.expansion):
-                if var(x) and x not in bound | set(v for _, v in self.fresh):
-                    raise Refused("no premise binds a variable of the expansion", x)
+            own = [x for x in walk(self.expansion) if var(x) and x not in bound]
+            for x in own:
+                if own.count(x) == 1:
+                    raise Refused("the expansion names a variable once", x)
+            self.fresh = [(":" + x[1:], x) for x in dict.fromkeys(own)]
         else:
             m = dict(concl[1]) if not atom(concl) and concl[0] == "map" else {}
             self.at, self.reason = m.get(":at"), m.get(":reason", '""')
@@ -264,8 +266,6 @@ class Rule:
         bad = Refused("a premise reads a fact other than a claim", show(p))
         if atom(p) or p[0] != "app" or not p[1]: raise bad
         items = p[1]
-        if len(items) == 3 and items[1] == "syntax/fresh" and keyword(items[0]) and not negated:
-            self.fresh.append((items[0], items[2])); return
         if items[0] == "unless" and len(items) == 2 and not negated:
             q = items[1]
             absent = not atom(q) and q[0] == "app" and (q[1][0] == "claimed" or (len(q[1]) == 3 and q[1][1] == ":syntax/expansion*"))
@@ -483,14 +483,13 @@ CONCEPT_ERROR = """(deduce (?f :syntax/error* {:at ?head :reason "is no head of 
 OVERDUE = "(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) (?f :syntax/form `(app/overdue ?t)))"
 SUGAR = """(deduce
   (?f :syntax/expansion* `(deduce (?g :syntax/expansion* `?output) (?g :syntax/form `?pattern) ... ?premises))
-  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises))
-  (:g syntax/fresh ?g))"""
-KIND = "(deduce (?f :syntax/expansion* `(claim (?r (text ?value)))) (?f :syntax/form `(app/kind ?r)) (:value syntax/fresh ?value))"
+  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises)))"""
+KIND = "(deduce (?f :syntax/expansion* `(claim (?r (text _)))) (?f :syntax/form `(app/kind ?r)))"
 LABEL = "(deduce (?f :syntax/expansion* `(assert (?r :app/label \"shown\"))) (?f :syntax/form `(app/label ?r)) (claimed ?r))"
 PAIR_A = "(deduce (?f :syntax/expansion* `(app/pair 2 ?b)) (?f :syntax/form `(app/pair 1 ?b)))"
 PAIR_B = "(deduce (?f :syntax/expansion* `(app/pair ?a 4)) (?f :syntax/form `(app/pair ?a 3)))"
-PAIR_C = "(deduce (?f :syntax/expansion* `(deduce (?x :app/pair true) (?x :app/n 2) (?x :app/m 4))) (?f :syntax/form `(app/pair 2 4)) (:x syntax/fresh ?x))"
-PAIR_ANY = "(deduce (?f :syntax/expansion* `(deduce (?x :app/first ?a) (?x :app/second ?b))) (?f :syntax/form `(app/pair ?a ?b)) (:x syntax/fresh ?x))"
+PAIR_C = "(deduce (?f :syntax/expansion* `(deduce (?x :app/pair true) (?x :app/n 2) (?x :app/m 4))) (?f :syntax/form `(app/pair 2 4)))"
+PAIR_ANY = "(deduce (?f :syntax/expansion* `(deduce (?x :app/first ?a) (?x :app/second ?b))) (?f :syntax/form `(app/pair ?a ?b)))"
 
 def db_with(*rules, own=(), **kw):
     db = Database(**kw)
@@ -536,7 +535,7 @@ def _():
 
 @case("Two equal results give one record")
 def _():
-    a = "(deduce (?f :syntax/expansion* `(deduce (?x :app/greeted ?who) (?x :app/said ?text))) (?f :syntax/form `(app/greet ?who ?text)) (:x syntax/fresh ?x))"
+    a = "(deduce (?f :syntax/expansion* `(deduce (?x :app/greeted ?who) (?x :app/said ?text))) (?f :syntax/form `(app/greet ?who ?text)))"
     b = a.replace("?x", "?y").replace(":x ", ":y ").replace("?who", "?a")
     rep = db_with(a, b).compile('(app/greet person:ada "Hello")')
     return rep.ok and len(rep.records) == 1, rep.records[0] if rep.records else rep.errors
@@ -602,7 +601,7 @@ def _():
     rep = db_with(own=[CONCEPT_RULE, CONCEPT_CLAIM, CONCEPT_ERROR]).compile("(concept :grocery/item (?i :grocery/name ?n))")
     return len(rep.errors) == 1 and "is no head of a concept" in rep.errors[0] and "at :grocery/item" in rep.errors[0], rep.errors[0][:70]
 
-@case("A variable that no premise binds refuses the rule")
+@case("A variable that the expansion names once refuses the rule")
 def _():
     e = refused("(deduce (?f :syntax/expansion* `(assert (?x :app/greeting ?text))) (?f :syntax/form `(app/greet ?who ?text)))")
     return e is not None and e.at == "?x", str(e)
@@ -629,7 +628,7 @@ def _():
 
 @case("A rule reads the parts of its form as written")
 def _():
-    outer = "(deduce (?f :syntax/expansion* `(deduce (?y :app/outer ?x) (?y :app/any true))) (?f :syntax/form `(app/outer (app/inner ?x))) (:y syntax/fresh ?y))"
+    outer = "(deduce (?f :syntax/expansion* `(deduce (?y :app/outer ?x) (?y :app/any true))) (?f :syntax/form `(app/outer (app/inner ?x))))"
     inner = "(deduce (?f :syntax/expansion* `(?x :app/inner true)) (?f :syntax/form `(app/inner ?x)))"
     rep = db_with(outer, inner).compile("(app/outer (app/inner 1))")
     return rep.ok and len(rep.records) == 1 and ":app/outer 1" in rep.records[0] and ":app/inner" not in rep.records[0], rep.records
@@ -663,7 +662,7 @@ def _():
     return a.ok and a.records == b.records and sorted(kind(t) for t in a.trees) == ["assert", "deduce"], "%d passes" % a.passes
 
 DEFINE = """(deduce (?f :syntax/expansion* `(deduce (?g :syntax/expansion* `?e) (?g :syntax/form `?p)))
-  (?f :syntax/form `(app/define ?p ?e)) (:g syntax/fresh ?g))"""
+  (?f :syntax/form `(app/define ?p ?e)))"""
 
 @case("A backtick inside a backtick is refused in a library's rule")
 def _():
@@ -713,7 +712,7 @@ def _():
 
 @case("Two forms that expand to one claim agree")
 def _():
-    kind2 = "(deduce (?f :syntax/expansion* `(claim (?r (text ?value)))) (?f :syntax/form `(app/kind ?r ?note)) (:value syntax/fresh ?value))"
+    kind2 = "(deduce (?f :syntax/expansion* `(claim (?r (text _)))) (?f :syntax/form `(app/kind ?r ?note)))"
     rep = db_with(kind2).compile('(app/kind :bug/open "a") (app/kind :bug/open "b")')
     return rep.ok and len(rep.records) == 1, rep.records or rep.errors
 
@@ -774,7 +773,7 @@ def _():
 @case("A fresh variable is new in each use")
 def _():
     src = '(app/greet person:ada "Hello") (app/greet person:bob "Hi")'
-    rule = "(deduce (?f :syntax/expansion* `(deduce (?invocation :app/greeted ?who) (?invocation :app/said ?text))) (?f :syntax/form `(app/greet ?who ?text)) (:invocation syntax/fresh ?invocation))"
+    rule = "(deduce (?f :syntax/expansion* `(deduce (?invocation :app/greeted ?who) (?invocation :app/said ?text))) (?f :syntax/form `(app/greet ?who ?text)))"
     runs = [sorted(t[1][1][1][0] for t in db_with(rule).compile(src).trees) for _ in range(2)]
     return same(*runs) and len(set(runs[0])) == 2, " ".join(runs[0])
 
@@ -831,11 +830,11 @@ def also():
     print("   Readings of the deduce, by k:  " + ",  ".join(row))
     # 3. A library's rule that gives a rule through Dialog's sugar, with variables of the rule it gives.
     getter = '''(deduce (?f :syntax/expansion* `(syntax (assert (?who ?relation ?text)) (source (?name ?who ?text))))
-      (?f :syntax/form `(app/getter ?name ?relation)) (:who syntax/fresh ?who) (:text syntax/fresh ?text))'''
+      (?f :syntax/form `(app/getter ?name ?relation)))'''
     db = db_with(getter, own=[SUGAR])
     rep = db.compile('(app/getter app/get :app/greeting) (app/get person:ada "Hi")')
     made = [show(Rule(t).pattern) for t in rep.trees if syntax_rule(t)]
-    print("3. A library's rule that expands to the sugar, with two variables of the rule it gives, each from syntax/fresh.")
+    print("3. A library's rule that expands to the sugar, with two variables of the rule it gives, each the expansion's own.")
     print("   %s in %d passes. The pattern of the rule it gives: %s" % ("compiles" if rep.ok else rep.errors, rep.passes, made))
     print("   The use: %s" % [show(t) for t in rep.trees if kind(t) == "assert"])
 
