@@ -23,7 +23,7 @@ use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::pattern::{self, Pattern};
-use crate::planner::{Disjunction, Plan};
+use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
@@ -797,15 +797,17 @@ impl ConceptQuery {
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a
-    /// rule whose comparisons with a constant filter the variables in `proved`.
-    /// See [`bounds`](Self::bounds). The read is polled on `descent`, the
-    /// descent of the read whose body it is a premise of, or none where it
-    /// is read by itself (see [`nesting`]).
+    /// rule whose comparisons give the read `ranges`: the variables its
+    /// comparisons with a constant filter, and its comparisons of two
+    /// variables. See [`bounds`](Self::bounds) and
+    /// [`relative_bounds`](Self::relative_bounds). The read is polled on
+    /// `descent`, the descent of the read whose body it is a premise of, or
+    /// none where it is read by itself (see [`nesting`]).
     pub(crate) fn evaluate_proved<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
         env: &'a Env,
-        proved: Option<Arc<Environment>>,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -817,7 +819,7 @@ impl ConceptQuery {
                 Box::pin(selection),
                 env,
                 false,
-                proved,
+                ranges,
                 narrowing,
                 descent,
             );
@@ -844,7 +846,7 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(built, env, true, proved, narrowing, descent)
+        .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -857,7 +859,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         apart: bool,
-        proved: Option<Arc<Environment>>,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -979,7 +981,7 @@ impl ConceptQuery {
                 rules,
                 input,
                 env,
-                proved,
+                ranges,
                 narrowing,
                 descent.clone(),
             ));
@@ -1056,7 +1058,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
-        proved: Option<Arc<Environment>>,
+        ranges: Option<Arc<Ranges>>,
         narrowing: Option<Arc<ConceptNarrowing>>,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
@@ -1189,30 +1191,50 @@ impl ConceptQuery {
 
             let elect = app.election(&rules);
             let seeds = app.seeds(elect.is_some());
-            let bounds = match &proved {
-                Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
-                _ => Vec::new(),
-            };
-            let plan = if bounds.is_empty() {
-                narrow_arc_disjunction(rules.plan(&seeds, &first), narrowing.as_deref())
-            } else {
-                let mut ranged = Environment::new();
-                for (field, _) in &bounds {
-                    ranged.add(field.clone());
+            // A key range from the values each incoming row binds: a
+            // window's read of its list, read row by row
+            // ([`read_each_row`](Self::read_each_row)). Its stream is a box of
+            // its own, read by the loop that reads a plan's rows: a loop of
+            // its own here would add room for its row to this stream's state,
+            // which every read holds, ranged or not.
+            let each_row = elect.is_none()
+                && !widen
+                && reduced.is_empty()
+                && Ranges::relative(ranges.as_deref())
+                    .is_some_and(|ranged| app.relative_bounds(&first, ranged, &mut Vec::new()));
+
+            if reduced.is_empty() {
+                let read = if each_row {
+                    let rows = Box::pin(stream::iter([Ok(first)]).chain(selection));
+                    app.read_each_row(rules, rows, env, ranges, narrowing, descent)
+                } else {
+                    let plan = app.ranged_plan(
+                        &rules,
+                        &seeds,
+                        &first,
+                        &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
+                        narrowing.as_deref(),
+                    );
+                    let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
+                    let rows = stream::iter([Ok(first)]).chain(selection);
+                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, exact }, descent)
+                };
+                for await merged in read {
+                    yield merged?;
                 }
-                Arc::new(narrow_disjunction(
-                    rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds),
-                    narrowing.as_deref(),
-                ))
-            };
+                return;
+            }
+            let plan = app.ranged_plan(
+                &rules,
+                &seeds,
+                &first,
+                &app.proved_bounds(&first, ranges.as_deref(), elect.is_none() && !widen),
+                narrowing.as_deref(),
+            );
             let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
             let rows = stream::iter([Ok(first)]).chain(selection);
 
-            if reduced.is_empty() {
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared: None, exact }, descent) {
-                    yield merged?;
-                }
-            } else if widen {
+            if widen {
                 // Folded rows and scanned rows both count as matches for
                 // the widening, so each input is evaluated on its own:
                 // the one shape where the pipeline is per row.
@@ -1254,6 +1276,86 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// The key ranges a comparison with a constant gives this read's scans
+    /// for the values `row` binds ([`bounds`](Self::bounds)): none where the
+    /// rule proved nothing, or where `ranged` is false, for a read that
+    /// elects or widens.
+    fn proved_bounds(
+        &self,
+        row: &Match,
+        ranges: Option<&Ranges>,
+        ranged: bool,
+    ) -> Vec<(String, Kind)> {
+        match ranges.and_then(|ranges| ranges.proved.as_ref()) {
+            Some(proved) if ranged => self.bounds(row, proved),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The plan of this read's `rules` for `row`, its scans ranged by
+    /// `bounds` and narrowed by `narrowing`. A plan with no range comes from
+    /// the rules' cache.
+    fn ranged_plan(
+        &self,
+        rules: &ConceptRules,
+        seeds: &Parameters,
+        row: &Match,
+        bounds: &[(String, Kind)],
+        narrowing: Option<&ConceptNarrowing>,
+    ) -> Arc<Disjunction> {
+        if bounds.is_empty() {
+            return narrow_arc_disjunction(rules.plan(seeds, row), narrowing);
+        }
+        let mut ranged = Environment::new();
+        for (field, _) in bounds {
+            ranged.add(field.clone());
+        }
+        Arc::new(narrow_disjunction(
+            rules.plan_ranged(seeds, row, &ranged).bounded(bounds),
+            narrowing,
+        ))
+    }
+
+    /// The rows of this read for each of `rows`, each read by a plan of its
+    /// own that ranges its collections' scans by the bounds that row binds
+    /// ([`relative_bounds`](Self::relative_bounds), with the constant ones of
+    /// [`bounds`](Self::bounds)). One plan for all rows would read the first
+    /// row's range for every row. A plan of the same shape comes from the
+    /// rules' cache, so a row costs its own read and little else.
+    ///
+    /// A read that elects, widens or folds does not come here.
+    fn read_each_row<'a, Env>(
+        &self,
+        rules: ConceptRules,
+        rows: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        ranges: Option<Arc<Ranges>>,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let app = self.clone();
+        Box::pin(try_stream! {
+            let seeds = app.seeds(false);
+            for await each in rows {
+                let input = each?;
+                let mut bounds = app.proved_bounds(&input, ranges.as_deref(), true);
+                if let Some(relative) = Ranges::relative(ranges.as_deref()) {
+                    app.relative_bounds(&input, relative, &mut bounds);
+                }
+                let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
+                let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
+                let single = stream::once(async move { Ok(input) });
+                let reading = Reading { elect: None, widen: false, declared: None, exact };
+                for await merged in app.through(&plan, single, env, reading, descent.clone()) {
+                    yield merged?;
+                }
+            }
+        })
     }
 
     /// Evaluate `plan` once for every row of `rows`: each row is renamed
@@ -2115,6 +2217,154 @@ impl ConceptQuery {
             }
         }
         Some(total)
+    }
+
+    /// Adds to `bounds` the key ranges that comparisons of two variables
+    /// give the scans of this read's collections, for the values `row`
+    /// binds: for each collection field whose key a [`RelativeBound`]
+    /// compares with a variable `row` binds to a text, the attribute
+    /// variable of its scan, with the range of the entries between those
+    /// keys. Where `bounds` already ranges that scan, by a constant
+    /// ([`key_bound`](Self::key_bound)), the two ranges meet in its one
+    /// entry, since a scan takes one range. Whether it added any.
+    ///
+    /// As in [`key_bound`](Self::key_bound), a range of the key is the same
+    /// range of the attribute, since an entry's attribute is the domain, a
+    /// `/` and the key, and it excludes whole cells, so it holds under every
+    /// pick. A bound that is not a text, or that cannot be an attribute,
+    /// gives no range on its side. The comparison stays in the rule and
+    /// filters each row, so a bound that gives no range reads more rows,
+    /// never other answers.
+    fn relative_bounds(
+        &self,
+        row: &Match,
+        relative: &[RelativeBound],
+        bounds: &mut Vec<(String, Kind)>,
+    ) -> bool {
+        let mut added = false;
+        for (name, field) in self.predicate.with().iter() {
+            let The::Collection { domain, .. } = field.the() else {
+                continue;
+            };
+            let Some(key) = self.terms.get(&The::key_operand(name)) else {
+                continue;
+            };
+            let Some(key_name) = key.name() else {
+                continue;
+            };
+            if row.contains(key) {
+                continue;
+            }
+            let variable = The::attribute_variable(name);
+            let existing = bounds.iter().position(|(bound, _)| *bound == variable);
+            let start = match existing {
+                Some(at) => Some(bounds[at].1.clone()),
+                None => field.the().kind(),
+            };
+            let Some(mut attribute) = start else {
+                continue;
+            };
+            let mut bounded = false;
+            for bound in relative.iter().filter(|bound| bound.key == key_name) {
+                let Some(Value::String(value)) = row.value_of(&bound.other) else {
+                    continue;
+                };
+                let Ok(entry) = CorpusRelation::try_from(format!("{}/{value}", domain.as_str()))
+                else {
+                    continue;
+                };
+                let Some(next) = attribute.clone().with_interval(
+                    &Value::Symbol(entry),
+                    bound.inclusive,
+                    bound.lower,
+                ) else {
+                    continue;
+                };
+                attribute = next;
+                bounded = true;
+            }
+            if bounded {
+                match existing {
+                    Some(at) => bounds[at].1 = attribute,
+                    None => bounds.push((variable, attribute)),
+                }
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// Whether, with the variables in `bound` bound, a comparison of two
+    /// variables can give this read's scan a key range
+    /// ([`relative_bounds`](Self::relative_bounds)): a collection field's key
+    /// is free and compared with a variable bound before this read. The
+    /// planner costs the read as a scan of a range then. The entity may be
+    /// bound: a window names its list, and the collection of one list is
+    /// what the range narrows. Not when a field is bound, where the read is
+    /// a lookup of that value.
+    pub(crate) fn takes_relative_bound(
+        &self,
+        bound: &Environment,
+        relative: &[RelativeBound],
+    ) -> bool {
+        let is_bound = |name: &str| {
+            self.terms
+                .get(name)
+                .is_some_and(|term| term.is_bound(bound))
+        };
+        if self.predicate.with().iter().any(|(name, _)| is_bound(name)) {
+            return false;
+        }
+        self.predicate.with().iter().any(|(name, field)| {
+            matches!(field.the(), The::Collection { .. })
+                && self
+                    .terms
+                    .get(&The::key_operand(name))
+                    .and_then(|key| key.name())
+                    .is_some_and(|key| {
+                        !bound.contains(key)
+                            && relative
+                                .iter()
+                                .any(|range| range.key == key && bound.contains(&range.other))
+                    })
+        })
+    }
+
+    /// Whether a collection field's key is free and compared with a
+    /// variable not yet bound in `bound`: read now, this concept scans the
+    /// whole collection, where read once that variable is bound it scans the
+    /// range ([`takes_relative_bound`](Self::takes_relative_bound)).
+    pub(crate) fn awaits_relative_bound(
+        &self,
+        bound: &Environment,
+        relative: &[RelativeBound],
+    ) -> bool {
+        let is_bound = |name: &str| {
+            self.terms
+                .get(name)
+                .is_some_and(|term| term.is_bound(bound))
+        };
+        if self.predicate.with().iter().any(|(name, _)| is_bound(name)) {
+            return false;
+        }
+        relative.iter().any(|range| {
+            !bound.contains(&range.other)
+                && !bound.contains(&range.key)
+                && self.compares_key_with(range)
+        })
+    }
+
+    /// Whether `range` bounds the key of one of this read's collection
+    /// fields.
+    pub(crate) fn compares_key_with(&self, range: &RelativeBound) -> bool {
+        self.predicate.with().iter().any(|(name, field)| {
+            matches!(field.the(), The::Collection { .. })
+                && self
+                    .terms
+                    .get(&The::key_operand(name))
+                    .and_then(|key| key.name())
+                    .is_some_and(|key| key == range.key)
+        })
     }
 
     /// The bound that a proved range of the key of the collection field
