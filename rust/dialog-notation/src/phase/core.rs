@@ -286,9 +286,11 @@ impl Core {
             }
         }
         let named = attributes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .enumerate()
-            .filter_map(|(at, pair)| Some((pair[0].as_label()?, &pair[1], 1 + 2 * at)))
+            .filter_map(|(at, [key, value])| Some((key.as_label()?, value, 1 + 2 * at)))
             .map(|(name, value, at)| (name, value, vec![Segment::Item(at)]));
         for (name, value, at) in named {
             if matches!(name, "assert" | "retract") {

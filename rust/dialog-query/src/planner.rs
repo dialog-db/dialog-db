@@ -1002,8 +1002,10 @@ mod plan_ordering {
     use crate::optional::OptionalAttributeQuery;
     use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
+    use crate::types::Any;
     use crate::{
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
+        Value,
     };
     use dialog_corpus::Entity;
     use std::collections::BTreeSet;
@@ -1209,7 +1211,7 @@ mod plan_ordering {
     /// afresh at each step, the plan is the one the planner gives.
     #[dialog_common::test]
     fn it_takes_the_cheapest_feasible_premise_among_many_negations() {
-        let read = |relation, of: &str, is: Term<crate::types::Any>| {
+        let read = |relation, of: &str, is: Term<Any>| {
             Proposition::Attribute(Box::new(AttributeQuery::new(
                 Term::from(relation),
                 Term::var(of),
@@ -1218,13 +1220,18 @@ mod plan_ordering {
                 Some(Cardinality::One),
             )))
         };
-        let friend =
-            |of: &str, is: &str| Premise::Assert(read(the!("person/friend"), of, Term::<Entity>::var(is).into()));
+        let friend = |of: &str, is: &str| {
+            Premise::Assert(read(
+                the!("person/friend"),
+                of,
+                Term::<Entity>::var(is).into(),
+            ))
+        };
         let without = |of: &str, name: &str| {
             Premise::Unless(Negation(read(
                 the!("person/name"),
                 of,
-                Term::Constant(crate::Value::from(name.to_string())),
+                Term::Constant(Value::from(name.to_string())),
             )))
         };
         let premises = vec![
