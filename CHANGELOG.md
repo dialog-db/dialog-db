@@ -14,6 +14,55 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax takes a form wherever it is written, the form around it first
+
+The milestone "Macros as data", task
+[#1233](https://github.com/dialog-db/dialog-db/issues/1233). Specification 001,
+`design/specification/001-rules-about-syntax.md`, "Operators and who may
+define them" and "Forms inside a form".
+
+A form with a rule about syntax was expanded only as a form of its own, at
+the top level. It is now expanded wherever it is written in a core form:
+among the premises of a rule, under `(unless …)`, in a head and in markup.
+
+```clj
+(deduce {:when #{(expand (app/overdue ?t))}
+         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+
+(concept (?t :todo/on-time {:title ?title})
+  (?t :todo/title ?title)
+  (unless (app/overdue ?t)))
+```
+
+What holds:
+
+- The form around is expanded first, so a rule reads the parts of its form
+  as they were written. An `effect` still takes its `(assert …)` as what it
+  writes.
+- Each form inside is then expanded where it stands, and what a step made
+  is looked at again in its place. The form around a form inside is not
+  tried again: a rule whose pattern is `(app/total (app/cost ?a ?b))` does
+  not match `(app/total (app/price ?x))`, whatever `app/price` expands to.
+- A rule that concludes several `(syntax …)` gives each form in that place
+  where several can stand, as two premises for one. As the value of a
+  record's field the form is refused.
+- A fact that a rule made of a premise is reported at the premise as
+  written.
+
+What this changes for you:
+
+- **Check** an application of a word that has a rule about syntax, written
+  as data inside a core form. It was left as written, and is now expanded.
+  No form of the prelude is written so in the fixtures of this repository.
+- **Know** that a step inside a form keeps a copy of the form, and burns
+  fuel for it, so the steps inside one form cost as the square of their
+  number. Measured: a rule with 302 such forms among its premises, each
+  giving one fact, is taken in 0.3 seconds, and one with 303 runs out of
+  fuel and is refused as one that does not end. 200 take 0.13 seconds.
+- `Rules::expand_once` still takes one step of the form as a whole. The
+  steps inside a form are among `Rules::steps`, each with the way to the
+  place it applied at.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task

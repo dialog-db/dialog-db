@@ -428,6 +428,65 @@ fn the_bound_counts_one_chain_of_steps() -> Result<()> {
     Ok(())
 }
 
+/// Each step inside a form keeps the form as it then stands, and burns
+/// what copying it takes. So the steps inside one form cost as the
+/// square of their number, and a rule with very many forms inside runs
+/// out of fuel and is refused. Measured 2026-12-22: 302 forms that each
+/// give one fact are taken and 303 are not; 213 that each give three
+/// premises are taken. This pins that 200 are taken, and that the
+/// refusal says what ran out.
+#[dialog_common::test]
+fn many_forms_inside_one_rule_are_taken_until_the_fuel_runs_out() -> Result<()> {
+    let rules = rules(&[OVERDUE])?;
+    let rule = |count: usize| {
+        let many: String = (0..count)
+            .map(|at| format!("(app/overdue ?t{at})"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("(deduce (thing:1 :app/all true) {many})")
+    };
+    assert_eq!(core(&rules, &rule(200))?.when.len(), 200);
+    let spent = rules.steps(&one(&rule(2000)));
+    assert!(
+        matches!(&spent, Err((_, Error::Endless(endless)))
+            if endless.past.contains("fuel")
+                && endless.past.contains("each step inside the form copying it")),
+        "{:?}",
+        spent.map(|steps| steps.len())
+    );
+    Ok(())
+}
+
+/// A rule that refuses a form inside refuses the form around it, and
+/// says so at the part as it was written. A form inside that goes past
+/// a bound is said where it was written too.
+#[dialog_common::test]
+fn a_refusal_of_a_form_inside_is_said_where_it_was_written() -> Result<()> {
+    let rules = rules(&[
+        "(deduce {:when #{(expand (app/todo ?t))} \
+         :assert #{(refusal ?t \"is no todo\")} :name :app/todo})",
+        "(deduce {:when #{(expand (app/again ?t))} \
+         :assert #{(syntax (app/again [?t]))} :name :app/again})",
+    ])?;
+    let refused = rules.steps(&one(
+        "(deduce (?x :app/known true) (?x :todo/title ?y) (unless (app/todo :nope)))",
+    ));
+    assert!(
+        matches!(&refused, Err((at, Error::Refused(why)))
+            if at == &vec![Segment::Item(2), Segment::Item(0), Segment::Item(0)]
+                && why == ":nope is no todo"),
+        "{refused:?}"
+    );
+    let endless = rules.steps(&one(
+        "(deduce (?x :app/known true) (?x :todo/title ?y) (app/again ?x))",
+    ));
+    assert!(
+        matches!(&endless, Err((at, Error::Endless(_))) if at == &vec![Segment::Item(2)]),
+        "{endless:?}"
+    );
+    Ok(())
+}
+
 /// A variable that only a rule's expansion names is its own at each
 /// use: two uses of one rule inside a form never share it.
 #[dialog_common::test]

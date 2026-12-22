@@ -32,6 +32,40 @@
 //! form is taken by the definition of its head word, the prelude's or a
 //! document's, whose clauses are its candidates ([`Rules`]).
 //!
+//! ## A form inside a form
+//!
+//! A rule about syntax takes a form wherever it is written in a core
+//! form, and not only a form of its own: `(app/overdue ?t)` among the
+//! premises of a rule, under `(unless …)`, or in the markup of a head
+//! ([`Rules::inside`]). Specification 001,
+//! `design/specification/001-rules-about-syntax.md`, "Operators and who
+//! may define them" and "Forms inside a form", says what holds:
+//!
+//! - The form around is expanded first. A rule reads the parts of its
+//!   form as they were written: an `effect` takes its `(assert …)` as
+//!   what it writes, and no rule sees that part on its own.
+//! - Once no rule takes the form, each form inside it is expanded where
+//!   it stands, and nothing else of the form changes. What a step made
+//!   is looked at again in its place, and then the forms inside it.
+//! - The form around a form inside is not tried again once that form is
+//!   expanded. A rule matches a form as its author wrote it, or as an
+//!   expansion wrote it, never as the expansion of one of its parts
+//!   left it.
+//! - A rule that concludes several forms gives each of them in that
+//!   place, where several can stand: among the premises of a rule, the
+//!   parts of a list and the parts of an application. Where one form
+//!   stands, as the value of a record's field, the form is refused.
+//! - What a rule about syntax holds, its pattern and its templates, is
+//!   syntax, and so is what is quoted: no form in it is expanded where
+//!   it stands. Nor is a form inside what is no core form, which the
+//!   notation reads itself: `(retract (effect :todo/toggle! :name
+//!   :app.todo/flip))` names an effect.
+//! - A member of the core form that a rule made of a form inside is
+//!   said where that form was written ([`Member::made`]).
+//!
+//! Pinned by the tests of `tests/inner_forms.rs`, each named after the
+//! case of the specification it checks.
+//!
 //! ## Not a rule about syntax
 //!
 //! What is done here in Rust, each with why, and the test that pins it
@@ -1009,8 +1043,15 @@ pub(crate) struct Walk {
     /// What each form inside the form became, with where that form was
     /// written: what a member a rule made of it is said at
     /// ([`Rules::inside`]).
-    pub placed: Vec<(Syntax, Path)>,
+    pub placed: Placed,
 }
+
+/// What each form inside a form became, with the way to where that form
+/// was written ([`Rules::inside`]).
+pub(crate) type Placed = Vec<(Syntax, Path)>;
+
+/// A refusal, and whether a built-in macro refused.
+type Stopped = Box<(Refusal, bool)>;
 
 /// A place inside a form, still to be looked at for a form that a rule
 /// about syntax takes ([`Rules::inside`]).
@@ -2189,7 +2230,7 @@ impl Rules {
         written: &Syntax,
         bound: &Bound,
         steps: &mut Vec<Expansion>,
-    ) -> Result<Vec<(Syntax, Path)>, Box<(Refusal, bool)>> {
+    ) -> Result<Placed, Stopped> {
         let mut whole = facts(settled);
         let mut open: Vec<Inner> = Vec::new();
         {
@@ -2223,10 +2264,12 @@ impl Rules {
         // none of the form carries, and past it after each step.
         let mut tag: Option<usize> = None;
         let mut placed: Vec<(Path, Path)> = Vec::new();
-        let endless = |past: String, through: Vec<String>| {
+        // Past a bound is said of the form as written, where the form
+        // inside that went past it was written.
+        let endless = |past: String, through: Vec<String>, at: Option<Path>| {
             Box::new((
                 (
-                    Path::new(),
+                    at.unwrap_or_default(),
                     Error::Endless(Box::new(crate::Endless {
                         form: written.to_string(),
                         past,
@@ -2317,6 +2360,7 @@ impl Rules {
                         "the limit of {STEPS} rewrites per input form (each conclusion rewritten separately counts as a step)"
                     ),
                     through,
+                    origin,
                 ));
             }
             let own = forms
@@ -2335,7 +2379,7 @@ impl Rules {
                 return Err(Box::new(((origin.unwrap_or_default(), error), builtin)));
             }
             if let Some(past) = bound.past(&whole) {
-                return Err(endless(past, through));
+                return Err(endless(past, through, origin));
             }
             // The step keeps the form as it stands, a copy of it.
             if !crate::pattern::burn_copy(&whole) {
@@ -2345,6 +2389,7 @@ impl Rules {
                          of a form, each step inside the form copying it"
                     ),
                     through,
+                    origin,
                 ));
             }
             shift(&mut open, &inner.path, many as isize - 1);
