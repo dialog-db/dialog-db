@@ -80,8 +80,8 @@ use dialog_query::{
     AttributeQuery, Cardinality, ConceptQuery, DeductiveRule, Descriptor, FormulaQuery,
     InductiveRule, Parameters, Premise, Proposition, Term, the,
 };
-use dialog_search_tree::{Cache, Manifest};
-use parking_lot::RwLock;
+use dialog_search_tree::{Cache, KeyRanges, Manifest};
+use parking_lot::{Mutex, RwLock};
 
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
@@ -499,6 +499,10 @@ pub struct RuleCache {
     /// How many sets of derived relations were gathered and recorded.
     #[cfg(test)]
     gathered: AtomicUsize,
+    /// How many reads of a stored rule's bodies or maps were made to say
+    /// a refusal in written names, so a test can tell what a report costs.
+    #[cfg(test)]
+    pub(crate) names_read: AtomicUsize,
     /// How many times a head's revocations were scanned from its tree,
     /// so a test can tell a scan from a set carried or served.
     #[cfg(test)]
@@ -744,7 +748,81 @@ struct Bundle {
 
 /// The rules an assembled rule set left out: `None` when it left out
 /// none.
-pub(crate) type Skipped = Option<Arc<[Entry]>>;
+pub(crate) type Skipped = Option<Arc<LeftOut>>;
+
+/// The rules a rule set left out, each reason in stored names, and what
+/// was said of them in the names their authors wrote.
+///
+/// The rule set stands while the rule facts of its layers do, and the
+/// names are read from more than those (the source maps, which a commit
+/// may change alone), so what was said is kept with what it was read
+/// over: a query over anything else reads the maps again, and one over
+/// the same, a poll's evaluation of each entity it touches among them,
+/// reads none however many rules a peer wrote.
+/// Evaluations that run at once and find nothing kept each read the maps:
+/// at most a poll's window of them.
+#[derive(Debug, Default)]
+pub(crate) struct LeftOut {
+    entries: Vec<Entry>,
+    /// What was said, the newest last, at most [`SPELLINGS`]: a branch's
+    /// reads and those of a query laying a map do not evict each other's.
+    said: Mutex<Vec<(SaidOver, Said)>>,
+}
+
+/// What [`LeftOut`]'s entries were said over: all a name is read from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SaidOver {
+    /// Each line's tree, with the name of the durable layer it is.
+    pub(crate) lines: Vec<(Option<Entity>, Root)>,
+    /// The bodies and maps of the rules left out held in no tree, each
+    /// with whether the query's own overlay holds it, whose maps are read
+    /// before any other's.
+    pub(crate) held: Vec<(bool, Fact)>,
+}
+
+/// The entries a [`LeftOut`] is reported as.
+#[derive(Clone, Debug)]
+pub(crate) struct Said {
+    pub(crate) entries: Arc<[Entry]>,
+    /// What the reads of the names demanded, recorded by a subscription
+    /// that is told them again.
+    pub(crate) demand: RuleDemand,
+}
+
+impl LeftOut {
+    /// The rules `entries` says were left out, `None` where there are
+    /// none.
+    pub(crate) fn of(entries: Vec<Entry>) -> Skipped {
+        (!entries.is_empty()).then(|| {
+            Arc::new(Self {
+                entries,
+                said: Mutex::default(),
+            })
+        })
+    }
+
+    /// The rules left out, in stored names.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// What was said over `over`, if anything was.
+    pub(crate) fn said(&self, over: &SaidOver) -> Option<Said> {
+        let said = self.said.lock();
+        let (_, said) = said.iter().find(|(at, _)| at == over)?;
+        Some(said.clone())
+    }
+
+    /// Keep what was `said` over `over`.
+    pub(crate) fn keep(&self, over: SaidOver, said: Said) {
+        let mut kept = self.said.lock();
+        kept.retain(|(at, _)| *at != over);
+        if kept.len() == SPELLINGS {
+            kept.remove(0);
+        }
+        kept.push((over, said));
+    }
+}
 
 /// Where a rule body sits in a rule cache: the entity it is stored under
 /// and the hash of its bytes. A cache probes once per read of a body, and
@@ -813,6 +891,24 @@ impl RuleDemand {
             *ranges = merged;
         }
         Self(keyed.into())
+    }
+
+    /// What `demand` records as deciding its reads.
+    pub(crate) fn decided(demand: &crate::Demand) -> Self {
+        let ranges = |ranges: &KeyRanges<Key>| {
+            let ranges = ranges.iter();
+            ranges
+                .map(|(start, end)| start.clone()..=end.clone())
+                .collect()
+        };
+        let (_, decided) = demand.snapshot();
+        Self(
+            demand
+                .manifest()
+                .map(|manifest| (manifest, ranges(&decided)))
+                .into_iter()
+                .collect(),
+        )
     }
 
     /// Record these ranges as `demand`'s rule demand.
@@ -1166,7 +1262,7 @@ impl RuleCache {
         key: RuleKey,
         rules: ConceptRules,
         reads: Vec<RuleRead>,
-        skipped: Vec<Entry>,
+        skipped: Skipped,
         under: u64,
     ) {
         let mut inner = self.inner.write();
@@ -1185,7 +1281,7 @@ impl RuleCache {
             descriptor,
             rules,
             demand: RuleDemand::new(reads),
-            skipped: (!skipped.is_empty()).then(|| skipped.into()),
+            skipped,
         });
     }
 
@@ -1558,20 +1654,13 @@ mod tests {
             key(1),
             rules.clone(),
             Vec::new(),
-            Vec::new(),
+            None,
             began,
         );
         assert!(cache.bundle(&concept, &key(1), began).is_some());
         assert_eq!(cache.learn(key(1), aside("newest"), began), Learned::Aside);
         let moved = cache.learned_epoch();
-        cache.record_bundle(
-            concept.clone(),
-            key(1),
-            rules,
-            Vec::new(),
-            Vec::new(),
-            moved,
-        );
+        cache.record_bundle(concept.clone(), key(1), rules, Vec::new(), None, moved);
 
         assert_eq!(cache.learned_at(&key(1), began), Vec::new());
         assert!(
@@ -1610,7 +1699,7 @@ mod tests {
             key(1),
             rules.clone(),
             Vec::new(),
-            Vec::new(),
+            None,
             began,
         );
         assert!(
@@ -1624,7 +1713,7 @@ mod tests {
             key(1),
             rules,
             Vec::new(),
-            Vec::new(),
+            None,
             cache.learned_epoch(),
         );
         assert!(
@@ -1655,7 +1744,7 @@ mod tests {
             key(0),
             rules,
             Vec::new(),
-            Vec::new(),
+            None,
             cache.learned_epoch(),
         );
         assert!(

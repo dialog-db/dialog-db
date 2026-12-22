@@ -30,6 +30,10 @@
 //! - A subscription follows the maps as a read does, in the branch and in
 //!   a durable layer, and a read says a rule left out by the maps held
 //!   then, whatever an earlier read found.
+//! - The names of the rules a query leaves out are read once for every
+//!   query over the same trees and laid maps, a poll's evaluation of each
+//!   entity it touches among them, and one that cannot be read costs the
+//!   query no row.
 //! - A placed deduction written into a channel lands (a channel runs no
 //!   rule), and so does a hand-made map, read by no report; a map written
 //!   into a session layer is refused.
@@ -53,10 +57,11 @@ use dialog_query::{
 use futures_util::TryStreamExt as _;
 use std::result::Result as StdResult;
 use std::slice;
+use std::sync::atomic::Ordering;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{Failing, arrive, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::rules::source::{map_values, order};
 use crate::{
@@ -75,10 +80,15 @@ fn var(name: &str) -> serde_json::Value {
 /// binds, written with `layer` for that variable and `text` for the
 /// title.
 fn placed(layer: &str, text: &str) -> Result<DeductiveRule> {
+    placed_from("doc/title", layer, text)
+}
+
+/// [`placed`], deduced from the text attribute `the`.
+fn placed_from(the: &str, layer: &str, text: &str) -> Result<DeductiveRule> {
     Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": var(layer) } } },
         "when": [{
-            "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+            "assert": { "with": { "title": { "the": the, "as": "text:" } } },
             "where": { "this": var("this"), "title": var(text) }
         }, {
             "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
@@ -1662,6 +1672,288 @@ async fn it_says_a_rule_left_out_by_the_maps_held_now_on_a_filesystem_branch() -
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     left_out_scenario(&session, &peer).await
+}
+
+/// How many placed rules a peer writes in the tests of what naming them
+/// costs.
+const LEFT_OUT: usize = 6;
+
+/// A branch where a peer wrote [`LEFT_OUT`] placed rules concluding
+/// `mail/body`, each with its map, and `documents` documents' own
+/// `mail/body`; and the rules' maps.
+async fn peered<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    documents: usize,
+) -> Result<(Branch, Vec<(Entity, Value)>)> {
+    let branch = seeded(operator, peer).await?;
+    let mut maps = Vec::new();
+    for at in 0..LEFT_OUT {
+        let rule = placed_from(&format!("doc/title-{at}"), "layer", "text")?;
+        maps.push((rule.this(), rule.source_map().expect("a map").encode()));
+        arrive(&branch, operator, facts_of(&rule)).await?;
+    }
+    branch.refresh(operator).await?;
+    write_bodies(&branch, operator, documents, "first").await?;
+    Ok((branch, maps))
+}
+
+/// Write the `mail/body` of the first `documents` documents: `text`.
+async fn write_bodies<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    documents: usize,
+    text: &str,
+) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for at in 0..documents {
+        transaction = transaction.assert(
+            dialog_query::the!("mail/body")
+                .of(format!("doc:body-{at}").parse::<Entity>()?)
+                .is(text.to_owned()),
+        );
+    }
+    transaction.commit().publish().perform(operator).await?;
+    Ok(())
+}
+
+/// Naming the rules a query leaves out reads each rule's body and maps
+/// once for each state and rule set read, however many queries and
+/// entities ask: a second read over the same reads none, and a poll that
+/// evaluates each of many touched entities reads what one entity would.
+/// What is said again is still followed: a subscription whose first
+/// evaluation read no map changes when one goes.
+async fn named_once_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const DOCUMENTS: usize = 20;
+    // The body of each rule, and its maps.
+    const ONCE: usize = 2 * LEFT_OUT;
+    let (branch, maps) = peered(operator, peer, DOCUMENTS).await?;
+    let cache = branch.rule_cache();
+    let read = || cache.names_read.load(Ordering::Relaxed);
+    let every = vec!["?layer"; LEFT_OUT];
+
+    let before = read();
+    assert_eq!(read_leaving_out(branch.query(), operator).await?, every);
+    assert_eq!(read() - before, ONCE, "the first read");
+    for _ in 0..3 {
+        assert_eq!(read_leaving_out(branch.query(), operator).await?, every);
+    }
+    let mut subscription = branch.subscribe(query_of("mail/body")?);
+    subscription.poll(operator).await?;
+    assert_eq!(left_out(subscription.report()), every);
+    assert_eq!(read() - before, ONCE, "a later read over the same");
+
+    write_bodies(&branch, operator, DOCUMENTS, "second").await?;
+    let before = read();
+    subscription.poll(operator).await?;
+    assert_eq!(
+        (subscription.recomputes(), subscription.maintenances()),
+        (1, 1),
+        "each touched entity is evaluated on its own"
+    );
+    assert_eq!(texts(subscription.results()).len(), DOCUMENTS);
+    assert_eq!(left_out(subscription.report()), every);
+    // Once for each rule set the poll resolves: the relation's, which
+    // finds the entities touched, and the concept's, which evaluates each.
+    assert_eq!(
+        read() - before,
+        2 * ONCE,
+        "a poll over {DOCUMENTS} entities"
+    );
+
+    let (rule, map) = &maps[0];
+    let gone = unmapping(rule, slice::from_ref(map));
+    arrive(&branch, operator, gone).await?;
+    branch.refresh(operator).await?;
+    subscription.poll(operator).await?;
+    let said = left_out(subscription.report());
+    assert_eq!(said.len(), LEFT_OUT);
+    assert_eq!(
+        said.iter().filter(|said| said.starts_with("?~")).count(),
+        1,
+        "a map went: {said:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_names_the_rules_left_out_once_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    named_once_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_names_the_rules_left_out_once_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    named_once_scenario(&session, &peer).await
+}
+
+/// A storage failure while a rule's names are read fails no query whose
+/// rows need none: the rows are the same, the rule is said in its stored
+/// names, and the report says that they could not be read, to a
+/// subscription too. Nothing of the failure is kept: once the store
+/// answers, the next read says the names as written.
+async fn unread_names_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const DOCUMENTS: usize = 400;
+    let (branch, maps) = peered(operator, peer, DOCUMENTS).await?;
+    let every = vec!["?layer"; LEFT_OUT];
+    // Enough maps of one rule, none of which reads, to fill nodes that
+    // hold no rule's body.
+    let junk: Vec<Value> = (0..600)
+        .map(|at| Value::String(format!("junk {at}")))
+        .collect();
+    arrive(&branch, operator, mapped(&maps[0].0, &junk)).await?;
+    branch.refresh(operator).await?;
+    // A map laid over the read that does not read: the stored maps are
+    // read for it, as for a read over nothing else.
+    let laid = mapped(&maps[0].0, &[Value::String("junk".into())]);
+    let query = || branch.query().with(laid.clone());
+
+    // The nodes a read asks for only to name the rules: those asked by
+    // the first read over this state and by no later one.
+    let naming = Failing::new(operator.clone());
+    let (rows, report) = query()
+        .select(query_of("mail/body")?)
+        .perform(&naming)
+        .try_report()
+        .await?;
+    let rows = texts(&rows);
+    assert_eq!(rows.len(), DOCUMENTS);
+    assert_eq!(left_out(&report), every);
+    let named = Failing::new(operator.clone());
+    query()
+        .select(query_of("mail/body")?)
+        .perform(&named)
+        .try_report()
+        .await?;
+    let nodes: Vec<_> = naming.asked().difference(&named.asked()).cloned().collect();
+    assert!(!nodes.is_empty(), "the names lie in nodes no row does");
+
+    // The next head, which holds those nodes still.
+    write_bodies(&branch, operator, 1, "second").await?;
+    let failing = Failing::new(operator.clone());
+    nodes.into_iter().for_each(|node| failing.fail(node));
+    let mut subscription = branch.subscribe(query_of("mail/body")?);
+    subscription.poll(&failing).await?;
+    let (answered, report) = branch
+        .query()
+        .select(query_of("mail/body")?)
+        .perform(&failing)
+        .try_report()
+        .await?;
+    assert!(failing.failed() > 0, "a read of the names failed");
+    for (rows, report) in [
+        (texts(&answered), &report),
+        (texts(subscription.results()), subscription.report()),
+    ] {
+        assert_eq!(rows.len(), DOCUMENTS);
+        let said = left_out(report);
+        assert_eq!(said.len(), LEFT_OUT, "{said:?}");
+        let unread: Vec<Entity> = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::NamesUnread { rule, error } if error.contains("the disk failed") => {
+                    Some(rule)
+                }
+                _ => None,
+            })
+            .collect();
+        // The nodes that fail may end in the names of the next rule.
+        assert!(
+            unread.contains(&maps[0].0) && unread.len() < LEFT_OUT,
+            "{unread:?}"
+        );
+        assert_eq!(
+            unread.len(),
+            said.iter().filter(|said| said.starts_with("?~")).count(),
+            "a rule is said in its stored names only where they are reported unread"
+        );
+    }
+
+    failing.heal();
+    let (_, report) = branch
+        .query()
+        .select(query_of("mail/body")?)
+        .perform(&failing)
+        .try_report()
+        .await?;
+    assert_eq!(left_out(&report), every);
+    assert_eq!(report.entries().len(), LEFT_OUT, "nothing else is reported");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_where_the_names_cannot_be_read_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unread_names_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_where_the_names_cannot_be_read_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unread_names_scenario(&session, &peer).await
+}
+
+/// A map that arrives, and one that goes, makes a subscription whose
+/// query leaves out the rule it describes evaluate afresh, and no other:
+/// one that reaches no refused rule reads no map, so it holds no demand
+/// on any.
+async fn undisturbed_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = placed("layer", "text")?;
+    arrive(&branch, operator, facts_of(&unmapped(&rule)?)).await?;
+    branch.refresh(operator).await?;
+    let mut titles = branch.subscribe(query_of("doc/title")?);
+    let mut bodies = branch.subscribe(query_of("mail/body")?);
+    titles.poll(operator).await?;
+    bodies.poll(operator).await?;
+    assert_eq!((titles.recomputes(), bodies.recomputes()), (1, 1));
+
+    let maps = [rule.source_map().expect("a map").encode()];
+    let changes = [mapped(&rule.this(), &maps), unmapping(&rule.this(), &maps)];
+    for (at, change) in changes.into_iter().enumerate() {
+        arrive(&branch, operator, change).await?;
+        branch.refresh(operator).await?;
+        titles.poll(operator).await?;
+        bodies.poll(operator).await?;
+        assert_eq!(
+            (titles.recomputes(), bodies.recomputes()),
+            (1, at + 2),
+            "a map changed"
+        );
+        assert!(titles.report().is_empty());
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_a_subscription_reaching_no_refused_rule_alone_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    undisturbed_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_a_subscription_reaching_no_refused_rule_alone_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    undisturbed_scenario(&session, &peer).await
 }
 
 /// Maps a peer wrote that say nothing of the variable a refusal names do

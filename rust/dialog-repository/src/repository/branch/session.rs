@@ -61,10 +61,11 @@ use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
-    Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
-    builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
-    derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
-    quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
+    Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
+    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, conclusion_attr,
+    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
+    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
+    source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -1257,25 +1258,113 @@ impl<'a> QueryEnv<'a> {
     /// set, and what it leaves out, is kept under the rule facts of its
     /// layers, which hold no source map: a variable a reason names is
     /// kept as stored, and said as written here, from the maps this query
-    /// reads, whether the rule set was kept or is new.
-    async fn report_skipped(&self, skipped: &[Entry]) -> Result<(), EvaluationError> {
+    /// reads, whether the rule set was kept or is new. What was said is
+    /// kept beside it with all it was read from ([`LeftOut`]), so the
+    /// maps are read once for every query over the same, and what those
+    /// reads demanded is recorded again with it.
+    ///
+    /// The rows of the query need no name, so a name that could not be
+    /// read fails nothing: the rule is reported in its stored names with
+    /// an [`Entry::NamesUnread`] beside it, nothing is kept, and the next
+    /// query, or the next evaluation of a poll, reads it again. A report
+    /// already given is not taken back, so a subscription may hold both.
+    async fn report_skipped(&self, skipped: &LeftOut) {
         if !self.reporting {
-            return Ok(());
+            return;
         }
-        for entry in skipped {
-            let Entry::RuleSkipped {
-                rule,
-                concludes,
-                reason,
-            } = entry.clone();
-            let reason = self.said_boxed(&rule, reason).await?;
-            self.record(Entry::RuleSkipped {
-                rule,
-                concludes,
-                reason,
-            });
+        let over = self.said_over(skipped.entries());
+        let said = match skipped.said(&over) {
+            Some(said) => said,
+            None => {
+                let demand = crate::Demand::new();
+                let reading = self.clone().with_demand(demand.clone());
+                let mut entries = Vec::with_capacity(skipped.entries().len());
+                let mut read = true;
+                for entry in skipped.entries() {
+                    read &= reading.said_entry(entry, &mut entries).await;
+                }
+                let said = Said {
+                    entries: entries.into(),
+                    demand: RuleDemand::decided(&demand),
+                };
+                // A session overlay is read live: what was said is kept
+                // only where the layers stood still while it was read.
+                if read && self.said_over(skipped.entries()) == over {
+                    skipped.keep(over, said.clone());
+                }
+                said
+            }
+        };
+        if let Some(demand) = &self.demand {
+            said.demand.record(demand);
         }
-        Ok(())
+        for entry in said.entries.iter() {
+            self.record(entry.clone());
+        }
+    }
+
+    /// Say `entry` in written names into `entries`, and whether they
+    /// could be read.
+    async fn said_entry(&self, entry: &Entry, entries: &mut Vec<Entry>) -> bool {
+        let Entry::RuleSkipped {
+            rule,
+            concludes,
+            reason,
+        } = entry
+        else {
+            entries.push(entry.clone());
+            return true;
+        };
+        let said = self.said_boxed(rule, reason.clone()).await;
+        let (reason, unread) = match said {
+            Ok(said) => (said, None),
+            Err(error) => (reason.clone(), Some(error.to_string())),
+        };
+        entries.push(Entry::RuleSkipped {
+            rule: rule.clone(),
+            concludes: concludes.clone(),
+            reason,
+        });
+        let read = unread.is_none();
+        entries.extend(unread.map(|error| Entry::NamesUnread {
+            rule: rule.clone(),
+            error,
+        }));
+        read
+    }
+
+    /// What this query says `entries` over: the lines' trees, and every
+    /// body and map of a rule whose refusal names a variable that is held
+    /// in no tree. Reads memory only.
+    fn said_over(&self, entries: &[Entry]) -> SaidOver {
+        let lines = self.sources.iter().enumerate().map(|(index, source)| {
+            let name = self.names().get(index).cloned().flatten();
+            (name, source.as_view().root())
+        });
+        let mut held = Vec::new();
+        for entry in entries {
+            let Entry::RuleSkipped { rule, reason, .. } = entry else {
+                continue;
+            };
+            if reason.stored_variable().is_none() {
+                continue;
+            }
+            for selector in [source_selector(rule), source::maps_of(rule)] {
+                for overlay in self.overlays() {
+                    let own = std::ptr::eq(overlay, &self.overlay);
+                    let facts = overlay.scan(&selector);
+                    held.extend(facts.into_iter().map(|fact| (own, fact)));
+                }
+                for layer in self.rule_layers() {
+                    let facts = layer.scan(&selector);
+                    held.extend(facts.into_iter().map(|fact| (false, fact)));
+                }
+            }
+        }
+        SaidOver {
+            lines: lines.collect(),
+            held,
+        }
     }
 
     /// Attach a subscription's retained fixpoint for `concept`:
@@ -2721,7 +2810,8 @@ impl Provider<SelectRules> for QueryEnv<'_> {
                 );
                 assert!(
                     !stood
-                        || skipped.as_deref().unwrap_or_default() == assembled_skipped.as_slice(),
+                        || skipped.as_deref().map_or(&[][..], LeftOut::entries)
+                            == assembled_skipped.as_slice(),
                     "a cached rule set must leave out what its layers leave out: {:?} and {:?}",
                     skipped,
                     assembled_skipped
@@ -2731,14 +2821,15 @@ impl Provider<SelectRules> for QueryEnv<'_> {
                 demanded.record(demand);
             }
             if let Some(skipped) = &skipped {
-                Box::pin(self.report_skipped(skipped)).await?;
+                Box::pin(self.report_skipped(skipped)).await;
             }
             return Ok(self.continuing(&concept, bundle));
         }
         let first_read = self.shared.reads().len();
         let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
-        if !skipped.is_empty() {
-            Box::pin(self.report_skipped(&skipped)).await?;
+        let skipped = LeftOut::of(skipped);
+        if let Some(skipped) = &skipped {
+            Box::pin(self.report_skipped(skipped)).await;
         }
         if let Some(cache) = cache {
             cache.record_bundle(
@@ -3707,6 +3798,11 @@ impl<'a> QueryEnv<'a> {
         &self,
         selector: Selector<Constrained>,
     ) -> Result<Vec<Fact>, EvaluationError> {
+        #[cfg(test)]
+        if let Some(source) = self.sources.first() {
+            let cache = source.as_view().rule_cache();
+            cache.names_read.fetch_add(1, AtomicOrdering::Relaxed);
+        }
         let mut facts: Vec<Fact> = Vec::new();
         let manifest = &self.format().await?.manifest;
         if let Some(demand) = &self.demand {

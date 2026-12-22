@@ -57,6 +57,10 @@ What this changes for you:
 - What `Entry::RuleSkipped` says depends only on the maps the layers and
   the query's overlay hold when it is reported, never on what an earlier
   read said.
+- New: `Entry::NamesUnread`, the rule and why, in the report of a query
+  that leaves a rule out and cannot read the names its author wrote. The
+  query answers its rows, and the `Entry::RuleSkipped` beside it names
+  the variable as stored.
 - A subscription to `dialog.rule/error`, `dialog.rule/invalid` or
   `dialog.source/invalid` follows the maps too: one that arrives or goes,
   in the branch or in a durable layer, or a body a map describes, moves

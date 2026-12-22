@@ -44,8 +44,20 @@ pub enum Entry {
         /// The relation it would have concluded, as the `on:` entity the
         /// rule is indexed under.
         concludes: Entity,
-        /// Why it did not compile.
+        /// Why it did not compile. A variable it names is said as the
+        /// rule's author wrote it where a source map says how, and
+        /// otherwise as stored.
         reason: RuleError,
+    },
+    /// The names the author of a rule left out wrote could not be read,
+    /// so the [`RuleSkipped`](Self::RuleSkipped) reported just before
+    /// names its variable as stored. The query's rows are what they would
+    /// have been; a later query reads the names again.
+    NamesUnread {
+        /// The rule's entity.
+        rule: Entity,
+        /// Why the read failed.
+        error: String,
     },
 }
 

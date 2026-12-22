@@ -9,8 +9,17 @@
 //! body does; where it names one, [`RuleError::written`](crate::RuleError)
 //! says it as the map says it was written.
 //!
-//! The map is read only on the way to a person: never while a rule is
-//! resolved, dispatched or evaluated. Several maps of one rule (one rule
+//! The map is read only on the way to a person: never to resolve,
+//! dispatch or evaluate a rule. A query's [`Report`](crate::Report) is on
+//! that way whether or not anyone reads it: a query whose derivation
+//! reaches a rule left out for a variable it names reads that rule's body
+//! and maps to say so, for each such rule a peer wrote, once for each
+//! state and rule set read ([`LeftOut`](crate::rules::LeftOut)). Where
+//! they cannot be read the query answers all the same, and its report
+//! says so ([`Entry::NamesUnread`](crate::Entry::NamesUnread)). A query
+//! that leaves no such rule out reads no map.
+//!
+//! Several maps of one rule (one rule
 //! written by two documents under different names) are told apart by
 //! their values, the smallest that names the refused variable read. A map
 //! that does not decode, or names a variable the body does not hold, is
