@@ -237,6 +237,22 @@ pub fn catalog() -> Vec<Spec> {
             prepare: |size| Box::pin(rule::install(size)),
         },
         Spec {
+            name: "rule-commit",
+            size: 1000,
+            about: "ten commits of one rule each on a branch in use that holds `size` rules, no two of them sharing a relation",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(rule::commit(size)),
+        },
+        Spec {
+            name: "rule-commit-chain",
+            size: 1000,
+            about: "ten commits of one rule each on a branch in use that holds a chain of `size` rules, each new rule reading the chain's end",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(rule::commit_chain(size)),
+        },
+        Spec {
             name: "rule-overlay",
             size: 2000,
             about: "two hundred single-entity reads of a concept a rule derives, each read carrying the rule in its own overlay",
