@@ -104,6 +104,73 @@ Calls the agent takes to unblock, to confirm:
 
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
+## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
+
+Each: what an author writes, what it expands to, and the macro written as the base spelling (relations, backtick, refinement in place). `~@?x` is the splice Irakli's 2026-11-26 decision allows "if it comes for free"; it stands for today's `... ?x`.
+
+### `concept`, short name
+
+```clj
+(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
+;; expands to
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :grocery/item {:name ?n})} :name :grocery/item})
+;; the macro
+(deduce (?f :syntax/expansion `(deduce {:when #{~@?premises} :assert #{(~?s ~?r ~?v)} :name ~?r}))
+  (?f :syntax/form `(concept (~?s ~(keyword ?r) ~?v) ~@?premises))
+  (unless (relation ?r)))
+```
+
+### `concept`, full relation: one form becomes two
+
+```clj
+(concept (?i :app.grocery/item {:name ?n}) (?i :grocery/name ?n))
+;; expands to two forms
+(claim (:app.grocery/item {:name ?n}) {:the :app.grocery/item :cardinality :one})
+(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :app.grocery/item {:name ?n})} :name :app.grocery/item})
+```
+
+Gap 1. Under "two different expansions of one form are a conflict", two `:syntax/expansion` facts for one form read as a conflict, not as one expansion of two forms. Either an expansion's value is a sequence of forms, `` `[(claim …) (deduce …)] ``, or a form may expand to several and "conflict" is defined otherwise.
+
+### `concept`, a head that is no concept: the fallback
+
+Today `(refusal ?head "is no head of a concept…")` matches every concept and is reached only because it is written last. Under "run every match" plus "a fail prevents compilation", it would refuse every valid concept.
+
+Gap 2. A fallback says so as a premise over the deduced relation, stratified negation, which `deduce` already has:
+
+```clj
+(deduce (?f :syntax/fail {:at ?head :why "is no head of a concept: one relation of one subject, `(?t :todo/card {:title ?x})`"})
+  (?f :syntax/form `(concept ~?head ~@?_))
+  (unless (?f :syntax/expansion ?_)))
+```
+
+The same holds for the four fallbacks of `effect` and one each of `assert*`, `retract*`, `deduce*`.
+
+### `unless` and `send` inside a rule
+
+```clj
+(deduce {:when #{(?i :grocery/item ?x) (unless (?i :grocery/done true))}
+         :assert #{(:grocery/toggle {:item ?i})}})
+```
+
+Both macros rewrite the whole `deduce`, by a pattern whose head is a variable, `(?core {…})`. Gap 3 is question 1 below: whether a macro may rewrite a form not headed by its word.
+
+### `effect`
+
+```clj
+(effect (?todo :todo/toggle! {}) :name :app.todo/flip
+  (?todo :todo/done false) (assert (?todo :todo/done true)))
+```
+
+Its clause leans on a formula over syntax, `syntax/effect`, which finds the `assert`/`retract` among the premises. That stays a formula premise; nothing new.
+
+### `view/html`
+
+```clj
+(view/html (app:main :app/page [:h1 ?t]) (app:main :app/title ?t))
+```
+
+It is no rule today: a Rust `phase::Macro` (`analyze.rs`, `with_macro`) that a host can add to (`view/tui`), checking markup against the renderer's policies. Gap 4. Under "everything is relations" it is a native formula that deduces `:syntax/expansion`, and its markup checks are `:syntax/warn` and `:syntax/fail` facts at a part of the markup. That is the place Cinch's editor-facing diagnostics fit.
+
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
 
 What a clause can say today: tests `(:keyword ?x)` and its kin in `:when` and `:unless`, formulas over syntax in `:when` that bind or give nothing (and may refuse), and patterns. `:unless` takes tests only: no formula, no pattern. `:name` is already optional: without it, a clause is named by its pattern's word (`Rule::from`).
