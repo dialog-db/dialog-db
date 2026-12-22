@@ -5486,10 +5486,9 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 /// the document: the claim is declared before any concept infers one,
 /// so a concept written first infers none beside it (#1177).
 ///
-/// Finding, not fixed here (#1180), pinned as it is: with the concept in
-/// an earlier document, it infers a claim of its own, and the later
-/// declaration replaces it, so the select reads the declared relation,
-/// which holds nothing, and answers no row.
+/// With the concept in an earlier document, it infers a claim of its own,
+/// and the later declaration, which would take its place, is refused
+/// (#1180, `it_refuses_a_claim_that_would_take_another_claims_place`).
 #[dialog_common::test]
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
@@ -5512,11 +5511,6 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
             "use first",
             vec![format!("{RULE} {USE} {CONCEPT} {SELECT}")],
             one.clone(),
-        ),
-        (
-            "the finding, to flip when #1180 is fixed: concept, then the use in a later document",
-            vec![format!("{RULE} {CONCEPT}"), format!("{USE} {SELECT}")],
-            Vec::new(),
         ),
     ] {
         let mut notebook = Notebook::open().await?;
@@ -5863,5 +5857,136 @@ fn it_names_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> 
             );
         }
     }
+    Ok(())
+}
+
+/// A claim that would take the place of a claim of its name and value
+/// naming another attribute is refused at the check, `Error::Supplants`,
+/// and nothing is written; what read the name before answers as before
+/// (#1180). Whether the claim it would replace was inferred by a concept,
+/// declared by an earlier document, or declared earlier in the same one,
+/// by a claim written or one a rule about syntax holds. Declaring a claim
+/// again as it was declared is no replacement.
+#[dialog_common::test]
+async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
+    const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (assert (c:1 :c/k 1))
+         (deduce {:when #{(expand (mc ?n ?f ?a))}
+                  :assert #{(syntax (claim (?n {:x natural}) ?f))
+                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+                  :name :mc})";
+    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const SELECT: &str = "(select (?t :k/a {:x ?x}))";
+    const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";
+    let cases: [(&str, String, &str, String, bool); 6] = [
+        (
+            "a claim written over a concept's relation",
+            CONCEPT.to_string(),
+            SELECT,
+            "(claim (:k/a {:x natural}) :xyz.k/a)".to_string(),
+            true,
+        ),
+        (
+            "a claim a rule about syntax holds over a concept's relation",
+            CONCEPT.to_string(),
+            SELECT,
+            "(mc :k/a :xyz.k/a :k/b)".to_string(),
+            true,
+        ),
+        (
+            "a claim of another attribute over a claim of an earlier document",
+            WRITTEN.to_string(),
+            "(select (?t :k/n ?n))",
+            "(claim (:k/n natural) :abc.k/n)".to_string(),
+            false,
+        ),
+        (
+            "two claims of one name in one document",
+            WRITTEN.to_string(),
+            "(select (?t :k/n ?n))",
+            "(claim (:k/m natural) :xyz.k/m) (claim (:k/m natural) :abc.k/m)".to_string(),
+            false,
+        ),
+        (
+            "two claims rules about syntax hold, in one document",
+            WRITTEN.to_string(),
+            "(select (?t :k/n ?n))",
+            "(mc :k/a :xyz.k/a :k/b) (mc :k/a :abc.k/a :k/c)".to_string(),
+            false,
+        ),
+        (
+            "a concept between two claims rules about syntax hold",
+            WRITTEN.to_string(),
+            "(select (?t :k/n ?n))",
+            format!("(mc :k/a :xyz.k/a :k/b) {CONCEPT} (mc :k/a :abc.k/a :k/c)"),
+            false,
+        ),
+    ];
+    for (case, earlier, select, later, concept) in cases {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{BASE} {earlier}")).await?;
+        let answered = report(&mut notebook, select).await?;
+        assert!(!answered.is_empty(), "{case}: the earlier select answers");
+        let before = notebook.branch.revision();
+        let refused = notebook
+            .submit(&later)
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&refused, Err(Ok(Error::Supplants(_, _, by))) if *by == concept),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(notebook.branch.revision(), before, "{case}");
+        assert_eq!(report(&mut notebook, select).await?, answered, "{case}");
+    }
+    // A claim declared again as it was is no replacement.
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&format!("{BASE} {WRITTEN}")).await?;
+    notebook.submit("(claim (:k/n natural) :xyz.k/n)").await?;
+    notebook
+        .submit("(claim (:k/n natural) {:the :xyz.k/n :cardinality :one})")
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :k/n ?n))").await?,
+        vec!["(c:1 :k/n 5)"]
+    );
+    Ok(())
+}
+
+/// A peer's data never takes a claim's place: the name a claim gives a
+/// relation is the checking session's, and a peer's facts are kept under
+/// the attribute they name. A concept's select answers what the concept
+/// derives after a peer wrote facts under another attribute of the
+/// concept's name, as a later document's claim would have named it
+/// (#1180).
+#[dialog_common::test]
+async fn it_reads_a_concept_past_a_peers_facts_of_another_attribute_of_its_name() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/k natural) :xyz.c/k)
+             (assert (c:1 :c/k 1))
+             (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
+        )
+        .await?;
+    let statement = dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+            "xyz.k/a".to_string(),
+        )?),
+        of: "c:1".parse::<dialog_query::Entity>()?,
+        is: dialog_query::Value::String("written by a peer".into()),
+        cardinality: Some(dialog_query::Cardinality::One),
+    };
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        statement.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :k/a {:x ?x}))").await?,
+        vec!["(c:1 :k/a {:x 1})"]
+    );
     Ok(())
 }
