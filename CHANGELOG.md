@@ -1061,7 +1061,10 @@ What this changes for you:
 - Such a rule matches only the values of the type it writes, as one that
   reads a claim of `any` does, whichever definition gave them and whether
   it came before the rule, after it or from a peer: no value of another
-  type is concluded or stored.
+  type is concluded or stored under a claim of a plain type, and no value
+  but an entity under a listing. A claim of a record is not among them: a
+  write of a concept's plain value into one is accepted, as before, and
+  puts the value there (#1280).
 - Such a write is checked by the concept's definitions held when it is
   checked, whatever order they came in; one retracted has no part. A
   document that retracts a definition, does not give it again, and holds

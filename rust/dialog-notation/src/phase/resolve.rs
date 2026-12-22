@@ -1149,20 +1149,20 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
     }
     // What binds a variable.
     #[derive(Clone, PartialEq)]
-    enum Bound {
+    enum Bound<'a> {
         // A fact read of this type.
-        Read(Type),
+        Read(&'a Type),
         // A constant an equality gives.
         Constant(Syntax),
         // The output of the formula or resolver named.
         Output(String),
     }
     let mut bound: Vec<(String, Bound)> = Vec::new();
-    let add = |bound: &mut Vec<(String, Bound)>, name: &str, by: Bound| {
+    fn add<'a>(bound: &mut Vec<(String, Bound<'a>)>, name: &str, by: Bound<'a>) {
         if !bound.iter().any(|(held, was)| held == name && *was == by) {
             bound.push((name.to_string(), by));
         }
-    };
+    }
     for premise in when {
         match premise {
             Premise::Fact(fact) => {
@@ -1173,7 +1173,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     let mut found = Vec::new();
                     kinds(&fact.is, claim.reads(), &mut found);
                     for (name, kind) in found {
-                        add(&mut bound, &name, Bound::Read(kind.clone()));
+                        add(&mut bound, &name, Bound::Read(kind));
                     }
                 }
             }

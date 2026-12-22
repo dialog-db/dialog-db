@@ -496,8 +496,8 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
     relations.forget_reads();
     for group in super::closure::groups(&reads) {
         let within: BTreeSet<usize> = group.iter().copied().collect();
-        let mut typed: BTreeMap<usize, Type> = BTreeMap::new();
-        let mut found: BTreeMap<usize, Type> = BTreeMap::new();
+        let mut typed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
+        let mut found: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
         let mut restless: BTreeSet<usize> = BTreeSet::new();
         let mut due: BTreeSet<usize> = within
             .iter()
@@ -514,18 +514,25 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 if needs[index].iter().all(known) {
                     typed.insert(
                         index,
-                        resolve::defined_type(definition, relations).bounded(),
+                        Arc::new(resolve::defined_type(definition, relations).bounded()),
                     );
                     told.insert(concept);
                 }
             }
-            let mut changed: BTreeMap<usize, Type> = BTreeMap::new();
+            let mut changed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
             for concept in told {
-                let between = defining[concept]
-                    .iter()
-                    .filter_map(|index| typed.get(index).cloned())
-                    .reduce(|one, other| super::claim::either(&one, &other))
-                    .map(Type::bounded);
+                // Each is bounded already, and what several are between
+                // them is once all are told, in whatever order.
+                let mut definitions = defining[concept].iter().filter_map(|at| typed.get(at));
+                let between = definitions.next().map(|first| match definitions.next() {
+                    None => first.clone(),
+                    Some(second) => {
+                        let both = super::claim::either(first, second);
+                        let all =
+                            definitions.fold(both, |all, next| super::claim::either(&all, next));
+                        Arc::new(all.bounded())
+                    }
+                });
                 if let Some(read) = between
                     && !restless.contains(&concept)
                     && found.get(&concept) != Some(&read)
@@ -533,7 +540,7 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                     let read = match round > 2 * within.len() + 2 {
                         true => {
                             restless.insert(concept);
-                            Type::Any
+                            Arc::new(Type::Any)
                         }
                         false => read,
                     };

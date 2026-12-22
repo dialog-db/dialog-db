@@ -603,7 +603,7 @@ pub struct Claim {
     /// no members. Only the check of a write asks ([`reads`](Self::reads)):
     /// a concept can gain a definition of another type later, so what
     /// reads match and rules compile to stays with `value`.
-    pub(crate) read: Option<Box<Type>>,
+    pub(crate) read: Option<Arc<Type>>,
 }
 
 impl Claim {
@@ -1441,14 +1441,14 @@ impl Relations {
     }
 
     /// Have what a read of `concept` binds be `read`.
-    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Type) {
+    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Arc<Type>) {
         if self.leaving.contains(concept) {
             return;
         }
         let (name, the) = concept;
         for claim in self.claims.get_mut(name).into_iter().flatten() {
             if claim.concept && claim.the == *the {
-                claim.read = (*read != claim.value).then(|| Box::new(read.clone()));
+                claim.read = (**read != claim.value).then(|| read.clone());
             }
         }
     }

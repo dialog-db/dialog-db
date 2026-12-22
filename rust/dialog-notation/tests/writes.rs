@@ -1650,6 +1650,42 @@ async fn it_refuses_a_value_computed_from_a_concepts() -> Result<()> {
     Ok(())
 }
 
+/// A variable several premises tie to a value is each of what they tie it
+/// to: a write of it is refused where any of them does not fit, beside a
+/// concept's value as beside a claim's, in either order. A concept that
+/// concludes it is typed by what is known of any, and by nothing where
+/// they are of types no one value is of, as where two reads are.
+#[dialog_common::test]
+async fn it_checks_each_value_a_variable_is_tied_to() -> Result<()> {
+    let concepts = "(claim (:out/n* natural) :xyz.out/n) (claim (:c/any any) :xyz.c/any)
+                    (concept (?x :k/n ?v) (?x :c/n ?v)) (concept (?x :k/m ?v) (?x :c/n ?v))
+                    (concept (?x :k/t ?v) (?x :c/t ?v))";
+    for (premises, direct, through) in [
+        ("(?t :k/n ?a) (?t :k/m ?b)", true, true),
+        ("(?t :k/n ?a) (?t :k/t ?b)", false, true),
+        ("(?t :k/n ?a) (?t :c/t ?b)", false, true),
+        ("(?t :k/n ?a) (?t :c/any ?b)", true, true),
+        ("(?t :k/t ?a) (?t :c/any ?b)", false, false),
+    ] {
+        for ties in ["(?v = ?a) (?v = ?b)", "(?v = ?b) (?v = ?a)"] {
+            let writes = format!("{concepts} (deduce (?t :out/n* ?v) {premises} {ties})");
+            let concludes = format!(
+                "{concepts} (concept (?t :k/tied ?v) {premises} {ties})
+                 (deduce (?t :out/n* ?v) (?t :k/tied ?v))"
+            );
+            for (text, taken) in [(writes, direct), (concludes, through)] {
+                let error = refused(&text)?;
+                let as_told = match taken {
+                    true => error.is_none(),
+                    false => matches!(&error, Some(Error::Mistyped(_))),
+                };
+                assert!(as_told, "{text}: {error:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Two definitions whose member is one record, left out of the type of one
 /// for its size, are a record between them, which no text is: a write of
 /// it into one is refused in every order, as beside either alone.
