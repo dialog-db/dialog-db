@@ -117,13 +117,14 @@ const RESPELLED: [Order; 4] = [
 ];
 
 /// The local variables of a window's rule, each with the name a renamed
-/// rule gives it. The others, `this`, `key` and `body`, are the head's
-/// fields.
+/// rule gives it, in the reverse of their alphabetical order, so that a
+/// tie broken by name would show. The others, `this`, `key` and `body`,
+/// are the head's fields.
 const RENAMED: [(&str, &str); 4] = [
-    ("list", "z1"),
-    ("lower", "z2"),
-    ("upper", "z3"),
-    ("window", "z4"),
+    ("list", "z4"),
+    ("lower", "a3"),
+    ("upper", "a2"),
+    ("window", "a1"),
 ];
 
 impl Order {

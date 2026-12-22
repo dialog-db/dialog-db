@@ -513,9 +513,10 @@ fn relative_ranges(premises: &[Premise]) -> Option<Arc<[RelativeBound]>> {
         }
     }
     relative.extend(restated);
-    // In an order of their own, not the premises': a read takes each bound
-    // of its key in turn, and where two cannot meet it keeps the first, so
-    // the order of the premises would choose the range it reads.
+    // In an order of their own, not the premises': the bounds of one type
+    // always meet, possibly in an empty range, so their order does not
+    // change the range read; it is sorted so that a header and a plan
+    // compare equal whatever order the premises were written in.
     relative.sort();
     relative.dedup();
     Some(relative.into())
