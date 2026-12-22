@@ -27,7 +27,6 @@ use super::{
 };
 use crate::Channel;
 use crate::Ephemeral;
-use crate::RuleError;
 use crate::placement::{
     Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
@@ -72,12 +71,10 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
-use dialog_query::session::TypedCycle;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::StreamExt as _;
-use std::collections::BTreeSet;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
@@ -1896,6 +1893,13 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// or concludes one some rule already derives, is analysed: a rule doing
 /// neither is on no cycle, nor on a cycle's relation.
 ///
+/// The rules are read where they are. A replica holding part of them
+/// fetches the rest, and where it cannot fetch one now the commit is not
+/// refused for it: the commit is judged without the rules waiting for a
+/// relation when one of those is out of reach, and not at all when a rule
+/// the written ones may recur through is. A recursion let through so is
+/// set aside by every read, as a peer's is.
+///
 /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
 async fn refuse_typed_recursion(
     composite: &Composite,
@@ -1904,36 +1908,19 @@ async fn refuse_typed_recursion(
     rules: Vec<DeductiveRule>,
     env: &Erased,
 ) -> Result<(), CommitError> {
-    let beneath = QueryEnv::over(composite.clone(), metadata.clone(), env).judging();
-    let roots = beneath.recursion_roots(&rules).await?;
-    if roots.is_empty() {
-        return Ok(());
-    }
     let mut layers = vec![changes.clone()];
     for (layer, share) in changes.shares() {
         if !is_channel(layer) {
             layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
         }
     }
-    let with = QueryEnv::over(composite.clone(), metadata, env)
-        .with_layers(layers)
-        .judging();
-    let program = with.program_from(&roots).await?;
-    let after = program.typed_cycles();
-    // Beneath, only the relations typed twice are asked about, from
-    // themselves: a cycle there need not be reachable from a rule the
-    // commit writes.
-    let typed_twice = program.roots_of(&after);
-    if typed_twice.is_empty() {
-        return Ok(());
-    }
-    let before = beneath.typed_cycles(&typed_twice).await?;
-    let written: BTreeSet<Entity> = rules.iter().map(DeductiveRule::this).collect();
-    match TypedCycle::caused(&after, &before, &written) {
-        Some(caused) => Err(CommitError::InvalidRule {
-            reason: RuleError::from(&caused),
-            rule: caused.rule,
-        }),
+    let beneath = QueryEnv::over(composite.clone(), metadata, env);
+    let (view, unheld) = beneath.noting_unheld();
+    let waiting = unheld.pass(view.waiting().await)?.unwrap_or_default();
+    let (view, unheld) = beneath.noting_unheld();
+    let caused = unheld.pass(view.commits_recursion(layers, rules, &waiting).await)?;
+    match caused.flatten() {
+        Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
         None => Ok(()),
     }
 }

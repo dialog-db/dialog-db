@@ -14,6 +14,7 @@ use super::adornment::Adornment;
 use super::fixpoint::Continuation;
 use super::plan_cache::PlanCache;
 use crate::DeductiveRule;
+use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::CorpusRelation;
@@ -30,6 +31,7 @@ use crate::rule::deductive::within::Within;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use std::collections::{BTreeSet, HashMap};
+use std::slice::from_ref;
 use std::sync::{Arc, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
@@ -64,6 +66,9 @@ pub struct ConceptRules {
     /// When each installed rule was installed, beside it: the newest
     /// install of the rule wherever it was found.
     installs: Vec<Installed>,
+    /// Beside each installed rule, the rules it was split or rewritten
+    /// from, as they are held; empty where it is the one held.
+    held: Vec<Vec<DeductiveRule>>,
     plans: Arc<RwLock<HashMap<Adornment, Arc<Disjunction>>>>,
     /// Cross-query cache of planned per-rule [`Conjunction`]s, keyed by
     /// content-addressed `(rule, adornment)`. Shared from the owning
@@ -105,6 +110,16 @@ pub struct Exact {
     pub attributes: Vec<CorpusRelation>,
 }
 
+/// The identities the rule `rule` is held under, sorted: those of `held`,
+/// the rules it was split or rewritten from, or its own where it is none's.
+pub(crate) fn held_as(rule: &Entity, held: &[DeductiveRule]) -> Vec<Entity> {
+    if held.is_empty() {
+        return vec![rule.clone()];
+    }
+    let held: BTreeSet<Entity> = held.iter().map(DeductiveRule::this).collect();
+    held.into_iter().collect()
+}
+
 impl ConceptRules {
     /// Create a new `ConceptRules` from a concept predicate, with a
     /// private (unshared) plan cache. The predicate is used to derive the
@@ -142,6 +157,7 @@ impl ConceptRules {
             selecting,
             installed: Vec::new(),
             installs: Vec::new(),
+            held: Vec::new(),
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache,
             recursion: None,
@@ -220,6 +236,27 @@ impl ConceptRules {
     /// installed: the program analysis sets the newest rule of a cycle
     /// aside first. A rule installed again keeps its newest install.
     pub fn install_at(&mut self, rule: DeductiveRule, installed: Installed) {
+        self.install_held(rule, installed, &[]);
+    }
+
+    /// [`install_at`](Self::install_at) of a head `rule` of the rule
+    /// `held` as stored: what a report on the head names
+    /// ([`held_as`](Self::held_as)), since a head of a rule with several,
+    /// or of one rewritten to read a keyed collection, has an identity no
+    /// rule is stored under.
+    pub fn install_head(
+        &mut self,
+        rule: DeductiveRule,
+        installed: Installed,
+        held: &DeductiveRule,
+    ) {
+        match rule.shares_analysis(held) {
+            true => self.install_held(rule, installed, &[]),
+            false => self.install_held(rule, installed, from_ref(held)),
+        }
+    }
+
+    fn install_held(&mut self, rule: DeductiveRule, installed: Installed, held: &[DeductiveRule]) {
         // A caller binds the head by this concept's field names, and
         // a rule concluding the same attributes under other names is
         // re-headed onto them first. A rule whose fields do not pair
@@ -232,9 +269,22 @@ impl ConceptRules {
             if self.installs[position] < installed {
                 self.installs[position] = installed;
             }
+            // Two rules held may have one head: both are remembered, the
+            // one that is its own head among them.
+            let known = &mut self.held[position];
+            let own = match known.is_empty() != held.is_empty() {
+                true => from_ref(&self.installed[position]),
+                false => &[],
+            };
+            for held in own.iter().chain(held) {
+                if !known.iter().any(|known| known.same(held)) {
+                    known.push(held.clone());
+                }
+            }
         } else {
             self.installed.push(rule);
             self.installs.push(installed);
+            self.held.push(held.to_vec());
             self.plans.write().unwrap().clear();
         }
     }
@@ -260,6 +310,9 @@ impl ConceptRules {
             .retain(|_| *keep.next().expect("one verdict per rule"));
         let mut keep = kept.iter();
         self.installs
+            .retain(|_| *keep.next().expect("one verdict per rule"));
+        let mut keep = kept.iter();
+        self.held
             .retain(|_| *keep.next().expect("one verdict per rule"));
         if self.installed.len() != before {
             self.plans = Arc::new(RwLock::new(HashMap::new()));
@@ -291,6 +344,26 @@ impl ConceptRules {
     /// same order.
     pub fn installs(&self) -> &[Installed] {
         &self.installs
+    }
+
+    /// The rules each of [`installed`](Self::installed) was split or
+    /// rewritten from, as they are held, in the same order: empty for one
+    /// that is the rule held.
+    pub fn held(&self) -> &[Vec<DeductiveRule>] {
+        &self.held
+    }
+
+    /// The identities the installed rule `rule` is held under, sorted: its
+    /// own, unless it is a head split or rewritten from others.
+    pub fn held_as(&self, rule: &Entity) -> Vec<Entity> {
+        let position = self
+            .installed
+            .iter()
+            .position(|installed| installed.compiled_identity().as_ref() == Some(rule));
+        held_as(
+            rule,
+            position.map_or(&[], |position| self.held[position].as_slice()),
+        )
     }
 
     /// Every rule for this concept: the implicit rule (derived from
@@ -374,6 +447,7 @@ impl ConceptRules {
             selecting: self.selecting,
             installed,
             installs: self.installs.clone(),
+            held: self.held.clone(),
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache: self.plan_cache.clone(),
             recursion: self.recursion.clone(),
@@ -390,8 +464,10 @@ impl ConceptRules {
     /// rule is the same in both (it is derived from the concept descriptor)
     /// so only the `installed` set is merged.
     pub fn extend(&mut self, other: &ConceptRules) {
-        for (rule, installed) in other.installed.iter().zip(&other.installs) {
-            self.install_at(rule.clone(), installed.clone());
+        for ((rule, installed), held) in
+            other.installed.iter().zip(&other.installs).zip(&other.held)
+        {
+            self.install_held(rule.clone(), installed.clone(), held);
         }
     }
 

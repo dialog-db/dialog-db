@@ -24,9 +24,9 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Quarantine, QuarantineReason};
+use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
 use dialog_query::types::Type;
-use dialog_query::{DeductiveRule, InductiveRule, Term};
+use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
@@ -130,8 +130,9 @@ pub enum RuleError {
     /// on a cycle takes one type. A commit causing it is refused: one
     /// after which the cycle has two types, one of them new to it
     /// ([`TypedCycle::caused`](dialog_query::session::TypedCycle::caused)).
-    /// One there already, from a peer or an older release, refuses no
-    /// commit: a rule of it is set aside
+    /// The rule refused is the first of the commit's, by identity, that
+    /// causes it beside those before it. One there already, from a peer
+    /// or an older release, refuses no commit: a rule of it is set aside
     /// ([`QuarantineReason::TypedRecursion`]), the rule of least
     /// canonical identity among those typing the relation first. The
     /// relation named is the least such relation by name; none of what is
@@ -192,6 +193,32 @@ impl RuleError {
                 | RuleError::TypedRecursion { .. }
                 | RuleError::Needs { .. }
         )
+    }
+
+    /// Why `rule`, written, is refused: `reason` is the typed recursion it
+    /// causes. Its concept is the relation it concludes that is on the
+    /// cycle, or the least it concludes where none is.
+    pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
+        let concluded: BTreeSet<Entity> = rule
+            .conclusion()
+            .with()
+            .iter()
+            .map(|(_, field)| ProgramAnalysis::node(&ConceptDescriptor::of_attribute(field)))
+            .collect();
+        let (QuarantineReason::Cycle { cycle, .. }
+        | QuarantineReason::TypedRecursion { cycle, .. }) = &reason;
+        let concept = concluded
+            .iter()
+            .find(|concept| cycle.contains(concept))
+            .or(concluded.first())
+            .cloned()
+            .unwrap_or_else(|| rule.conclusion().this());
+        RuleError::from(&Quarantine {
+            rule: rule.this(),
+            held: vec![rule.this()],
+            concept,
+            reason,
+        })
     }
 
     /// Why a rule a read went round a cycle through, which the program

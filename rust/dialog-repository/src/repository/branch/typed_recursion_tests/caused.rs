@@ -45,7 +45,7 @@ fn through_a_friend(order: Order, nested: bool) -> Result<DeductiveRule> {
 
 /// `rules` committed on a fresh branch over `base`, which arrived from a
 /// peer, retracting `retracted`: the commit's own answer, and the branch.
-async fn committed_over<S: PeerSpace>(
+pub(super) async fn committed_over<S: PeerSpace>(
     repo: &crate::Repository,
     operator: &Peer<S, Session>,
     name: &str,
@@ -60,7 +60,7 @@ async fn committed_over<S: PeerSpace>(
 }
 
 /// Retract `retracted` and assert `rules` in one commit.
-async fn replace<S: PeerSpace>(
+pub(super) async fn replace<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
     retracted: &[&DeductiveRule],
@@ -79,7 +79,7 @@ async fn replace<S: PeerSpace>(
 
 /// Assert `committed` is refused for a typed recursion on `x/v`, and name
 /// the rule it is refused for.
-fn refused_for(name: &str, committed: &Result<(), CommitError>) -> Entity {
+pub(super) fn refused_for(name: &str, committed: &Result<(), CommitError>) -> Entity {
     let relation = on("x/v").expect("an entity");
     match committed {
         Err(CommitError::InvalidRule {
@@ -490,7 +490,7 @@ async fn upgrading_scenario<S: PeerSpace>(
 }
 
 /// Every order of `items`.
-fn orders(items: &[usize]) -> Vec<Vec<usize>> {
+pub(super) fn orders(items: &[usize]) -> Vec<Vec<usize>> {
     if items.is_empty() {
         return vec![Vec::new()];
     }
@@ -602,9 +602,11 @@ async fn ordering_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// The rule a refusal names when the commit writes several that type the
-/// cycle: the least, by identity, of those it writes that give the cycle
-/// a type it did not have.
+/// The rule a refusal names when the commit writes several that make up
+/// the cycle: the first, in the order of their identities, that the rules
+/// before it do not land with. Of rules that are all needed for it, that
+/// is the greatest; of those each enough alone, the least; and one that
+/// is not needed, as I1 is not beside I2, is never named.
 async fn naming_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -613,12 +615,13 @@ async fn naming_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, t, r2 } = Program::new(order)?;
     let least = |rules: &[&DeductiveRule]| rules.iter().map(|rule| rule.this()).min();
+    let greatest = |rules: &[&DeductiveRule]| rules.iter().map(|rule| rule.this()).max();
     for (name, base, rules, named) in [
         (
             "text-before",
             vec![&t],
             vec![&i1, &i2, &r],
-            least(&[&i1, &i2, &r]),
+            greatest(&[&i2, &r]),
         ),
         (
             "texts",
@@ -630,7 +633,7 @@ async fn naming_scenario<S: PeerSpace>(
             "program",
             vec![],
             vec![&i1, &i2, &r, &t],
-            least(&[&i1, &i2, &r, &t]),
+            greatest(&[&i2, &r, &t]),
         ),
     ] {
         // `z/a` reads the cycle and is no part of it.
@@ -654,7 +657,7 @@ async fn naming_scenario<S: PeerSpace>(
 
 /// A rule concluding the entry of the dictionary `k.d` of an entity under
 /// `key` as `as_`, from the entity's `from`.
-fn entry_from(
+pub(super) fn entry_from(
     order: Order,
     key: &serde_json::Value,
     as_: &str,
@@ -687,7 +690,7 @@ fn entry_from(
 /// `y/w` of an entity from the entry under `c` of its dictionary `k.d`,
 /// read as `as_`: as an entry of the dictionary, or as the relation
 /// `k.d/c`.
-fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<DeductiveRule> {
+pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<DeductiveRule> {
     if !keyed {
         return copy(order, "y/w", None, "k.d/c", Some(as_));
     }
@@ -708,14 +711,12 @@ fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<DeductiveRule> {
 }
 
 /// A cycle through an entry of a keyed collection, its head naming the
-/// entry or binding the key, its read spelled as an entry or as the
-/// entry's relation: typed twice, by another head or by its own read, it
-/// is refused in every order and as one commit, and from a peer a rule of
-/// it is set aside, the same one in every order of arrival, and stops no
-/// commit. A read of the relation `k.d/c` under a type runs none of the
-/// collection's rules, so its own type is none the cycle gives the
-/// collection: that one is accepted in every order, and sets nothing
-/// aside.
+/// entry or binding the key: typed twice, by another head or by its own
+/// read, it is refused in every order and as one commit, and from a peer
+/// a rule of it is set aside, the same one in every order of arrival, and
+/// stops no commit. A read of the relation `k.d/c` runs none of the
+/// collection's rules, so rules reading an entry so close no cycle: they
+/// are accepted in every order, and nothing is set aside.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -731,22 +732,25 @@ async fn keyed_scenario<S: PeerSpace>(
             let texts = entry_from(order, key, "text:", "x/s")?;
             let reads = from_entry(order, "integer:", keyed)?;
             let reads_text = from_entry(order, "text:", keyed)?;
-            let mut cases = vec![("head", vec![&integers, &reads, &texts])];
-            if keyed {
-                cases.push(("read", vec![&integers, &reads_text]));
-            } else {
-                let rules = [&integers, &reads_text];
+            if !keyed {
+                let rules = [&integers, &reads, &texts, &reads_text];
+                let name = format!("{head}-apart");
                 assert_eq!(
-                    order_free(&repo, operator, &format!("{head}-apart"), &rules).await?,
+                    order_free(&repo, operator, &name, &rules).await?,
                     Vec::<Vec<usize>>::new()
                 );
-                let branch = seeded(&repo, operator, &format!("{head}-apart")).await?;
+                let branch = seeded(&repo, operator, &name).await?;
                 install(&branch, operator, &rules).await?;
                 read(&branch, operator, "y/w", None).await?;
                 assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+                continue;
             }
+            let cases = [
+                ("head", vec![&integers, &reads, &texts]),
+                ("read", vec![&integers, &reads_text]),
+            ];
             for (what, rules) in cases {
-                let name = format!("{head}-{keyed}-{what}");
+                let name = format!("{head}-{what}");
                 let every: Vec<usize> = (0..rules.len()).collect();
                 let mut orders = orders(&every);
                 for positions in &orders {
@@ -860,6 +864,6 @@ providers!({
     it_answers_a_laid_rule_once_a_peer_types_its_cycle_twice => laid_scenario,
     it_upgrades_and_migrates_a_replica_holding_a_cycle_typed_twice => upgrading_scenario,
     it_refuses_the_same_rules_in_every_order => ordering_scenario,
-    it_names_the_least_rule_giving_a_cycle_a_new_type => naming_scenario,
+    it_names_the_first_rule_the_others_do_not_land_with => naming_scenario,
     it_refuses_a_keyed_collection_a_cycle_types_twice => keyed_scenario,
 });

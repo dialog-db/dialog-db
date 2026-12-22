@@ -634,6 +634,10 @@ struct RuleCacheInner {
     /// branch's reads and a transaction's, whose staged rules key a set
     /// of their own, do not evict each other's.
     derivations: Vec<(RuleKey, Derivations)>,
+    /// The rules needing a relation derived
+    /// ([`DeductiveRule::needing`]), per rule key, kept as `derivations`
+    /// are.
+    waiting: Vec<(RuleKey, Arc<[DeductiveRule]>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -1097,6 +1101,27 @@ impl RuleCache {
         inner.derivations.push((key, derivations));
     }
 
+    /// The rules needing a relation derived, under the rule facts `key`
+    /// names, where they were gathered.
+    pub(crate) fn waiting(&self, key: &RuleKey) -> Option<Arc<[DeductiveRule]>> {
+        let inner = self.inner.read();
+        inner
+            .waiting
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, waiting)| waiting.clone())
+    }
+
+    /// Remember the rules [`waiting`](Self::waiting) answers.
+    pub(crate) fn record_waiting(&self, key: RuleKey, waiting: Arc<[DeductiveRule]>) {
+        let mut inner = self.inner.write();
+        inner.waiting.retain(|(at, _)| *at != key);
+        if inner.waiting.len() == SPELLINGS {
+            inner.waiting.remove(0);
+        }
+        inner.waiting.push((key, waiting));
+    }
+
     /// The rule set assembled for `descriptor` over layers holding the
     /// rule facts `key` names, if one was recorded for exactly that
     /// descriptor and those rule facts, where the epoch of the rules set
@@ -1506,8 +1531,10 @@ mod tests {
 
     /// `rule:{name}` set aside for going round a cycle.
     fn aside(name: &str) -> Quarantine {
+        let rule: Entity = format!("rule:{name}").parse().expect("an entity");
         Quarantine {
-            rule: format!("rule:{name}").parse().expect("an entity"),
+            held: vec![rule.clone()],
+            rule,
             concept: "concept:cycle".parse().expect("an entity"),
             reason: QuarantineReason::Cycle {
                 cycle: Vec::new(),

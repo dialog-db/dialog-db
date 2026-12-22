@@ -39,6 +39,9 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, RuleError};
 
 mod caused;
+#[cfg(not(target_arch = "wasm32"))]
+mod offline;
+mod verdicts;
 
 /// A field over `the`, typed `as_` where it is given.
 fn field(the: &str, as_: Option<&str>) -> serde_json::Value {

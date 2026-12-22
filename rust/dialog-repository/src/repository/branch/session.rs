@@ -3,7 +3,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter::once;
 
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
@@ -27,7 +27,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::{Reach, on_entity};
+use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine, TypedCycle};
@@ -41,7 +41,7 @@ use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
@@ -69,7 +69,7 @@ use crate::rules::{
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
 };
-use crate::stack::durable::{Durables, Pinned};
+use crate::stack::durable::{Durables, Local, Pinned, judge as judge_read};
 use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
@@ -809,9 +809,13 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
-    /// Whether this environment reads the rules a commit leaves
-    /// ([`judging`](Self::judging)), as no evaluation does.
-    judging: bool,
+    /// The rules written that a verdict on them reads this environment
+    /// for ([`judging`](Self::judging)). `None` for every evaluation.
+    judging: Option<Judged>,
+    /// Set when a read of rules met something this replica neither holds
+    /// nor could fetch, for a reader that goes on without it
+    /// ([`noting_unheld`](Self::noting_unheld)). `None` for every evaluation.
+    unheld: Option<Arc<AtomicBool>>,
     env: &'a Erased,
 }
 
@@ -942,7 +946,8 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             fetches: Arc::default(),
             memo: Memo::default(),
-            judging: false,
+            judging: None,
+            unheld: None,
             env,
         }
     }
@@ -1130,32 +1135,48 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
-    /// This environment reading every rule its layers would hold once the
-    /// staged ones are committed, as a commit is judged: a rule the staged
-    /// writes withdraw from a line or a session layer is not read there,
-    /// and one needing a relation no rule derives is, since a rule
-    /// written later may derive it, and a commit is judged alike whichever
-    /// came first. No evaluation reads rules so.
-    pub(crate) fn judging(mut self) -> Self {
-        self.judging = true;
+    /// This environment as a verdict on the rules `written` reads it: a
+    /// commit's, staged in its layers, or the caller's, laid over a read
+    /// (`laid`). Of those only the first `taken`, by identity, are read,
+    /// so that one environment is the rules in force before them, after
+    /// them, and after some of them. What a commit's staged writes
+    /// withdraw is read in none, but for a rule they write again, which
+    /// they leave as it was.
+    ///
+    /// A verdict is on which rules read which relation under which type,
+    /// and evaluates none of them: a rule that does not resolve reads
+    /// nothing, here as in a query of anything else, and stops no commit.
+    fn judging(mut self, written: &Written, taken: usize, laid: bool) -> Self {
+        self.judging = Some(Judged {
+            written: written.clone(),
+            taken,
+            laid,
+        });
         self
     }
 
-    /// Whether a staged layer `bound` names withdraws `rule`, where this
-    /// environment is [`judging`](Self::judging). One that writes the rule
-    /// again holds it itself.
-    fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
-        if !self.judging {
-            return false;
-        }
-        let entity = match rule {
-            Ok((rule, _)) => &rule.this(),
-            Err((entity, _)) => entity,
+    /// Whether this environment reads `rule`, held where a rule laid over
+    /// a read is held (`laid`), or where a commit's is.
+    fn admits(&self, rule: &Resolved, laid: bool) -> bool {
+        let Some(judged) = self.judging.as_ref().filter(|judged| judged.laid == laid) else {
+            return true;
         };
+        judged
+            .position(&resolved_identity(rule))
+            .is_none_or(|position| position < judged.taken)
+    }
+
+    /// Whether a staged layer `bound` names withdraws `rule` in the commit
+    /// this environment [judges](Self::judging).
+    fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
+        let Some(judged) = self.judging.as_ref().filter(|judged| !judged.laid) else {
+            return false;
+        };
+        let entity = &resolved_identity(rule);
         self.layers.iter().any(|layer| {
             (layer.retracts(&source_attr(), entity) || layer.retracts(&derives_attr(), entity))
                 && bound(layer)
-        })
+        }) && judged.position(entity).is_none()
     }
 
     /// The staged layers holding writes bound for the primary: the
@@ -1428,6 +1449,67 @@ impl QueryEnv<'_> {
     }
 }
 
+/// The rules a commit writes, or a caller lays over a read, each once, by
+/// identity.
+#[derive(Clone)]
+struct Written(Arc<[DeductiveRule]>);
+
+impl Written {
+    fn from_iter(rules: impl IntoIterator<Item = DeductiveRule>) -> Self {
+        let rules: BTreeMap<Entity, DeductiveRule> =
+            rules.into_iter().map(|rule| (rule.this(), rule)).collect();
+        Written(rules.into_values().collect())
+    }
+}
+
+/// Whether a [`QueryEnv`] met something this replica neither holds nor
+/// could fetch now, reading rules (see [`QueryEnv::noting_unheld`]).
+#[derive(Default)]
+pub(crate) struct Unreached(Arc<AtomicBool>);
+
+impl Unreached {
+    /// What was `read`, or `None` where it failed for want of something
+    /// not held here. Any other failure is the read's own.
+    pub(crate) fn pass<T>(
+        &self,
+        read: Result<T, EvaluationError>,
+    ) -> Result<Option<T>, EvaluationError> {
+        match read {
+            Ok(found) => Ok(Some(found)),
+            Err(_) if self.0.load(AtomicOrdering::Relaxed) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The rules a [`QueryEnv`] judges, and how many of them it reads (see
+/// [`QueryEnv::judging`]).
+#[derive(Clone)]
+struct Judged {
+    written: Written,
+    taken: usize,
+    /// Whether they are laid over a read, not staged by a commit.
+    laid: bool,
+}
+
+impl Judged {
+    /// The place of `rule` among the rules judged, where it is one.
+    fn position(&self, rule: &Entity) -> Option<usize> {
+        self.written
+            .0
+            .binary_search_by(|known| known.this().cmp(rule))
+            .ok()
+    }
+}
+
+/// The identity a rule the layers hold is stored under.
+fn resolved_identity(rule: &Resolved) -> Entity {
+    match rule {
+        Ok((rule, _)) => rule.this(),
+        Err((entity, _)) => entity.clone(),
+    }
+}
+
 impl Clone for QueryEnv<'_> {
     fn clone(&self) -> Self {
         Self {
@@ -1437,7 +1519,8 @@ impl Clone for QueryEnv<'_> {
             layers: self.layers.clone(),
             format: self.format.clone(),
             demand: self.demand.clone(),
-            judging: self.judging,
+            unheld: self.unheld.clone(),
+            judging: self.judging.clone(),
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
@@ -2403,6 +2486,57 @@ impl<'a> QueryEnv<'a> {
             .collect())
     }
 
+    /// The rows of `source` that `selector` names, read whole: every read
+    /// of the rules a line holds. One that fails is judged where a reader
+    /// goes on without what is not held ([`noting_unheld`](Self::noting_unheld)),
+    /// by the same read made of the local archive alone ([`judge_read`]).
+    async fn rule_rows(
+        &self,
+        source: &Source,
+        selector: Selector<Constrained>,
+    ) -> Result<Vec<FactView>, DialogCorpusError> {
+        let read = async {
+            select_from_source(source, self.env, selector.clone())
+                .await?
+                .try_collect::<Vec<_>>()
+                .await
+        }
+        .await;
+        let (Err(error), Some(unheld)) = (&read, &self.unheld) else {
+            return read;
+        };
+        let reason = error.to_string();
+        let Err(error) = read else { return read };
+        let held = Local(self.env);
+        let again = async {
+            let reads: &dyn TreeEnv = &held;
+            Ok(crate::Select::from_view(source.as_view(), selector)
+                .execute_boxed(reads)
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?)
+        };
+        match judge_read(error.into(), again).await {
+            Ok(Ok(rows)) => Ok(rows),
+            Ok(Err(_)) => {
+                unheld.store(true, AtomicOrdering::Relaxed);
+                Err(DialogCorpusError::Storage(reason))
+            }
+            Err(CommitError::Fact(error)) => Err(error),
+            Err(_) => Err(DialogCorpusError::Storage(reason)),
+        }
+    }
+
+    /// This environment, noting in the handle returned with it whether a
+    /// read of rules met something this replica neither holds nor could
+    /// fetch now ([`Unreached`]).
+    pub(crate) fn noting_unheld(&self) -> (Self, Unreached) {
+        let unheld = Unreached::default();
+        let mut view = self.clone();
+        view.unheld = Some(unheld.0.clone());
+        (view, unheld)
+    }
+
     /// [`select_tree`](Self::select_tree), each fact with the
     /// standing of the commit that wrote it.
     async fn select_tree_standing(
@@ -2419,10 +2553,7 @@ impl<'a> QueryEnv<'a> {
         self.read_rules(&selector, manifest);
         // Rule bodies are hydrated from the full fact, so this read
         // genuinely needs owned rows; it is head-cached, not per-query hot.
-        let rows = select_from_source(source, self.env, selector)
-            .await?
-            .try_collect::<Vec<_>>()
-            .await?;
+        let rows = self.rule_rows(source, selector).await?;
         let mut facts = Vec::with_capacity(rows.len());
         for row in rows {
             let fact = match row.to_owned() {
@@ -3095,10 +3226,8 @@ impl QueryEnv<'_> {
             }
         };
         for source in &self.sources {
-            let rows = select_from_source(source, self.env, selector.clone())
-                .await
-                .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?
-                .try_collect::<Vec<_>>()
+            let rows = self
+                .rule_rows(source, selector.clone())
                 .await
                 .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?;
             let mut facts = Vec::with_capacity(rows.len());
@@ -3181,11 +3310,11 @@ impl QueryEnv<'_> {
             _ => bundle,
         };
         for quarantine in analysis.quarantined() {
-            skipped.push(Entry::RuleSkipped {
-                rule: quarantine.rule.clone(),
+            skipped.extend(quarantine.held.iter().map(|rule| Entry::RuleSkipped {
+                rule: rule.clone(),
                 concludes: quarantine.concept.clone(),
                 reason: RuleError::from(quarantine),
-            });
+            }));
         }
         let bundle = bundle.without(analysis.quarantined());
         // The rules set aside as reads went round cycles through them
@@ -3197,11 +3326,11 @@ impl QueryEnv<'_> {
                 .iter()
                 .any(|rule| rule.compiled_identity().as_ref() == Some(&quarantine.rule));
             if held {
-                skipped.push(Entry::RuleSkipped {
-                    rule: quarantine.rule.clone(),
+                skipped.extend(quarantine.held.iter().map(|rule| Entry::RuleSkipped {
+                    rule: rule.clone(),
                     concludes: quarantine.concept.clone(),
                     reason: RuleError::reads_itself(quarantine),
-                });
+                }));
             }
         }
         let bundle = bundle.without(&learned).with_program(analysis.clone());
@@ -3220,11 +3349,8 @@ impl QueryEnv<'_> {
     /// without what is laid, a peer's among them, fails no read: a rule
     /// of it is set aside, which may be one laid.
     async fn refuse_laid_recursion(&self, program: &Program) -> Result<(), EvaluationError> {
-        let laid: BTreeSet<Entity> =
-            rule_entities(self.overlay.scan(&Selector::new().the(derives_attr())))
-                .into_iter()
-                .collect();
-        if laid.is_empty() {
+        let facts = self.overlay.scan(&Selector::new().the(source_attr()));
+        if facts.is_empty() {
             return Ok(());
         }
         let after = program.typed_cycles();
@@ -3232,25 +3358,107 @@ impl QueryEnv<'_> {
         if roots.is_empty() {
             return Ok(());
         }
-        // The rules beneath, read apart: what this read depends on, it
-        // read already to find the cycle.
-        let mut beneath = QueryEnv::layered(
+        let laid = facts.into_iter().filter_map(|fact| match fact.is {
+            Value::Bytes(bytes) => match self.stored_judged(&fact.of, &bytes, false) {
+                Ok(Hydrated::Deductive(rule)) => Some(rule),
+                _ => None,
+            },
+            _ => None,
+        });
+        // Read apart: what this read depends on, it read already to find
+        // the cycle.
+        let mut apart = QueryEnv::layered(
             self.sources.clone(),
             self.layered.clone(),
-            Ephemeral::default(),
+            self.overlay.clone(),
             self.env,
             Report::default(),
             false,
         );
-        beneath.layers = self.layers.clone();
-        let before = Box::pin(beneath.typed_cycles(&roots)).await?;
-        match TypedCycle::caused(&after, &before, &laid) {
-            Some(caused) => Err(EvaluationError::RefusedRule {
-                rule: caused.rule.to_string(),
-                reason: RuleError::from(&caused).to_string(),
+        apart.layers = self.layers.clone();
+        match Box::pin(apart.recursion_caused(&Written::from_iter(laid), &roots, true)).await? {
+            Some((rule, reason)) => Err(EvaluationError::RefusedRule {
+                rule: rule.to_string(),
+                reason: reason.to_string(),
             }),
             None => Ok(()),
         }
+    }
+
+    /// The typed recursion ([`TypedCycle::caused`]) that the rules
+    /// `written` cause of a relation of `roots`, if they cause one, and
+    /// the rule of them that does: the first, taken in the order of their
+    /// identities, to cause one over those before it. Each before it is
+    /// accepted without it, and it is refused with them, so it is one that
+    /// was written and that matters, however many heads it has and
+    /// whether it types the cycle, closes it, or derives what a rule of it
+    /// waited for. One commit and the commits it might be split into get
+    /// one verdict, since what is in force after them is the same.
+    ///
+    /// `roots` are the relations typed twice with every rule of `written`
+    /// taken. The rule is looked for only where the whole is refused, by
+    /// halves: one that causes a typed recursion causes it whatever is
+    /// taken after it.
+    async fn recursion_caused(
+        &self,
+        written: &Written,
+        roots: &[ConceptDescriptor],
+        laid: bool,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let caused = async |taken: usize, before: &[TypedCycle]| {
+            let taking = self.clone().judging(written, taken, laid);
+            let after = Box::pin(taking.program_from(roots)).await?.typed_cycles();
+            Ok::<_, EvaluationError>(TypedCycle::caused(&after, before))
+        };
+        let beneath = self.clone().judging(written, 0, laid);
+        let before = Box::pin(beneath.program_from(roots)).await?.typed_cycles();
+        let mut most = written.0.len();
+        let Some(mut reason) = caused(most, &before).await? else {
+            return Ok(None);
+        };
+        let mut least = 0;
+        while most - least > 1 {
+            let taken = least + (most - least) / 2;
+            match caused(taken, &before).await? {
+                Some(earlier) => (most, reason) = (taken, earlier),
+                None => least = taken,
+            }
+        }
+        // Nothing written causes nothing: some rule was taken.
+        Ok(most
+            .checked_sub(1)
+            .and_then(|position| written.0.get(position))
+            .map(|rule| (rule.this(), RuleError::typed_recursion(rule, reason))))
+    }
+
+    /// Refuse nothing, or the rule of `rules` that a commit staging
+    /// `layers` over the lines of this environment is refused for: one
+    /// causing a relation on a cycle of rules to be typed twice
+    /// ([`recursion_caused`](Self::recursion_caused)). `waiting` are the
+    /// rules here that wait for a relation ([`waiting`](Self::waiting)),
+    /// which writing `rules` may put in force.
+    pub(crate) async fn commits_recursion(
+        self,
+        layers: Vec<Staged>,
+        rules: Vec<DeductiveRule>,
+        waiting: &[DeductiveRule],
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let roots = self.recursion_roots(&rules, waiting).await?;
+        if roots.is_empty() {
+            return Ok(None);
+        }
+        let written = Written::from_iter(rules);
+        let staged = self.with_layers(layers);
+        let after = staged.clone().judging(&written, written.0.len(), false);
+        let program = after.program_from(&roots).await?;
+        // Beneath, only the relations typed twice are asked about, from
+        // themselves: a cycle there need not be reachable from a rule the
+        // commit writes.
+        let typed_twice = program.roots_of(&program.typed_cycles());
+        if typed_twice.is_empty() {
+            return Ok(None);
+        }
+        staged.recursion_caused(&written, &typed_twice, false).await
     }
 
     /// Every rule-discovery read noted since `first`: what an entry
@@ -3360,10 +3568,12 @@ impl<'a> QueryEnv<'a> {
         let rows: Vec<Fact> = quarantined
             .into_iter()
             .chain(self.learned())
-            .map(|quarantine| Fact {
-                the: QUARANTINED.clone(),
-                of: quarantine.rule,
-                is: Value::Entity(quarantine.concept),
+            .flat_map(|Quarantine { held, concept, .. }| {
+                held.into_iter().map(move |rule| Fact {
+                    the: QUARANTINED.clone(),
+                    of: rule,
+                    is: Value::Entity(concept.clone()),
+                })
             })
             .filter(|row| {
                 input.entity().is_none_or(|of| *of == row.of)
@@ -3608,13 +3818,14 @@ impl<'a> QueryEnv<'a> {
             }
         }
         for quarantine in self.quarantined().await? {
-            errors.push((quarantine.rule.clone(), RuleError::from(&quarantine)));
+            for rule in &quarantine.held {
+                errors.push((rule.clone(), RuleError::from(&quarantine)));
+            }
         }
         for quarantine in self.learned() {
-            errors.push((
-                quarantine.rule.clone(),
-                RuleError::reads_itself(&quarantine),
-            ));
+            for rule in &quarantine.held {
+                errors.push((rule.clone(), RuleError::reads_itself(&quarantine)));
+            }
         }
         errors.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
@@ -3679,9 +3890,12 @@ impl<'a> QueryEnv<'a> {
     /// Every rule the program analysis sets aside, assembled from the
     /// layers.
     async fn assemble_quarantined(&self) -> Result<Vec<Quarantine>, EvaluationError> {
-        // Each attribute some rule concludes roots an analysis; a cycle
-        // lies in the closure of every attribute on it, so the union
-        // covers every cycle once.
+        // Each attribute some rule concludes roots an analysis, which says
+        // which of the rules concluding that attribute a read of it leaves
+        // out. A read of another attribute may meet the same rules on a
+        // cycle that no read of this one goes round (a keyed collection's
+        // rules, which a read of one of its entries by relation runs none
+        // of), and says nothing of what this one answers.
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut concluded: Vec<ConceptDescriptor> = Vec::new();
         for rule in self.every_rule().await? {
@@ -3702,8 +3916,9 @@ impl<'a> QueryEnv<'a> {
             let analysis = self
                 .program_analysis(descriptor, every.as_deref().unwrap_or(&bundle))
                 .await?;
+            let root = ProgramAnalysis::node(descriptor);
             for quarantine in analysis.quarantined() {
-                if !quarantined.contains(quarantine) {
+                if quarantine.concept == root && !quarantined.contains(quarantine) {
                     quarantined.push(quarantine.clone());
                 }
             }
@@ -3817,9 +4032,8 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let gathered = self.gather_rules(index, key, skipped).await?;
         // Nearly every rule needs nothing derived: those are taken as
-        // gathered, with nothing asked and nothing copied. A commit is
-        // judged by every rule held, what it needs derived or not.
-        if self.judging || gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
+        // gathered, with nothing asked and nothing copied.
+        if gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
             return Ok(gathered);
         }
         let mut resolved = Vec::with_capacity(gathered.len());
@@ -3895,7 +4109,7 @@ impl<'a> QueryEnv<'a> {
         for (line, source) in self.sources.iter().enumerate() {
             let mut durable = self.durable_rules(source, index, key).await?;
             let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
-            if self.judging {
+            if self.judging.is_some() {
                 durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));
                 let overlay = self.overlay_layer(line);
                 overlaid
@@ -3926,10 +4140,14 @@ impl<'a> QueryEnv<'a> {
                     reason: reason.to_string(),
                 });
             }
-            rules.push(laid);
+            if self.admits(&laid, true) {
+                rules.push(laid);
+            }
         }
         for layer in self.rule_layers() {
-            rules.extend(self.staged_rules(layer, index, key, manifest));
+            let mut staged = self.staged_rules(layer, index, key, manifest);
+            staged.retain(|rule| self.admits(rule, false));
+            rules.extend(staged);
         }
         let mut resolved = Vec::with_capacity(rules.len());
         for rule in rules {
@@ -4105,7 +4323,12 @@ impl<'a> QueryEnv<'a> {
                     .filter(|derivations| derivations.contains(COLLECTED));
                 let kind = field.content_type();
                 for (rule, installed) in rules {
-                    for head in self.head_for(&rule, &on)?.iter() {
+                    let heads = match self.head_for(&rule, &on) {
+                        Ok(heads) => heads,
+                        Err(_) if self.judging.is_some() => continue,
+                        Err(error) => return Err(error),
+                    };
+                    for head in heads.iter() {
                         let admitted = head.concludes_for(kind);
                         if !admitted && every.is_none() {
                             // The first head of another type: the bundle
@@ -4116,23 +4339,31 @@ impl<'a> QueryEnv<'a> {
                             every = Some(Box::new(all));
                         }
                         let read = match collected {
-                            Some(derivations) => head
+                            Some(derivations) => match head
                                 .reading_collections(&|the: &The| derives(derivations, the))
-                                .map_err(|error| EvaluationError::Store(error.to_string()))?,
+                            {
+                                Ok(read) => read,
+                                Err(_) if self.judging.is_some() => continue,
+                                Err(error) => {
+                                    return Err(EvaluationError::Store(error.to_string()));
+                                }
+                            },
                             None => None,
                         };
                         let head = read.unwrap_or_else(|| head.clone());
                         if let Some(every) = every.as_mut() {
-                            every.install_at(head.clone(), installed.clone());
+                            every.install_head(head.clone(), installed.clone(), &rule);
                         }
                         if admitted {
                             note(&head);
-                            bundle.install_at(head, installed.clone());
+                            bundle.install_head(head, installed.clone(), &rule);
                         }
                     }
                 }
             }
-            if builtin_deriving(&concept).is_empty()
+            // A verdict evaluates nothing, so it asks for no covering rule.
+            if self.judging.is_none()
+                && builtin_deriving(&concept).is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
                 && let Some(covering) = source
@@ -4190,13 +4421,14 @@ impl<'a> QueryEnv<'a> {
                             head.the() == field.the() && reads_concluded(kind, head.content_type())
                         })
                     };
-                    if kind.is_none()
+                    let read = kind.is_none()
                         || concludes()
-                        || self
-                            .head_for(&rule, &on)?
-                            .iter()
-                            .any(|head| head.concludes_for(kind))
-                    {
+                        || match self.head_for(&rule, &on) {
+                            Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
+                            Err(_) if self.judging.is_some() => false,
+                            Err(error) => return Err(error),
+                        };
+                    if read {
                         rules.push(rule);
                     }
                 }
@@ -4254,7 +4486,8 @@ impl<'a> QueryEnv<'a> {
                 .map(|source| source.as_view().rule_cache());
             let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
             derived_key.sort();
-            let sole = sole.flatten();
+            // A verdict evaluates nothing, so it asks for no covering rule.
+            let sole = sole.flatten().filter(|_| self.judging.is_none());
             let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
             let selecting = match cache
                 .as_ref()
@@ -4262,10 +4495,21 @@ impl<'a> QueryEnv<'a> {
             {
                 Some(selecting) => selecting,
                 None => {
-                    let rule = DeductiveRule::selecting(descriptor, &|field| {
+                    let rule = match DeductiveRule::selecting(descriptor, &|field| {
                         derived.contains(&relation_concept(field))
-                    })
-                    .map_err(|error| EvaluationError::Store(format!("selecting rule: {error}")))?;
+                    }) {
+                        Ok(rule) => rule,
+                        // A concept no read answers reads nothing.
+                        Err(_) if self.judging.is_some() => {
+                            return Ok((
+                                ConceptRules::with_plan_cache(descriptor, plan_cache),
+                                None,
+                            ));
+                        }
+                        Err(error) => {
+                            return Err(EvaluationError::Store(format!("selecting rule: {error}")));
+                        }
+                    };
                     let exact = match sole {
                         Some((source, attributes)) => source
                             .covering(descriptor)
@@ -4313,9 +4557,10 @@ impl<'a> QueryEnv<'a> {
     /// asks for no analysis. The relations derived here are gathered
     /// once, and each relation the rules read or conclude is looked up in
     /// them.
-    pub(crate) async fn recursion_roots(
+    async fn recursion_roots(
         &self,
         rules: &[DeductiveRule],
+        waiting: &[DeductiveRule],
     ) -> Result<Vec<ConceptDescriptor>, EvaluationError> {
         // What the commit's own rules derive.
         let mut written: HashSet<&str> = HashSet::with_capacity(rules.len());
@@ -4361,6 +4606,31 @@ impl<'a> QueryEnv<'a> {
             .collect();
         let concludes_collection =
             |the: &The| matches!(the, The::Collection { .. }) && derives(&derivations, the);
+        // What a rule waiting for a relation one of these derives
+        // concludes: it may be in force once they are written.
+        let mut seen: HashSet<Entity> = HashSet::new();
+        let mut roots = Vec::new();
+        let mut root = |rule: &DeductiveRule| {
+            for (_, field) in rule.conclusion().with().iter() {
+                let root = ConceptDescriptor::of_attribute(field);
+                if seen.insert(ProgramAnalysis::node(&root)) {
+                    roots.push(root);
+                }
+            }
+        };
+        if !waiting.is_empty() {
+            let concluded: HashSet<Entity> = rules.iter().flat_map(derives_entities).collect();
+            let met = |need: &String| {
+                need.parse::<CorpusRelation>()
+                    .ok()
+                    .and_then(|the| on_entity(&the))
+                    .is_some_and(|on| concluded.contains(&on))
+            };
+            waiting
+                .iter()
+                .filter(|rule| rule.needs().iter().any(met))
+                .for_each(&mut root);
+        }
         // No rule reads what a rule derives, nor concludes into it: none
         // is on a cycle, nor on a cycle's relation.
         if derived_here.is_empty()
@@ -4375,15 +4645,13 @@ impl<'a> QueryEnv<'a> {
                         .any(|(_, field)| concludes_collection(field.the()))
                 }))
         {
-            return Ok(Vec::new());
+            return Ok(roots);
         }
         let relation = |name: &str| written.contains(name) || derived_here.contains(name);
         let derived = |the: &The| match the {
             The::Relation(named) => relation(named.as_str()),
             The::Collection { .. } => collects || derives(&derivations, the),
         };
-        let mut seen: HashSet<Entity> = HashSet::new();
-        let mut roots = Vec::new();
         let concluded = |the: &The| match the {
             The::Relation(named) => concluded_here.contains(named.as_str()),
             The::Collection { .. } => concludes_collection(the),
@@ -4398,22 +4666,35 @@ impl<'a> QueryEnv<'a> {
             {
                 continue;
             }
-            for (_, field) in rule.conclusion().with().iter() {
-                let root = ConceptDescriptor::of_attribute(field);
-                if seen.insert(ProgramAnalysis::node(&root)) {
-                    roots.push(root);
-                }
-            }
+            root(rule);
         }
         Ok(roots)
     }
 
+    /// Every deductive rule the layers hold that needs a relation derived
+    /// ([`DeductiveRule::needing`]), whether or not a rule here derives
+    /// it, gathered once per rule key: no index names them.
+    pub(crate) async fn waiting(&self) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
+        let key = self.rule_key();
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        if let Some(waiting) = cache.as_ref().and_then(|cache| cache.waiting(&key)) {
+            return Ok(waiting);
+        }
+        let mut rules = self.every_rule().await?;
+        rules.retain(|rule| !rule.needs().is_empty());
+        let waiting: Arc<[DeductiveRule]> = rules.into();
+        if let Some(cache) = cache {
+            cache.record_waiting(key, waiting.clone());
+        }
+        Ok(waiting)
+    }
+
     /// The program reachable from `roots`, each resolved to its rules of
     /// every type: one walk, so what several roots reach is read once.
-    pub(crate) async fn program_from(
-        &self,
-        roots: &[ConceptDescriptor],
-    ) -> Result<Program, EvaluationError> {
+    async fn program_from(&self, roots: &[ConceptDescriptor]) -> Result<Program, EvaluationError> {
         let plan_cache = PlanCache::default();
         let resolved = try_join_all(roots.iter().map(|root| {
             let plan_cache = plan_cache.clone();
@@ -4430,49 +4711,6 @@ impl<'a> QueryEnv<'a> {
         }))
         .await?;
         self.program(resolved).await
-    }
-
-    /// The relations on a cycle of the program reachable from `roots`,
-    /// with the types the cycle gives each. A relation on a cycle that one
-    /// of `roots` is on, or reads, is given the same types whichever root
-    /// reaches it: the walk takes every rule of what it reaches.
-    pub(crate) async fn typed_cycles(
-        &self,
-        roots: &[ConceptDescriptor],
-    ) -> Result<Vec<TypedCycle>, EvaluationError> {
-        Ok(self.program_from(roots).await?.typed_cycles())
-    }
-
-    /// Queue the keyed collections the rules of `bundle` read an entry of
-    /// under the entry's own relation, where some rule concludes entries of
-    /// them. A read of `domain/key` is one of the entry under `key` of the
-    /// collection over `domain` to the analysis, where the walk reached the
-    /// collection's rules. A read evaluates none of them unless rewritten
-    /// to, and walks to none; a commit is judged alike from wherever its
-    /// walk starts, so it walks to them from each such read.
-    async fn collections_read(
-        &self,
-        derivations: &mut Option<Derivations>,
-        bundle: &ConceptRules,
-        queue: &mut Vec<ConceptDescriptor>,
-    ) -> Result<(), EvaluationError> {
-        let derivations = match derivations {
-            Some(derivations) => derivations,
-            None => derivations.insert(self.derivations().await?),
-        };
-        if derivations.contains(COLLECTED) {
-            queue.extend(
-                bundle
-                    .rules()
-                    .flat_map(ProgramAnalysis::reads_entries)
-                    .filter(|entries| {
-                        entries
-                            .attribute_field()
-                            .is_some_and(|(_, field)| derives(derivations, field.the()))
-                    }),
-            );
-        }
-        Ok(())
     }
 
     /// The program analysis over the rule set reachable from `root`, whose
@@ -4535,9 +4773,6 @@ impl<'a> QueryEnv<'a> {
             bundle: &ConceptRules,
             queue: &mut Vec<ConceptDescriptor>,
         ) -> Result<(), EvaluationError> {
-            if env.judging {
-                Box::pin(env.collections_read(derivations, bundle, queue)).await?;
-            }
             let implicit = bundle.rules().count() - bundle.installed().len();
             for rule in bundle.rules().take(implicit) {
                 for premise in rule.analysis().premises() {
@@ -4642,6 +4877,7 @@ impl<'a> QueryEnv<'a> {
                         .iter()
                         .filter_map(DeductiveRule::compiled_identity)
                         .map(|rule| Quarantine {
+                            held: bundle.held_as(&rule),
                             rule,
                             concept: entity.clone(),
                             reason: QuarantineReason::Cycle {

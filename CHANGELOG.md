@@ -71,18 +71,32 @@ What this changes for you:
   on a cycle has two types, and one of them is a type no cycle gave it
   before. The commit's own retractions are applied first, so replacing a
   cycle by the same cycle under another type is one commit. A cycle read
-  through a field that conforms to a concept counts, however deep. Every
-  rule held counts, one set aside or waiting for a relation it needs
-  included, so whether a set of rules is refused does not depend on the
-  order they are written in, nor on how they are split into commits.
+  through a field that conforms to a concept counts, however deep. A
+  rule set aside counts; one waiting for a relation it needs counts once
+  the relation is derived, so the commit deriving it is refused for a
+  recursion the waiting rule then closes. Rules that are written and
+  none withdrawn are refused as one commit where they are refused as
+  several, in whatever order: some commit of the several is refused.
+- A commit is judged by the rules this replica can read. One holding part
+  of a branch fetches the rules it lacks; where it cannot fetch one now,
+  its remote out of reach, the commit is not refused for that. A
+  recursion it causes through a rule not held is then let through, and
+  set aside by reads as a peer's is.
+- A rule whose concept does not resolve reads nothing for this check, so
+  it stops no commit that has nothing to do with it.
 - A commit is never refused for a cycle typed twice already, by a peer's
   rules or an older release's: one reading the relation, adding another
   rule of a type the cycle has, retracting, upgrading or migrating is
-  accepted, and a rule stays set aside. Which rule that is may change: a
-  rule accepted over such a cycle joins the rules one is chosen from.
+  accepted, and a rule stays set aside. Which rule that is may change,
+  since a rule accepted over such a cycle joins the rules one is chosen
+  from. So over a cycle a peer already typed twice, an accepted commit
+  can switch off rules that answered before it, and switch on one that
+  was set aside. `dialog.rule/quarantined` names the rules left out.
 - A rule laid over a query (`QueryLayer::with`) that causes that shape
   fails the query, `EvaluationError::RefusedRule` with the
-  `typed-recursion: …` reason, as a commit of it is refused. One laid
+  `typed-recursion: …` reason, by the same check a commit of it is
+  judged by. A query judges only the relations it reaches: a recursion
+  it does not read fails the commit and not the query. One laid
   over a cycle the rules beneath type twice fails nothing, so a
   subscription laying a rule keeps answering when a peer's rule types its
   cycle twice.
@@ -98,9 +112,18 @@ What this changes for you:
   relation by name. The two types a quarantine names (`expected`,
   `found`) are the two least the cycle gives it, by the fixed order of
   types; those a refusal names are the least type the commit adds and the
-  least other, in that order of types. The rule a refusal names is the
-  least, by identity, of the commit's rules that give the relation an
-  added type.
+  least other, in that order of types. The rule a refusal names is one
+  the commit writes: taking its rules in the order of their identities,
+  the first that causes the shape beside those before it.
+- `dialog.rule/error` and `dialog.rule/quarantined` name a rule by the
+  identity it is stored under. One concluding two attributes was reported
+  under the identity of its head for one of them, which no replica holds.
+  A rule is reported only where the reads of the relation it concludes
+  leave it out.
+- A read of the relation `k.d/c` runs none of the rules concluding
+  entries of the collection `k.d`, and the analysis no longer counts it as
+  if it did: rules that closed a cycle only through that reading are on no
+  cycle now, and none of them is set aside or refused for one.
 - Two rules concluding one relation under two types off any cycle, from
   peers, from a commit or laid over a query, both answer, each to the
   reads of its type. A select, a subscription and a pull of such rules
@@ -116,7 +139,9 @@ What this changes for you:
   `DeductiveRule::concludes_for(read)`, the test a lookup applies;
   `ProgramAnalysis::typed_cycles` and `TypedCycle`, the types each cycle
   of a program gives its relations and what a commit causes
-  (`TypedCycle::caused`); and `ProgramAnalysis::reads_entries`.
+  (`TypedCycle::caused`); and `Quarantine::held`, the identities a rule
+  set aside is stored under, beside `Quarantine::rule`, the head of it
+  that is left out.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and
   sets aside the same rules; it refuses nothing at `register`.
 
