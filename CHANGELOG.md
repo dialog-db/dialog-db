@@ -62,10 +62,12 @@ What this changes for you:
   pattern applies none, `(expand ?form)`. A document's was refused
   already. `phase::Rules::rules` gives each word's clauses and nothing
   after them.
-- A rule may have any number of `(unless …)`: one of more than about
-  thirty was refused, `Error::Endless`. It is compiled in a time linear in
-  how many, in the notation and in the planner, which plans every rule as
-  it did.
+- A rule is no longer limited to about thirty `(unless …)`, more of which
+  were refused, `Error::Endless`. It is compiled in a time linear in how
+  many, in the notation and in the planner, which plans every rule as it
+  did. Reading a rule of a few hundred premises, of any kind, can overflow
+  the stack, as it did before
+  ([#1277](https://github.com/dialog-db/dialog-db/issues/1277)).
 
 Why: rules with no word were tried at every form there is, and one of
 them took a step of the expansion for each `unless`, so the bound on how
