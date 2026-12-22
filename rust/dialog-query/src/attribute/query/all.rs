@@ -7,6 +7,7 @@ use crate::environment::Environment;
 use crate::formula::number::Numeric;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::estimate_cost;
@@ -562,6 +563,32 @@ impl AttributeQueryAll {
             || absent(self.cause.name())
             || absent(self.layer().name())
             || absent(self.named_deduced().and_then(Term::name))
+    }
+
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+        let AttributeQueryAll {
+            the,
+            of,
+            // Any value.
+            is: _,
+            cause,
+            // The layer and the `deduced:` term, read by their accessors.
+            extent: _,
+            deduced: _,
+            // The name the read's claims are cited under.
+            source: _,
+            ranged: _,
+            exact: _,
+        } = self;
+        vec![
+            Slot::new("the", ValueDataType::Symbol, the),
+            Slot::new("of", ValueDataType::Entity, of),
+            Slot::new("cause", ValueDataType::Bytes, cause),
+            Slot::new("in", ValueDataType::Entity, self.layer()),
+            Slot::new("deduced", ValueDataType::Boolean, self.deduced()),
+        ]
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a
