@@ -67,6 +67,11 @@ use std::task::{Context, Poll};
 fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut matched = Match::for_scope_of(source);
 
+    // A number written out, a constant here or one the caller's row holds
+    // written, enters the scope written: compared by the number it is
+    // wherever a read in the scope meets it (#1145). It is bound after the
+    // rest, into a frame of its own, which a scope of none never makes.
+    let mut writes = false;
     for (param_name, user_param) in terms.iter() {
         match user_param {
             // The slot moves in as it is: a value the caller's row holds in
@@ -78,13 +83,30 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
             Term::Variable {
                 name: Some(name), ..
             } => {
+                if source.written(name) {
+                    writes = true;
+                    continue;
+                }
                 matched.bind_slot_of(&Term::<Any>::var(param_name.as_str()), source, name)?;
             }
+            Term::Constant(value) if value.data_type().is_number() => writes = true,
             Term::Constant(value) => {
-                matched.bind_written(param_name, value.clone())?;
+                matched.bind_variable(param_name, None, value.clone())?;
             }
             Term::Variable { name: None, .. } => {}
         }
+    }
+    if writes {
+        matched.bind_written(terms.iter().filter_map(|(param_name, term)| {
+            let value = match term {
+                Term::Constant(value) if value.data_type().is_number() => value.clone(),
+                Term::Variable {
+                    name: Some(name), ..
+                } if source.written(name) => source.value_of(name)?.clone(),
+                _ => return None,
+            };
+            Some((Arc::<str>::from(param_name.as_str()), value))
+        }));
     }
 
     Ok(matched)
@@ -122,17 +144,48 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
 /// itself. A number is compared by its value (#1145), so a scan of it
 /// would find a stored `2.5` that the type reads as `2`; the read answers
 /// nothing for it, stored, derived or picked alike.
+///
+/// Asked of every read, so its terms are walked once and a field looked
+/// up only for a number written out, which most reads have none of.
 fn reads_no_value(app: &ConceptQuery) -> bool {
-    app.predicate.with().iter().any(|(name, field)| {
-        let Some(Term::Constant(constant)) = app.terms.get(name) else {
+    app.terms.iter().any(|(name, term)| {
+        let Term::Constant(constant) = term else {
             return false;
         };
         constant.data_type().is_number()
-            && field.content_type().map(Kind::from).is_some_and(|kind| {
-                !kind
-                    .view(constant.clone())
-                    .is_some_and(|read| read.same_number(constant))
-            })
+            && app
+                .predicate
+                .with()
+                .iter()
+                .find(|(field, _)| *field == name.as_str())
+                .and_then(|(_, field)| field.content_type())
+                .map(Kind::from)
+                .is_some_and(|kind| {
+                    !kind
+                        .view(constant.clone())
+                        .is_some_and(|read| read.same_number(constant))
+                })
+    })
+}
+
+/// The rows of `app`, a read of a field bound to no value of its type
+/// ([`reads_no_value`]): none of its own, and each row of `rows` widened
+/// where the read widens. A stream of its own, entered through a
+/// pointer: held inline, its loop would be part of every concept read's
+/// state, and only such a read runs it.
+fn reading_no_value<'a>(
+    rows: Pin<Box<dyn Selection + 'a>>,
+    app: &ConceptQuery,
+) -> Pin<Box<dyn Selection + 'a>> {
+    let widen = app.widens().then(|| app.terms.clone());
+    Box::pin(try_stream! {
+        let mut rows = rows;
+        while let Some(input) = rows.next().await {
+            let input = input?;
+            if let Some(terms) = &widen {
+                yield widened(&input, terms)?;
+            }
+        }
     })
 }
 
@@ -915,12 +968,9 @@ impl ConceptQuery {
             let mut descent = descent;
             let mut selection = selection;
             if let Some(query) = app.as_ref().filter(|query| reads_no_value(query)) {
-                let widen = query.widens();
-                while let Some(input) = selection.next().await {
-                    let input = input?;
-                    if widen {
-                        yield widened(&input, &query.terms)?;
-                    }
+                let mut rows = reading_no_value(selection, query);
+                while let Some(row) = rows.next().await {
+                    yield row?;
                 }
                 return;
             }
@@ -1110,12 +1160,10 @@ impl ConceptQuery {
             // rows.
             let widen = app.widens();
             if reads_no_value(&app) {
-                let rows = stream::iter([Ok(first)]).chain(selection);
-                for await input in rows {
-                    let input = input?;
-                    if widen {
-                        yield widened(&input, &app.terms)?;
-                    }
+                let input = Box::pin(stream::iter([Ok(first)]).chain(selection));
+                let mut rows = reading_no_value(input, &app);
+                while let Some(row) = rows.next().await {
+                    yield row?;
                 }
                 return;
             }

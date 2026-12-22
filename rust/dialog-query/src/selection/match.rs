@@ -172,6 +172,13 @@ struct Frame {
     /// shares, so that no row grows to carry it; a frame inherits it from
     /// the frame it extends.
     eager: bool,
+    /// Whether this frame's bindings are numbers written out where a row
+    /// was seeded ([`Match::bind_written`]). Held on the frame, as `eager`
+    /// is, so that no binding grows to carry it.
+    written: bool,
+    /// Whether this frame or one it extends is [`written`](Self::written),
+    /// so a row of none asks nothing more.
+    writes: bool,
 }
 
 use dialog_corpus::LayerId;
@@ -275,12 +282,15 @@ impl Match {
             return;
         }
         let eager = self.binds_eagerly();
+        let writes = self.writes();
         let frame = Frame {
             bindings: mem::take(&mut self.bindings),
             claims: mem::take(&mut self.claims),
             standings: mem::take(&mut self.standings),
             parent: self.frame.take(),
             eager,
+            written: false,
+            writes,
         };
         self.frame = Some(Arc::new(frame));
     }
@@ -546,9 +556,11 @@ impl Match {
         // A row joined with one whose consumer reads every value is read
         // as that one is.
         if other.binds_eagerly() && !self.binds_eagerly() {
+            let writes = self.writes();
             self.frame = Some(Arc::new(Frame {
                 parent: self.frame.take(),
                 eager: true,
+                writes,
                 ..Frame::default()
             }));
         }
@@ -606,10 +618,7 @@ impl Match {
     /// from the slot, so a value bound in place is not hydrated to say
     /// it is not absent.
     pub fn absent(&self, name: &str) -> bool {
-        matches!(
-            self.find_slot(name),
-            Some(Slot::Bound(Binding::Absent) | Slot::Written(Binding::Absent))
-        )
+        matches!(self.find_slot(name), Some(Slot::Bound(Binding::Absent)))
     }
 
     /// The `Present` value bound to `name`, if any. Used by the merge
@@ -908,46 +917,58 @@ impl Match {
                 self.bind(term, value.clone())?;
                 true
             }
-            // A written value stays written where it is handed on.
-            Slot::Written(Binding::Present(value)) => {
-                self.bind(term, value.clone())?;
-                if let Some(variable) = term.name() {
-                    self.mark_written(variable);
-                }
-                true
-            }
-            Slot::Bound(Binding::Absent) | Slot::Written(Binding::Absent) => {
+            Slot::Bound(Binding::Absent) => {
                 self.bind_absent(term)?;
                 false
             }
         }))
     }
 
-    /// Bind `name` to `value`, a value written out where the row is
-    /// seeded (a caller's constant for a concept's parameter): compared
-    /// by the number it is wherever a read meets it, never through the
-    /// read's type ([`Slot::Written`], #1145).
-    pub(crate) fn bind_written(&mut self, name: &str, value: Value) -> Result<(), EvaluationError> {
-        self.bind_variable(name, None, value)?;
-        self.mark_written(name);
-        Ok(())
-    }
-
-    /// Mark this row's own binding of `name` written ([`Self::bind_written`]).
-    fn mark_written(&mut self, name: &str) {
-        if let Some((_, slot)) = self
-            .bindings
-            .iter_mut()
-            .find(|(held, _)| held.as_ref() == name)
-            && let Slot::Bound(binding) = slot
-        {
-            *slot = Slot::Written(binding.clone());
+    /// Bind each of `numbers`, numbers written out where this row is
+    /// seeded (a caller's constants for a concept's parameters, each
+    /// name once and none the row binds), and hold them in a frame of
+    /// their own marked written ([`Frame::written`]), beneath the row's
+    /// own bindings: each is compared by the number it is wherever a read
+    /// meets it, never through the read's type (#1145).
+    pub(crate) fn bind_written(&mut self, numbers: impl IntoIterator<Item = (Arc<str>, Value)>) {
+        let bindings: Vec<_> = numbers
+            .into_iter()
+            .map(|(name, value)| (name, Slot::Bound(Binding::Present(value))))
+            .collect();
+        if bindings.is_empty() {
+            return;
         }
+        let eager = self.binds_eagerly();
+        self.frame = Some(Arc::new(Frame {
+            bindings,
+            parent: self.frame.take(),
+            eager,
+            written: true,
+            writes: true,
+            ..Frame::default()
+        }));
     }
 
-    /// Whether `name` is bound to a value written out ([`Self::bind_written`]).
+    /// Whether a frame this row extends holds a written number
+    /// ([`Frame::writes`]).
+    #[inline]
+    fn writes(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.writes)
+    }
+
+    /// Whether `name` is bound to a number written out
+    /// ([`Self::bind_written`]). A row with no written number along its
+    /// frames answers without looking `name` up.
     pub(crate) fn written(&self, name: &str) -> bool {
-        matches!(self.find_slot(name), Some(Slot::Written(_)))
+        if !self.writes() {
+            return false;
+        }
+        if probe(&self.bindings, name).is_some() {
+            return false;
+        }
+        self.frames()
+            .find(|frame| probe(&frame.bindings, name).is_some())
+            .is_some_and(|frame| frame.written)
     }
 
     /// The value bound to the variable `name`, read in place: `None` when
