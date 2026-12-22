@@ -18,7 +18,7 @@ use dialog_query::concept::descriptor::{ConceptConclusion, ConceptDescriptor};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::{Conclusion as _, DeductiveRule, Parameters, Term, the};
+use dialog_query::{DeductiveRule, Parameters, Term, the};
 
 use crate::helpers::test_repo;
 

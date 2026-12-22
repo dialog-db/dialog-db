@@ -182,8 +182,10 @@ struct Grid<E> {
 }
 
 /// The claims of the grid: `:g/any` and `:m/any*` hold each number at
-/// `v:<place>`, `:d/any` is one a rule concludes into, `:c/any` one on a cycle, and `:l/any` and
-/// `:r/any` hold, at `w:<place>` of a pair, its left and right number.
+/// `v:<place>`, `:d/any` is one a rule concludes into, `:c/any` one on a
+/// cycle, and `:l/any` and `:r/any` hold, at `w:<place>` of a pair, its
+/// left and right number. No rule of `:d/any` or `:c/any` concludes a
+/// number: `:none/any` and `:none/next` hold nothing.
 fn claims() -> String {
     let mut text = String::new();
     for (word, _) in CLAIMS {
@@ -481,17 +483,38 @@ fn joins(numbers: &[Value], source: &str) -> Vec<Question> {
     questions
 }
 
-/// Two reads of one variable, in either order, of relations each source
-/// reads.
-#[dialog_common::test]
-async fn it_joins_two_reads_by_the_number_each_reads() -> Result<()> {
+/// Asks the joins of each pair of claims, each read as `source` reads it.
+async fn joins_alike(source: &str) -> Result<()> {
     let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
-    for source in SOURCES {
-        let questions = joins(&grid.numbers, source);
-        grid.ask(questions).await?;
-    }
+    let questions = joins(&grid.numbers, source);
+    grid.ask(questions).await?;
     grid.check();
     Ok(())
+}
+
+/// Two reads of one variable, in either order, each electing one value of
+/// a cell.
+#[dialog_common::test]
+async fn it_joins_two_reads_by_the_number_each_reads() -> Result<()> {
+    joins_alike("g").await
+}
+
+/// The same joins of relations that keep every value of a cell.
+#[dialog_common::test]
+async fn it_joins_two_reads_of_many_by_the_number_each_reads() -> Result<()> {
+    joins_alike("m").await
+}
+
+/// The same joins of relations a rule concludes into.
+#[dialog_common::test]
+async fn it_joins_two_derived_reads_by_the_number_each_reads() -> Result<()> {
+    joins_alike("d").await
+}
+
+/// The same joins of relations on a cycle of rules.
+#[dialog_common::test]
+async fn it_joins_two_recursive_reads_by_the_number_each_reads() -> Result<()> {
+    joins_alike("c").await
 }
 
 /// Two reads of one variable, and a number written out, on a branch of the
@@ -586,10 +609,9 @@ async fn it_joins_a_read_of_a_bound_entity_by_the_number_it_reads() -> Result<()
     Ok(())
 }
 
-/// A number written out in a read, tied to its variable, and given to a
-/// concept, with the entity free, bound and written out.
-#[dialog_common::test]
-async fn it_matches_a_written_number_by_what_is_stored() -> Result<()> {
+/// Asks for a number written out in a read of `source`, and given to a
+/// rule and a concept, with the entity free, bound and written out.
+async fn written_alike(source: &str) -> Result<()> {
     let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
     let whole = [
         ("1", Value::UnsignedInt(1)),
@@ -602,60 +624,83 @@ async fn it_matches_a_written_number_by_what_is_stored() -> Result<()> {
         ),
     ];
     let fractions = [("0.1", Value::Float(0.1)), ("1.5", Value::Float(1.5))];
-    for source in SOURCES {
-        let mut questions = Vec::new();
-        for (word, reading) in CLAIMS {
-            let fits = matches!(word, "float" | "any");
-            for (spelled, constant) in whole.iter().chain(fractions.iter().filter(|_| fits)) {
-                let held = written(&grid.numbers, reading, constant);
-                let relation = relation(source, word);
-                for body in [
-                    format!("(?p {relation} {spelled})"),
-                    format!("(?p :k/at ?n) (?p {relation} {spelled})"),
-                    format!("(?p {relation} {spelled}) (?p :k/at ?n)"),
-                ] {
-                    questions.push(Question {
-                        body,
-                        pairs: held.iter().map(|at| (*at, *at)).collect(),
-                        subject: Subject::Number,
-                    });
-                }
-                for body in [
-                    format!("(?p :k/at ?n) (unless (?p {relation} {spelled}))"),
-                    format!("(unless (?p {relation} {spelled})) (?p :k/at ?n)"),
-                ] {
-                    questions.push(Question {
-                        body,
-                        pairs: (0..grid.numbers.len())
-                            .filter(|at| !held.contains(at))
-                            .map(|at| (at, at))
-                            .collect(),
-                        subject: Subject::Number,
-                    });
-                }
-                // The numbers some claim reads as the one written: those a
-                // rule that reads either side would take for it.
-                let near: Vec<_> = (0..grid.numbers.len())
-                    .filter(|at| {
-                        CLAIMS
-                            .iter()
-                            .any(|(_, by)| meets(&grid.numbers[*at], *by, constant, *by))
-                    })
-                    .collect();
-                for at in near {
-                    grid.select(&Question {
-                        body: format!("(v:{at} {relation} {spelled})"),
-                        pairs: held.get(&at).map(|at| (*at, *at)).into_iter().collect(),
-                        subject: Subject::Number,
-                    })
-                    .await?;
-                }
+    let mut questions = Vec::new();
+    for (word, reading) in CLAIMS {
+        let fits = matches!(word, "float" | "any");
+        for (spelled, constant) in whole.iter().chain(fractions.iter().filter(|_| fits)) {
+            let held = written(&grid.numbers, reading, constant);
+            let relation = relation(source, word);
+            for body in [
+                format!("(?p {relation} {spelled})"),
+                format!("(?p :k/at ?n) (?p {relation} {spelled})"),
+                format!("(?p {relation} {spelled}) (?p :k/at ?n)"),
+            ] {
+                questions.push(Question {
+                    body,
+                    pairs: held.iter().map(|at| (*at, *at)).collect(),
+                    subject: Subject::Number,
+                });
+            }
+            for body in [
+                format!("(?p :k/at ?n) (unless (?p {relation} {spelled}))"),
+                format!("(unless (?p {relation} {spelled})) (?p :k/at ?n)"),
+            ] {
+                questions.push(Question {
+                    body,
+                    pairs: (0..grid.numbers.len())
+                        .filter(|at| !held.contains(at))
+                        .map(|at| (at, at))
+                        .collect(),
+                    subject: Subject::Number,
+                });
+            }
+            // The numbers some claim reads as the one written: those a
+            // rule that reads either side would take for it.
+            let near: Vec<_> = (0..grid.numbers.len())
+                .filter(|at| {
+                    CLAIMS
+                        .iter()
+                        .any(|(_, by)| meets(&grid.numbers[*at], *by, constant, *by))
+                })
+                .collect();
+            for at in near {
+                grid.select(&Question {
+                    body: format!("(v:{at} {relation} {spelled})"),
+                    pairs: held.get(&at).map(|at| (*at, *at)).into_iter().collect(),
+                    subject: Subject::Number,
+                })
+                .await?;
             }
         }
-        grid.ask(questions).await?;
     }
+    grid.ask(questions).await?;
     grid.check();
     Ok(())
+}
+
+/// A number written out, met by what is stored: a read electing one value
+/// of a cell.
+#[dialog_common::test]
+async fn it_matches_a_written_number_by_what_is_stored() -> Result<()> {
+    written_alike("g").await
+}
+
+/// The same of a relation that keeps every value of a cell.
+#[dialog_common::test]
+async fn it_matches_a_written_number_of_many_by_what_is_stored() -> Result<()> {
+    written_alike("m").await
+}
+
+/// The same of a relation a rule concludes into.
+#[dialog_common::test]
+async fn it_matches_a_written_number_of_a_derived_read_by_what_is_stored() -> Result<()> {
+    written_alike("d").await
+}
+
+/// The same of a relation on a cycle of rules.
+#[dialog_common::test]
+async fn it_matches_a_written_number_of_a_recursive_read_by_what_is_stored() -> Result<()> {
+    written_alike("c").await
 }
 
 /// A read under `unless` finds exactly the rows the read outside it gives
