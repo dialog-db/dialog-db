@@ -1192,7 +1192,9 @@ where
     Env: crate::Scope<'a>,
 {
     let leading = &split.occurrences[delta_index];
-    let mut derived = Vec::new();
+    // A row of the delta mostly derives one: room for that, so that the
+    // answers are not moved each time the list doubles.
+    let mut derived = Vec::with_capacity(delta.len());
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut stages: Vec<Stage> = Vec::new();

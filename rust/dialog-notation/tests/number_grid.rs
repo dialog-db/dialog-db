@@ -368,7 +368,7 @@ impl<E: Writer> Grid<E> {
                     *subject
                 },
                 &format!("(select (?p :c{at}/p {{:x ?x}}))"),
-                { format!("concept of ?p {body}") },
+                format!("concept of ?p {body}"),
                 pairs,
             )
             .await?;
