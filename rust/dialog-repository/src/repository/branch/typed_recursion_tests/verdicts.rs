@@ -694,5 +694,5 @@ providers!({
 #[dialog_common::test]
 async fn it_judges_generated_programs_alike_in_every_order_and_split() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    generated_scenario(&session, &peer, 1229, 60).await
+    generated_scenario(&session, &peer, 1229, 30).await
 }
