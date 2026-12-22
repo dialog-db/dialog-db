@@ -24,10 +24,15 @@
 //! - Retracting the rule, by its statement or by its body alone,
 //!   withdraws its map; a `dialog.source/names` fact a local commit
 //!   asserts is refused, beside a rule's body or not.
-//! - A map is read against each body its entity holds: one good for any
-//!   of them is neither passed over nor reported.
+//! - A map good for any body its entity holds is not reported; a refusal
+//!   is said by a map that reads against the body refused and names the
+//!   refused variable, and one that does not hides none that does.
+//! - A subscription follows the maps as a read does, in the branch and in
+//!   a durable layer, and a read says a rule left out by the maps held
+//!   then, whatever an earlier read found.
 //! - A placed deduction written into a channel lands (a channel runs no
-//!   rule); a map written into a session layer is refused.
+//!   rule), and so does a hand-made map, read by no report; a map written
+//!   into a session layer is refused.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -42,15 +47,21 @@ use dialog_query::query::Output as _;
 use dialog_query::rule::InduceDescriptor;
 use dialog_query::rule::source::{Name, SourceMap, SourceMapError, body_variables, names_attr};
 use dialog_query::rule::statement::{RuleFact, source_attr};
-use dialog_query::{DeductiveRule, EvaluationError, InductiveRule, Parameters, Term};
+use dialog_query::{
+    ConceptConclusion, DeductiveRule, EvaluationError, InductiveRule, Parameters, Term,
+};
 use futures_util::TryStreamExt as _;
 use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::rules::source::{map_values, order, read_map};
-use crate::{Branch, CommitError, RuleError};
+use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::rules::source::{map_values, order};
+use crate::{
+    Branch, CommitError, Entry, LayerDeclaration, LayerType, QueryLayer, Report, RuleError,
+    Subscription,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -155,6 +166,20 @@ fn query_of(the: &str) -> Result<ConceptQuery> {
     })
 }
 
+/// The `value` of each of `rows`, by entity, each once.
+fn texts(rows: &[ConceptConclusion]) -> Vec<(Entity, String)> {
+    let mut found: Vec<(Entity, String)> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("value")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// What `branch` answers of the text concept `the`, by entity.
 async fn answers<S: PeerSpace>(
     branch: &Branch,
@@ -167,16 +192,7 @@ async fn answers<S: PeerSpace>(
         .perform(operator)
         .try_vec()
         .await?;
-    let mut found: Vec<(Entity, String)> = rows
-        .iter()
-        .filter_map(|row| match row.source().value_of("value")? {
-            Value::String(text) => Some((row.entity().clone(), text.clone())),
-            _ => None,
-        })
-        .collect();
-    found.sort();
-    found.dedup();
-    Ok(found)
+    Ok(texts(&rows))
 }
 
 /// Every stored fact of `the`.
@@ -261,31 +277,34 @@ async fn reported<S: PeerSpace>(
     operator: &Peer<S, Session>,
     the: &str,
 ) -> Result<Vec<(Entity, String)>> {
+    reported_by(branch.query(), operator, the).await
+}
+
+/// The query of a report `the`: every value of each entity.
+fn report_of(the: &str) -> Result<ConceptQuery> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("value".into(), Term::var("value"));
-    let query = ConceptQuery {
+    Ok(ConceptQuery {
         predicate: serde_json::from_value(serde_json::json!({ "with": {
             "value": { "the": the, "as": "text:", "cardinality": "many" }
         }}))?,
         terms,
-    };
-    let rows = branch
-        .query()
-        .select(query)
+    })
+}
+
+/// [`reported`], of the layers `query` reads.
+async fn reported_by<S: PeerSpace>(
+    query: QueryLayer<'_>,
+    operator: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<(Entity, String)>> {
+    let rows = query
+        .select(report_of(the)?)
         .perform(operator)
         .try_vec()
         .await?;
-    let mut found: Vec<(Entity, String)> = rows
-        .iter()
-        .filter_map(|row| match row.source().value_of("value")? {
-            Value::String(text) => Some((row.entity().clone(), text.clone())),
-            _ => None,
-        })
-        .collect();
-    found.sort();
-    found.dedup();
-    Ok(found)
+    Ok(texts(&rows))
 }
 
 /// A placed deduction brings its map with it: a commit writing it is
@@ -528,7 +547,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         );
     }
     // The corrupt map is reported by its own variant where it is read.
-    let held = read_map(&undecodable, None);
+    let held = SourceMap::decode(&undecodable);
     assert!(matches!(held, Err(SourceMapError::Undecodable { .. })));
     Ok(())
 }
@@ -1063,9 +1082,13 @@ async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> 
 /// naming `this` reads against the first alone, and one naming `~2`
 /// against the second. Whichever body is held first, one of the maps
 /// does not read against it, and neither is reported under
-/// `dialog.source/invalid`. A refusal of the deduction laid over the
-/// branch is said by the laid map, `?place`, read against the body it
-/// describes.
+/// `dialog.source/invalid`.
+///
+/// Both maps name the variable the deduction's refusal names, `~1`, and
+/// the other body's comes first in their order. A refusal of the
+/// deduction, laid over the branch with no map of its own, is said by the
+/// map that reads against the body refused, `?layer`, never the other
+/// body's, `?linked`; laid with its map, by that one, `?place`.
 async fn two_bodies_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1082,10 +1105,13 @@ async fn two_bodies_scenario<S: PeerSpace>(
         written: "document".into(),
     });
     let of_placed = SourceMap::new(names)?;
-    let of_other = SourceMap::new([Name {
-        stored: "~2".into(),
-        written: "title".into(),
-    }])?;
+    let of_other = SourceMap::new(
+        [("~1", "linked"), ("~2", "title")].map(|(stored, written)| Name {
+            stored: stored.into(),
+            written: written.into(),
+        }),
+    )?;
+    assert!(order(&of_other.encode(), &of_placed.encode()).is_lt());
     for (map, fits, not) in [
         (&of_placed, &placed_variables, &other_variables),
         (&of_other, &other_variables, &placed_variables),
@@ -1133,29 +1159,25 @@ async fn two_bodies_scenario<S: PeerSpace>(
         vec![],
         "a map good for one of two bodies is not reported"
     );
-    // Laid under another spelling over the same entity, the refusal is
-    // said by the laid map, read against the body it describes.
-    let laid = placed("place", "text")?;
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::var("this"));
-    terms.insert("text".into(), Term::var("text"));
-    let read = branch
-        .query()
-        .with(&laid)
-        .select(ConceptQuery {
-            predicate: laid.conclusion().clone(),
-            terms,
-        })
-        .perform(operator)
-        .try_vec()
-        .await;
-    assert!(
-        matches!(
-            &read,
-            Err(EvaluationError::RefusedRule { reason, .. }) if reason.contains("?place")
-        ),
-        "the refusal is said by the laid map: {read:?}"
-    );
+    for (laid, said) in [
+        (unmapped(&rule)?, "?layer"),
+        (placed("place", "text")?, "?place"),
+    ] {
+        let read = branch
+            .query()
+            .with(&laid)
+            .select(query_of("mail/body")?)
+            .perform(operator)
+            .try_vec()
+            .await;
+        assert!(
+            matches!(
+                &read,
+                Err(EvaluationError::RefusedRule { reason, .. }) if reason.contains(said)
+            ),
+            "the refusal is said by the map of the body refused, {said}: {read:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1276,4 +1298,516 @@ async fn it_lands_a_channel_rule_and_refuses_a_layered_map_on_a_filesystem_branc
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layered_scenario(&session, &peer).await
+}
+
+/// A map of each (stored, written) pair of `names`.
+fn map_of(names: &[(&str, &str)]) -> Result<Value> {
+    Ok(SourceMap::new(names.iter().map(|(stored, written)| Name {
+        stored: (*stored).into(),
+        written: (*written).into(),
+    }))?
+    .encode())
+}
+
+/// `maps` on `rule`, as a peer's commit asserts them.
+fn mapped(rule: &Entity, maps: &[Value]) -> Changes {
+    let mut changes = Changes::new();
+    for map in maps {
+        changes.associate(
+            names_attr(),
+            rule.clone(),
+            map.clone(),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    changes
+}
+
+/// The three reports a map changes.
+const REPORTS: [&str; 3] = [
+    "dialog.rule/error",
+    "dialog.rule/invalid",
+    "dialog.source/invalid",
+];
+
+/// `maps` on `rule`, as a peer's commit retracts them.
+fn unmapping(rule: &Entity, maps: &[Value]) -> Changes {
+    let mut changes = Changes::new();
+    for map in maps {
+        changes.dissociate(names_attr(), rule.clone(), map.clone());
+    }
+    changes
+}
+
+/// Poll `subscriptions`, one of each of [`REPORTS`], and assert that each
+/// holds what `fresh`, a read of the same layers now, answers; the rows
+/// each holds, in the reports' order.
+async fn followed<'a, S: PeerSpace>(
+    subscriptions: &mut [Subscription<ConceptQuery>],
+    fresh: impl Fn() -> QueryLayer<'a>,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<Vec<(Entity, String)>>> {
+    let mut held = Vec::new();
+    for (subscription, the) in subscriptions.iter_mut().zip(REPORTS) {
+        subscription.poll(operator).await?;
+        let rows = texts(subscription.results());
+        assert_eq!(
+            rows,
+            reported_by(fresh(), operator, the).await?,
+            "{the}: a subscription holds what a read answers"
+        );
+        held.push(rows);
+    }
+    Ok(held)
+}
+
+/// Whether `rows`, what the three [`REPORTS`] hold, are the one error and
+/// the one invalid row of `rule`, each naming its layer `said`.
+fn says(rows: &[Vec<(Entity, String)>], rule: &Entity, said: &str) -> bool {
+    rows[..2].iter().all(|rows| {
+        matches!(rows.as_slice(), [(of, why)] if of == rule && why.contains(&format!("{said},")))
+    })
+}
+
+/// A subscription to a report a map changes follows the maps: polled
+/// before a peer's maps of a placed rule arrive and after, and again once
+/// the peer retracts them, it holds what a read answers then. So does one
+/// to `dialog.source/invalid` where the body a map describes arrives
+/// after it and goes.
+async fn followed_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = placed("layer", "text")?;
+    let entity = rule.this();
+    arrive(&branch, operator, facts_of(&unmapped(&rule)?)).await?;
+    branch.refresh(operator).await?;
+    let mut subscriptions = Vec::new();
+    for the in REPORTS {
+        subscriptions.push(branch.subscribe(report_of(the)?));
+    }
+    let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
+    assert!(says(&rows, &entity, "?~1"), "no map yet: {rows:?}");
+    assert_eq!(rows[2], vec![]);
+
+    let held = [map_of(&[("~1", "layer")])?, Value::String("junk".into())];
+    arrive(&branch, operator, mapped(&entity, &held)).await?;
+    branch.refresh(operator).await?;
+    let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
+    assert!(says(&rows, &entity, "?layer"), "a map arrived: {rows:?}");
+    assert!(
+        matches!(rows[2].as_slice(), [(of, why)] if *of == entity && why.starts_with("undecodable:")),
+        "a map that does not read arrived: {rows:?}"
+    );
+
+    arrive(&branch, operator, unmapping(&entity, &held)).await?;
+    branch.refresh(operator).await?;
+    let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
+    assert!(says(&rows, &entity, "?~1"), "the maps went: {rows:?}");
+    assert_eq!(rows[2], vec![]);
+
+    // A map whose body comes and goes after it.
+    let described = tag("heading")?;
+    let of_body = map_of(&[("~0", "heading")])?;
+    arrive(&branch, operator, mapped(&described.this(), &[of_body])).await?;
+    let body = |assert: bool| {
+        let mut changes = Changes::new();
+        let source = Value::Bytes(described.encode());
+        match assert {
+            true => changes.associate(
+                source_attr(),
+                described.this(),
+                source,
+                dialog_corpus::Cardinality::Many,
+            ),
+            false => changes.dissociate(source_attr(), described.this(), source),
+        };
+        changes
+    };
+    for held in [None, Some(true), Some(false)] {
+        if let Some(assert) = held {
+            arrive(&branch, operator, body(assert)).await?;
+        }
+        branch.refresh(operator).await?;
+        let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
+        match held {
+            Some(true) => assert_eq!(rows[2], vec![], "the body the map describes is held"),
+            _ => assert!(
+                matches!(rows[2].as_slice(), [(of, why)]
+                    if *of == described.this() && why.starts_with("orphaned:")),
+                "{held:?}: {rows:?}"
+            ),
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_the_maps_from_a_subscription_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    followed_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_the_maps_from_a_subscription_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    followed_scenario(&session, &peer).await
+}
+
+/// [`followed_scenario`] through a stack, of the maps in a durable layer:
+/// the primary's pointer of `memory:notes` moves from a tree holding a
+/// placed rule with no map to one holding its map and one that does not
+/// read, and back.
+async fn durable_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let notes: Entity = "memory:notes".parse()?;
+    let rule = placed("layer", "text")?;
+    let entity = rule.this();
+    let (repo, branch) = seeded_in(operator, peer).await?;
+    let donor = repo.branch("donor").open().perform(operator).await?;
+    arrive(&donor, operator, facts_of(&unmapped(&rule)?)).await?;
+    donor.refresh(operator).await?;
+    let bare = donor.revision().expect("the donor's revision");
+    let held = [map_of(&[("~1", "layer")])?, Value::String("junk".into())];
+    arrive(&donor, operator, mapped(&entity, &held)).await?;
+    donor.refresh(operator).await?;
+    let with_maps = donor.revision().expect("the donor's revision");
+
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    let point = |from: Option<&crate::Revision>, to: &crate::Revision| {
+        let mut pointer = Changes::new();
+        if let Some(from) = from {
+            pointer.dissociate(branch_revision_attr(), notes.clone(), revision_entity(from));
+            pointer.dissociate(branch_tree_attr(), notes.clone(), tree_value(&from.tree));
+        }
+        pointer.associate(
+            branch_revision_attr(),
+            notes.clone(),
+            revision_entity(to),
+            dialog_corpus::Cardinality::One,
+        );
+        pointer.associate(
+            branch_tree_attr(),
+            notes.clone(),
+            tree_value(&to.tree),
+            dialog_corpus::Cardinality::One,
+        );
+        pointer
+    };
+    arrive(&branch, operator, point(None, &bare)).await?;
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let mut subscriptions = Vec::new();
+    for the in REPORTS {
+        subscriptions.push(stack.subscription(report_of(the)?));
+    }
+    let rows = followed(&mut subscriptions, || stack.query(), operator).await?;
+    assert!(says(&rows, &entity, "?~1"), "no map yet: {rows:?}");
+    assert_eq!(rows[2], vec![]);
+
+    for (from, to, said, unread) in [
+        (&bare, &with_maps, "?layer", 1),
+        (&with_maps, &bare, "?~1", 0),
+    ] {
+        arrive(&branch, operator, point(Some(from), to)).await?;
+        branch.refresh(operator).await?;
+        // A dispatch through the stack reads the layer where it points.
+        stack
+            .assert(
+                dialog_query::the!("doc/note")
+                    .of("doc:1".parse::<Entity>()?)
+                    .is(said.to_owned()),
+            )
+            .perform(operator)
+            .await?;
+        let rows = followed(&mut subscriptions, || stack.query(), operator).await?;
+        assert!(says(&rows, &entity, said), "{said}: {rows:?}");
+        assert_eq!(rows[2].len(), unread, "{rows:?}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_the_maps_of_a_durable_layer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    durable_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_the_maps_of_a_durable_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    durable_scenario(&session, &peer).await
+}
+
+/// The layers `report` says a rule it left out names, each as it says it.
+fn left_out(report: &Report) -> Vec<String> {
+    report
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::RuleSkipped {
+                reason: RuleError::Placed { layer },
+                ..
+            } => Some(layer),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a read of `mail/body` through `query` says of the placed rule it
+/// leaves out.
+async fn read_leaving_out<S: PeerSpace>(
+    query: QueryLayer<'_>,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    let (_, report) = query
+        .select(query_of("mail/body")?)
+        .perform(operator)
+        .try_report()
+        .await?;
+    Ok(left_out(&report))
+}
+
+/// What a read leaving out a peer's placed rule says of it follows the
+/// maps held now, though the rule set the read uses is kept, whichever
+/// read assembled it: after a commit that changes a map alone, which
+/// leaves the rule set kept, and with a map laid over the read, before a
+/// read without it and after. A subscription's report says the same.
+async fn left_out_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = placed("layer", "text")?;
+    let map = rule.source_map().expect("a map").encode();
+
+    let branch = seeded(operator, peer).await?;
+    arrive(&branch, operator, facts_of(&rule)).await?;
+    branch.refresh(operator).await?;
+    let mut subscription = branch.subscribe(query_of("mail/body")?);
+    subscription.poll(operator).await?;
+    assert_eq!(left_out(subscription.report()), vec!["?layer"]);
+    assert_eq!(
+        read_leaving_out(branch.query(), operator).await?,
+        vec!["?layer"]
+    );
+    let assembled = branch.rule_cache().assembled();
+    branch
+        .transaction()
+        .retract(RuleFact {
+            the: names_attr(),
+            of: rule.this(),
+            is: map.clone(),
+        })
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        read_leaving_out(branch.query(), operator).await?,
+        vec!["?~1"],
+        "the map is retracted"
+    );
+    subscription.poll(operator).await?;
+    assert_eq!(left_out(subscription.report()), vec!["?~1"]);
+    assert_eq!(
+        branch.rule_cache().assembled(),
+        assembled,
+        "a commit that changes a map alone leaves the rule set kept"
+    );
+
+    for laid_first in [true, false] {
+        let branch = seeded(operator, peer).await?;
+        arrive(&branch, operator, facts_of(&unmapped(&rule)?)).await?;
+        branch.refresh(operator).await?;
+        for laid in [laid_first, !laid_first, laid_first] {
+            let (query, said) = match laid {
+                true => (
+                    branch.query().with(mapped(&rule.this(), &[map.clone()])),
+                    "?layer",
+                ),
+                false => (branch.query(), "?~1"),
+            };
+            assert_eq!(
+                read_leaving_out(query, operator).await?,
+                vec![said],
+                "laid first: {laid_first}, laid: {laid}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_a_rule_left_out_by_the_maps_held_now_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    left_out_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_a_rule_left_out_by_the_maps_held_now_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    left_out_scenario(&session, &peer).await
+}
+
+/// Maps a peer wrote that say nothing of the variable a refusal names do
+/// not hide the one that does, though each comes before it in the order
+/// maps are read in: one naming nothing, which is reported as one that
+/// does not decode, and one naming another variable of the body, which
+/// reads and is not.
+async fn unhelpful_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = placed("layer", "text")?;
+    let entity = rule.this();
+    // A map naming nothing, as no release writes one: `{ "names": [] }`.
+    let empty = Value::Bytes(b"\xa1\x65names\x80".to_vec());
+    let elsewhere = map_of(&[("~0", "title")])?;
+    let good = rule.source_map().expect("a map").encode();
+    let held = [empty, elsewhere, good];
+    assert!(held.is_sorted_by(|a, b| order(a, b).is_lt()), "{held:?}");
+
+    let branch = seeded(operator, peer).await?;
+    arrive(&branch, operator, facts_of(&rule)).await?;
+    arrive(&branch, operator, mapped(&entity, &held)).await?;
+    branch.refresh(operator).await?;
+    for the in ["dialog.rule/error", "dialog.rule/invalid"] {
+        let rows = reported(&branch, operator, the).await?;
+        assert!(
+            matches!(rows.as_slice(), [(of, why)] if *of == entity && why.contains("?layer")),
+            "{the}: {rows:?}"
+        );
+    }
+    assert_eq!(
+        read_leaving_out(branch.query(), operator).await?,
+        vec!["?layer"]
+    );
+    let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
+    assert!(
+        matches!(invalid.as_slice(), [(of, why)] if *of == entity && why.starts_with("undecodable:")),
+        "the empty map is reported, and it alone: {invalid:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_passes_over_a_map_naming_another_variable_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unhelpful_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_passes_over_a_map_naming_another_variable_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unhelpful_scenario(&session, &peer).await
+}
+
+/// A map written into a channel by hand, as a `RuleFact` and as a batch
+/// recording one, well formed or not, lands: it is the channel's data for
+/// a tick. No report reads it, the rule it is on answers as before, and a
+/// later commit and read through the stack are as they were.
+async fn channel_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = tag("heading")?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    // A peer's placed rule with no map, which a map read from the
+    // channel would name.
+    let placed = placed("layer", "text")?;
+    arrive(&branch, operator, facts_of(&unmapped(&placed)?)).await?;
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let tags = answers(&branch, operator, "doc/tag").await?;
+    let mut before = Vec::new();
+    for the in REPORTS {
+        before.push(reported_by(stack.query(), operator, the).await?);
+    }
+    let mail: Entity = "channel:mail".parse()?;
+    let good = placed.source_map().expect("a map").encode();
+    for (at, is) in [good, Value::String("junk".into())].into_iter().enumerate() {
+        let mut recorded = Changes::new();
+        recorded.record_in(
+            mail.clone(),
+            names_attr(),
+            placed.this(),
+            is.clone(),
+            dialog_corpus::Cardinality::Many,
+        );
+        let by_hand = RuleFact {
+            the: names_attr(),
+            of: placed.this(),
+            is,
+        };
+        stack
+            .transaction()
+            .assert(by_hand.at(mail.clone()))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        stack
+            .transaction()
+            .assert(recorded)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        stack
+            .assert(
+                dialog_query::the!("doc/note")
+                    .of("doc:1".parse::<Entity>()?)
+                    .is(format!("note {at}")),
+            )
+            .perform(operator)
+            .await?;
+        for (the, before) in REPORTS.into_iter().zip(&before) {
+            assert_eq!(
+                &reported_by(stack.query(), operator, the).await?,
+                before,
+                "{the}: a channel's map is read by no report"
+            );
+        }
+        branch.refresh(operator).await?;
+        assert_eq!(answers(&branch, operator, "doc/tag").await?, tags);
+        assert!(
+            stored(&branch, operator, "dialog.source/names")
+                .await?
+                .is_empty(),
+            "nothing of it is stored"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_lands_a_hand_made_map_in_a_channel_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    channel_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_lands_a_hand_made_map_in_a_channel_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    channel_scenario(&session, &peer).await
 }

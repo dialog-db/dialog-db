@@ -48,11 +48,20 @@ What this changes for you:
   (`EvaluationError::RefusedRule`), `dialog.rule/error` and
   `dialog.rule/invalid` rows, and a read's `Entry::RuleSkipped` (and so
   the notation's `LeftOut::Rule`). Where a rule holds several maps, the
-  smallest value that reads is used, read against each body the rule's
-  entity holds. A commit's refusal uses the map the commit itself
-  writes, and a laid rule's reads the query's overlay first, where the
-  map laid with it is, so a caller's own spelling wins over any a peer
-  stored.
+  smallest value that reads against the body refused and names the
+  refused variable is used: a map that says nothing of the variable
+  hides none that does. A commit's refusal uses the maps the commit
+  itself writes, and every other reads the query's overlay first, where
+  the map laid with a rule is, so a caller's own spelling wins over any a
+  peer stored.
+- What `Entry::RuleSkipped` says depends only on the maps the layers and
+  the query's overlay hold when it is reported, never on what an earlier
+  read said.
+- A subscription to `dialog.rule/error`, `dialog.rule/invalid` or
+  `dialog.source/invalid` follows the maps too: one that arrives or goes,
+  in the branch or in a durable layer, or a body a map describes, moves
+  its rows as it moves a read's, and a subscription's report says a rule
+  left out as a read's does.
 - A rule laid over a query (`QueryLayer::with`, a subscription's
   `with`) writes its map into the query's overlay beside its body, as
   `QueryLayer::changes` shows, and a subscription's identity leaves maps
@@ -64,8 +73,8 @@ What this changes for you:
   `Branch::upgrade_rules` writes no map.
 - New: `dialog.source/invalid`, answered like `dialog.rule/invalid`: one
   row per map the branch holds and does not read (its names do not
-  decode, it names a variable the rule's body does not hold, or it sits
-  on an entity holding no body that reads, `orphaned`), of the
+  decode, or are none, it names a variable the rule's body does not hold,
+  or it sits on an entity holding no body that reads, `orphaned`), of the
   entity holding it and valued with why. A map that reads against any
   of the bodies its entity holds is not reported. Such a map is passed
   over; the rule runs as before.
@@ -80,8 +89,9 @@ What this changes for you:
   durable layer, and beside a rule's body or not, since no rule a commit
   accepts there carries a map. A channel is not checked: a rule written
   into one is the channel's data for a tick, runs nowhere, and lands with
-  the map its statement writes. `RuleFact` asserts a map as an
-  application's write and withdraws one as the engine's own.
+  the map its statement writes, and a hand-made map lands as well, read
+  by no report. `RuleFact` asserts a map as an application's write and
+  withdraws one as the engine's own.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`
   and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's

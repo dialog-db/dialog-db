@@ -83,7 +83,8 @@ pub struct SourceMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceMapError {
     /// Its names do not decode: not a list of maps each holding a
-    /// stored and a written name as text, or a stored name given twice.
+    /// stored and a written name as text, none at all (a rule with no
+    /// name to keep writes no map), or a stored name given twice.
     Undecodable {
         /// What did not decode.
         reason: String,
@@ -178,10 +179,15 @@ impl SourceMap {
             .map(|at| self.names[at].written.as_str())
     }
 
-    /// The map of `names`, each stored name once.
+    /// The map of `names`, at least one, each stored name once.
     pub fn new(names: impl IntoIterator<Item = Name>) -> Result<SourceMap, SourceMapError> {
         let mut names: Vec<Name> = names.into_iter().collect();
         names.sort();
+        if names.is_empty() {
+            return Err(SourceMapError::Undecodable {
+                reason: "no name".to_string(),
+            });
+        }
         if names
             .iter()
             .any(|name| name.stored.is_empty() || name.written.is_empty())
@@ -412,13 +418,15 @@ mod tests {
         assert_eq!(map.written("~1"), Some("layer"));
     }
 
-    /// What is not a list of names is refused, with why.
+    /// What is not a list of names, or a list of none, is refused, with
+    /// why.
     #[dialog_common::test]
     fn it_refuses_what_is_no_map() {
         for value in [
             Value::String("layer".into()),
             Value::Bytes(vec![0xff, 0x00]),
             Value::Bytes(serde_ipld_dagcbor::to_vec(&vec!["~1"]).expect("it encodes")),
+            Value::Bytes(b"\xa1\x65names\x80".to_vec()),
         ] {
             assert!(matches!(
                 SourceMap::decode(&value),

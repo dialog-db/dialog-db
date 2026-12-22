@@ -992,12 +992,13 @@ fn refuse_body(
             // A refusal naming a variable says it as the rule's author
             // wrote it, read from the source map the commit writes beside
             // the rule, where it writes one.
-            let reason = match (reason.stored_variable(), body) {
-                (Some(_), Value::Bytes(bytes)) => match written_in(written, &rule, bytes) {
-                    Some(map) => reason.written(&map),
-                    None => reason,
-                },
-                _ => reason,
+            let map = match (reason.stored_variable(), body) {
+                (Some(name), Value::Bytes(bytes)) => written_in(written, &rule, bytes, name),
+                _ => None,
+            };
+            let reason = match map {
+                Some(map) => reason.written(&map),
+                None => reason,
             };
             Err(CommitError::InvalidRule { rule, reason })
         }
@@ -1010,9 +1011,10 @@ fn refuse_body(
 
 /// The source map of `rule` the commit's writes `written` hold, bound
 /// for the primary or into a layer: the first in order that reads
-/// against the body `body` ([`source::pick`]). The commit's own maps are
-/// its author's, so a map the branch held before is not asked.
-fn written_in(written: &Staged, rule: &Entity, body: &[u8]) -> Option<SourceMap> {
+/// against the body `body` and holds the variable `name`
+/// ([`source::pick`]). The commit's own maps are its author's, so a map
+/// the branch held before is not asked.
+fn written_in(written: &Staged, rule: &Entity, body: &[u8], name: &str) -> Option<SourceMap> {
     let mut facts = written.scan(&source::maps_of(rule));
     let names = names_attr();
     for (_, share) in written.shares() {
@@ -1025,11 +1027,7 @@ fn written_in(written: &Staged, rule: &Entity, body: &[u8]) -> Option<SourceMap>
             _ => None,
         }));
     }
-    if facts.is_empty() {
-        return None;
-    }
-    let variables = body_variables(body);
-    source::pick(source::map_values(facts), variables.as_ref()).map
+    source::pick(source::map_values(facts), &body_variables(body)?, name)
 }
 
 /// The first layer `rule` names whose name is no layer: its scheme is
