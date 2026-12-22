@@ -76,19 +76,8 @@ impl State {
                 false => tree.clone(),
             })
             .collect();
-        // A rule about syntax skipped spoils its word: a word's
-        // definition is taken whole, so its other clauses are refused too.
-        let spoiled: BTreeSet<String> = skipping
-            .keys()
-            .filter_map(|at| trees.get(*at))
-            .flat_map(crate::phase::expand::expanded_words)
-            .collect();
-        let phased = crate::phase::document::read(
-            &unskipped,
-            &mut self.relations,
-            &mut self.agreed,
-            &spoiled,
-        );
+        let phased =
+            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
         self.document_claims = phased.declared;
         self.origin.clear();
         self.repeats.clear();

@@ -14,21 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a macro word has one definition, and carries a namespace
+### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
-The milestone "Macros as data", plan pull request 3 (decisions D1 and
-D2).
+[#1179](https://github.com/dialog-db/dialog-db/pull/1179). The milestone
+"Macros as data", plan pull request 3 (decision D2).
 
 A form is taken by the definition of its head word: the prelude's words
 and the words documents define are one table, and a form tries only its
 own word's clauses, each a candidate for it. A word's definition is the
 clauses one document writes for it, whatever each is named; several
 clauses, under one name or several, are candidates, not an error. A
-definition is taken whole or not at all, a later accepted document's
-definition of the word replaces the earlier one whole, and a refused
-document defines nothing. A document's macro word carries a namespace,
-`app/toggle`: a word without one is the dialog core's, the prelude's
-written forms among them, and is refused where the macro is defined.
+refused clause is no clause: the word's other clauses are kept. A later
+accepted document's definition of the word replaces the earlier one
+whole, and a refused document defines nothing. A document's macro word
+carries a namespace, `app/toggle`: a word without one is the dialog
+core's, the prelude's written forms among them, and is refused where the
+macro is defined.
 
 Which candidate takes the form is, for now, an interim choice that the
 election of #1127 (A2) replaces: a starred word, `app/mark*`, keeps
@@ -59,15 +60,10 @@ What this changes for you:
   them. It now replaces the earlier definition whole, every clause
   whatever its name, as a concept defined again does. So does
   `phase::Rules::define` called again for a word.
-- A document of which one clause of a word is refused, for whatever
-  reason (a refusal code without a namespace, a malformed `deduce`, a
-  name the notation keeps, a spelling not built), kept the word's other
-  clauses when checked form by form, as the whole definition. Every
-  clause of the word is now refused, the sound ones saying a definition
-  is taken whole, and nothing of the word is kept: an earlier
-  document's definition of it stays in force, as a refused document
-  defines nothing. A form the reader cannot read, such as one giving
-  `when:` twice, is not a clause and spoils nothing.
+- Checked form by form, a document of which one clause of a word is
+  refused, for whatever reason, keeps the word's other clauses as its
+  definition, which replaces an earlier document's; where every clause
+  of the word is refused, the earlier definition stays in force.
 - A document's rule for a namespaced word of a prelude (only a set of
   rules taken as a prelude's, `phase::Rules::of`, has one) is refused as
   `Error::Builtin`, as a built-in macro's word, `view/html`, already is.
@@ -101,10 +97,9 @@ can replace. One author's later definition is an edit, and replaces.
   refused; write it as a rule about syntax, `(deduce {:when #{(expand
   (app/word …))} :assert #{(syntax …)}})`.
 - Data from peers: stored macros do not exist yet. How a replica treats
-  a peer's macro that is unnamespaced, or several definitions of a word,
-  comes with stored macros (plan pull request 4), which sets such a
-  definition aside and reports it rather than refusing what a peer has
-  already written.
+  a peer's macro that is unnamespaced comes with stored macros (plan
+  pull request 4), which sets such a definition aside and reports it
+  rather than refusing what a peer has already written.
 
 ### Breaking: a claim that would take another claim's place is refused
 

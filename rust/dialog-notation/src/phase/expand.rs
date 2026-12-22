@@ -802,73 +802,6 @@ impl Rule {
     }
 }
 
-/// Every word a written rule about syntax is for, as each `(expand
-/// pattern)` among its `:when` names one, read from the form as written
-/// so that it is found however the rest of the rule is refused: what
-/// tells which word's definition a refused clause spoils. `:when` is
-/// read from the places [`Core::read`] reads it, a key of the map and a
-/// named part alike, and as it reads it: a premise, the members of its
-/// set, and the members of a set among those; and a vector of premises
-/// besides, which it refuses. What a premise holds, a record, a vector
-/// or a set within a set within the set, is no premise, and an `(expand
-/// …)` there names no word. It is read too from a `deduce` whose operand
-/// `Core::read` takes for no core form (a map beside another item, an
-/// item beside named parts): that form is refused as unknown, and still
-/// spoils the word, its author having plainly written a clause of it. A
-/// clause the reader itself drops, a struct that says `when:` twice,
-/// never reaches analysis, and spoils nothing, as reading it works.
-pub(crate) fn expanded_words(form: &Syntax) -> Vec<String> {
-    // A member of `:when`'s set that is a set is the facts of one
-    // written with several relations: its members are premises, and a
-    // set within it is one premise, data.
-    fn premise(written: &Syntax, words: &mut Vec<String>, nested: bool) {
-        if crate::select::is_set(written) {
-            if let (false, Syntax::Map(members)) = (nested, written) {
-                members
-                    .iter()
-                    .for_each(|(_, member)| premise(member, words, true));
-            }
-        } else if written.applies() == Some("expand")
-            && let Some(word) = written
-                .operand()
-                .and_then(|operand| operand.items.first())
-                .and_then(Syntax::applies)
-            && !words.iter().any(|kept| kept == word)
-        {
-            words.push(word.to_string());
-        }
-    }
-    let mut words = Vec::new();
-    if form.applies() != Some("deduce") {
-        return words;
-    }
-    for when in super::core::when_written(form) {
-        match when {
-            Syntax::Tuple(premises) => premises
-                .iter()
-                .for_each(|written| premise(written, &mut words, false)),
-            Syntax::Map(members) if crate::select::is_set(when) => members
-                .iter()
-                .for_each(|(_, written)| premise(written, &mut words, false)),
-            written => premise(written, &mut words, false),
-        }
-    }
-    words
-}
-
-/// The refusal of a clause `form` of `word` whose definition another
-/// clause of the document spoils: a definition is taken whole.
-fn taken_whole(form: &dyn std::fmt::Display, word: &str) -> Refusal {
-    (
-        Path::new(),
-        Error::Refused(format!(
-            "{form} is a clause of `{word}`, and another clause of `{word}` this document \
-             writes is refused: a word's definition is taken whole or not at all, so mend that \
-             clause"
-        )),
-    )
-}
-
 /// Whether a macro word carries a namespace, `app/toggle`: a word and
 /// a name joined by `/`. A word without one is the dialog core's.
 fn namespaced(word: &str) -> bool {
@@ -1026,9 +959,9 @@ fn candidates<'r>(
     })
 }
 
-/// One clause of a word's definition a document writes: its place in
-/// the document, the rule as written, and the rule.
-type Clause<'a> = (usize, &'a Syntax, Rule);
+/// One clause of a word's definition a document writes: the rule as
+/// written, and the rule.
+type Clause<'a> = (&'a Syntax, Rule);
 
 /// The prelude's rules, read once.
 static PRELUDE_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -1515,11 +1448,7 @@ impl Rules {
     /// prelude's words among them; so is a rule whose pattern applies no
     /// word, which would be tried on every form.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
-        match self
-            .define_all([(0, form)], &Default::default())
-            .into_iter()
-            .next()
-        {
+        match self.define_all([(0, form)]).into_iter().next() {
             Some((_, refusal)) => Err(refusal),
             None => Ok(()),
         }
@@ -1533,50 +1462,32 @@ impl Rules {
     /// let go whole, as a concept defined again is, so one definition of a
     /// word is in force at a time.
     ///
-    /// A definition is taken whole or not at all. Where one clause of a
-    /// word is refused, here or anywhere else in the check, `spoiled`
-    /// naming the words of the clauses refused elsewhere, every clause of
-    /// the word is refused, each with its reason, and nothing of the word
-    /// is kept: an earlier document's definition of it stays in force, as
-    /// what a refused document defines is never kept. What is refused is
-    /// given back, by its place.
+    /// A refused rule is no clause: it is given back, by its place, and
+    /// the other clauses of its word are kept as the word's definition.
+    /// A word all of whose clauses are refused is not defined anew, so an
+    /// earlier document's definition of it stays in force.
     pub(crate) fn define_all<'a>(
         &mut self,
         forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
-        spoiled: &std::collections::BTreeSet<String>,
     ) -> Vec<(usize, Refusal)> {
         let mut refused = Vec::new();
         // The document's rules by word, each word where it is first
-        // written, its clauses in the order written; and the words a
-        // clause of which is refused.
+        // written, its clauses in the order written.
         let mut words: Vec<(String, Vec<Clause>)> = Vec::new();
-        let mut spoiled = spoiled.clone();
         for (at, form) in forms {
             match self.read(form) {
                 Ok(rule) => {
                     let word = rule.word().unwrap_or_default().to_string();
                     match words.iter_mut().find(|(kept, _)| *kept == word) {
-                        Some((_, clauses)) => clauses.push((at, form, rule)),
-                        None => words.push((word, vec![(at, form, rule)])),
+                        Some((_, clauses)) => clauses.push((form, rule)),
+                        None => words.push((word, vec![(form, rule)])),
                     }
                 }
-                Err(refusal) => {
-                    spoiled.extend(expanded_words(form));
-                    refused.push((at, refusal));
-                }
+                Err(refusal) => refused.push((at, refusal)),
             }
         }
         for (word, clauses) in words {
-            if spoiled.contains(&word) {
-                for (at, form, _) in &clauses {
-                    refused.push((*at, taken_whole(form, &word)));
-                }
-                continue;
-            }
-            let written: Vec<String> = clauses
-                .iter()
-                .map(|(_, form, _)| form.to_string())
-                .collect();
+            let written: Vec<String> = clauses.iter().map(|(form, _)| form.to_string()).collect();
             // The definition in force, given again, is kept as it is; any
             // other replaces it whole, whatever its clauses are named.
             if self
@@ -1589,7 +1500,7 @@ impl Rules {
             self.words.insert(
                 word,
                 Definition {
-                    clauses: clauses.into_iter().map(|(_, _, rule)| rule).collect(),
+                    clauses: clauses.into_iter().map(|(_, rule)| rule).collect(),
                     written,
                     prelude: false,
                 },

@@ -296,30 +296,6 @@ impl Core {
     }
 }
 
-/// What a written core form `tree` gives under `:when`, as written:
-/// the value of each key `:when` of its map, and of its named part
-/// `when:`, which the reader gives for a map whose keys are all
-/// keywords. [`Core::read`] reads `:when` from the same places; this
-/// reads it whatever else the form gets wrong.
-pub(crate) fn when_written(tree: &Syntax) -> Vec<&Syntax> {
-    let Some(operand) = tree.operand() else {
-        return Vec::new();
-    };
-    let mut written: Vec<&Syntax> = operand
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Syntax::Map(entries) => Some(entries),
-            _ => None,
-        })
-        .flatten()
-        .filter(|(key, _)| member(key) == Some("when"))
-        .map(|(_, value)| value)
-        .collect();
-    written.extend(operand.terms.get("when"));
-    written
-}
-
 impl fmt::Display for Core {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.form())
