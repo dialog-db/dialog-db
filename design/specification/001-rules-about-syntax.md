@@ -263,6 +263,36 @@ Any member of a database may assert a rule for an operator with a namespace.
 Every rule for one operator is in force at once. A second rule for an operator
 is never refused for being a second.
 
+### The relations of syntax are reserved
+
+The relations `:syntax/form`, `:syntax/expansion`, `:syntax/error` and
+`:syntax/warning` are claims of Dialog's own domain, `dialog.syntax`. Names
+with the prefix `dialog.` are reserved, so nothing that an application, a
+library or a peer writes can state a fact of them:
+
+- Only the reader writes `:syntax/form`, into the layer that is dropped when
+  compilation ends.
+- Only a `deduce` concludes `:syntax/expansion`, `:syntax/error` or
+  `:syntax/warning`. An `assert` of one is refused, and so is any other rule
+  that would write one. Nothing is stored.
+- A peer's stored fact of one of these relations is set aside and reported, as
+  specification 000 states. Expansion never reads it.
+
+So a form's expansions come only from rules about syntax. Every one of them is
+subject to the section "Operators and who may define them", and an error can
+name the rule behind each.
+
+Open: the reservation as decided refuses a rule's conclusion that names a
+`dialog.` relation. A rule about syntax is such a rule. So these three
+relations are an exception to it, for a `deduce` only.
+
+Open: whether the names carry a star. An unstarred name holds one value of a
+subject, elected. Every expansion of a form must be seen to find an ambiguity,
+and one rule can give several forms.
+
+Open: whether the short spelling `:syntax/expansion` stands for the full name
+`dialog.syntax/expansion`, or the full name is written.
+
 ### Rules about syntax are stored
 
 A rule about syntax is stored and synced as other rules are. A peer's rule
@@ -806,6 +836,19 @@ the same form without those premises.
 Setup: a rule that binds `?invocation` with `syntax/fresh`, used by two forms
 of one source text. Pass: the two compiled records use different variables, and
 compiling the source text again gives the same two variables.
+
+### A fact of an expansion is refused
+
+Setup: assert the plain fact that the form `(app/greet person:ada "Hello")`
+has the expansion `` `(assert (person:ada :app/greeting "Bye")) ``. Pass: the
+assertion is refused, and nothing is stored.
+
+### A peer's fact of an expansion is set aside
+
+Setup: a rule about syntax for `app/greet` is in force. A peer syncs a stored
+fact that gives `(app/greet person:ada "Hello")` another expansion. Pass: the
+fact is set aside and reported. The form compiles as it did before the sync,
+and it is not ambiguous.
 
 ### A rule that reads a fact other than a claim is refused
 
