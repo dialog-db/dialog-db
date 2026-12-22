@@ -302,6 +302,14 @@ Irakli (2026-12-22), asked whether a plain fact that states an expansion or an e
 
 His earlier message, on the backtick inside a backtick, stands unanswered: whether the `syntax` sugar is part of the first build. The refusal is unchanged.
 
+Decided, Irakli (2026-12-22): "ok we can allow it in core rules that is unnamespcade ones". Read by the session as his answer on the backtick inside a backtick, which it had left with him twice: it is allowed in a rule for an operator without a namespace, which only an implementation's own rules are, and refused everywhere else. This changes "Refuse it for now" above for Dialog's own rules and keeps it for a library's and a peer's. Written into specification 001 under "Patterns and expansions", with the fill at every depth, no second reading of what is filled in, and `syntax/fresh` for the produced rule's own variable. What follows, written by the session:
+- His `syntax` sugar can be a prelude rule. The specification shows it as an example and does not define the form.
+- A rule that an expansion gives is back, so "Same document" serves it again, and its conformance case is restored with the sugar.
+- A library can still define a form that defines forms, by expanding to Dialog's sugar with one backtick. The session had not seen this when it told him that refusal stops a library's defining word.
+- A source text can fail to settle again. On the model (`simulator/nested.py`), a library's rule that expands `(app/gen ?n)` to `(syntax (app/gen (s ?n)) (source (app/tick)))` gives 1, 2, 3, 4, 5, 6, 7 rules in seven passes for the source `(app/gen z)`, `(app/tick)`, and a `syntax` form beside its use settles in two. So the bound on passes is needed, and its conformance case is restored with that example.
+
+On the star, asked the turn before: the session had asked him to check whether election reaches what a `deduce` concludes. It could check that itself. R14 says several definitions of one unstarred name are alternatives, "one elected whole", and its state names a test on `feat/layered-todo-m1` (`an_unstarred_concept_of_two_definitions_elects_one_whole_record`). So it does, and the question of the star stands.
+
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)

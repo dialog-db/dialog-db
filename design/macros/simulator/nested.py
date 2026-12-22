@@ -101,3 +101,35 @@ check("3 a premise beside the pattern is carried", show(r3[-1]), "(keyword ?outp
 try: apply(SUGAR[:-1], read("(syntax (assert (?w :a/b 1)) (source (app/z ?w)))")); got = "accepted"
 except Unbound as e: got = "refused at %s" % e
 check("4 without syntax/fresh the rule's own ?g is unbound", got, "refused at ?g")
+
+# A library's rule that expands to the sugar, so a source text gives rules from
+# pass to pass. No backtick stands inside a backtick in the library's rule.
+GEN = read("""
+(deduce
+  (?f :syntax/expansion `(syntax (app/gen (s ?n)) (source (app/tick))))
+  (?f :syntax/form `(app/gen ?n)))""")
+
+def ends(form, rules, depth=0):
+    """Every core form that a form ends at, following every match."""
+    assert depth < 50
+    outs = [o for o in (apply(r, form) for r in rules) if o is not None]
+    if not outs: return [form]
+    return [e for o in outs for e in ends(o, rules, depth + 1)]
+
+def unfresh(n):   # compare rules apart from the fresh names of their own variable
+    return re.sub(r"#\d+", "", show(n))
+
+def passes(source, stored, limit):
+    given, sizes = set(), []
+    for _ in range(limit):
+        rules = stored + [read(g) for g in sorted(given)]
+        now = {unfresh(e) for f in source for e in ends(f, rules) if e[0] == "deduce"}
+        sizes.append(len(now))
+        if now == given: return sizes, "settles"
+        given = now
+    return sizes, "does not settle"
+
+print()
+print("rules given in each pass, (app/gen z) and (app/tick):   ", *passes([read("(app/gen z)"), read("(app/tick)")], [SUGAR, GEN], 7))
+print("rules given in each pass, a (syntax ...) form and its use:", *passes(
+    [read("(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))"), read('(app/greet person:ada "Hello")')], [SUGAR], 7))

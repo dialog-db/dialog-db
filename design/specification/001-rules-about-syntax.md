@@ -150,10 +150,42 @@ For example, `` `(app/greet ?who ?text) `` matches
 bound to `"Hello"`. It does not match `(app/greet person:ada "Hello" :loud)`,
 because the pattern does not account for `:loud`.
 
-A backtick must not stand inside a backtick. A form that holds one is refused,
-with an error at the inner backtick. A rule about syntax holds a backtick, so
-no expansion gives a rule about syntax, and a rule about syntax is always
-written out.
+A backtick must not stand inside a backtick, except in a rule for an operator
+without a namespace. Only an implementation's own rules are for such an
+operator, as the section "Operators and who may define them" states. Any other
+form that holds a backtick inside a backtick is refused, with an error at the
+inner backtick.
+
+In a rule that may hold one, these rules hold as well:
+
+- `?x` is replaced by what it bound at every depth, also inside the inner
+  backtick. The inner backtick is written out as a backtick.
+- What is filled in is not read again for variables. So a variable of the form
+  that has the name of one of the rule's variables stays as it is.
+- A variable of the rule that the expansion gives is bound by `syntax/fresh`,
+  as the section "Variables an expansion introduces" states.
+
+A rule about syntax holds a backtick. So only such a rule of Dialog's own can
+give a rule about syntax. For example, Dialog can define a short form for a
+rule about syntax by this rule:
+
+```clj
+(deduce
+  (?f :syntax/expansion
+      `(deduce (?g :syntax/expansion `?output)
+               (?g :syntax/form `?pattern)
+               ... ?premises))
+  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises))
+  (:g syntax/fresh ?g))
+```
+
+With it, `(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))`
+becomes a rule that expands `(app/greet ?who ?text)` to that assertion. This
+specification does not define the form `syntax`. The example shows only the
+backtick inside a backtick.
+
+A library's rule can expand to such a form of Dialog's, with one backtick. So a
+library can define a form that defines forms, through Dialog's own.
 
 ### Premises beside the pattern
 
@@ -303,8 +335,8 @@ specification 000 states.
 
 A source text can write a rule about syntax and use it, with the two in either
 order. It can declare a claim and hold a form whose expansion depends on that
-claim, in either order as well. A claim that an expansion gives counts like one
-that is written. For example, one source text can hold both of these forms:
+claim, in either order as well. A rule or a claim that an expansion gives
+counts like one that is written. For example, one source text can hold both of these forms:
 
 ```clj
 (deduce
@@ -343,9 +375,6 @@ form gives the claims of each of its expansions. For example, one rule expands
 `(app/kind ?r)` when `?r` is claimed. With the proposal, `(app/kind :bug/open)`
 is refused with that error. Without it, the claim comes and goes from pass to
 pass, and the source text is refused at the bound.
-
-Open: whether a source text can fail to settle once that is answered. No
-example is known, and none is proved impossible. The bound stays as a guard.
 
 ## Expansion
 
@@ -618,8 +647,9 @@ made, and everything else in it keeps working.
   or refuse that form as ambiguous. It cannot change a record that is already
   compiled. The ambiguity error names both rules and who asserted each, so Ana
   can retract one.
-- A peer's rule cannot make compilation run forever, because the bound of
-  invariant 7 refuses the form.
+- A peer's rule cannot make compilation run forever. The bound of invariant 7
+  refuses a form whose chain of steps is too long, and the bound on passes
+  refuses a source text whose rules do not settle.
 - A peer cannot change Dialog's own forms, because a peer's rule for an
   operator without a namespace is set aside.
 - A rule for an operator expands a form of that operator wherever it stands
@@ -758,11 +788,34 @@ written out, and the form `(app/greet person:ada "Hello")`. Pass: the source
 text compiles to that rule and to one assertion, in both orders of its two
 forms.
 
-### A backtick inside a backtick is refused
+### A backtick inside a backtick is refused in a library's rule
 
-Setup: assert a rule about syntax whose expansion holds a rule about syntax,
-with its own backticks. Pass: the rule is refused, with an error at the inner
-backtick. Nothing is stored.
+Setup: assert a rule about syntax for `app/define` whose expansion holds a rule
+about syntax, with its own backticks. Pass: the rule is refused, with an error
+at the inner backtick. Nothing is stored.
+
+### A rule of Dialog's own fills in a backtick inside a backtick
+
+Setup: the rule for `syntax` of the section "Patterns and expansions", as one of
+the implementation's own. Expand
+`(syntax (assert (?g :app/x ?output)) (source (app/k ?g ?output)))`. Pass: the
+result is one rule about syntax. Its own variable is none of `?g` and `?output`.
+With that rule in force, `(app/k a :b)` expands to `(assert (a :app/x :b))`.
+
+### A source text uses a rule that one of its own forms expands to
+
+Setup: the same rule for `syntax`. A source text holds
+`(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))`
+and `(app/greet person:ada "Hello")`. Pass: the source text compiles to one
+rule about syntax and to one assertion, in both orders of its two forms.
+
+### A source text whose rules do not settle is refused
+
+Setup: the same rule for `syntax`. A library's rule expands `(app/gen ?n)` to
+`(syntax (app/gen (s ?n)) (source (app/tick)))`. Compile a source text that
+holds `(app/gen z)` and `(app/tick)`. Each pass gives one more rule for
+`(app/tick)` than the pass before it. Pass: the source text is refused at the
+bound on passes, with the same error on every run.
 
 ### A rule sees a claim written after its form
 
