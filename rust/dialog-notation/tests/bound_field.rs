@@ -466,7 +466,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<()> {
     let claims = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
-(claim (:x/seen any) :demo.x/seen)";
+(claim (:x/seen* any) :demo.x/seen)";
     let holding =
         "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
     let agreeing = "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
@@ -483,8 +483,8 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
     let (rows, _) = notebook.submit(read).await?;
     assert_eq!(rows.len(), 2, "a page by the other clause: {rows:?}");
     for definition in [
-        "(deduce (?p :x/seen ?h) (?p :x/pair* {:a ?h :b ?h}))",
-        "(view/html (?p :app/page [:ul #{[:li ?h]}]) (?p :x/pair* {:a ?h :b ?h}))",
+        "(deduce (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
+        "(view/html (?p :app/page [:ul ... #{[:li ?h]}]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
     ] {
         let (_, said) = notebook.submit(definition).await?;
         assert!(
@@ -492,7 +492,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
             "{definition}: {said:?}"
         );
     }
-    let (rows, _) = notebook.submit("(select (?p :x/seen ?h))").await?;
+    let (rows, _) = notebook.submit("(select (?p :x/seen* ?h))").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (rows, _) = notebook
         .submit("(select (?p :app/page {:html ?h}))")

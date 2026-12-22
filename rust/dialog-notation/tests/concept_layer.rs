@@ -712,3 +712,64 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
     );
     Ok(())
 }
+
+/// A member written `:in _` reads every layer in each form a definition
+/// takes, read in the primary: a `deduce`, a view, a member that is a
+/// concept, a record read by its members, and an entry of a keyed
+/// relation. Each holds a value in the primary and a newer one in the
+/// session.
+#[dialog_common::test]
+async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
+    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+    let declared = format!(
+        "{DECLARED}
+         (claim (:todo/seen text) :app.todo/seen)
+         (claim (:todo/page {{:html any}}) :app.todo/page)
+         (claim (:rec/one {{:a text :b text}}) :app.rec/one)
+         (claim (:rec/keyed {{text text}}) :app.rec.keyed)"
+    );
+    notebook
+        .submit(&format!(
+            r#"{declared}
+               (assert (todo:1 :todo/title "memory"))
+               (assert (todo:1 :todo/title "session" :in :session))
+               (assert (todo:1 :rec/one {{:a "memory" :b "b"}}))
+               (assert (todo:1 :rec/one {{:a "session" :b "b"}} :in :session))
+               (assert (todo:1 :rec/keyed {{"k" "memory"}}))
+               (assert (todo:1 :rec/keyed {{"k" "session"}} :in :session))"#
+        ))
+        .await?;
+    let mut wrong = Vec::new();
+    for (definition, read) in [
+        (
+            "(deduce (?t :todo/seen ?x) (?t :todo/title ?x :in _))",
+            "(?t :todo/seen ?x :in :memory)",
+        ),
+        (
+            "(view/html (?t :todo/page [:p ?x]) (?t :todo/title ?x :in _))",
+            "(?t :todo/page {:html ?x} :in :memory)",
+        ),
+        (
+            "(concept (?t :todo/outer {:title ?x}) (?t :todo/one {:title ?x} :in _))",
+            "(?t :todo/outer {:title ?x} :in :memory)",
+        ),
+        (
+            "(concept (?t :rec/part {:part ?x}) (?t :rec/one {:a ?x :b _} :in _))",
+            "(?t :rec/part {:part ?x} :in :memory)",
+        ),
+        (
+            r#"(concept (?t :rec/entry {:entry ?x}) (?t :rec/keyed {"k" ?x} :in _))"#,
+            "(?t :rec/entry {:entry ?x} :in :memory)",
+        ),
+    ] {
+        notebook.submit(&format!("{declared} {definition}")).await?;
+        let (rows, _) = notebook
+            .submit(&format!("{declared} (select {read})"))
+            .await?;
+        if rows.len() != 1 || !rows[0].contains("\"session\"") {
+            wrong.push(format!("{definition}: {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

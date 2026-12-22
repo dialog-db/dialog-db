@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1139;
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
 the spelling is taken by agents 2026-12-22, to confirm).
 
 A definition read `:in` a layer reads each member that names no layer in
@@ -58,7 +58,7 @@ the fact, so the stored form has to say it before the release.
 
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1046;
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
 taken by agents 2026-12-22, to confirm).
 
 A read of a concept whose clause would make a list hold itself, `(?p
