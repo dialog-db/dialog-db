@@ -284,6 +284,10 @@ What this changes for you:
   change from run to run.
 - `Stack::layers()` gives the durable layers in the order of their
   names, not in the order they were declared.
+  A live stack that declared them out of name order can answer
+  differently now, as it would once opened again: in which of several
+  values at one version a read across the layers elects, and in which
+  layer an error names when several do not read.
 - A later link whose write meets a tree that does not read is refused
   with `CommitError::LayerUnread`, as a first link is.
 
