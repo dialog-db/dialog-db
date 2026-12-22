@@ -158,9 +158,23 @@ A rule about syntax can narrow its match with more premises:
   `(text ?t)` or `(entity ?e)`. A constant part binds its value, so the test
   checks the value.
 - A test of a claim in force.
-- A negated premise, such as `(unless (text ?t))`. A negated premise over
-  `:syntax/expansion` of the same form is allowed, and it is evaluated once
-  every expansion of the form is known.
+- A negated premise, such as `(unless (text ?t))`.
+
+A rule that concludes an expansion can test that a claim is in force. It must
+not test that a claim is absent, and it must not negate `:syntax/expansion`.
+Such a rule is refused when it is asserted, with an error at that premise. A
+peer's rule of this kind is set aside and reported, as specification 000
+states.
+
+A rule that concludes an error or a warning can negate either one. Its negated
+premises are evaluated once every expansion of the form is known, in the last
+pass over the source text.
+
+The reason is that a claim which an expansion gives is in force for its own
+source text. Suppose a rule gave a claim for `:bug/open` only when none is in
+force. It gives the claim, the claim is then in force, so the rule no longer
+gives it, and so on without end. A test that a claim is in force has no such
+turn: more claims in force only let more of those tests hold.
 
 This rule turns a `concept` whose relation is written as a keyword into a
 `deduce`:
@@ -250,10 +264,12 @@ A rule about syntax is stored and synced as other rules are. A peer's rule
 about syntax that does not decode, type or plan is set aside and reported, as
 specification 000 states.
 
-### The rules in force for a source text
+### The rules and claims in force for a source text
 
 A source text can define a rule about syntax and use it, with the two in either
-order. A rule that an expansion gives counts as well. For example, a stored
+order. It can declare a claim and hold a form whose expansion depends on that
+claim, in either order as well. A rule or a claim that an expansion gives
+counts like one that is written. For example, a stored
 rule expands `(app/define P E)` to a rule about syntax with the pattern `P` and
 the expansion `E`. One source text can then hold both of these forms:
 
@@ -264,31 +280,27 @@ the expansion `E`. One source text can then hold both of these forms:
 (app/greet person:ada "Hello")
 ```
 
-The rules in force for a source text are found in passes:
+The rules and claims in force for a source text are found in passes:
 
-- The first pass expands every form of the source text with the stored rules that
-  are in force when compilation starts.
-- Each later pass expands every form of the source text again, with those stored
-  rules and the rules about syntax that the pass before it gave.
-- The passes end when a pass gives the same rules about syntax as the pass
-  before it. The source text compiles to the core forms of that last pass.
+- The first pass expands every form of the source text with the stored rules
+  and claims that are in force when compilation starts.
+- Each later pass expands every form of the source text again, with those
+  stored rules and claims, and with the rules about syntax and the claims that
+  the pass before it gave.
+- The passes end when a pass gives the same rules about syntax and the same
+  claims as the pass before it. The source text compiles to the core forms of
+  that last pass.
 - The errors and warnings of the source text are those of the last pass. A form
   that an earlier pass refused, and that the last pass expands, is not refused.
 - A rule that is refused when it is asserted is in force in no pass.
-- A source text whose passes do not end within a bound is refused. The error names
-  the rules about syntax that the last two passes do not share.
+- A source text whose passes do not end within a bound is refused. The error
+  names the rules about syntax and the claims that the last two passes do not
+  share.
 
 A pass takes the forms of the source text as a set. So the passes are the same for
 every order of the forms.
 
 Open: the value of the bound on passes.
-
-Open: a rule that an expansion gives is in force for its own source text, as
-this section states. A claim that an expansion gives is not, as the section
-"What a rule about syntax reads" states, and a test that it would change is an
-error. The two answer one kind of question in two ways. The second way would
-need no passes and no bound here: a form that only such a rule expands would
-be refused, with an error that says to evaluate the definition first.
 
 ## Expansion
 
@@ -519,18 +531,18 @@ whose premises read any other fact is refused when it is asserted.
 So two replicas that compile the same text with different claims in force can
 compile it to different records. Each compiled record is kept as it is.
 
-The claims in force include every claim written in the same source text, at any
-place in it. So a claim and a form that depends on it give the same result
-together as they give one after the other.
+The claims in force include every claim of the same source text: one that is
+written at any place in it, and one that an expansion in it gives. The section
+"The rules and claims in force for a source text" states how they are found.
+So a claim and a form that depends on it give the same result together as they
+give one after the other.
 
-A claim that an expansion gives is not in force while its source text is
-compiled. An implementation must report an error when a rule tested for a claim
-of a relation, found none, and another form of the same source text then
-expanded to one. The error names both forms, and says to write the claim or to
-evaluate that form first. There is no error when the form that made the test
-expands to an equal claim itself, because the result is the same either way. For
-example, two `concept` forms for `:bug/open` each expand to its claim, and the
-two equal claims are one.
+Two forms can give a claim of one relation. Two equal claims are one, as
+invariant 2 states.
+
+Open: what holds when two claims of one relation differ, such as a claim that
+is written and a claim that a `concept` gives. The specification of claims
+states it.
 
 ## What is kept after compilation
 
@@ -710,21 +722,38 @@ it is refused at the bound on passes, with the same error on every run.
 
 ### A rule sees a claim written after its form
 
-Setup: a source text with a `concept` for `:bug/open`, followed by a claim for
-`:bug/open`. Pass: the `concept` expands to a rule and no claim, in every order
-of the two forms, and as when the claim is evaluated first.
+Setup: a rule expands `(app/label ?r)` only when `?r` is claimed. A source
+text has `(app/label :bug/open)`, followed by a claim for `:bug/open`. Pass:
+the form expands, in every order of the two forms, and as when the claim is
+evaluated first.
+
+### A rule sees a claim that an expansion gives
+
+Setup: one rule expands `(app/kind ?r)` to a claim for `?r`. Another expands
+`(app/label ?r)` only when `?r` is claimed. A source text has
+`(app/label :bug/open)` and `(app/kind :bug/open)`, and no claim for
+`:bug/open` is in force. Pass: both forms expand, in every order of the two.
 
 ### Two forms that expand to one claim agree
 
-Setup: a source text with two `concept` forms for `:bug/open`, and no claim for
-it. Pass: there is no error. The result is one claim and two rules.
+Setup: a rule expands `(app/kind ?r ?note)` to a claim for `?r`. A source text
+has `(app/kind :bug/open "a")` and `(app/kind :bug/open "b")`, and no claim for
+`:bug/open` is in force. Pass: there is no error, and the result holds one
+claim.
 
-### A test that another expansion would change is refused
+### A rule that concludes an expansion cannot test that a claim is absent
 
-Setup: a rule expands `(app/label ?r)` one way when `?r` is claimed and another
-way when it is not. A source text has `(app/label :bug/open)` and a `concept` for
-`:bug/open`, and no claim for it is in force. Pass: the error names both forms, in every
-order of the two. With the claim written out, the source text compiles.
+Setup: assert a rule that concludes an expansion of `(app/label ?r)`, with a
+negated test that `?r` is claimed. Pass: the rule is refused when it is
+asserted, with an error at that premise. Nothing is stored.
+
+### A rule that concludes an error can test that a claim is absent
+
+Setup: one rule expands `(app/kind ?r)` to a claim for `?r`. Another expands
+`(app/label ?r)` to a fact. A third concludes an error of `(app/label ?r)`
+when `?r` is not claimed. Compile a source text with `(app/label :bug/open)`
+and `(app/kind :bug/open)`. Pass: it compiles, in every order of the two.
+Compile `(app/label :bug/open)` alone. Pass: it is refused with that error.
 
 ### One refused form stops the whole source text
 
