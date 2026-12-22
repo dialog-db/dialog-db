@@ -109,6 +109,13 @@ Spelling, settled with Irakli 2026-12-22, superseding the `~` marks above:
   (unless (relation ?r)))
 ```
 
+One expansion or several (open; agent's analysis, 2026-12-22). (a) one `:syntax/expansion` per form, its value possibly a list, and two different values a conflict; (b) several, each one form, all kept.
+- Flaw of (b), a wrong answer with no error: `(concept (?p :app/latest {:at (max ?t)}) …)` matches the plain clause and the `:max-field` clause. Kept together they are two rules for `:app/latest`, one electing the latest `?t` and one asserting every `?t`; the union answers every timestamp. Under (a) the form is refused, naming both clauses. Under (b) each clause has to exclude the other by hand, with nothing telling the author when they forget.
+- Also of (b): any namespace adding a clause to a word changes what every form of it compiles to (question 5); a clause cannot replace another's output, only add to it.
+- Cinch is (b) plus keys: union by default, and a table that must be unique declares `#[check-conflicts]` or a `Const` lattice, so two different values for one key are `E-META-CONFLICT` (prior-art-metaprogramming.md, Q1). (b) without keys is Cinch with the coherence checks removed; Cinch with a key on every output is (a).
+- Shen is (a) plus order: a macro is a function returning one form, all macros are composed in definition order and applied to a fixpoint, the first to change a form wins, children before parents. (a) is Shen with the order replaced by a refusal.
+- Moving (a) to (b) later only accepts what (a) refused; the reverse refuses what was accepted.
+
 Minimal macros for 0.6. Irakli: "lets move things that can while we're figuring these out. We can also do minimal macros we need in a way that we'll be able to evolve". Checked: only the prelude defines macros (29 clauses in `phase/prelude.clj`, plus two test fixtures); tonk's library defines none. So 0.6 needs the prelude's words to work in every order, and nothing more. The plan, the agent's, to confirm:
 - Today's expander runs every clause that matches a form, expands each candidate fully, compares complete expansions by canonical rule identity, keeps one when they agree and refuses the form at the check naming both when they differ. That is the decided meaning; only where it runs (an expander, not rules over `:syntax/*`) differs, and moving it later changes no accepted document's meaning.
 - The prelude is rewritten so its clauses are disjoint or agree, with the three needs found above (complete expansions compared; a formula classifying a concept's head; a test for an absent labelled part), and the notation suite passes with the prelude's clauses reversed.
