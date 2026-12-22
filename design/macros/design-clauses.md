@@ -232,6 +232,8 @@ Decided, Irakli (2026-12-22), "yes, commands only at top level, identical create
 
 `tests/commands.rs` pins the third point today (`it_runs_the_todo_list_each_todo_under_its_own_invocation`, `it_toggles_one_grocery_item_of_two`).
 
+Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either all applies or nothing does." The specification says "source text" for what is evaluated at once, not "document", which he found unclear.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
