@@ -107,6 +107,8 @@ struct Rare {
     /// with them, and written at the commit as machinery, never as one of
     /// the writes above, which a read or an export sees.
     declarations: Declarations,
+    /// See [`Staged::restates`].
+    restates: bool,
 }
 
 /// The declarations of a store that holds none.
@@ -404,6 +406,30 @@ impl Staged {
             }
             changes.put_cell(the.clone(), of.clone(), squash(writes.clone(), &|_| true));
         }
+    }
+
+    /// Every fact the transaction retracted, one it asserted again since
+    /// among them.
+    pub(crate) fn retracted(&self) -> impl Iterator<Item = &Fact> {
+        self.0.retracted.values()
+    }
+
+    /// Mark the rules written as ones the line holds already, in the
+    /// form an earlier release stored them (see
+    /// [`restates`](Self::restates)).
+    pub(crate) fn restate(&mut self) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .restates = true;
+    }
+
+    /// Whether the rules written are ones the line holds already, rewritten
+    /// by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): what they
+    /// amount to together was there before the commit, which is not judged
+    /// for it.
+    pub(crate) fn restates(&self) -> bool {
+        self.0.rare.as_ref().is_some_and(|rare| rare.restates)
     }
 
     /// Whether nothing was written.

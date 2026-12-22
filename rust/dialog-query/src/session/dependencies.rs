@@ -64,8 +64,8 @@
 
 use crate::Cardinality;
 use crate::Entity;
-use crate::attribute::{Relation, The};
-use crate::concept::descriptor::ConceptDescriptor;
+use crate::attribute::{AttributeDescriptor, Keyed, Relation, The};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
 use crate::error::EvaluationError;
@@ -233,10 +233,13 @@ pub enum QuarantineReason {
         relation: Entity,
         /// The concepts of the cycle, sorted.
         cycle: Vec<Entity>,
-        /// The least of the types the cycle gives the relation, by the
-        /// fixed order of types ([`Type`]'s `Ord`).
+        /// The lesser, by the fixed order of types ([`Type`]'s `Ord`), of
+        /// the two types named: the two least the cycle gives the
+        /// relation, or, where this says why a rule is refused
+        /// ([`TypedCycle::caused`]), the least it adds and the least
+        /// other.
         expected: Type,
-        /// The next of them by that order.
+        /// The greater of the two.
         found: Type,
     },
 }
@@ -1086,76 +1089,12 @@ impl Graph {
         if !on_cycle {
             return None;
         }
-        let mut size = vec![0usize; self.nodes.len()];
-        for &component in &self.component {
-            size[component] += 1;
-        }
-        // The node at `index` is on a cycle: its component has more than
-        // one member, or it reads itself.
-        let cyclic = |index: usize| {
-            size[self.component[index]] > 1 || self.adjacency[index].contains(&index)
-        };
         let set_aside = |rule: &RuleEdges<'_>| {
             rule.rule
                 .as_ref()
                 .is_some_and(|id| quarantined.iter().any(|aside| aside.rule == *id))
         };
-        let builtin = Installed::Builtin;
-        // Each type a relation on a cycle is given, by the relation's
-        // node, with the rule giving it and when it was installed.
-        let mut given: BTreeMap<Node, Vec<Given<'_>>> = BTreeMap::new();
-        for rule in rules {
-            let Some(source) = rule.source else {
-                continue;
-            };
-            let Some(&at) = self.index_of.get(&rule.concept) else {
-                continue;
-            };
-            if !cyclic(at) || set_aside(rule) {
-                continue;
-            }
-            let component = self.component[at];
-            // An installed rule's head gives the relation it concludes
-            // its type; a concept's implicit rule concludes none.
-            if rule.rule.is_some()
-                && let Some(kind) = concluded_type(source)
-            {
-                given.entry(rule.concept.clone()).or_default().push((
-                    kind,
-                    rule.rule.as_ref(),
-                    &rule.installed,
-                ));
-            }
-            for (target, _, _) in rule_edges(source) {
-                let Some(kind) = read_type(&target) else {
-                    continue;
-                };
-                let node = Node::Concept(ProgramAnalysis::node(&target));
-                if self
-                    .index_of
-                    .get(&node)
-                    .is_some_and(|&index| self.component[index] == component)
-                {
-                    given.entry(node).or_default().push((
-                        kind,
-                        rule.rule.as_ref(),
-                        &rule.installed,
-                    ));
-                }
-            }
-        }
-        for (from, target, kind) in selecting_typed {
-            let (Some(&at), Some(&to)) = (self.index_of.get(from), self.index_of.get(target))
-            else {
-                continue;
-            };
-            if cyclic(at) && self.component[at] == self.component[to] {
-                given
-                    .entry(target.clone())
-                    .or_default()
-                    .push((*kind, None, &builtin));
-            }
-        }
+        let given = self.given_on_cycles(rules, selecting_typed, &set_aside);
         for (relation, types) in given {
             // Every choice below is by a fixed order over what the rules
             // are: the types by the order of types, the rules by their
@@ -1203,15 +1142,7 @@ impl Graph {
                 .map(|edges| &edges.bundle)
                 .min()?
                 .clone();
-            let mut cycle: Vec<Entity> = self
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| self.component[*index] == component)
-                .map(|(_, node)| node.shown())
-                .collect();
-            cycle.sort();
-            cycle.dedup();
+            let cycle = self.shown_with(&relation);
             return Some(Quarantine {
                 rule,
                 concept,
@@ -1224,6 +1155,166 @@ impl Graph {
             });
         }
         None
+    }
+
+    /// Each type a relation on a cycle is given, by the relation's node,
+    /// with the rule giving it: by each rule concluding it under one, and
+    /// by each premise reading it under one in a rule, or a concept's
+    /// selecting read, on the same cycle. A rule `set_aside` names is left
+    /// out.
+    fn given_on_cycles<'r>(
+        &self,
+        rules: &'r [RuleEdges<'_>],
+        selecting_typed: &[(Node, Node, Type)],
+        set_aside: &dyn Fn(&RuleEdges<'_>) -> bool,
+    ) -> BTreeMap<Node, Vec<Given<'r>>> {
+        let mut size = vec![0usize; self.nodes.len()];
+        for &component in &self.component {
+            size[component] += 1;
+        }
+        // The node at `index` is on a cycle: its component has more than
+        // one member, or it reads itself.
+        let cyclic = |index: usize| {
+            size[self.component[index]] > 1 || self.adjacency[index].contains(&index)
+        };
+        // Each type a relation on a cycle is given, by the relation's
+        // node, with the rule giving it and when it was installed.
+        let mut given: BTreeMap<Node, Vec<Given<'r>>> = BTreeMap::new();
+        for rule in rules {
+            let Some(source) = rule.source else {
+                continue;
+            };
+            let Some(&at) = self.index_of.get(&rule.concept) else {
+                continue;
+            };
+            if !cyclic(at) || set_aside(rule) {
+                continue;
+            }
+            let component = self.component[at];
+            // An installed rule's head gives the relation it concludes
+            // its type; a concept's implicit rule concludes none.
+            if rule.rule.is_some()
+                && let Some(kind) = concluded_type(source)
+            {
+                given.entry(rule.concept.clone()).or_default().push((
+                    kind,
+                    rule.rule.as_ref(),
+                    &rule.installed,
+                ));
+            }
+            for (target, _, _) in rule_edges(source) {
+                let Some(kind) = read_type(&target) else {
+                    continue;
+                };
+                let node = Node::Concept(ProgramAnalysis::node(&target));
+                // A read whose edge is left out of the graph is none here.
+                if self
+                    .index_of
+                    .get(&node)
+                    .is_some_and(|&index| self.component[index] == component)
+                    && rule.edges.iter().any(|(read, _)| *read == node)
+                {
+                    given.entry(node).or_default().push((
+                        kind,
+                        rule.rule.as_ref(),
+                        &rule.installed,
+                    ));
+                }
+            }
+        }
+        for (from, target, kind) in selecting_typed {
+            let (Some(&at), Some(&to)) = (self.index_of.get(from), self.index_of.get(target))
+            else {
+                continue;
+            };
+            if cyclic(at) && self.component[at] == self.component[to] {
+                given
+                    .entry(target.clone())
+                    .or_default()
+                    .push((*kind, None, &Installed::Builtin));
+            }
+        }
+        given
+    }
+
+    /// The relations on a cycle that the cycle types (see
+    /// [`TypedCycle`]), by their nodes, over every rule of `rules`.
+    fn typed_cycles(
+        &self,
+        rules: &[RuleEdges<'_>],
+        selecting_typed: &[(Node, Node, Type)],
+    ) -> Vec<TypedCycle> {
+        let given = self.given_on_cycles(rules, selecting_typed, &|_| false);
+        if given.is_empty() {
+            return Vec::new();
+        }
+        // The rules concluding into each component, gathered once.
+        let mut concluding: HashMap<usize, BTreeMap<Entity, Entity>> = HashMap::new();
+        for rule in rules {
+            if let (Some(id), Some(&at)) = (&rule.rule, self.index_of.get(&rule.concept)) {
+                concluding
+                    .entry(self.component[at])
+                    .or_default()
+                    .entry(id.clone())
+                    .and_modify(|held| {
+                        if rule.bundle < *held {
+                            *held = rule.bundle.clone();
+                        }
+                    })
+                    .or_insert_with(|| rule.bundle.clone());
+            }
+        }
+        given
+            .into_iter()
+            .map(|(relation, types)| {
+                let mut given: BTreeMap<Type, BTreeSet<Entity>> = BTreeMap::new();
+                for (kind, rule, _) in types {
+                    given.entry(kind).or_default().extend(rule.cloned());
+                }
+                TypedCycle {
+                    cycle: self.shown_with(&relation),
+                    concluding: concluding
+                        .get(&self.component[self.index_of[&relation]])
+                        .cloned()
+                        .unwrap_or_default(),
+                    given,
+                    relation: relation.shown(),
+                }
+            })
+            .collect()
+    }
+
+    /// The nodes on a cycle: those of a component of more than one, and
+    /// those reading themselves.
+    fn recursive(&self) -> HashSet<Node> {
+        let mut size = vec![0usize; self.nodes.len()];
+        for &component in &self.component {
+            size[component] += 1;
+        }
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                size[self.component[*index]] > 1 || self.adjacency[*index].contains(index)
+            })
+            .map(|(_, node)| node.clone())
+            .collect()
+    }
+
+    /// The concepts of the component `node` is in, as they are shown,
+    /// sorted.
+    fn shown_with(&self, node: &Node) -> Vec<Entity> {
+        let component = self.component[self.index_of[node]];
+        let mut cycle: Vec<Entity> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.component[*index] == component)
+            .map(|(_, node)| node.shown())
+            .collect();
+        cycle.sort();
+        cycle.dedup();
+        cycle
     }
 
     /// The members, sorted, of the first component (by its least node)
@@ -1256,47 +1347,34 @@ impl Graph {
     }
 }
 
-impl ProgramAnalysis {
-    /// Analyze the program formed by the given per-concept rule
-    /// sets: every implicit and installed rule contributes edges,
-    /// and concepts referenced by premises without a registry entry
-    /// of their own contribute their structural (`conforms`) edges.
-    pub fn analyze<'a>(entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>) -> Self {
-        Self::analyze_with(entries, HashSet::new())
-    }
+/// The edges a program's rules and concepts contribute, before any rule
+/// is set aside.
+struct Edges<'a, 'w> {
+    /// Each rule's edges.
+    rules: Vec<RuleEdges<'a>>,
+    /// The edges of the concepts read but never resolved.
+    selecting: HashMap<Node, Vec<(Node, Polarity)>>,
+    /// The relations a concept's selecting read reads under a type: the
+    /// concept, the relation, the type.
+    selecting_typed: Vec<(Node, Node, Type)>,
+    /// The nodes the program resolved rules for.
+    concluded: HashSet<Node>,
+    /// See [`ProgramAnalysis::aliases`].
+    aliases: HashMap<Entity, Entity>,
+    /// How the keyed collections are told apart.
+    entries: Entries<'w>,
+    /// Whether some rule concludes entries of a keyed collection.
+    has_collections: bool,
+}
 
-    /// [`analyze`](Self::analyze), told which attribute concepts
-    /// (by entity) some rule derives: a concept referenced by a premise
-    /// but never resolved reads each such attribute through its
-    /// attribute concept, and contributes that edge beside its
-    /// structural ones.
-    pub fn analyze_with<'a>(
-        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
-        derived: HashSet<Entity>,
-    ) -> Self {
-        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
-        // Every keyed collection is analysed by its entries until one is
-        // found on a cycle; that one is analysed whole from then on, and
-        // the program again (see [`Entries`]). Each pass folds at least
-        // one more collection, so the passes end.
-        let mut whole: HashSet<Entity> = HashSet::new();
-        loop {
-            match Self::analyze_entries(&bundles, &derived, &whole) {
-                Ok(analysis) => return analysis,
-                Err(folded) => whole.extend(folded),
-            }
-        }
-    }
-
-    /// [`analyze_with`](Self::analyze_with), the keyed collections in
-    /// `whole` analysed as one node each and every other one by its
-    /// entries; `Err` with the collections, not yet in `whole`, that the
-    /// pass found on a cycle once the rules it set aside are left out.
-    fn analyze_entries(
-        bundles: &[(&Entity, &ConceptRules)],
+impl<'a, 'w> Edges<'a, 'w> {
+    /// The edges of the program `bundles` hold, the keyed collections in
+    /// `whole` drawn as one node each.
+    fn of(
+        bundles: &[(&Entity, &'a ConceptRules)],
         derived: &HashSet<Entity>,
-        whole: &HashSet<Entity>,
-    ) -> Result<Self, HashSet<Entity>> {
+        whole: &'w HashSet<Entity>,
+    ) -> Self {
         // Each rule's edges, by the node it concludes. An installed rule
         // carries its identity, by which it can be quarantined; a
         // concept's implicit rule cannot be.
@@ -1351,11 +1429,14 @@ impl ProgramAnalysis {
                 let installed = bundle.installed().len();
                 let implicit = bundle.rules().count() - installed;
                 for ((position, rule), node) in bundle.rules().enumerate().zip(nodes) {
-                    aliases.insert(rule.conclusion().this(), Self::node(rule.conclusion()));
+                    aliases.insert(
+                        rule.conclusion().this(),
+                        ProgramAnalysis::node(rule.conclusion()),
+                    );
                     let raw = rule_edges(rule);
                     let mut out = Vec::with_capacity(raw.len());
                     for (target, key, polarity) in raw {
-                        aliases.insert(target.this(), Self::node(&target));
+                        aliases.insert(target.this(), ProgramAnalysis::node(&target));
                         entries.push_reads(&target, key.as_ref(), &own_rules, polarity, &mut out);
                         pending.push_back(target);
                     }
@@ -1384,11 +1465,14 @@ impl ProgramAnalysis {
                 let installed = bundle.installed().len();
                 let implicit = bundle.rules().count() - installed;
                 for (position, rule) in bundle.rules().enumerate() {
-                    aliases.insert(rule.conclusion().this(), Self::node(rule.conclusion()));
+                    aliases.insert(
+                        rule.conclusion().this(),
+                        ProgramAnalysis::node(rule.conclusion()),
+                    );
                     let raw = rule_edges(rule);
                     let mut out = Vec::with_capacity(raw.len());
                     for (target, _, polarity) in raw {
-                        let target_node = Self::node(&target);
+                        let target_node = ProgramAnalysis::node(&target);
                         aliases.insert(target.this(), target_node.clone());
                         out.push((Node::Concept(target_node), polarity));
                         pending.push_back(target);
@@ -1418,14 +1502,14 @@ impl ProgramAnalysis {
         // the concept, the relation, the type.
         let mut selecting_typed: Vec<(Node, Node, Type)> = Vec::new();
         while let Some(descriptor) = pending.pop_front() {
-            let entity = Self::node(&descriptor);
+            let entity = ProgramAnalysis::node(&descriptor);
             let node = Node::Concept(entity);
             if concluded.contains(&node) || selecting.contains_key(&node) {
                 continue;
             }
             let mut out = Vec::new();
             for (target, polarity) in selecting_edges(&descriptor, derived) {
-                let target_node = Self::node(&target);
+                let target_node = ProgramAnalysis::node(&target);
                 aliases.insert(target.this(), target_node.clone());
                 if let Some(kind) = read_type(&target) {
                     selecting_typed.push((node.clone(), Node::Concept(target_node.clone()), kind));
@@ -1435,6 +1519,213 @@ impl ProgramAnalysis {
             }
             selecting.insert(node, out);
         }
+
+        Edges {
+            rules,
+            selecting,
+            selecting_typed,
+            concluded,
+            aliases,
+            entries,
+            has_collections,
+        }
+    }
+
+    /// These edges without those that test for absence
+    /// ([`Polarity::tests_absence`]).
+    fn stratified(mut self) -> Self {
+        let mut absent: HashSet<(Node, Node)> = HashSet::new();
+        for rule in &mut self.rules {
+            rule.edges.retain(|(_, polarity)| !polarity.tests_absence());
+        }
+        for (node, out) in &mut self.selecting {
+            out.retain(|(target, polarity)| {
+                let keep = !polarity.tests_absence();
+                if !keep {
+                    absent.insert((node.clone(), target.clone()));
+                }
+                keep
+            });
+        }
+        self.selecting_typed
+            .retain(|(node, target, _)| !absent.contains(&(node.clone(), target.clone())));
+        self
+    }
+}
+
+/// A relation on a cycle of rules, with the types the cycle gives it: what
+/// a commit, or a rule laid over a read, is judged by
+/// ([`TypedCycle::caused`]).
+///
+/// Counted over every rule of the program, one the analysis sets aside
+/// included, and over the cycles that pass through no absence test: a
+/// cycle through one is broken whatever it types, and which of its rules
+/// is set aside depends on when each was installed, which no verdict on a
+/// commit may. Every relation the analysis would set a rule aside over
+/// ([`QuarantineReason::TypedRecursion`]) is among these with two types,
+/// as leaving rules out only breaks cycles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedCycle {
+    /// The relation.
+    relation: Entity,
+    /// The concepts of the cycle, sorted.
+    cycle: Vec<Entity>,
+    /// Each type given, with the rules giving it; none for a type only a
+    /// concept's selecting read gives.
+    given: BTreeMap<Type, BTreeSet<Entity>>,
+    /// The installed rules concluding a relation of the cycle, each with
+    /// the concept whose rule set holds it.
+    concluding: BTreeMap<Entity, Entity>,
+}
+
+impl TypedCycle {
+    /// The relation the cycle types.
+    pub fn relation(&self) -> &Entity {
+        &self.relation
+    }
+
+    /// Whether the cycle gives the relation more than one type.
+    pub fn is_typed_twice(&self) -> bool {
+        self.given.len() > 1
+    }
+
+    /// The typed recursion that writing `written` causes, if it causes
+    /// one: `after` is the cycles of the program with the rules written
+    /// and those withdrawn left out, and `before` of the program beneath.
+    ///
+    /// One is caused where a relation on a cycle has two types after,
+    /// one of which no cycle gave it before. So a relation typed twice
+    /// already, by a peer's rules or an older release's, is caused by
+    /// nothing written since, unless it is given one type more; writing
+    /// another rule of a type it has causes nothing, whichever rule is
+    /// then set aside; and withdrawing rules alone never does. It is a
+    /// function of the two sets of rules, so it depends on no order.
+    ///
+    /// Of the relations typed so, the first in `after` is named, with the
+    /// least type it was newly given and the least other. The rule named
+    /// is one of `written`: the least, by identity, of those giving a new
+    /// type; where none does (they close a cycle over types given
+    /// beneath), of those concluding a relation of the cycle.
+    pub fn caused(
+        after: &[TypedCycle],
+        before: &[TypedCycle],
+        written: &BTreeSet<Entity>,
+    ) -> Option<Quarantine> {
+        after
+            .iter()
+            .filter(|typed| typed.is_typed_twice())
+            .find_map(|typed| {
+                let known = before
+                    .iter()
+                    .find(|known| known.relation == typed.relation)
+                    .map(|known| &known.given);
+                let gained: Vec<(&Type, &BTreeSet<Entity>)> = typed
+                    .given
+                    .iter()
+                    .filter(|(kind, _)| known.is_none_or(|known| !known.contains_key(kind)))
+                    .collect();
+                let (gained_least, _) = *gained.first()?;
+                let other = typed.given.keys().find(|kind| *kind != gained_least)?;
+                let rule = gained
+                    .iter()
+                    .flat_map(|(_, rules)| rules.iter())
+                    .filter(|rule| written.contains(rule))
+                    .min()
+                    .or_else(|| typed.concluding.keys().find(|rule| written.contains(rule)))
+                    .or_else(|| written.first())?;
+                Some(Quarantine {
+                    rule: rule.clone(),
+                    concept: typed
+                        .concluding
+                        .get(rule)
+                        .unwrap_or(&typed.relation)
+                        .clone(),
+                    reason: QuarantineReason::TypedRecursion {
+                        relation: typed.relation.clone(),
+                        cycle: typed.cycle.clone(),
+                        expected: *gained_least.min(other),
+                        found: *gained_least.max(other),
+                    },
+                })
+            })
+    }
+}
+
+impl ProgramAnalysis {
+    /// Analyze the program formed by the given per-concept rule
+    /// sets: every implicit and installed rule contributes edges,
+    /// and concepts referenced by premises without a registry entry
+    /// of their own contribute their structural (`conforms`) edges.
+    pub fn analyze<'a>(entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>) -> Self {
+        Self::analyze_with(entries, HashSet::new())
+    }
+
+    /// [`analyze`](Self::analyze), told which attribute concepts
+    /// (by entity) some rule derives: a concept referenced by a premise
+    /// but never resolved reads each such attribute through its
+    /// attribute concept, and contributes that edge beside its
+    /// structural ones.
+    pub fn analyze_with<'a>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: HashSet<Entity>,
+    ) -> Self {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        // Every keyed collection is analysed by its entries until one is
+        // found on a cycle; that one is analysed whole from then on, and
+        // the program again (see [`Entries`]). Each pass folds at least
+        // one more collection, so the passes end.
+        let mut whole: HashSet<Entity> = HashSet::new();
+        loop {
+            match Self::analyze_entries(&bundles, &derived, &whole) {
+                Ok(analysis) => return analysis,
+                Err(folded) => whole.extend(folded),
+            }
+        }
+    }
+
+    /// Every relation on a cycle of the program that the cycle types, as
+    /// [`analyze_with`](Self::analyze_with) takes a program, by relation
+    /// (see [`TypedCycle`]).
+    pub fn typed_cycles<'a>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: &HashSet<Entity>,
+    ) -> Vec<TypedCycle> {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        // A keyed collection on a cycle is drawn whole, as the analysis
+        // draws it.
+        let mut whole: HashSet<Entity> = HashSet::new();
+        loop {
+            let edges = Edges::of(&bundles, derived, &whole).stratified();
+            let graph = Graph::of(&edges.rules, &edges.selecting, &[], &edges.concluded);
+            if edges.has_collections {
+                let folded = edges.entries.on(&graph.recursive());
+                if !folded.is_empty() {
+                    whole.extend(folded);
+                    continue;
+                }
+            }
+            return graph.typed_cycles(&edges.rules, &edges.selecting_typed);
+        }
+    }
+
+    /// [`analyze_with`](Self::analyze_with), the keyed collections in
+    /// `whole` analysed as one node each and every other one by its
+    /// entries; `Err` with the collections, not yet in `whole`, that the
+    /// pass found on a cycle once the rules it set aside are left out.
+    fn analyze_entries(
+        bundles: &[(&Entity, &ConceptRules)],
+        derived: &HashSet<Entity>,
+        whole: &HashSet<Entity>,
+    ) -> Result<Self, HashSet<Entity>> {
+        let Edges {
+            rules,
+            selecting,
+            selecting_typed,
+            concluded,
+            aliases,
+            entries,
+            has_collections,
+        } = Edges::of(bundles, derived, whole);
 
         let mut quarantined: Vec<Quarantine> = Vec::new();
         // One rule at a time, until no cycle reads a set it is still
@@ -1546,27 +1837,16 @@ impl ProgramAnalysis {
             });
         };
 
+        // A concept is recursive when its component has more than
+        // one member, or when it has a self-edge.
+        let recursive = graph.recursive();
         let Graph {
             edges,
             nodes,
             index_of,
-            adjacency,
             component,
+            ..
         } = graph;
-
-        // A concept is recursive when its component has more than
-        // one member, or when it has a self-edge.
-        let mut component_size = vec![0usize; nodes.len()];
-        for &c in &component {
-            component_size[c] += 1;
-        }
-        let mut recursive = HashSet::new();
-        for (i, node) in nodes.iter().enumerate() {
-            let self_edge = adjacency[i].contains(&i);
-            if component_size[component[i]] > 1 || self_edge {
-                recursive.insert(node.clone());
-            }
-        }
 
         // A keyed collection an entry of which is on a cycle is analysed
         // whole: the fixpoint evaluates a concept's rules together.
@@ -1811,13 +2091,43 @@ impl ProgramAnalysis {
         reads
     }
 
+    /// The attribute concepts of the keyed collections `rule` reads an
+    /// entry of under the entry's own relation, `domain/key`: where a
+    /// collection's rules are in the program, the analysis draws the read
+    /// to them too, since the entry is that relation. A walk that is to
+    /// find the same cycles wherever it starts follows these beside
+    /// [`reads`](Self::reads).
+    pub fn reads_entries(rule: &DeductiveRule) -> Vec<ConceptDescriptor> {
+        rule_edges(rule)
+            .into_iter()
+            .filter_map(|(target, _, _)| {
+                let (_, field) = target.attribute_field()?;
+                let The::Relation(_) = field.the() else {
+                    return None;
+                };
+                let Reach::Domain { domain, shape } = Reach::of(field.the()).half()? else {
+                    return None;
+                };
+                let entries = AttributeDescriptor::over(
+                    The::collection(domain, Keyed::from(shape)),
+                    "",
+                    Cardinality::Many,
+                    None,
+                );
+                Some(ConceptDescriptor::of_attribute(
+                    &ConceptFieldDescriptor::required(entries),
+                ))
+            })
+            .collect()
+    }
+
     /// Whether some premise of `rule` may reach a rule deriving what it
     /// reads, as [`reads`](Self::reads) would draw an edge to it: a
     /// concept premise over a concept a field of which `derived` says
-    /// some rule derives (or which reads another concept through a
-    /// field), an attribute premise reading a relation `relation` says
-    /// some rule derives, or the keyed collection it reads an entry of
-    /// where `derived` says so. A rule for which this is `false` is on
+    /// some rule derives, or a field of the concept a field of it conforms
+    /// to, however deep, an attribute premise reading a relation
+    /// `relation` says some rule derives, or the keyed collection it reads
+    /// an entry of where `derived` says so. A rule for which this is `false` is on
     /// no cycle of rules. Nothing is built to answer it.
     pub fn reads_derived(
         rule: &DeductiveRule,
@@ -1828,11 +2138,7 @@ impl ProgramAnalysis {
             let read = match premise {
                 Premise::Assert(Proposition::Concept(query))
                 | Premise::Unless(Negation(Proposition::Concept(query))) => {
-                    return query
-                        .predicate
-                        .with()
-                        .iter()
-                        .any(|(_, field)| field.conforms().is_some() || derived(field.the()));
+                    return reads_derived_field(&query.predicate, derived);
                 }
                 Premise::Assert(Proposition::Attribute(read))
                 | Premise::Unless(Negation(Proposition::Attribute(read))) => &**read,
@@ -1977,6 +2283,19 @@ impl ProgramAnalysis {
             Ok(Closure::Acyclic)
         }
     }
+}
+
+/// Whether a read of `concept` reads a field `derived` says some rule
+/// derives: one of its own, or one of the concept a field of it conforms
+/// to, which its implicit rule reads too ([`structural_edges`]). Asks of
+/// each field in turn until one is.
+fn reads_derived_field(concept: &ConceptDescriptor, derived: &dyn Fn(&The) -> bool) -> bool {
+    concept.with().iter().any(|(_, field)| {
+        derived(field.the())
+            || field
+                .conforms()
+                .is_some_and(|target| reads_derived_field(target, derived))
+    })
 }
 
 /// The type the head of `rule` gives the one attribute it concludes,

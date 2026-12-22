@@ -233,6 +233,15 @@ impl<L: Line> Transaction<L> {
         self
     }
 
+    /// Mark the rules this transaction writes as ones the line holds
+    /// already, in the form an earlier release stored them: its commit is
+    /// not refused for what they amount to together (see
+    /// [`Staged::restates`]).
+    pub(crate) fn restating(mut self) -> Self {
+        self.changes.restate();
+        self
+    }
+
     /// Assert a claim into this transaction.
     pub fn assert<C: Statement>(mut self, claim: C) -> Self {
         self.changes.assert(claim);

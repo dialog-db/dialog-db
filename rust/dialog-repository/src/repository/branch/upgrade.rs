@@ -85,6 +85,14 @@
 //! the entity also holds bodies that move, those bodies alone are
 //! withdrawn from it, and the entity is never emptied.
 //!
+//! Rules that put a relation on a cycle of rules typing it twice, which a
+//! commit causing it refuses ([`RuleError::TypedRecursion`]), were there
+//! before the upgrade, so it is not refused for them: every rule moves,
+//! and once in force one of them is set aside and reported, as a peer's
+//! are.
+//!
+//! [`RuleError::TypedRecursion`]: crate::RuleError::TypedRecursion
+//!
 //! The earlier releases named their loopback `control:`, which this
 //! release names `channel:`, and a commit refuses a rule naming
 //! `control:`. A rule naming `control:` or a `control:<name>` as a layer,
@@ -567,7 +575,12 @@ impl UpgradeRules<'_> {
             .await?;
 
         let mut upgraded = RulesUpgraded::default();
-        let mut transaction = branch.transaction();
+        // Rules an earlier release stored that type a cycle's relation
+        // twice were on the branch before the upgrade, which causes
+        // nothing by moving them: they stop neither the upgrade nor any
+        // other rule's, and a rule of the cycle is set aside and reported
+        // (`dialog.rule/quarantined`, `dialog.rule/error`).
+        let mut transaction = branch.transaction().restating();
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();

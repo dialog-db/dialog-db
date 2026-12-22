@@ -5,9 +5,9 @@
 //! through them, or join one type's rows where a read of the other
 //! expects its own. Integer and float are two types here.
 //!
-//! A commit writing a rule that puts a relation in that shape is refused,
-//! `RuleError::TypedRecursion`, and writes nothing. A peer's rule in that
-//! shape arrives already written: it is set aside
+//! A commit causing that shape is refused, `RuleError::TypedRecursion`,
+//! and writes nothing; one already there refuses no commit (`caused`). A
+//! peer's rule in that shape arrives already written: it is set aside
 //! (`QuarantineReason::TypedRecursion`) and reported under
 //! `dialog.rule/quarantined` and `dialog.rule/error`, the same one in
 //! every order of arrival, while every other rule and fact answers. A
@@ -37,6 +37,8 @@ use dialog_query::{
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, RuleError};
+
+mod caused;
 
 /// A field over `the`, typed `as_` where it is given.
 fn field(the: &str, as_: Option<&str>) -> serde_json::Value {
@@ -103,24 +105,27 @@ impl Order {
                 // The head's map form binds `this` and each field's
                 // variable by name: spelled as a list of writes, every
                 // variable is named in the rule, and renamed.
-                let head = descriptor["deduce"]["with"]
-                    .as_object()
-                    .ok_or_else(|| anyhow::anyhow!("a head in the map form"))?;
-                let writes: Vec<serde_json::Value> = head
-                    .iter()
-                    .map(|(name, attribute)| {
-                        serde_json::json!({
-                            "attribute": attribute,
-                            "of": { "?": { "name": "this" } },
-                            "is": { "?": { "name": name } }
+                if let Some(head) = descriptor["deduce"]["with"].as_object() {
+                    let writes: Vec<serde_json::Value> = head
+                        .iter()
+                        .map(|(name, attribute)| {
+                            serde_json::json!({
+                                "attribute": attribute,
+                                "of": { "?": { "name": "this" } },
+                                "is": { "?": { "name": name } }
+                            })
                         })
-                    })
-                    .collect();
-                descriptor["deduce"] = serde_json::Value::Array(writes);
+                        .collect();
+                    descriptor["deduce"] = serde_json::Value::Array(writes);
+                }
                 rename(&mut descriptor);
                 let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
                 return Ok(descriptor.compile()?);
             }
+        }
+        if descriptor["deduce"].is_array() {
+            let descriptor: DeduceDescriptor = serde_json::from_value(descriptor)?;
+            return Ok(descriptor.compile()?);
         }
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(descriptor)?;
         Ok(descriptor.compile()?)

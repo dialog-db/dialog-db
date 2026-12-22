@@ -28,7 +28,9 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason};
+#[cfg(any(test, feature = "helpers"))]
+use dialog_query::session::QuarantineReason;
+use dialog_query::session::{ProgramAnalysis, Quarantine, TypedCycle};
 use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
@@ -807,8 +809,16 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
+    /// The rules the staged layers withdraw, where this environment reads
+    /// the rules a commit leaves ([`judging`](Self::judging)); `None` for
+    /// every other read.
+    judging: Option<Arc<Withdrawn>>,
     env: &'a Erased,
 }
+
+/// The rules each staged layer withdraws, by the layer's position: those a
+/// fact finding which ([`source_attr`], [`derives_attr`]) it retracts.
+type Withdrawn = Vec<HashSet<Entity>>;
 
 /// What evaluation keeps between queries, the outputs of cached formulas
 /// above all, is held by the environment the query runs in.
@@ -937,6 +947,7 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             fetches: Arc::default(),
             memo: Memo::default(),
+            judging: None,
             env,
         }
     }
@@ -1122,6 +1133,46 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn with_layers(mut self, layers: Vec<Staged>) -> Self {
         self.layers = layers;
         self
+    }
+
+    /// This environment reading every rule its layers would hold once the
+    /// staged ones are committed, as a commit is judged: a rule the staged
+    /// writes withdraw from a line or a session layer is not read there,
+    /// and one needing a relation no rule derives is, since a rule
+    /// written later may derive it, and a commit is judged alike whichever
+    /// came first. No evaluation reads rules so.
+    pub(crate) fn judging(mut self) -> Self {
+        let (source, derives) = (source_attr(), derives_attr());
+        self.judging = Some(Arc::new(
+            self.layers
+                .iter()
+                .map(|layer| {
+                    layer
+                        .retracted()
+                        .filter(|fact| fact.the == source || fact.the == derives)
+                        .map(|fact| fact.of.clone())
+                        .collect()
+                })
+                .collect(),
+        ));
+        self
+    }
+
+    /// Whether a staged layer `bound` names withdraws `rule`, where this
+    /// environment is [`judging`](Self::judging). One that writes the rule
+    /// again holds it itself.
+    fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
+        let Some(withdrawn) = &self.judging else {
+            return false;
+        };
+        let entity = match rule {
+            Ok((rule, _)) => &rule.this(),
+            Err((entity, _)) => entity,
+        };
+        self.layers
+            .iter()
+            .zip(withdrawn.iter())
+            .any(|(layer, withdrawn)| withdrawn.contains(entity) && bound(layer))
     }
 
     /// The staged layers holding writes bound for the primary: the
@@ -1403,6 +1454,7 @@ impl Clone for QueryEnv<'_> {
             layers: self.layers.clone(),
             format: self.format.clone(),
             demand: self.demand.clone(),
+            judging: self.judging.clone(),
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
@@ -3123,9 +3175,14 @@ impl QueryEnv<'_> {
             .resolve_bundles(input, plan_cache, &mut skipped)
             .await?;
         // The analysis draws its graph over the rules of every type.
-        let analysis = self
-            .program_analysis(input, every.as_deref().unwrap_or(&bundle))
+        let program = self
+            .program(vec![(
+                input.clone(),
+                every.as_deref().unwrap_or(&bundle).clone(),
+            )])
             .await?;
+        self.refuse_laid_recursion(&program).await?;
+        let analysis = program.analysis();
         analysis.check(input)?;
         // A read of a relation on a cycle evaluates the cycle's rules of
         // every type, which the analysis leaves one type of and none
@@ -3138,15 +3195,6 @@ impl QueryEnv<'_> {
             _ => bundle,
         };
         for quarantine in analysis.quarantined() {
-            // A rule the caller laid over this query that puts a relation
-            // on a cycle under a second type is the caller's, refused
-            // here as a commit of it is, never set aside as a peer's is.
-            if let Some(rule) = self.laid_into(quarantine) {
-                return Err(EvaluationError::RefusedRule {
-                    rule: rule.to_string(),
-                    reason: RuleError::from(quarantine).to_string(),
-                });
-            }
             skipped.push(Entry::RuleSkipped {
                 rule: quarantine.rule.clone(),
                 concludes: quarantine.concept.clone(),
@@ -3179,25 +3227,44 @@ impl QueryEnv<'_> {
         Ok((bundle, skipped))
     }
 
-    /// The rule laid over this query that `quarantine`, set aside for
-    /// putting a relation on a cycle under two types
-    /// (`QuarantineReason::TypedRecursion`), names or that concludes a
-    /// relation of its cycle: the rule set aside where it is laid, else
-    /// the least, by identity, of the laid rules deriving a relation of
-    /// the cycle. `None` for
-    /// any other quarantine, and where the query lays no such rule.
-    fn laid_into(&self, quarantine: &Quarantine) -> Option<Entity> {
-        let QuarantineReason::TypedRecursion { cycle, .. } = &quarantine.reason else {
-            return None;
-        };
-        let laid: Vec<Entity> = cycle
-            .iter()
-            .flat_map(|member| rule_entities(self.overlay.scan(&Index::Deriving.selector(member))))
-            .collect();
-        if laid.contains(&quarantine.rule) {
-            return Some(quarantine.rule.clone());
+    /// Refuse the read where a rule laid over it causes a relation on a
+    /// cycle of `program` to be typed twice, as a commit of the rule is
+    /// refused for causing it ([`TypedCycle::caused`]): the rule is the
+    /// caller's, who can act on it. One the rules beneath type twice
+    /// without what is laid, a peer's among them, fails no read: a rule
+    /// of it is set aside, which may be one laid.
+    async fn refuse_laid_recursion(&self, program: &Program) -> Result<(), EvaluationError> {
+        let laid: BTreeSet<Entity> =
+            rule_entities(self.overlay.scan(&Selector::new().the(derives_attr())))
+                .into_iter()
+                .collect();
+        if laid.is_empty() {
+            return Ok(());
         }
-        laid.into_iter().min()
+        let after = program.typed_cycles();
+        let roots = program.roots_of(&after);
+        if roots.is_empty() {
+            return Ok(());
+        }
+        // The rules beneath, read apart: what this read depends on, it
+        // read already to find the cycle.
+        let mut beneath = QueryEnv::layered(
+            self.sources.clone(),
+            self.layered.clone(),
+            Ephemeral::default(),
+            self.env,
+            Report::default(),
+            false,
+        );
+        beneath.layers = self.layers.clone();
+        let before = Box::pin(beneath.typed_cycles(&roots)).await?;
+        match TypedCycle::caused(&after, &before, &laid) {
+            Some(caused) => Err(EvaluationError::RefusedRule {
+                rule: caused.rule.to_string(),
+                reason: RuleError::from(&caused).to_string(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Every rule-discovery read noted since `first`: what an entry
@@ -3764,8 +3831,9 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let gathered = self.gather_rules(index, key, skipped).await?;
         // Nearly every rule needs nothing derived: those are taken as
-        // gathered, with nothing asked and nothing copied.
-        if gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
+        // gathered, with nothing asked and nothing copied. A commit is
+        // judged by every rule held, what it needs derived or not.
+        if self.judging.is_some() || gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
             return Ok(gathered);
         }
         let mut resolved = Vec::with_capacity(gathered.len());
@@ -3839,11 +3907,21 @@ impl<'a> QueryEnv<'a> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
         for (line, source) in self.sources.iter().enumerate() {
-            rules.extend(self.durable_rules(source, index, key).await?);
-            rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
+            let mut durable = self.durable_rules(source, index, key).await?;
+            let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
+            if self.judging.is_some() {
+                durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));
+                let overlay = self.overlay_layer(line);
+                overlaid
+                    .retain(|rule| !self.withdraws(rule, &|layer| layer.layer() == Some(&overlay)));
+            }
+            rules.extend(durable);
+            rules.extend(overlaid);
         }
-        for (_, memory) in self.memories() {
-            rules.extend(self.overlay_rules(memory, index, key, manifest)?);
+        for (name, memory) in self.memories() {
+            let mut held = self.overlay_rules(memory, index, key, manifest)?;
+            held.retain(|rule| !self.withdraws(rule, &|layer| layer.layer() == Some(name)));
+            rules.extend(held);
         }
         // A rule the caller laid over this query is the caller's: one the
         // store would refuse at a commit is refused here, where the
@@ -3975,6 +4053,8 @@ impl<'a> QueryEnv<'a> {
     /// [`QuarantineReason::TypedRecursion`]). `None` where
     /// the two are one: the read declares no type, or every rule it
     /// finds concludes the type it reads.
+    ///
+    /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
     #[tracing::instrument(skip_all, name = "resolve_bundle")]
     async fn resolve_bundles(
         &self,
@@ -4232,11 +4312,13 @@ impl<'a> QueryEnv<'a> {
     /// The attribute concepts to analyse from to learn whether `rules`,
     /// which a commit writes over the layers of this env, put a relation
     /// on a cycle of rules that types it twice
-    /// ([`typed_recursions`](Self::typed_recursions)): the attribute each
+    /// ([`typed_cycles`](Self::typed_cycles)): the attribute each
     /// rule concludes, of each rule whose body reads a relation some rule
     /// derives, here (`derivations`) or among `rules`, and of each rule
     /// concluding a relation some rule here
-    /// derives already. A rule reading only what no rule derives is on no
+    /// derives already. A relation `domain/key` counts as derived where
+    /// some rule concludes entries of a keyed collection over the domain.
+    /// A rule reading only what no rule derives is on no
     /// cycle, but it may conclude into a relation one is on, and every
     /// rule concluding into a cycle's relation counts toward its types
     /// (the fixpoint's join binds a member table's rows without checking
@@ -4251,17 +4333,21 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<ConceptDescriptor>, EvaluationError> {
         // What the commit's own rules derive.
         let mut written: HashSet<&str> = HashSet::with_capacity(rules.len());
-        let mut collects = false;
+        // The domains they conclude entries of a keyed collection in.
+        let mut domains: HashSet<&str> = HashSet::new();
         for rule in rules {
             for (_, field) in rule.conclusion().with().iter() {
                 match field.the() {
                     The::Relation(relation) => {
                         written.insert(relation.as_str());
                     }
-                    The::Collection { .. } => collects = true,
+                    The::Collection { domain, .. } => {
+                        domains.insert(domain.as_str());
+                    }
                 }
             }
         }
+        let collects = !domains.is_empty();
         // The relations the rules read that they do not derive, and
         // whether some rule reads a keyed collection.
         let (asked, reads_written, reads_collection) = asked_relations(rules, &written);
@@ -4271,7 +4357,14 @@ impl<'a> QueryEnv<'a> {
         let derivations = self.derivations().await?;
         let derived_here: HashSet<String> = asked
             .into_iter()
-            .filter(|name| derivations.contains(name.as_str()))
+            .filter(|name| {
+                // A relation `domain/key` is the entry under `key` of a
+                // keyed collection some rule concludes entries of, too.
+                derivations.contains(name.as_str())
+                    || name.split_once('/').is_some_and(|(domain, _)| {
+                        domains.contains(domain) || derivations.contains(&name[..=domain.len()])
+                    })
+            })
             .collect();
         // The relations the rules conclude that rules beneath derive
         // already: a cycle of those may run through them.
@@ -4329,36 +4422,51 @@ impl<'a> QueryEnv<'a> {
         Ok(roots)
     }
 
-    /// Every rule the program analysis rooted at each of `roots` sets
-    /// aside for putting a relation on a cycle of rules that types it
-    /// twice
-    /// ([`QuarantineReason::TypedRecursion`]),
-    /// once each.
-    pub(crate) async fn typed_recursions(
+    /// The program reachable from `roots`, each resolved to its rules of
+    /// every type: one walk, so what several roots reach is read once.
+    pub(crate) async fn program_from(
         &self,
         roots: &[ConceptDescriptor],
-    ) -> Result<Vec<Quarantine>, EvaluationError> {
+    ) -> Result<Program, EvaluationError> {
         let plan_cache = PlanCache::default();
-        let mut found: Vec<Quarantine> = Vec::new();
-        for root in roots {
-            let (bundle, every) = self
-                .resolve_bundles(root, plan_cache.clone(), &mut Vec::new())
-                .await?;
-            let analysis = self
-                .program_analysis(root, every.as_deref().unwrap_or(&bundle))
-                .await?;
-            for quarantine in analysis.quarantined() {
-                if matches!(quarantine.reason, QuarantineReason::TypedRecursion { .. })
-                    && !found.iter().any(|known| known.rule == quarantine.rule)
-                {
-                    found.push(quarantine.clone());
-                }
+        let resolved = try_join_all(roots.iter().map(|root| {
+            let plan_cache = plan_cache.clone();
+            async move {
+                let (bundle, every) = self
+                    .resolve_bundles(root, plan_cache, &mut Vec::new())
+                    .await?;
+                Ok::<_, EvaluationError>((root.clone(), every.map_or(bundle, |every| *every)))
             }
-        }
-        Ok(found)
+        }))
+        .await?;
+        self.program(resolved).await
     }
 
-    /// The program analysis over the rule set reachable from `root`:
+    /// The relations on a cycle of the program reachable from `roots`,
+    /// with the types the cycle gives each. A relation on a cycle that one
+    /// of `roots` is on, or reads, is given the same types whichever root
+    /// reaches it: the walk takes every rule of what it reaches.
+    pub(crate) async fn typed_cycles(
+        &self,
+        roots: &[ConceptDescriptor],
+    ) -> Result<Vec<TypedCycle>, EvaluationError> {
+        Ok(self.program_from(roots).await?.typed_cycles())
+    }
+
+    /// The program analysis over the rule set reachable from `root`, whose
+    /// rules `root_bundle` holds.
+    async fn program_analysis(
+        &self,
+        root: &ConceptDescriptor,
+        root_bundle: &ConceptRules,
+    ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
+        Ok(self
+            .program(vec![(root.clone(), root_bundle.clone())])
+            .await?
+            .analysis())
+    }
+
+    /// The rule set reachable from `roots`, each given with its rules:
     /// every concept referenced (transitively) by a resolved rule's
     /// concept premises contributes its own resolved rules, so
     /// cycles that span concepts — including ones closed entirely by
@@ -4367,11 +4475,10 @@ impl<'a> QueryEnv<'a> {
     /// Per-concept rule discovery is head-cached
     /// ([`durable_rules`](Self::durable_rules)), so the walk is
     /// cheap after the first query at a given head.
-    async fn program_analysis(
+    async fn program(
         &self,
-        root: &ConceptDescriptor,
-        root_bundle: &ConceptRules,
-    ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
+        roots: Vec<(ConceptDescriptor, ConceptRules)>,
+    ) -> Result<Program, EvaluationError> {
         // What each rule's body reads, as the analysis draws its edges
         // (`ProgramAnalysis::reads`): a concept premise's concept, and an
         // installed rule's attribute premise's relation and the keyed
@@ -4392,6 +4499,30 @@ impl<'a> QueryEnv<'a> {
             bundle: &ConceptRules,
             queue: &mut Vec<ConceptDescriptor>,
         ) -> Result<(), EvaluationError> {
+            // A read of `domain/key` is one of the entry under `key` of
+            // the collection over `domain` to the analysis, where the
+            // walk reached the collection's rules. A read evaluates none
+            // of them unless rewritten to, and walks to none; a commit is
+            // judged alike from wherever its walk starts, so it walks to
+            // them from each such read.
+            if env.judging.is_some() {
+                let derivations = match derivations {
+                    Some(derivations) => derivations,
+                    None => derivations.insert(env.derivations().await?),
+                };
+                if derivations.contains(COLLECTED) {
+                    queue.extend(
+                        bundle
+                            .rules()
+                            .flat_map(ProgramAnalysis::reads_entries)
+                            .filter(|entries| {
+                                entries
+                                    .attribute_field()
+                                    .is_some_and(|(_, field)| derives(derivations, field.the()))
+                            }),
+                    );
+                }
+            }
             let implicit = bundle.rules().count() - bundle.installed().len();
             for rule in bundle.rules().take(implicit) {
                 for premise in rule.analysis().premises() {
@@ -4431,14 +4562,22 @@ impl<'a> QueryEnv<'a> {
         let mut entries: Vec<(Entity, ConceptDescriptor, ConceptRules)> = Vec::new();
         let mut seen = HashSet::new();
         let mut queue = Vec::new();
+        // The analysis reads premises and never plans, so what is resolved
+        // here shares a root's plan cache.
+        let plan_cache = roots
+            .first()
+            .map(|(_, bundle)| bundle.plan_cache().clone())
+            .unwrap_or_default();
 
-        seen.insert(ProgramAnalysis::node(root));
-        referenced(self, &mut derivations, &seen, root_bundle, &mut queue).await?;
-        entries.push((
-            ProgramAnalysis::node(root),
-            root.clone(),
-            root_bundle.clone(),
-        ));
+        for (root, bundle) in roots {
+            let node = ProgramAnalysis::node(&root);
+            if seen.insert(node.clone()) {
+                entries.push((node, root, bundle));
+            }
+        }
+        for (_, _, bundle) in &entries {
+            referenced(self, &mut derivations, &seen, bundle, &mut queue).await?;
+        }
 
         // Level by level: everything a frontier references is known
         // needed, so each level's concepts resolve their rules
@@ -4453,29 +4592,24 @@ impl<'a> QueryEnv<'a> {
                     frontier.push((entity, descriptor));
                 }
             }
-            let resolved =
-                try_join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
-                    // The analysis reads premises and never plans, so
-                    // these bundles share the root's cache rather than
-                    // allocating one each.
+            let resolved = try_join_all(frontier.into_iter().map(|(entity, descriptor)| {
+                let plan_cache = plan_cache.clone();
+                async move {
                     // A relation's node takes the rules of every type
                     // of it, as a read under no type does: the graph
                     // over-approximates what a typed read evaluates, so
                     // no cycle through another type's rules is missed.
                     let (bundle, every) = self
-                        .resolve_bundles(
-                            &descriptor,
-                            root_bundle.plan_cache().clone(),
-                            &mut Vec::new(),
-                        )
+                        .resolve_bundles(&descriptor, plan_cache, &mut Vec::new())
                         .await?;
                     Ok::<_, EvaluationError>((
                         entity,
                         descriptor,
                         every.map_or(bundle, |every| *every),
                     ))
-                }))
-                .await?;
+                }
+            }))
+            .await?;
             for (entity, descriptor, bundle) in resolved {
                 referenced(self, &mut derivations, &seen, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
@@ -4522,10 +4656,53 @@ impl<'a> QueryEnv<'a> {
             .map(|(entity, _, _)| entity.clone())
             .collect();
 
-        Ok(Arc::new(ProgramAnalysis::analyze_with(
-            entries.iter().map(|(entity, _, bundle)| (entity, bundle)),
-            derived,
-        )))
+        Ok(Program { entries, derived })
+    }
+}
+
+/// The rules reachable from some concepts, by the node each concept is
+/// analysed as.
+pub(crate) struct Program {
+    entries: Vec<(Entity, ConceptDescriptor, ConceptRules)>,
+    /// The relations, by node, some rule derives.
+    derived: HashSet<Entity>,
+}
+
+impl Program {
+    /// The program analysis of these rules.
+    fn analysis(self) -> Arc<ProgramAnalysis> {
+        Arc::new(ProgramAnalysis::analyze_with(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            self.derived,
+        ))
+    }
+
+    /// The relations on a cycle of these rules, with the types the cycle
+    /// gives each.
+    pub(crate) fn typed_cycles(&self) -> Vec<TypedCycle> {
+        ProgramAnalysis::typed_cycles(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            &self.derived,
+        )
+    }
+
+    /// The concepts to walk from to learn how other rules type the
+    /// relations `typed` types twice.
+    pub(crate) fn roots_of(&self, typed: &[TypedCycle]) -> Vec<ConceptDescriptor> {
+        let twice: HashSet<&Entity> = typed
+            .iter()
+            .filter(|cycle| cycle.is_typed_twice())
+            .map(TypedCycle::relation)
+            .collect();
+        self.entries
+            .iter()
+            .filter(|(node, _, _)| twice.contains(node))
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect()
     }
 }
 

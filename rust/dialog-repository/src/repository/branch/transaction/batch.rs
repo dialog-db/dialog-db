@@ -72,11 +72,12 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
-use dialog_query::session::{ProgramAnalysis, QuarantineReason};
+use dialog_query::session::TypedCycle;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::StreamExt as _;
+use std::collections::BTreeSet;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
@@ -1537,7 +1538,7 @@ where
     {
         let typed = {
             let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
-            (!rules.is_empty()).then(|| {
+            (!rules.is_empty() && !changes.restates()).then(|| {
                 Box::pin(refuse_typed_recursion(
                     &composite,
                     shared_metadata(from_ref(&view), &operator),
@@ -1883,16 +1884,19 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
     })
 }
 
-/// Refuse a commit writing a deductive rule that, with the rules
-/// beneath the commit, puts a relation on a cycle of rules that concludes
-/// or reads it under two types (`RuleError::TypedRecursion`): the program
-/// analysis would set a rule of it aside
-/// ([`QuarantineReason::TypedRecursion`])
-/// that it does not set aside without the commit. Nothing of the commit
-/// is written. Only a commit writing a rule that reads a relation some
-/// rule derives, or concludes one some rule already derives, is
-/// analysed: a rule doing neither is on no cycle, nor on a cycle's
-/// relation.
+/// Refuse a commit writing a deductive rule that causes a relation on a
+/// cycle of rules to be concluded or read there under two types
+/// (`RuleError::TypedRecursion`, [`TypedCycle::caused`]): it, among the
+/// rules in force once the commit's retractions are applied, gives the
+/// cycle a type it did not have without the commit. Nothing of the commit
+/// is written. A relation typed twice already, by a peer's rules or an
+/// older release's, refuses nothing: a rule of it is set aside
+/// ([`QuarantineReason::TypedRecursion`]).
+/// Only a commit writing a rule that reads a relation some rule derives,
+/// or concludes one some rule already derives, is analysed: a rule doing
+/// neither is on no cycle, nor on a cycle's relation.
+///
+/// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
 async fn refuse_typed_recursion(
     composite: &Composite,
     metadata: Ephemeral,
@@ -1900,7 +1904,7 @@ async fn refuse_typed_recursion(
     rules: Vec<DeductiveRule>,
     env: &Erased,
 ) -> Result<(), CommitError> {
-    let beneath = QueryEnv::over(composite.clone(), metadata.clone(), env);
+    let beneath = QueryEnv::over(composite.clone(), metadata.clone(), env).judging();
     let roots = beneath.recursion_roots(&rules).await?;
     if roots.is_empty() {
         return Ok(());
@@ -1911,50 +1915,27 @@ async fn refuse_typed_recursion(
             layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
         }
     }
-    let with = QueryEnv::over(composite.clone(), metadata, env).with_layers(layers);
-    let set_aside = with.typed_recursions(&roots).await?;
-    if set_aside.is_empty() {
+    let with = QueryEnv::over(composite.clone(), metadata, env)
+        .with_layers(layers)
+        .judging();
+    let program = with.program_from(&roots).await?;
+    let after = program.typed_cycles();
+    // Beneath, only the relations typed twice are asked about, from
+    // themselves: a cycle there need not be reachable from a rule the
+    // commit writes.
+    let typed_twice = program.roots_of(&after);
+    if typed_twice.is_empty() {
         return Ok(());
     }
-    let before = beneath.typed_recursions(&roots).await?;
-    // Of the rules the commit makes the analysis set aside, the least by
-    // identity, whatever order the commit's rules came in.
-    let Some(new) = set_aside
-        .into_iter()
-        .filter(|quarantine| !before.iter().any(|known| known.rule == quarantine.rule))
-        .min_by(|a, b| a.rule.cmp(&b.rule))
-    else {
-        return Ok(());
-    };
-    // The rule named is the one set aside when the commit writes it,
-    // else the least, by identity, of the rules it writes concluding a
-    // relation of the cycle.
-    let cycle: &[dialog_corpus::Entity] = match &new.reason {
-        QuarantineReason::TypedRecursion { cycle, .. } | QuarantineReason::Cycle { cycle, .. } => {
-            cycle
-        }
-    };
-    let concludes_in_cycle = |rule: &DeductiveRule| {
-        rule.conclusion().with().iter().any(|(_, field)| {
-            cycle.contains(&ProgramAnalysis::node(
-                &dialog_query::ConceptDescriptor::of_attribute(field),
-            ))
-        })
-    };
-    let rule = match rules.iter().any(|rule| rule.this() == new.rule) {
-        true => new.rule.clone(),
-        false => rules
-            .iter()
-            .filter(|rule| concludes_in_cycle(rule))
-            .map(DeductiveRule::this)
-            .min()
-            .or_else(|| rules.iter().map(DeductiveRule::this).min())
-            .expect("the check runs for a commit writing a rule"),
-    };
-    Err(CommitError::InvalidRule {
-        rule,
-        reason: RuleError::from(&new),
-    })
+    let before = beneath.typed_cycles(&typed_twice).await?;
+    let written: BTreeSet<Entity> = rules.iter().map(DeductiveRule::this).collect();
+    match TypedCycle::caused(&after, &before, &written) {
+        Some(caused) => Err(CommitError::InvalidRule {
+            reason: RuleError::from(&caused),
+            rule: caused.rule,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// `shares` without each retraction of a fact no layer holds written and

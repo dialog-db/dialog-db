@@ -127,14 +127,16 @@ pub enum RuleError {
     /// puts a relation on a cycle of rules that the cycle concludes or
     /// reads under two types (integer and float are two here). A cycle's
     /// rules are evaluated together, one table a relation, so a relation
-    /// on a cycle takes one type. A commit writing such a rule is
-    /// refused; one a peer wrote is set aside
+    /// on a cycle takes one type. A commit causing it is refused: one
+    /// after which the cycle has two types, one of them new to it
+    /// ([`TypedCycle::caused`](dialog_query::session::TypedCycle::caused)).
+    /// One there already, from a peer or an older release, refuses no
+    /// commit: a rule of it is set aside
     /// ([`QuarantineReason::TypedRecursion`]), the rule of least
     /// canonical identity among those typing the relation first. The
-    /// relation named is the least such relation by name, and the two
-    /// types are the two least the cycle gives it, by the fixed order of
-    /// types; none of it depends on the order rules arrived in or their
-    /// premises and variables are spelled.
+    /// relation named is the least such relation by name; none of what is
+    /// named depends on the order rules arrived in or their premises and
+    /// variables are spelled.
     ///
     /// The limit counts every rule concluding into the cycle's relation,
     /// one reading nothing on the cycle included: the fixpoint's join
@@ -147,10 +149,12 @@ pub enum RuleError {
         relation: Entity,
         /// The concepts of the cycle, sorted.
         cycle: Vec<Entity>,
-        /// The least type the cycle gives the relation, by the fixed
-        /// order of types.
+        /// The lesser, by the fixed order of types, of the two types
+        /// named: of a rule set aside, the two least the cycle gives the
+        /// relation; of a commit refused, the least it adds and the least
+        /// other.
         expected: Type,
-        /// The next type by that order.
+        /// The greater of the two.
         found: Type,
     },
 }

@@ -65,15 +65,27 @@ What this changes for you:
   `QuarantineReason::TypedRecursion { relation, cycle, expected, found }`
   and `RuleError::TypedRecursion { concept, relation, cycle, expected,
   found }`, spelled `typed-recursion: …` under `dialog.rule/error`.
-- A commit writing a deductive rule that, with the rules beneath it,
-  puts a relation in the refused shape is refused,
-  `CommitError::InvalidRule` with `RuleError::TypedRecursion`, and writes
-  nothing. Only a commit writing a rule whose body reads a relation some
-  rule derives, or that concludes a relation some rule already derives,
-  is analysed for it.
-- A rule laid over a query (`QueryLayer::with`) that puts a relation in
-  that shape fails the query, `EvaluationError::RefusedRule` with the
-  `typed-recursion: …` reason, as a commit of it is refused.
+- A commit is refused, `CommitError::InvalidRule` with
+  `RuleError::TypedRecursion`, and writes nothing, where the rules it
+  writes cause that shape: among the rules in force after it, a relation
+  on a cycle has two types, and one of them is a type no cycle gave it
+  before. The commit's own retractions are applied first, so replacing a
+  cycle by the same cycle under another type is one commit. A cycle read
+  through a field that conforms to a concept counts, however deep. Every
+  rule held counts, one set aside or waiting for a relation it needs
+  included, so whether a set of rules is refused does not depend on the
+  order they are written in, nor on how they are split into commits.
+- A commit is never refused for a cycle typed twice already, by a peer's
+  rules or an older release's: one reading the relation, adding another
+  rule of a type the cycle has, retracting, upgrading or migrating is
+  accepted, and a rule stays set aside. Which rule that is may change: a
+  rule accepted over such a cycle joins the rules one is chosen from.
+- A rule laid over a query (`QueryLayer::with`) that causes that shape
+  fails the query, `EvaluationError::RefusedRule` with the
+  `typed-recursion: …` reason, as a commit of it is refused. One laid
+  over a cycle the rules beneath type twice fails nothing, so a
+  subscription laying a rule keeps answering when a peer's rule types its
+  cycle twice.
 - A peer's rule in that shape, which arrives already written, is set
   aside and listed under `dialog.rule/quarantined`: of the rules giving
   the relation a type on the cycle, the one of least canonical identity
@@ -83,8 +95,12 @@ What this changes for you:
   variables are spelled; when a rule was installed does not count. Every
   other rule and fact answers as before.
 - The relation a refusal or a quarantine names is the least such
-  relation by name, and its two types (`expected`, `found`) are the two
-  least the cycle gives it, by the fixed order of types.
+  relation by name. The two types a quarantine names (`expected`,
+  `found`) are the two least the cycle gives it, by the fixed order of
+  types; those a refusal names are the least type the commit adds and the
+  least other, in that order of types. The rule a refusal names is the
+  least, by identity, of the commit's rules that give the relation an
+  added type.
 - Two rules concluding one relation under two types off any cycle, from
   peers, from a commit or laid over a query, both answer, each to the
   reads of its type. A select, a subscription and a pull of such rules
@@ -97,7 +113,10 @@ What this changes for you:
   rules of every type, as it elects one among stored facts of every
   type (until C5-3 makes the cell per type).
 - New: `dialog_query::type_system::reads_concluded(read, concluded)` and
-  `DeductiveRule::concludes_for(read)`, the test a lookup applies.
+  `DeductiveRule::concludes_for(read)`, the test a lookup applies;
+  `ProgramAnalysis::typed_cycles` and `TypedCycle`, the types each cycle
+  of a program gives its relations and what a commit causes
+  (`TypedCycle::caused`); and `ProgramAnalysis::reads_entries`.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and
   sets aside the same rules; it refuses nothing at `register`.
 
@@ -131,12 +150,19 @@ apart (C5-2b), a cycle takes one.
   The rules stay stored: nothing is retracted or rewritten, and a rule
   set aside answers again once the rules beside it no longer put the
   relation in the refused shape (or once C5-2b lifts the refusal).
-  Nothing has to be run.
+- `Branch::upgrade_rules` and `Branch::migrate` run on such a replica as
+  on any other, and move every rule. Run one of them where an older
+  release stored the rules under another identity, as after any such
+  change: until then those rules are inert, and count toward no cycle.
+  After it they are in force, and the one of least identity is set aside
+  and reported. The upgrade is never refused for the shape, which was
+  there before it.
 - An older release reading what this one writes finds rules by
   relation alone, as it always did: it mixes two typed rules of one
   relation in one read, a typed read dropping the values its type does
   not read.
-- Embedders: nothing to run for this change. Match no longer on
+- Embedders: this change adds nothing to run beside the upgrade above.
+  Match no longer on
   `QuarantineReason::Unlike` or `RuleError::Unlike`; match
   `TypedRecursion` where a quarantine reason or a rule error is matched
   exhaustively.
