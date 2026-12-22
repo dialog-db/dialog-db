@@ -23,39 +23,34 @@ for two premises that each block the fold named the first one written,
 and said why for that one. Its premises are a set, which a planner
 orders as it pleases, and its variables' names are the author's, so
 neither may change which premise a refusal names. Each check is now a
-pass over every premise, and a refusal names the least of the premises
-a pass finds by a form that names no variable: the premise as written
-with each variable named by where it occurs among the premises and in
-the head, as a rule's identity names them. Premises alike under that
-form are all named. A value the premises read as several kinds, none of
-them the head's claim's, is refused naming the least of those kinds by
-its written form.
+pass over every premise. The premises a pass finds are grouped by a form
+that names no variable: every variable written `?`, and the members of a
+set and of an `unless`, the fields of a struct and the relations of a
+fact of several sorted. The refusal is for the group of the least form.
+A value the premises read as several kinds, none of them the head's
+claim's, is refused naming the least of those kinds by its written form.
 
 What this changes for you:
 
-- The same premises are refused for the same premise, and with the
-  same message in the author's names, whatever order they are written
-  in and whatever their variables are named. A supplied formula is
-  named before a premise of another form a head fold does not take,
-  that before a premise that folds, and that before a premise that
-  reads what nothing binds.
-- Blocking premises nothing but their variables' names tells apart,
-  `(?a < ?b) (?b < ?a)`, are all named: `(?a < ?b) and (?b < ?a) read
-  variables no other premise binds`. They are listed one at a time,
-  each the least by what tells it apart once those listed before it
-  are told apart from the rest, so the list is the same up to a
-  renaming of its variables in every naming and order.
+- The same premises are refused for the same reason and naming the same
+  premise, whatever order they are written in and whatever their
+  variables are named. A supplied formula is named before a premise of
+  another form a head fold does not take, that before a premise that
+  folds, and that before a premise that reads what nothing binds.
+- One premise is quoted as you wrote it. Several of one form are counted
+  and their form is said, not quoted: `(?a < ?b) (?b < ?a)` is refused
+  with "2 premises of the form `(? < ?)` read variables no other premise
+  binds".
 - A head fold with a fold in a premise as well names the head and that
   premise, `(?t :out/m (max ?v)) folds the select's rows, and the
   premise (?t :c/v* (count ?n)) folds as well`, where it named the whole
   select as written.
-- `Error::Mistyped` for such a head fold names the same kind, `bound`,
-  whatever order the premises that read it are in: the kinds several
-  reads give one variable are held in the order of their written forms.
+- `Error::Mistyped` for such a head fold gives the same kind as what the
+  value is bound to, whatever order the premises that read it are in.
   What `=` ties bind a variable to is not yet alike in every order
   (#1202).
 - The variants, `Error::Unsupported` and `Error::Mistyped`, are as
-  before.
+  before, and so is what is refused.
 
 Why: neither premise order nor variable naming may change an answer, a
 refusal or a choice of claim; a planner is free to reorder premises,
