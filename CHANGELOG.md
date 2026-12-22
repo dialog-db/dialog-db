@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1007).
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
 
 A read of a many-valued attribute whose layer is a variable nothing
 binds (`:in ?layer`, or `AttributeQuery::with_layer` with a free
@@ -39,6 +39,53 @@ What this changes for you:
 
 Why: which layer's row was kept depended on the order the layers were
 read in, and a reader asking where a claim is held was not told.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A stored
+  rule that reads a many-valued attribute in a free layer answers the
+  added rows from the upgrade on.
+
+### A later link of a transaction batch reads and writes the stack's layers
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1039).
+
+A chain of commits staged through a stack, `stack.transaction()` then
+`batch.transaction()`, carried the stack in its first link alone. Every
+later link read the primary only, was refused a write into a durable or
+a session layer with `CommitError::UnboundLayer`, and ran its rules
+without the layers. Each link now reads and writes the layers the first
+did, as the links before it left them.
+
+What this changes for you:
+
+- A later link can write into every layer the first link can, and its
+  query and its rules read the layers with the chain's earlier writes.
+  Publishing a chain leaves every layer what publishing its links one at
+  a time would.
+- A rule that reads a layer can fire in a later link where it did not.
+- A layer declaration written by a later link takes effect in the stack
+  when the chain publishes.
+- A later link whose write meets a tree that does not read is refused
+  with `CommitError::LayerUnread`, as a first link is.
+- A layer a link declares is still built by the publish, so a write into
+  it by a later link of the same chain is refused with `UnboundLayer`.
+
+Why: what a stack accepts in one commit it has to accept in a chain of
+them.
+
+### A stack keeps the layers of the head its primary stands at
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
+
+A read of the layer declarations at one head could end after a read at a
+later head and replace what that one found, so a stack could hold the
+layers of a head its primary had left until something read them again. A
+late read now changes nothing the stack holds. The query that made it is
+answered at the head it pinned, and a subscription's poll reads the later
+head.
+
+Why: which of two reads ends last is an accident of timing.
 
 ### Breaking: a claim that would take another claim's place is refused
 
