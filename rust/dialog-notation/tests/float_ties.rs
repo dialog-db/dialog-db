@@ -224,7 +224,11 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
         // A float reads a decimal as its nearest float.
         ("xyz.a/any", "x:10", Value::Decimal("0.1".parse()?)),
         ("xyz.a/f", "z:10", Float(0.1)),
-        ("xyz.a/any", "x:11", Value::Decimal("9007199254740993".parse()?)),
+        (
+            "xyz.a/any",
+            "x:11",
+            Value::Decimal("9007199254740993".parse()?),
+        ),
         ("xyz.a/f", "z:11", Float(9_007_199_254_740_992.0)),
         ("xyz.r/i", "y:1", SignedInt(2)),
         ("xyz.r/i", "y:2", SignedInt(1)),
