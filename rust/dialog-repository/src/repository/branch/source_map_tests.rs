@@ -55,13 +55,14 @@ use dialog_query::{
     ConceptConclusion, DeductiveRule, EvaluationError, InductiveRule, Parameters, Term,
 };
 use futures_util::TryStreamExt as _;
+use std::iter::successors;
 use std::result::Result as StdResult;
 use std::slice;
 use std::sync::atomic::Ordering;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Failing, arrive, test_repo};
+use crate::helpers::{Failing, Interposing, Under, arrive, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::rules::source::{map_values, order};
 use crate::{
@@ -1903,6 +1904,118 @@ async fn it_answers_where_the_names_cannot_be_read_on_a_filesystem_branch() -> R
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     unread_names_scenario(&session, &peer).await
+}
+
+/// Maps of two placed rules put into the live session overlay under one
+/// node read of a query, or of a subscription's first poll, and taken out
+/// again under a later one, leave nothing behind: the overlay holds what
+/// it held before, so a later read, a subscription opened after and the
+/// one polled all say the rules in their stored names, whatever the read
+/// itself met on its way.
+async fn restored_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let mut maps = Changes::new();
+    let mut gone = Changes::new();
+    for at in 0..2 {
+        let rule = placed_from(&format!("doc/title-{at}"), "layer", "text")?;
+        let map = [rule.source_map().expect("a map").encode()];
+        mapped(&rule.this(), &map).assert(&mut maps);
+        unmapping(&rule.this(), &map).assert(&mut gone);
+        arrive(&branch, operator, facts_of(&unmapped(&rule)?)).await?;
+    }
+    branch.refresh(operator).await?;
+    let stored = read_leaving_out(branch.query(), operator).await?;
+    assert!(
+        stored.len() == 2 && stored.iter().all(|said| said.starts_with("?~")),
+        "{stored:?}"
+    );
+
+    let env = Interposing::new(operator.clone());
+    let mut wrong = Vec::new();
+    for polled in [false, true] {
+        let mut met = false;
+        let mut at = 0;
+        // In under each read made, until there is none, and out under
+        // the one 1, 2, 4, ... reads later, as far as they go.
+        'pairs: loop {
+            at += 1;
+            for later in successors(Some(1), |later| Some(later * 2)) {
+                // A new head, so the names are read again.
+                write_bodies(&branch, operator, 1, &format!("{polled} {at} {later}")).await?;
+                let (overlay, again) = (branch.overlay().clone(), env.clone());
+                let (maps, taken) = (maps.clone(), gone.clone());
+                env.under(Under::NodeRead, at, move |_| {
+                    Box::pin(async move {
+                        overlay.apply(maps).expect("the maps go in");
+                        again.under(Under::NodeRead, later, move |_| {
+                            Box::pin(async move {
+                                overlay.apply(taken).expect("the maps go out");
+                            })
+                        });
+                    })
+                });
+                let before = branch.overlay().revision();
+                let mut subscription = branch.subscribe(query_of("mail/body")?);
+                let report = if polled {
+                    subscription.poll(&env).await?;
+                    subscription.report().clone()
+                } else {
+                    let (_, report) = branch
+                        .query()
+                        .select(query_of("mail/body")?)
+                        .perform(&env)
+                        .try_report()
+                        .await?;
+                    report
+                };
+                if branch.overlay().revision() == before {
+                    env.disarm();
+                    break 'pairs;
+                }
+                let restored = env.fired();
+                env.disarm();
+                if !restored {
+                    // Under the last read no later one takes them out.
+                    branch.overlay().apply(gone.clone())?;
+                    break;
+                }
+                met |= left_out(&report) != stored;
+                subscription.poll(operator).await?;
+                let mut opened = branch.subscribe(query_of("mail/body")?);
+                opened.poll(operator).await?;
+                let said = [
+                    read_leaving_out(branch.query(), operator).await?,
+                    left_out(subscription.report()),
+                    left_out(opened.report()),
+                ];
+                if said.iter().any(|said| *said != stored) {
+                    wrong.push((polled, at, later, said));
+                }
+            }
+        }
+        assert!(at > 2 && met, "a read met the maps: {polled}, {at}");
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_no_name_of_a_map_put_in_and_out_under_a_read_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    restored_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_no_name_of_a_map_put_in_and_out_under_a_read_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    restored_scenario(&session, &peer).await
 }
 
 /// A map that arrives, and one that goes, makes a subscription whose

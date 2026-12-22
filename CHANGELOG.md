@@ -826,8 +826,14 @@ What this changes for you:
   read said.
 - New: `Entry::NamesUnread`, the rule and why, in the report of a query
   that leaves a rule out and cannot read the names its author wrote. The
-  query answers its rows, and the `Entry::RuleSkipped` beside it names
-  the variable as stored.
+  query, or a subscription's first poll, gives its rows, and the
+  `Entry::RuleSkipped` beside it names the variable as stored. A
+  subscription's report keeps both until something it demands changes.
+  A later poll of a subscription that leaves such a rule out fails where
+  a part of the tree that changed since its last, and that its maps lie
+  in, cannot be read (`subscription diff: …`): it cannot tell whether a
+  map changed. The next poll after the store answers delivers what that
+  one did not.
 - A subscription to `dialog.rule/error`, `dialog.rule/invalid` or
   `dialog.source/invalid` follows the maps too: one that arrives or goes,
   in the branch or in a durable layer, or a body a map describes, moves

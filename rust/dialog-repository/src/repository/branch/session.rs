@@ -1267,12 +1267,19 @@ impl<'a> QueryEnv<'a> {
     /// The rows of the query need no name, so a name that could not be
     /// read fails nothing: the rule is reported in its stored names with
     /// an [`Entry::NamesUnread`] beside it, nothing is kept, and the next
-    /// query, or the next evaluation of a poll, reads it again. A report
-    /// already given is not taken back, so a subscription may hold both.
+    /// query, or the next evaluation of a poll, reads it again. A
+    /// subscription holds the two until something it demands changes, and
+    /// the names said by a poll that re-derives what changed beside them:
+    /// a report already given is not taken back.
     async fn report_skipped(&self, skipped: &LeftOut) {
         if !self.reporting {
             return;
         }
+        // Noted before anything is read: an overlay is read live, and one
+        // written and restored while the names are read holds afterwards
+        // what it held, at a later revision.
+        let revisions = || -> Vec<_> { self.overlays().map(Ephemeral::revision).collect() };
+        let began = revisions();
         let over = self.said_over(skipped.entries());
         let said = match skipped.said(&over) {
             Some(said) => said,
@@ -1288,9 +1295,8 @@ impl<'a> QueryEnv<'a> {
                     entries: entries.into(),
                     demand: RuleDemand::decided(&demand),
                 };
-                // A session overlay is read live: what was said is kept
-                // only where the layers stood still while it was read.
-                if read && self.said_over(skipped.entries()) == over {
+                // Kept only where every overlay stood still meanwhile.
+                if read && revisions() == began {
                     skipped.keep(over, said.clone());
                 }
                 said

@@ -760,7 +760,9 @@ pub(crate) type Skipped = Option<Arc<LeftOut>>;
 /// the same, a poll's evaluation of each entity it touches among them,
 /// reads none however many rules a peer wrote.
 /// Evaluations that run at once and find nothing kept each read the maps:
-/// at most a poll's window of them.
+/// at most a poll's window of them. What was said goes with the rule set
+/// it is kept beside: a head and a snapshot holding other rule facts, read
+/// in turn, assemble the rule set and read the names again each time.
 #[derive(Debug, Default)]
 pub(crate) struct LeftOut {
     entries: Vec<Entry>,
