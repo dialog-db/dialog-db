@@ -78,7 +78,11 @@ op = lambda n: n[1][0]
 namespaced = lambda name: "/" in name
 CORE = {"claim", "deduce", "induce", "assert", "retract"}
 TYPES = {"keyword": keyword, "text": text, "entity": entity, "natural": number, "integer": number,
-         "boolean": lambda n: n in ("true", "false"), "symbol": reference}
+         "boolean": lambda n: n in ("true", "false"), "symbol": reference,
+         "variable": lambda n: var(n), "application": lambda n: is_form(n),
+         "map": lambda n: not atom(n) and n[0] == "map", "set": lambda n: not atom(n) and n[0] == "set",
+         "list": lambda n: not atom(n) and n[0] == "tuple",
+         "fact": lambda n: not atom(n) and n[0] == "app" and not is_form(n)}
 RELATIONS = {":syntax/expansion*": "expansion", ":syntax/error*": "error", ":syntax/warning*": "warning"}
 RESERVED = set(RELATIONS) | {":syntax/form"}
 
@@ -270,7 +274,6 @@ class Rule:
             self.premise(q, bound, f, negated=True); return
         if items[0] in TYPES and len(items) == 2: test = ("type", items[0], items[1])
         elif items[0] == "claimed" and len(items) == 2: test = ("claimed", items[1])
-        elif items[0] == "same" and len(items) == 3: test = ("same", items[1], items[2]); self.unlisted = True
         elif len(items) == 3 and items[0] == f and items[1] == ":syntax/expansion*": test = ("expanded",)
         else: raise bad
         self.premises.append((negated, test))
@@ -283,7 +286,6 @@ class Rule:
                 val = lambda x: env.get(x, x)
                 if t[0] == "type": holds = TYPES[t[1]](val(t[2]))
                 elif t[0] == "claimed": holds = val(t[1]) in claims
-                elif t[0] == "same": holds = val(t[1]) == val(t[2])
                 else: holds = expanded
                 ok = ok and (holds != negated)
             if ok:
@@ -583,10 +585,9 @@ def _():
 
 @case("A warning refuses nothing")
 def _():
-    warn = '(deduce (?f :syntax/warning* {:at ?text :reason "says nothing"}) (?f :syntax/form `(app/greet ?who ?text)) (same ?text ""))'
-    db = db_with(GREET, warn); rep = db.compile('(app/greet person:ada "")')
-    ok = rep.ok and len(rep.records) == 1 and len(rep.warnings) == 1 and 'at ""' in rep.warnings[0]
-    return ("gap" if ok else False), "passes only with a premise the specification does not list: a test that a part equals a constant"
+    warn = '(deduce (?f :syntax/warning* {:at ?who :reason "greets a keyword"}) (?f :syntax/form `(app/greet ?who ?text)) (keyword ?who))'
+    rep = db_with(GREET, warn).compile('(app/greet :team "Hi")')
+    return rep.ok and len(rep.records) == 1 and len(rep.warnings) == 1 and "at :team" in rep.warnings[0], rep.warnings[0] if rep.warnings else rep.errors
 
 @case("A form that no rule matches lists the known forms of its operator")
 def _():
@@ -768,7 +769,7 @@ def _():
     a = least_bound(db_with(OVERDUE), ON_TIME % eight)
     b = least_bound(db_with(OVERDUE), ON_TIME % plain)
     one = least_bound(db_with(OVERDUE), ON_TIME % "(app/overdue ?t0)")
-    return a - b == 8, "the least bound is %d with the eight forms, %d with one, %d without: %d more, and the case says eight more" % (a, one, b, a - b)
+    return a == one and b < one, "the least bound is %d with the eight forms, %d with one, %d without" % (a, one, b)
 
 @case("A fresh variable is new in each use")
 def _():

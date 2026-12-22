@@ -111,12 +111,15 @@ the text. `source:H` only names it, so a span stays exact for the text it was
 read from.
 
 When part of the text does not read, the reader reports an error at the first
-span that it cannot read.
+span that it cannot read. The source text is then refused, as the section "A
+change of source is atomic" states.
 
-Open: whether the forms that read before that span are compiled, and the layout
-and the hash function that name a tree. The exploration records the tree's
-layout as Dialog's composite value, in
-[design-clauses.md](../macros/design-clauses.md).
+A tree is one composite value of Dialog, a map as the table above gives it.
+`form:F` is the hash that Dialog gives to a composite value. The members of a
+map or a set in the text are hashed by their content, so the order they are
+written in does not change `F`. The items of a list and of an application keep
+their order. The names of variables are part of the tree, so `(app/a ?x)` and
+`(app/a ?y)` are two forms. They can still compile to one record.
 
 ## Rules about syntax
 
@@ -228,12 +231,29 @@ This rule turns a `concept` whose relation is written as a keyword into a
   (keyword ?r))
 ```
 
+These premises test the kind of node that a variable is bound to:
+
+| Premise | Holds for |
+| ------- | --------- |
+| `(variable ?x)` | a variable |
+| `(application ?x)` | a form with an operator |
+| `(map ?x)` | a map written with keys, `{:title ?t}` |
+| `(set ?x)` | a set, `#{…}` |
+| `(list ?x)` | a list, `[…]` |
+| `(fact ?x)` | a fact, with its subject or without one |
+
+A test holds for the node as it is written. So `(text ?x)` does not hold for a
+variable, because the text says nothing about its value.
+
 Open: how a test of a claim in force is written. An earlier draft wrote
 `(relation ?r)`, after a test of today's prelude that asks whether a relation
 is written with its full name. No decision stands behind that test.
 
-Open: the tests for kinds of node, such as a variable or an application, and
-their spelling.
+Open: a test that a part equals a constant, such as a text that is empty,
+while a variable still names the part for `:at`. No premise above says it.
+
+Open: how a rule that gives several forms is written. It concludes one
+expansion for each form, and the `deduce` shown here has one conclusion.
 
 ### Variables an expansion introduces
 
@@ -249,9 +269,12 @@ Each use of the rule gets a variable that no other part of the compiled form
 uses. A rule whose expansion holds a variable that no premise binds is refused
 when it is asserted, with an error at that variable.
 
-Open: how the fresh name is derived. The exploration proposes the content of
-the form, the path of the node in its parent and the hint, and never an order
-or an arrival.
+The name is derived from the entity of the form being expanded, the path of that
+form in the top-level form, and the hint. It never depends on the order that
+rules are tried in, or on what arrived first. The name must be one that a reader
+cannot read, so that no author can write it. Two `syntax/fresh` premises with
+one hint, in one rule, give one variable. A rule that needs two variables uses
+two hints.
 
 ### Operators and who may define them
 
@@ -372,7 +395,7 @@ Open: the value of the bound on passes.
 
 Open: what a form that a pass refuses gives to the next pass. Proposed: errors,
 warnings and ambiguity are judged on the last pass only, and in every pass a
-form gives the claims of each of its expansions. For example, one rule expands
+form gives the rules and the claims of each of its expansions. For example, one rule expands
 `(app/kind ?r)` to a claim for `?r`, and another concludes an error of
 `(app/kind ?r)` when `?r` is claimed. With the proposal, `(app/kind :bug/open)`
 is refused with that error. Without it, the claim comes and goes from pass to
@@ -419,7 +442,23 @@ forms that the form becomes. It happens when a source text is compiled.
 8. Compiled forms stay. Expansion happens only when a source text is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
-Open: the value of the bound in invariant 7.
+The bounds of invariant 7 are these, for each top-level form:
+
+- A chain of expansions, each inside or after the one before, is at most 32 long.
+- An expansion holds at most 16 times the nodes of the top-level form, and 1,024
+  more.
+
+The error names the bound that the form passed, and the top-level form. It
+names no rule, because which match passes a bound first depends on the order
+that a method takes them in.
+
+Open: a bound on what one top-level form reaches. The chain alone leaves room.
+Two rules that each rewrite `(app/x …)` another way reach 24573 forms in a
+chain of 12 steps. A count of every match is no bound, because it depends on
+the method. Proposed: a bound on the distinct forms that the top-level form
+reaches, which is the same for every method. The readings need one as well.
+Ten forms inside a `deduce`, each with two matches, give 1024 trees at step 4
+of the second list of the algorithm, with every chain one step long.
 
 ### What two rules are compared by
 
@@ -526,6 +565,11 @@ Retract one of them, or rename one so the two no longer meet.
 ```
 
 The words of the message are an example. The facts it holds are required.
+
+Open: how an error prints the pattern of a rule. Invariant 1 says that an error
+is the same for every naming of the rules' variables. The examples here and in
+the section "Unmatched forms" print the names as they were written. Proposed:
+an error prints a pattern by its canonical form.
 
 ### Unmatched forms
 
@@ -640,8 +684,12 @@ Two forms can give a claim of one relation. Two equal claims are one, as
 invariant 2 states.
 
 Open: what holds when two claims of one relation differ, such as a claim that
-is written and a claim that a `concept` gives. The specification of claims
-states it.
+is written and a claim that a `concept` gives. The written one often adds an
+election or a full name that the `concept` does not know, so the two are seldom
+equal. Proposed: a claim that is declared wins over a claim that is inferred,
+also when the declared one is already stored, and the compiler applies that.
+No rule about syntax has to test for it. This holds only while a rule can test
+that a claim is in force and nothing more of it.
 
 ## What is kept after compilation
 
@@ -741,9 +789,9 @@ Pass: the form is refused with that error, at the span of `:someone`.
 
 ### A warning refuses nothing
 
-Setup: a rule that concludes a warning for `(app/greet ?who ?text)` when `?text`
-is empty. Compile `(app/greet person:ada "")`. Pass: the form compiles, and
-the warning is reported at the span of `""`.
+Setup: a rule that concludes a warning for `(app/greet ?who ?text)` when `?who`
+is a keyword. Compile `(app/greet :team "Hi")`. Pass: the form compiles, and
+the warning is reported at the span of `:team`.
 
 ### A form that no rule matches lists the known forms of its operator
 
@@ -914,8 +962,8 @@ the rules.
 
 Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds eight
 such forms among its premises, each with another variable. Pass: the least
-bound that accepts the form is eight more than the least bound that accepts
-the same form without those premises.
+bound on a chain that accepts the form is the least that accepts the same
+`deduce` with one such form.
 
 ### A fresh variable is new in each use
 

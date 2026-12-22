@@ -236,6 +236,13 @@ Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either 
 
 Decided, Irakli (2026-12-22, "yes"): a macro sees every claim written in the same source text, wherever it is, and an answer that depends on a claim another macro in that source produces is an error. Refined by the agent while writing it, to confirm: no error when the form that asked produces an equal claim itself. Without this, two `concept` forms for one relation, which are alternatives (R14), would refuse each other.
 
+Taken by the agent, 2026-12-22, to confirm. Specification 001 states each:
+
+- A tree is named by the hash of its composite value. Variable names are part of it, the written order of a map's or a set's members is not. A text that does not read is refused whole, which follows from evaluation being atomic.
+- The tests for kinds of node are premises, spelled as the type tests are: `(variable ?x)`, `(application ?x)`, `(map ?x)`, `(set ?x)`, `(list ?x)`, `(fact ?x)`. The prelude has these as `(:variable ?x)` and so on. `:vector` becomes `list`, and `:send` goes.
+- A fresh variable is named by the form, its path in the top-level form, and the hint. The path is needed: the same form written once as a premise and once under `unless` must not share a variable.
+- The bounds: 32 expansions in a chain and 16 times the nodes plus 1,024, both as the prelude has them today, and 4,096 matches in all, which is new because every matching rule now runs.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
@@ -313,6 +320,8 @@ On the star, asked the turn before: the session had asked him to check whether e
 Decided, Irakli (2026-12-22): "Starred", asked whether `dialog.syntax/expansion` carries a star so that every expansion of a form is kept. The other option was an unstarred name exempt from election. So the relations a rule about syntax concludes are `:syntax/expansion*`, `:syntax/error*` and `:syntax/warning*`, by his own rule that "alternatives that must all be visible are starred" (R14). `:syntax/form` stays unstarred, the session's call: a form has one tree. Specification 001 and `simulator/nested.py` are respelled. The other simulators (`expand.py`, `more.py`) and the text of this file above keep the spelling they were written with.
 
 Decided, Irakli (2026-12-22): "No, as written only", asked whether the form around a form inside is tried against the rules again once that form is expanded. The session had proposed that it is, and the algorithm of specification 001 followed that. It then recommended against its own proposal: a rule would match a part nobody wrote, one library's rule would fire by what another library's rule expands to, and without it steps in different parts never meet. Told as the cost: forms do not compose like nested calls; an author who takes any part writes `(app/total ?p)` and leaves `?p` in the expansion. The algorithm is rewritten as three lists of steps: a top-level form, the forms inside a tree, and one form inside in place. No list matches a rule against a tree whose part was expanded.
+
+After the first session reviewed the handoff (`handoff-2026-12-22.md`, which holds its points and the second session's answers), Irakli said "Keep editing here": the second session edits specification 001. It merged `3d31337` and kept that commit's four calls. It removed the bound of 4,096 matches, which both sessions hold to depend on the method, and made the error of a bound name the bound and the form and no rule. Three questions of the first session are still with him, and each is an "Open:" note with a proposal: whether a declared claim wins over the one a `concept` gives, whether a bound on the distinct forms reached stands beside the chain, and whether the backtick stays. The cases of the specification run on a model, `simulator/conformance.py`: 40 of 41 pass and one is not modelled, after two cases were corrected.
 
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
