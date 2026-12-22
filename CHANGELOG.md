@@ -14,6 +14,119 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule about syntax is written as relations of a form
+
+The milestone "Macros as data", task
+[#1234](https://github.com/dialog-db/dialog-db/issues/1234). Specification 001,
+`design/specification/001-rules-about-syntax.md`, "Rules about syntax".
+
+A rule about syntax was a `deduce` with `(expand pattern)` among its premises
+and `(syntax template)` as its conclusion. It is now a `deduce` that reads a
+form by `:syntax/form` and concludes what it expands to by
+`:syntax/expansion*`. A backtick before a form holds syntax: the pattern, and
+the expansion.
+
+```clj
+; before
+(deduce {:when #{(expand (app/overdue ?t)) (:keyword ?r)}
+         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+
+; now
+(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
+  (?f :syntax/form `(app/overdue ?t)))
+```
+
+What changed:
+
+- The rule may be written with its head first, as any `deduce` is, or as the
+  core form it is short for, `(deduce {:when #{…} :assert #{…}})`. The
+  prelude's rules are written as core forms, since `deduce` with its head
+  first is a rule of the prelude.
+- A test is a premise without a colon: `(keyword ?k)`, `(text ?t)`,
+  `(variable ?x)`, `(application ?a)`, `(map ?m)`, `(set ?s)`, `(list ?l)`
+  and `(fact ?f)`. `(:vector ?v)` is `(list ?v)`. `(:send ?x)` is gone; no
+  rule used it.
+- A variable that only the expansion names is the expansion's own. Each use of
+  the rule gets a variable of its own, as before, and nothing declares it.
+- A rule whose expansions name such a variable only once is refused when it is
+  defined, with an error at that variable. It joins nothing, so it is a
+  variable of the pattern misspelt, or a part that `_` says. Before, such a
+  variable was made the use's own without a word:
+
+  ```clj
+  ; refused: `?titel` is named once, and the pattern binds `?title`
+  (deduce (?f :syntax/expansion* `(?t :todo/title ?titel))
+    (?f :syntax/form `(app/titled ?t ?title)))
+
+  ; where any value will do
+  (deduce (?f :syntax/expansion* `(?t :todo/due _))
+    (?f :syntax/form `(app/has-due ?t)))
+  ```
+
+  A rule that concludes several expansions counts a variable across all of
+  them. A variable in `(refusal ?part "why")` is a part of the pattern.
+- The reader reads `` `form `` as `(quasiquote form)`, the way it reads `'x`
+  as `(quote x)`, and prints it back with the backtick. `quasiquote` is a
+  word the notation keeps, as `expand` was. No form after a backtick is
+  expanded where it stands.
+- A rule in the spelling before is no rule about syntax, and a document that
+  holds one is refused.
+
+What did not change: `(refusal ?part "why")` as a conclusion, the formulas
+over syntax, `(input syntax/name output)`, the first rule that matches a form
+being the one that expands it, and the names of the variables a use of a rule
+makes its own. A document that compiled before compiles to the same rules
+once its rules about syntax are rewritten.
+
+### A rule about syntax takes a form wherever it is written, the form around it first
+
+The milestone "Macros as data", task
+[#1233](https://github.com/dialog-db/dialog-db/issues/1233). Specification 001,
+`design/specification/001-rules-about-syntax.md`, "Operators and who may
+define them" and "Forms inside a form".
+
+A form with a rule about syntax was expanded only as a form of its own, at
+the top level. It is now expanded wherever it is written in a core form:
+among the premises of a rule, under `(unless …)`, in a head and in markup.
+
+```clj
+(deduce {:when #{(expand (app/overdue ?t))}
+         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+
+(concept (?t :todo/on-time {:title ?title})
+  (?t :todo/title ?title)
+  (unless (app/overdue ?t)))
+```
+
+What holds:
+
+- The form around is expanded first, so a rule reads the parts of its form
+  as they were written. An `effect` still takes its `(assert …)` as what it
+  writes.
+- Each form inside is then expanded where it stands, and what a step made
+  is looked at again in its place. The form around a form inside is not
+  tried again: a rule whose pattern is `(app/total (app/cost ?a ?b))` does
+  not match `(app/total (app/price ?x))`, whatever `app/price` expands to.
+- A rule that concludes several `(syntax …)` gives each form in that place
+  where several can stand, as two premises for one. As the value of a
+  record's field the form is refused.
+- A fact that a rule made of a premise is reported at the premise as
+  written.
+
+What this changes for you:
+
+- **Check** an application of a word that has a rule about syntax, written
+  as data inside a core form. It was left as written, and is now expanded.
+  No form of the prelude is written so in the fixtures of this repository.
+- **Know** that a step inside a form keeps a copy of the form, and burns
+  fuel for it, so the steps inside one form cost as the square of their
+  number. Measured: a rule with 302 such forms among its premises, each
+  giving one fact, is taken in 0.3 seconds, and one with 303 runs out of
+  fuel and is refused as one that does not end. 200 take 0.13 seconds.
+- `Rules::expand_once` still takes one step of the form as a whole. The
+  steps inside a form are among `Rules::steps`, each with the way to the
+  place it applied at.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task

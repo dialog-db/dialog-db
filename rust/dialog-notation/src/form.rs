@@ -382,7 +382,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                 }
                 continue;
             }
-            '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
+            '(' | ')' | '[' | ']' | '{' | '}' | '\'' | '`' => {
                 take(&mut chars, &mut here);
                 next.to_string()
             }
@@ -683,10 +683,17 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             close(&mut mark, at);
             Form::Map(entries)
         }
-        // `'x` is `(quote x)`, and nothing more to the reader.
-        "'" => {
+        // `'x` is `(quote x)`, and nothing more to the reader. A backtick
+        // before a form is `(quasiquote form)` in the same way: syntax
+        // that a rule about syntax holds, its pattern or its expansion
+        // (specification 001, "Patterns and expansions").
+        "'" | "`" => {
             let (quoted, inside) = form(tokens, at, depth + 1)?;
-            mark.raw = "'".into();
+            let word = match token.raw.as_str() {
+                "`" => crate::primitive::QUASIQUOTE,
+                _ => "quote",
+            };
+            mark.raw = token.raw.clone();
             mark.span.end = inside.span.end;
             mark.after = inside.after.clone();
             mark.parts.push(Mark {
@@ -698,7 +705,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 ..inside
             });
             mark.labels.push(None);
-            Form::application(Form::symbol("quote"), vec![Part::Bare(quoted)])
+            Form::application(Form::symbol(word), vec![Part::Bare(quoted)])
         }
         "(" => {
             let (head, inside) = form(tokens, at, depth + 1)?;
@@ -902,10 +909,12 @@ impl Display for Form {
                 write!(f, "}}")
             }
             Form::Application(head, parts) => {
-                if let (Form::Symbol(name), [Part::Bare(quoted)]) = (&**head, parts.as_slice())
-                    && name == "quote"
-                {
-                    return write!(f, "'{quoted}");
+                if let (Form::Symbol(name), [Part::Bare(quoted)]) = (&**head, parts.as_slice()) {
+                    match name.as_str() {
+                        "quote" => return write!(f, "'{quoted}"),
+                        crate::primitive::QUASIQUOTE => return write!(f, "`{quoted}"),
+                        _ => {}
+                    }
                 }
                 write!(f, "({head}")?;
                 for part in parts {
@@ -1188,6 +1197,27 @@ mod tests {
             read(r#""\d+""#),
             Err(Error::Read(why)) if why.contains("no escape a text takes")
         ));
+    }
+
+    /// A backtick before a form is `(quasiquote form)` to the reader, and
+    /// is printed as it was written, at any depth.
+    #[test]
+    fn it_reads_a_backtick_as_the_list_it_is_sugar_for() {
+        let held = read("`(app/greet ?who ... ?rest)").unwrap();
+        assert_eq!(
+            held,
+            read("(quasiquote (app/greet ?who ... ?rest))").unwrap()
+        );
+        assert_eq!(held[0].to_string(), "`(app/greet ?who ... ?rest)");
+        let rule = "(deduce (?f :syntax/expansion* `(assert (?who :app/greeting ?text))) \
+                    (?f :syntax/form `(app/greet ?who ?text)))";
+        assert_eq!(
+            read(rule).unwrap()[0].to_string(),
+            "(deduce (?f :syntax/expansion* `(assert (?who :app/greeting ?text))) \
+             (?f :syntax/form `(app/greet ?who ?text)))"
+        );
+        assert_eq!(read("``?x").unwrap()[0].to_string(), "``?x");
+        assert!(read("`").is_err());
     }
 
     /// `'x` is `(quote x)` to the reader, a list like any other.

@@ -24,8 +24,8 @@ use dialog_notation::{Analyzer, Error, Segment, check, check_forms};
 /// that no member is, `(:never ?g)`: against a set of `n` members it
 /// tries every way to take six of them before the seventh fails, `n!/(n-6)!`.
 const SLOW: &str = r#"
-(deduce {:when   #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
-         :assert #{(syntax (assert (app:x :app/slow true)))}
+(deduce {:when   #{(?form :syntax/form `(app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
+         :assert #{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}
          :name   :app/slow})
 "#;
 
@@ -94,8 +94,8 @@ fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
 /// 6 seconds when only tries were counted).
 #[dialog_common::test]
 fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<()> {
-    let pairs = r#"(deduce {:when   #{(expand (app/pair #{?a ?b}))}
-         :assert #{(syntax (assert (app:x :app/pair true)))}
+    let pairs = r#"(deduce {:when   #{(?form :syntax/form `(app/pair #{?a ?b}))}
+         :assert #{(?form :syntax/expansion* `(assert (app:x :app/pair true)))}
          :name   :app/pair})"#;
     let members = (1..=1200)
         .map(|n| n.to_string())
@@ -112,8 +112,8 @@ fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<
         .collect::<Vec<_>>()
         .join(" ");
     let wide = format!(
-        r#"(deduce {{:when   #{{(expand (app/wide #{{?a {{:k [{fields}]}}}}))}}
-         :assert #{{(syntax (assert (app:x :app/wide true)))}}
+        r#"(deduce {{:when   #{{(?form :syntax/form `(app/wide #{{?a {{:k [{fields}]}}}}))}}
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/wide true)))}}
          :name   :app/wide}})"#
     );
     let members = (1..=900)
@@ -144,8 +144,8 @@ fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() ->
         .collect::<Vec<_>>()
         .join(" ");
     let rule = format!(
-        r#"(deduce {{:when   #{{(expand (app/a #{{?a ?b ?c ?d {{{keys}}}}}))}}
-         :assert #{{(syntax (assert (app:x :app/a true)))}}
+        r#"(deduce {{:when   #{{(?form :syntax/form `(app/a #{{?a ?b ?c ?d {{{keys}}}}}))}}
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/a true)))}}
          :name   :app/a}})"#
     );
     let entries = (0..1500)
@@ -206,11 +206,11 @@ fn fanning(k: usize, uses: usize) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let conclusions = (0..k)
-        .map(|at| format!("(syntax (assert (?e :g/f{at} ?t)))"))
+        .map(|at| format!("(?form :syntax/expansion* `(assert (?e :g/f{at} ?t)))"))
         .collect::<Vec<_>>()
         .join(" ");
     let rule = format!(
-        "(deduce {{:when #{{(expand (app/ent ?e ?t))}} :assert #{{{conclusions}}} :name :ent}})"
+        "(deduce {{:when #{{(?form :syntax/form `(app/ent ?e ?t))}} :assert #{{{conclusions}}} :name :ent}})"
     );
     let uses = (0..uses)
         .map(|at| format!("(app/ent g:e{at} \"t\")"))
@@ -254,8 +254,8 @@ fn it_takes_many_uses_of_a_macro_of_many_conclusions() -> Result<()> {
 fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
     let zeros = vec!["0"; 100_000].join(" ");
     let rule = format!(
-        "(deduce {{:when #{{(expand (app/big [{zeros}]))}} \
-         :assert #{{(syntax (assert (app:x :app/big true)))}} :name :app/big}})"
+        "(deduce {{:when #{{(?form :syntax/form `(app/big [{zeros}]))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/big true)))}} :name :app/big}})"
     );
     let forms = (0..400)
         .map(|at| format!("(foo/bar {at})"))
@@ -281,8 +281,8 @@ fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
 /// tried before it is given back, sixty times as much work a use.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
-    let rule = "(deduce {:when #{(expand (app/rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
-                :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
+    let rule = "(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
+                :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})";
     let fields = (0..60)
         .map(|at| format!("[:f{at} {at}]"))
         .collect::<Vec<_>>()
@@ -306,8 +306,8 @@ fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
 /// Counted as one part each, they ran for half a minute and were taken.
 #[dialog_common::test]
 fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
-    let rule = r#"(deduce {:when   #{(expand (app/s #{?a ?b ?c ?d "zz-never"}))}
-         :assert #{(syntax (assert (app:x :app/s true)))}
+    let rule = r#"(deduce {:when   #{(?form :syntax/form `(app/s #{?a ?b ?c ?d "zz-never"}))}
+         :assert #{(?form :syntax/expansion* `(assert (app:x :app/s true)))}
          :name   :app/s})"#;
     let long = "a".repeat(100_000);
     let members = (0..16)
@@ -330,8 +330,8 @@ fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
 /// written in `pattern`, under the word `word`.
 fn set_rule(word: &str, pattern: &str) -> String {
     format!(
-        "(deduce {{:when #{{(expand ({word} #{{{pattern}}}))}} \
-         :assert #{{(syntax (assert (app:x :{word} true)))}} :name :{word}}})"
+        "(deduce {{:when #{{(?form :syntax/form `({word} #{{{pattern}}}))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :{word} true)))}} :name :{word}}})"
     )
 }
 
@@ -406,8 +406,8 @@ fn templated(template: &str, big: usize, n: usize) -> String {
             .join(" ")
     };
     format!(
-        "(deduce {{:when #{{(expand (app/q ?big ... ?x))}} \
-         :assert #{{(syntax {template})}} :name :app/q}})\n(app/q [{}] {})",
+        "(deduce {{:when #{{(?form :syntax/form `(app/q ?big ... ?x))}} \
+         :assert #{{(?form :syntax/expansion* `{template})}} :name :app/q}})\n(app/q [{}] {})",
         numbers(big),
         numbers(n)
     )
@@ -474,8 +474,8 @@ fn it_fills_a_repeat_and_a_written_set_in_linear_work() -> Result<()> {
 /// entities, against `members` members besides `[:id …]`: the member it
 /// names is written last, so each use burns more than its walk's grant.
 fn named_last(uses: usize, members: usize) -> String {
-    let rule = "(deduce {:when #{(expand (app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
-                :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
+    let rule = "(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
+                :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})";
     let fields = (0..members)
         .map(|at| format!("[:f{at} {at}]"))
         .collect::<Vec<_>>()
@@ -530,9 +530,9 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
         .collect::<Vec<_>>()
         .join(" ");
     let refused = refusals(&format!(
-        "(deduce {{:when #{{(expand (app/bb ?head ?body)) \
+        "(deduce {{:when #{{(?form :syntax/form `(app/bb ?head ?body)) \
          ({{:head ?head :body ?body}} syntax/bound ?out)}} \
-         :assert #{{(syntax (assert (app:x :app/bb true)))}} :name :app/bb}})\n\
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/bb true)))}} :name :app/bb}})\n\
          (app/bb (?p :app/page {{:html ?h}}) [(?h = [:ul {zeros}]) {premises}])"
     ))?;
     assert!(
@@ -618,8 +618,8 @@ fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
     let uses = |count: usize| {
         let mut text = String::from(
             "(claim (:g/id text) :xyz.g/id)\n\
-             (deduce {:when #{(expand (app/doc ?e ?t))} \
-             :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})\n",
+             (deduce {:when #{(?form :syntax/form `(app/doc ?e ?t))} \
+             :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?t)))} :name :doc})\n",
         );
         for at in 0..count {
             text.push_str(&format!(
@@ -695,14 +695,14 @@ fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
     let earlier = check(
         &mut analyzer,
         "(claim (:g/id text) :xyz.g/id)\n\
-         (deduce {:when #{(expand (app/doc ?e ?t))} \
-         :assert #{(syntax (assert (?e :g/id ?t)))} :name :doc})",
+         (deduce {:when #{(?form :syntax/form `(app/doc ?e ?t))} \
+         :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?t)))} :name :doc})",
     );
     assert_eq!(earlier.refusals().count(), 0);
     let checked = check_forms(
         &mut analyzer,
-        "(deduce {:when #{(expand (app/doc ?e ?t))} \
-         :assert #{(syntax (assert (?e :g/id \"FROM-Y\")))} :name :doc :x ([1] 2)})\n\
+        "(deduce {:when #{(?form :syntax/form `(app/doc ?e ?t))} \
+         :assert #{(?form :syntax/expansion* `(assert (?e :g/id \"FROM-Y\")))} :name :doc :x ([1] 2)})\n\
          (app/doc g:e1 \"orig\")",
     );
     let analyzed = checked
@@ -828,8 +828,8 @@ fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
         "#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}",
     );
     let unused = format!(
-        "(deduce {{:when #{{(expand (app/unused ?x \"{}\"))}} \
-         :assert #{{(syntax (assert (app:x :app/unused true)))}} :name :app/unused}})\n",
+        "(deduce {{:when #{{(?form :syntax/form `(app/unused ?x \"{}\"))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/unused true)))}} :name :app/unused}})\n",
         "b".repeat(1_000_000)
     );
     let (control, control_took) = timed(|| form_refusals(&cheap));
@@ -889,13 +889,13 @@ fn refused_forms(checked: &dialog_notation::Checked) -> Refused {
 const MIXED: &str = r#"(claim (:g/id text) :xyz.g/id)
 (claim (:z/v any) :xyz.z/v)
 (concept (?e :app/z {:v ?v}) (?e :z/v ?v))
-(deduce {:when   #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
-         :assert #{(syntax (assert (app:x :app/slow true)))}
+(deduce {:when   #{(?form :syntax/form `(app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
+         :assert #{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}
          :name   :app/slow})
-(deduce {:when #{(expand (app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
-         :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})
-(deduce {:when #{(expand (app/recf ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))}
-         :assert #{(syntax (assert (?e :g/id ?i)))} :name :recf})"#;
+(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
+         :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})
+(deduce {:when #{(?form :syntax/form `(app/recf ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))}
+         :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :recf})"#;
 
 /// A select whose form is light, padded with `zeros` zeros: its walks
 /// leave most of their grants.
@@ -1043,8 +1043,8 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
         .join(" ");
     let mut text = format!(
         "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
-         (deduce {{:when #{{(expand (app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
-         :assert #{{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
+         (deduce {{:when #{{(?form :syntax/form `(app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
+         :assert #{{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
          (app/mk :memo/note #{{[:id \"x\"] {fields}}})\n\
          (select (?t :memo/note ?x))"
     );
@@ -1168,8 +1168,8 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
         if redefine {
             let dup = |value: &str| {
                 format!(
-                    "(deduce {{:when #{{(expand (app/dup ?e ?t))}} \
-                     :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :dup}})"
+                    "(deduce {{:when #{{(?form :syntax/form `(app/dup ?e ?t))}} \
+                     :assert #{{(?form :syntax/expansion* `(assert (?e :g/id \"{value}\")))}} :name :dup}})"
                 )
             };
             let middle = rest.len() / 2;
@@ -1227,8 +1227,8 @@ fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
     let rule = |value: &str| {
         format!(
             "(claim (:g/id text) :xyz.g/id)\n\
-             (deduce {{:when #{{(expand (app/doc ?e ?t))}} \
-             :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :doc}})\n\
+             (deduce {{:when #{{(?form :syntax/form `(app/doc ?e ?t))}} \
+             :assert #{{(?form :syntax/expansion* `(assert (?e :g/id \"{value}\")))}} :name :doc}})\n\
              (app/doc g:e1 \"orig\")"
         )
     };
@@ -1316,13 +1316,13 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
     }
     let other = [
         (
-            "(deduce {:when #{(expand (app/loop ?x))} \
-             :assert #{(syntax (app/loop (?x)))} :name :loop})\n(app/loop 1)",
+            "(deduce {:when #{(?form :syntax/form `(app/loop ?x))} \
+             :assert #{(?form :syntax/expansion* `(app/loop (?x)))} :name :loop})\n(app/loop 1)",
             "rewrites",
         ),
         (
-            "(deduce {:when #{(expand (app/grow ?x))} \
-             :assert #{(syntax (app/grow [?x ?x]))} :name :grow})\n(app/grow 1)",
+            "(deduce {:when #{(?form :syntax/form `(app/grow ?x))} \
+             :assert #{(?form :syntax/expansion* `(app/grow [?x ?x]))} :name :grow})\n(app/grow 1)",
             "syntax nodes",
         ),
     ];
@@ -1388,8 +1388,8 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         if redefine {
             let dup = |value: &str| {
                 format!(
-                    "(deduce {{:when #{{(expand (app/dup ?e ?t))}} \
-                     :assert #{{(syntax (assert (?e :g/id \"{value}\")))}} :name :dup}})"
+                    "(deduce {{:when #{{(?form :syntax/form `(app/dup ?e ?t))}} \
+                     :assert #{{(?form :syntax/expansion* `(assert (?e :g/id \"{value}\")))}} :name :dup}})"
                 )
             };
             let middle = rest.len() / 2;
@@ -1405,16 +1405,16 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         }
         rest.insert(
             0,
-            "(deduce {:when #{(expand (app/cyc ?x))} :assert #{(syntax (app/cyd ?x))} \
-             :name :cyc})\n(deduce {:when #{(expand (app/cyd ?x))} \
-             :assert #{(syntax (app/cyc ?x))} :name :cyd})"
+            "(deduce {:when #{(?form :syntax/form `(app/cyc ?x))} :assert #{(?form :syntax/expansion* `(app/cyd ?x))} \
+             :name :cyc})\n(deduce {:when #{(?form :syntax/form `(app/cyd ?x))} \
+             :assert #{(?form :syntax/expansion* `(app/cyc ?x))} :name :cyd})"
                 .to_string(),
         );
         if steps {
             rest.insert(
                 0,
-                "(deduce {:when #{(expand (app/loop ?x))} \
-                 :assert #{(syntax (app/loop (?x)))} :name :loop})"
+                "(deduce {:when #{(?form :syntax/form `(app/loop ?x))} \
+                 :assert #{(?form :syntax/expansion* `(app/loop (?x)))} :name :loop})"
                     .to_string(),
             );
         }

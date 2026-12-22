@@ -128,13 +128,18 @@ impl Printer<'_> {
         let end = span.map(|span| span.end.back(1));
         match tree {
             // `'x`, where it was written so: the reader's sugar for
-            // `(quote x)`.
+            // `(quote x)`. A backtick before a form likewise, its sugar
+            // for `(quasiquote form)`.
             Syntax::Application(_, operand)
-                if note.is_some_and(|note| note.spelling.as_deref() == Some("'"))
+                if note.is_some_and(|note| matches!(note.spelling.as_deref(), Some("'" | "`")))
                     && operand.items.len() == 1
                     && operand.terms.is_empty() =>
             {
-                self.token(start, "'");
+                let mark = match note.and_then(|note| note.spelling.as_deref()) {
+                    Some("`") => "`",
+                    _ => "'",
+                };
+                self.token(start, mark);
                 self.tight = true;
                 path.push(Segment::Item(0));
                 self.node(&operand.items[0], path, false);

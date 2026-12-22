@@ -91,7 +91,7 @@ fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
 
 /// How many rules about syntax a fixture holds.
 fn definitions(fixture: &str) -> usize {
-    fixture.matches("(expand ").count()
+    fixture.matches(":syntax/form ").count()
 }
 
 /// How many times `part` stands in `forms`.
@@ -226,17 +226,17 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 #[dialog_common::test]
 fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
     let lets_be =
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{... ?retract}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
                                 :when #{... ?premise} ... _}))}
-         :assert #{(syntax (induce {:when    #{... ?premise}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}
          :name   :do/write})";
     assert!(KEYS.contains(lets_be));
     let keeps = KEYS.replace(
         lets_be,
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
-         :assert #{(syntax (induce {:assert #{(x:1 :item/made {... ?keys})}}))}
+        "(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
+         :assert #{(?f :syntax/expansion* `(induce {:assert #{(x:1 :item/made {... ?keys})}}))}
          :name   :do/write})",
     );
     let rules = expanded(

@@ -482,7 +482,7 @@ pub fn declarable(name: &str) -> bool {
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 21] = [
+pub const FORMS: [&str; 22] = [
     "concept",
     "claim",
     "command",
@@ -499,6 +499,7 @@ pub const FORMS: [&str; 21] = [
     "syntax",
     "refusal",
     "quote",
+    "quasiquote",
     "distinct",
     "dialog/position",
     "syntax/read",

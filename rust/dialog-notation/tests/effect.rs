@@ -1006,9 +1006,9 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             "(assert ",
         ),
         (
-            "(deduce {:when   #{(expand (app/mark))}
-                      :assert #{(syntax (assert (?todo :todo/seen true)
-                                          (?c :todo/toggle! {:item ?todo})))}
+            "(deduce {:when   #{(?f :syntax/form `(app/mark))}
+                      :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true)
+                                          (_ :todo/toggle! {:item ?todo})))}
                       :name   :app/mark})
              (app/mark)",
             "(assert ",
@@ -1018,10 +1018,10 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             "(assert ",
         ),
         (
-            "(deduce {:when   #{(expand (app/mark ?p))}
-                      :assert #{(syntax (assert (?todo :todo/seen true) ?p))}
+            "(deduce {:when   #{(?f :syntax/form `(app/mark ?todo ?p))}
+                      :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true) ?p))}
                       :name   :app/mark})
-             (app/mark (?c :todo/toggle! {:item ?todo}))",
+             (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
             "(assert ",
         ),
     ] {
