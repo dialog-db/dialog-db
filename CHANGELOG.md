@@ -14,77 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
-
-[#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
-#1011, #1129, #1245).
-
-Three faults of the rule engine:
-
-- A premise is read by an entity, by a layer, by a claim's cause, and a
-  direct read by its relation. A rule holding a constant of another kind
-  there, `"the": "p/b"` where `{"symbol:": "p/b"}` was meant or `"this": 5`,
-  compiled and committed, and then failed every read of what it concluded,
-  the rows of every other rule and stored fact among them. An induction
-  could fail every commit that woke it. It is now refused as it compiles.
-- A `type` constraint of integers alone bounded below by a number that is
-  not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
-- A rule that needs a relation derived (`needing`) lost the need when it
-  was written as JSON or as its descriptor, and came back as another rule.
-  `Branch::upgrade_rules` renames a rule's layer that way.
-
-What this changes for you:
-
-- New: `TypeError::UnreadableConstant { slot, value, expected }`, raised
-  under `when` or `unless` for a constant of another type than the slot it
-  stands in takes: the relation (a symbol), the entity, the layer or the
-  `cause` (a byte string) of a direct read, `this` of a concept, and the
-  layer a field of a concept is read in, whether the field names it or a
-  parameter does. A `cause` that is no byte string was ignored by some
-  reads, and is refused in all. An induction whose `the` is no constant
-  relation is refused as before, `TypeError::UnnamedRelation`.
-- A value of another type that reaches such a slot through a variable
-  matches nothing. Under `unless` it failed the read of the rule; now the
-  premise denies nothing.
-- A `type` constraint of integers counts a natural among them. A rule
-  demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
-  an integer or as a natural, and so does one demanding `{int}` beside a
-  `>= 0` of its own. Each derives it as a natural, as any variable a
-  comparison proves non-negative is read. The bound of a type still holds
-  no value back: `{int} >= 5` derives a stored 0 too. Write the comparison
-  as a premise of its own to have it hold.
-- Over a field declared `natural:`, `{int}`, `{int} >= -5`, `{int} <= 9`
-  and `{int}` beside `{uint}` derive what the field reads, where they
-  derived nothing.
-- Under `unless`, `{int}` now leaves out a value stored as a natural,
-  which it let through while `{int}` under `when` took it. A rule
-  demanding `{uint}` `unless` `{int}` derives nothing.
-- `InductiveRule::descriptor`, `InductiveRule::canonical_descriptor`,
-  `DeductiveRule::definition` and `DeductiveRule::canonical_descriptor`
-  carry `needs`, as does the JSON of either rule. A deduction of one
-  concept that needs a relation is written as its set of writes, since a
-  concept's descriptor has no place for a need.
-  `InductiveRule::concept_descriptor` is `None` for a rule that needs a
-  relation or is named as an effect.
-
-Why: what a check accepts must run, and a peer's rule must not fail a
-replica's reads or its commits. A rule's identity is what it says, so
-writing it out and reading it back may not change it.
-
-#### Compatibility and migration
-
-- A replica may hold a rule, its own or a peer's, that reads through a
-  constant naming nothing. A deduction of the kind failed the reads of what
-  it concludes, and an induction could stop the replica's commits. Either
-  is set aside and reported under `dialog.rule/invalid` and
-  `dialog.rule/error`, and the reads and the commits work again. One whose
-  constant `cause` was ignored, and which answered, answers nothing now.
-  Nothing is rewritten.
-- A stored rule demanding or denying an integer type keeps its body and
-  its identity and answers as above. A rule keeps the body and the
-  identity it had, one that needs a relation derived among them, so an
-  older release reads of them what it read before. Nothing to run.
-
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -1118,6 +1047,77 @@ in").
 - An older release reads what this one writes, as nothing new is
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
+
+### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
+
+[#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
+#1011, #1129, #1245).
+
+Three faults of the rule engine:
+
+- A premise is read by an entity, by a layer, by a claim's cause, and a
+  direct read by its relation. A rule holding a constant of another kind
+  there, `"the": "p/b"` where `{"symbol:": "p/b"}` was meant or `"this": 5`,
+  compiled and committed, and then failed every read of what it concluded,
+  the rows of every other rule and stored fact among them. An induction
+  could fail every commit that woke it. It is now refused as it compiles.
+- A `type` constraint of integers alone bounded below by a number that is
+  not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
+- A rule that needs a relation derived (`needing`) lost the need when it
+  was written as JSON or as its descriptor, and came back as another rule.
+  `Branch::upgrade_rules` renames a rule's layer that way.
+
+What this changes for you:
+
+- New: `TypeError::UnreadableConstant { slot, value, expected }`, raised
+  under `when` or `unless` for a constant of another type than the slot it
+  stands in takes: the relation (a symbol), the entity, the layer or the
+  `cause` (a byte string) of a direct read, `this` of a concept, and the
+  layer a field of a concept is read in, whether the field names it or a
+  parameter does. A `cause` that is no byte string was ignored by some
+  reads, and is refused in all. An induction whose `the` is no constant
+  relation is refused as before, `TypeError::UnnamedRelation`.
+- A value of another type that reaches such a slot through a variable
+  matches nothing. Under `unless` it failed the read of the rule; now the
+  premise denies nothing.
+- A `type` constraint of integers counts a natural among them. A rule
+  demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
+  an integer or as a natural, and so does one demanding `{int}` beside a
+  `>= 0` of its own. Each derives it as a natural, as any variable a
+  comparison proves non-negative is read. The bound of a type still holds
+  no value back: `{int} >= 5` derives a stored 0 too. Write the comparison
+  as a premise of its own to have it hold.
+- Over a field declared `natural:`, `{int}`, `{int} >= -5`, `{int} <= 9`
+  and `{int}` beside `{uint}` derive what the field reads, where they
+  derived nothing.
+- Under `unless`, `{int}` now leaves out a value stored as a natural,
+  which it let through while `{int}` under `when` took it. A rule
+  demanding `{uint}` `unless` `{int}` derives nothing.
+- `InductiveRule::descriptor`, `InductiveRule::canonical_descriptor`,
+  `DeductiveRule::definition` and `DeductiveRule::canonical_descriptor`
+  carry `needs`, as does the JSON of either rule. A deduction of one
+  concept that needs a relation is written as its set of writes, since a
+  concept's descriptor has no place for a need.
+  `InductiveRule::concept_descriptor` is `None` for a rule that needs a
+  relation or is named as an effect.
+
+Why: what a check accepts must run, and a peer's rule must not fail a
+replica's reads or its commits. A rule's identity is what it says, so
+writing it out and reading it back may not change it.
+
+#### Compatibility and migration
+
+- A replica may hold a rule, its own or a peer's, that reads through a
+  constant naming nothing. A deduction of the kind failed the reads of what
+  it concludes, and an induction could stop the replica's commits. Either
+  is set aside and reported under `dialog.rule/invalid` and
+  `dialog.rule/error`, and the reads and the commits work again. One whose
+  constant `cause` was ignored, and which answered, answers nothing now.
+  Nothing is rewritten.
+- A stored rule demanding or denying an integer type keeps its body and
+  its identity and answers as above. A rule keeps the body and the
+  identity it had, one that needs a relation derived among them, so an
+  older release reads of them what it read before. Nothing to run.
 
 ### `(retract (s :a _))` retracts every fact it matches
 
