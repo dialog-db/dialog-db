@@ -89,6 +89,8 @@ Three kinds of narrowing, the agent's sorting:
 
 Decided, Irakli: "reuse type names, (text ?x) in any rule". The value types a claim declares (`text`, `natural`, `integer`, `float`, `boolean`, `entity`, `bytes`, `symbol`, the sized numbers) are tests usable in any rule's premises. Taken with it: a part of a form that is a constant binds its value, so `(text ?text)` tests it as any value; a part that is not a constant binds the form, tested by kinds forms add (a variable, an application, a list; spelling to settle). The backtick spelling is taken as confirmed by Irakli writing it in his example.
 
+Irakli: "We already use that spelling in type refinement like :foo/bar (text ?t)". Checked: a read refines the type of its value in place, `(select (?p :a/any (text ?x)) (?q :a/n ?x))` (`tests/joined_reads.rs`), and so does an `induce`'s premise (`tests/phases.rs`). The test is that spelling; whether it is written in place in a form's pattern, `~(text ?text)`, or as a premise of its own is the next question.
+
 Calls the agent takes to unblock, to confirm:
 - Expansion that does not end (a macro whose expansion holds itself) is refused at the check by a bound on the work a form may take, the same in every order, as today's expander bounds it.
 - Two expansions of one form differ when what they compile to differs, compared by canonical rule identity, which already ignores names and order and closes a rule over its equalities.
