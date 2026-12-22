@@ -234,6 +234,8 @@ Decided, Irakli (2026-12-22), "yes, commands only at top level, identical create
 
 Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either all applies or nothing does." The specification says "source text" for what is evaluated at once, not "document", which he found unclear.
 
+Decided, Irakli (2026-12-22, "yes"): a macro sees every claim written in the same source text, wherever it is, and an answer that depends on a claim another macro in that source produces is an error. Refined by the agent while writing it, to confirm: no error when the form that asked produces an equal claim itself. Without this, two `concept` forms for one relation, which are alternatives (R14), would refuse each other.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:

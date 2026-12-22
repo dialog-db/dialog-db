@@ -402,8 +402,18 @@ whose premises read any other fact is refused when it is asserted.
 So two replicas that compile the same text with different claims in force can
 compile it to different records. Each compiled record is kept as it is.
 
-Open: whether a claim that the same source text declares counts as in force while
-the source text is compiled.
+The claims in force include every claim written in the same source text, at any
+place in it. So a claim and a form that depends on it give the same result
+together as they give one after the other.
+
+A claim that an expansion gives is not in force while its source text is
+compiled. An implementation must report an error when a rule tested for a claim
+of a relation, found none, and another form of the same source text then
+expanded to one. The error names both forms, and says to write the claim or to
+evaluate that form first. There is no error when the form that made the test
+expands to an equal claim itself, because the result is the same either way. For
+example, two `concept` forms for `:bug/open` each expand to its claim, and the
+two equal claims are one.
 
 ## What is kept after compilation
 
@@ -544,6 +554,24 @@ not.
 Setup: compile `(:bug/close! {:ident "BUG-15"})` with any rules about syntax in
 force. Pass: no expansion is derived for that form, and it is not reported as
 unmatched.
+
+### A rule sees a claim written after its form
+
+Setup: a source text with a `concept` for `:bug/open`, followed by a claim for
+`:bug/open`. Pass: the `concept` expands to a rule and no claim, in every order
+of the two forms, and as when the claim is evaluated first.
+
+### Two forms that expand to one claim agree
+
+Setup: a source text with two `concept` forms for `:bug/open`, and no claim for
+it. Pass: there is no error. The result is one claim and two rules.
+
+### A test that another expansion would change is refused
+
+Setup: a rule expands `(app/label ?r)` one way when `?r` is claimed and another
+way when it is not. A source text has `(app/label :bug/open)` and a `concept` for
+`:bug/open`, and no claim for it is in force. Pass: the error names both forms, in every
+order of the two. With the claim written out, the source text compiles.
 
 ### One refused form stops the whole source text
 
