@@ -16,8 +16,9 @@ says how to cut a release.
 
 ### Breaking: a rule is found by the identifier and the type it concludes, and only a cycle typing a relation twice sets a rule aside
 
-#TBD (milestone 1.2, C5-2a; R54 in `design/notation-requirements.md`;
-decision D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
+[#1229](https://github.com/dialog-db/dialog-db/pull/1229) (fixes #1212;
+milestone 1.2, C5-2a; R54 in `design/notation-requirements.md`; decision
+D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
 
 A rule was found by the relation it concludes alone
 (`dialog.rule/derives` is `on:<domain>/<name>`), so two rules that
