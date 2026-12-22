@@ -1,7 +1,7 @@
 ; The core form, and the forms over it, as rules about syntax over the
 ; notation's core forms, `induce` and `deduce`.
 ;
-;   (do {:effect #{(assert fact) (retract fact) (derive fact)}
+;   (app/do {:effect #{(assert fact) (retract fact) (derive fact)}
 ;        :when #{premise …}
 ;        … other keys})
 ;
@@ -13,18 +13,18 @@
 
 ; The effects are taken one a step into a set for each kind: the
 ; asserted facts, the retracted and the derived.
-(deduce {:when   #{(expand (do {:effect #{(assert ?fact) ... ?effect} :assert #{... ?assert} ... ?keys}))}
-         :assert #{(syntax (do {:effect #{... ?effect} :assert #{?fact ... ?assert} ... ?keys}))}
+(deduce {:when   #{(expand (app/do {:effect #{(assert ?fact) ... ?effect} :assert #{... ?assert} ... ?keys}))}
+         :assert #{(syntax (app/do {:effect #{... ?effect} :assert #{?fact ... ?assert} ... ?keys}))}
          :name   :effect/assert})
-(deduce {:when   #{(expand (do {:effect #{(retract ?fact) ... ?effect} :retract #{... ?retract} ... ?keys}))}
-         :assert #{(syntax (do {:effect #{... ?effect} :retract #{?fact ... ?retract} ... ?keys}))}
+(deduce {:when   #{(expand (app/do {:effect #{(retract ?fact) ... ?effect} :retract #{... ?retract} ... ?keys}))}
+         :assert #{(syntax (app/do {:effect #{... ?effect} :retract #{?fact ... ?retract} ... ?keys}))}
          :name   :effect/retract})
-(deduce {:when   #{(expand (do {:effect #{(derive ?fact) ... ?effect} :deduce #{... ?deduce} ... ?keys}))}
-         :assert #{(syntax (do {:effect #{... ?effect} :deduce #{?fact ... ?deduce} ... ?keys}))}
+(deduce {:when   #{(expand (app/do {:effect #{(derive ?fact) ... ?effect} :deduce #{... ?deduce} ... ?keys}))}
+         :assert #{(syntax (app/do {:effect #{... ?effect} :deduce #{?fact ... ?deduce} ... ?keys}))}
          :name   :effect/derive})
 
 ; Then, as in the other shape: writing and deducing, the two forms.
-(deduce {:when   #{(expand (do {:assert #{?first ... ?assert} :retract #{... ?retract}
+(deduce {:when   #{(expand (app/do {:assert #{?first ... ?assert} :retract #{... ?retract}
                                 :deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :assert  #{?first ... ?assert}
@@ -32,7 +32,7 @@
                    (syntax (deduce {:when   #{... ?premise}
                                     :assert #{?fact ... ?deduce}}))}
          :name   :do/both})
-(deduce {:when   #{(expand (do {:assert #{... ?assert} :retract #{?first ... ?retract}
+(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{?first ... ?retract}
                                 :deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
@@ -42,13 +42,13 @@
          :name   :do/both-retracting})
 
 ; Deducing alone.
-(deduce {:when   #{(expand (do {:deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
+(deduce {:when   #{(expand (app/do {:deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
          :assert #{(syntax (deduce {:when   #{... ?premise}
                                     :assert #{?fact ... ?deduce}}))}
          :name   :do/deduce})
 
 ; Writing alone.
-(deduce {:when   #{(expand (do {:assert #{... ?assert} :retract #{... ?retract}
+(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{... ?retract}
                                 :when #{... ?premise} ... _}))}
          :assert #{(syntax (induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
@@ -59,21 +59,21 @@
 ; premises; the keyword pairs are keys of the `do`.
 
 ; Asserting several facts.
-(deduce {:when   #{(expand (assert-each #{... ?fact} ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}}))}
+(deduce {:when   #{(expand (app/assert-each #{... ?fact} ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (app/do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}}))}
          :name   :assert-each})
 
 ; Retracting several facts.
-(deduce {:when   #{(expand (retract-each #{... ?fact} ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (do {:effect #{... (retract ?fact)} :when #{... ?premise} ... {?key ?value}}))}
+(deduce {:when   #{(expand (app/retract-each #{... ?fact} ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (app/do {:effect #{... (retract ?fact)} :when #{... ?premise} ... {?key ?value}}))}
          :name   :retract-each})
 
 ; Deducing several facts.
-(deduce {:when   #{(expand (derive-each #{... ?fact} ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (do {:effect #{... (derive ?fact)} :when #{... ?premise} ... {?key ?value}}))}
+(deduce {:when   #{(expand (app/derive-each #{... ?fact} ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (app/do {:effect #{... (derive ?fact)} :when #{... ?premise} ... {?key ?value}}))}
          :name   :derive-each})
 
 ; Deducing one fact.
-(deduce {:when   #{(expand (derive ?fact ... {?key ?value} ... ?premise)) (:fact ?fact)}
-         :assert #{(syntax (do {:effect #{(derive ?fact)} :when #{... ?premise} ... {?key ?value}}))}
+(deduce {:when   #{(expand (app/derive ?fact ... {?key ?value} ... ?premise)) (:fact ?fact)}
+         :assert #{(syntax (app/do {:effect #{(derive ?fact)} :when #{... ?premise} ... {?key ?value}}))}
          :name   :derive})
