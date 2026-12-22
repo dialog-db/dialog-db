@@ -809,16 +809,11 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
-    /// The rules the staged layers withdraw, where this environment reads
-    /// the rules a commit leaves ([`judging`](Self::judging)); `None` for
-    /// every other read.
-    judging: Option<Arc<Withdrawn>>,
+    /// Whether this environment reads the rules a commit leaves
+    /// ([`judging`](Self::judging)), as no evaluation does.
+    judging: bool,
     env: &'a Erased,
 }
-
-/// The rules each staged layer withdraws, by the layer's position: those a
-/// fact finding which ([`source_attr`], [`derives_attr`]) it retracts.
-type Withdrawn = Vec<HashSet<Entity>>;
 
 /// What evaluation keeps between queries, the outputs of cached formulas
 /// above all, is held by the environment the query runs in.
@@ -947,7 +942,7 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             fetches: Arc::default(),
             memo: Memo::default(),
-            judging: None,
+            judging: false,
             env,
         }
     }
@@ -1142,19 +1137,7 @@ impl<'a> QueryEnv<'a> {
     /// written later may derive it, and a commit is judged alike whichever
     /// came first. No evaluation reads rules so.
     pub(crate) fn judging(mut self) -> Self {
-        let (source, derives) = (source_attr(), derives_attr());
-        self.judging = Some(Arc::new(
-            self.layers
-                .iter()
-                .map(|layer| {
-                    layer
-                        .retracted()
-                        .filter(|fact| fact.the == source || fact.the == derives)
-                        .map(|fact| fact.of.clone())
-                        .collect()
-                })
-                .collect(),
-        ));
+        self.judging = true;
         self
     }
 
@@ -1162,17 +1145,17 @@ impl<'a> QueryEnv<'a> {
     /// environment is [`judging`](Self::judging). One that writes the rule
     /// again holds it itself.
     fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
-        let Some(withdrawn) = &self.judging else {
+        if !self.judging {
             return false;
-        };
+        }
         let entity = match rule {
             Ok((rule, _)) => &rule.this(),
             Err((entity, _)) => entity,
         };
-        self.layers
-            .iter()
-            .zip(withdrawn.iter())
-            .any(|(layer, withdrawn)| withdrawn.contains(entity) && bound(layer))
+        self.layers.iter().any(|layer| {
+            (layer.retracts(&source_attr(), entity) || layer.retracts(&derives_attr(), entity))
+                && bound(layer)
+        })
     }
 
     /// The staged layers holding writes bound for the primary: the
@@ -1454,7 +1437,7 @@ impl Clone for QueryEnv<'_> {
             layers: self.layers.clone(),
             format: self.format.clone(),
             demand: self.demand.clone(),
-            judging: self.judging.clone(),
+            judging: self.judging,
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
@@ -2760,7 +2743,9 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             return Ok(self.continuing(&concept, bundle));
         }
         let first_read = self.shared.reads().len();
-        let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
+        // Boxed: nearly every read finds the rule set above, and its
+        // future holds none of what assembling one takes.
+        let (bundle, skipped) = Box::pin(self.assemble_bundle(&input, &key, under)).await?;
         self.report_skipped(&skipped);
         if let Some(cache) = cache {
             cache.record_bundle(
@@ -3176,12 +3161,13 @@ impl QueryEnv<'_> {
             .await?;
         // The analysis draws its graph over the rules of every type.
         let program = self
-            .program(vec![(
-                input.clone(),
-                every.as_deref().unwrap_or(&bundle).clone(),
-            )])
+            .program_of(input, every.as_deref().unwrap_or(&bundle))
             .await?;
-        self.refuse_laid_recursion(&program).await?;
+        // Boxed, as is what a commit's walk adds to `program`: a query
+        // laying no rule, nearly every one, carries none of it.
+        if !self.overlay.is_empty() {
+            Box::pin(self.refuse_laid_recursion(&program)).await?;
+        }
         let analysis = program.analysis();
         analysis.check(input)?;
         // A read of a relation on a cycle evaluates the cycle's rules of
@@ -3833,7 +3819,7 @@ impl<'a> QueryEnv<'a> {
         // Nearly every rule needs nothing derived: those are taken as
         // gathered, with nothing asked and nothing copied. A commit is
         // judged by every rule held, what it needs derived or not.
-        if self.judging.is_some() || gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
+        if self.judging || gathered.iter().all(|(rule, _)| rule.needs().is_empty()) {
             return Ok(gathered);
         }
         let mut resolved = Vec::with_capacity(gathered.len());
@@ -3909,7 +3895,7 @@ impl<'a> QueryEnv<'a> {
         for (line, source) in self.sources.iter().enumerate() {
             let mut durable = self.durable_rules(source, index, key).await?;
             let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
-            if self.judging.is_some() {
+            if self.judging {
                 durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));
                 let overlay = self.overlay_layer(line);
                 overlaid
@@ -4435,7 +4421,11 @@ impl<'a> QueryEnv<'a> {
                 let (bundle, every) = self
                     .resolve_bundles(root, plan_cache, &mut Vec::new())
                     .await?;
-                Ok::<_, EvaluationError>((root.clone(), every.map_or(bundle, |every| *every)))
+                Ok::<_, EvaluationError>((
+                    ProgramAnalysis::node(root),
+                    root.clone(),
+                    every.map_or(bundle, |every| *every),
+                ))
             }
         }))
         .await?;
@@ -4453,6 +4443,38 @@ impl<'a> QueryEnv<'a> {
         Ok(self.program_from(roots).await?.typed_cycles())
     }
 
+    /// Queue the keyed collections the rules of `bundle` read an entry of
+    /// under the entry's own relation, where some rule concludes entries of
+    /// them. A read of `domain/key` is one of the entry under `key` of the
+    /// collection over `domain` to the analysis, where the walk reached the
+    /// collection's rules. A read evaluates none of them unless rewritten
+    /// to, and walks to none; a commit is judged alike from wherever its
+    /// walk starts, so it walks to them from each such read.
+    async fn collections_read(
+        &self,
+        derivations: &mut Option<Derivations>,
+        bundle: &ConceptRules,
+        queue: &mut Vec<ConceptDescriptor>,
+    ) -> Result<(), EvaluationError> {
+        let derivations = match derivations {
+            Some(derivations) => derivations,
+            None => derivations.insert(self.derivations().await?),
+        };
+        if derivations.contains(COLLECTED) {
+            queue.extend(
+                bundle
+                    .rules()
+                    .flat_map(ProgramAnalysis::reads_entries)
+                    .filter(|entries| {
+                        entries
+                            .attribute_field()
+                            .is_some_and(|(_, field)| derives(derivations, field.the()))
+                    }),
+            );
+        }
+        Ok(())
+    }
+
     /// The program analysis over the rule set reachable from `root`, whose
     /// rules `root_bundle` holds.
     async fn program_analysis(
@@ -4460,13 +4482,27 @@ impl<'a> QueryEnv<'a> {
         root: &ConceptDescriptor,
         root_bundle: &ConceptRules,
     ) -> Result<Arc<ProgramAnalysis>, EvaluationError> {
-        Ok(self
-            .program(vec![(root.clone(), root_bundle.clone())])
-            .await?
-            .analysis())
+        Ok(self.program_of(root, root_bundle).await?.analysis())
     }
 
-    /// The rule set reachable from `roots`, each given with its rules:
+    /// The rule set reachable from `root`, whose rules `root_bundle`
+    /// holds.
+    fn program_of(
+        &self,
+        root: &ConceptDescriptor,
+        root_bundle: &ConceptRules,
+    ) -> impl Future<Output = Result<Program, EvaluationError>> {
+        let mut entries = Vec::new();
+        entries.extend([(
+            ProgramAnalysis::node(root),
+            root.clone(),
+            root_bundle.clone(),
+        )]);
+        self.program(entries)
+    }
+
+    /// The rule set reachable from the concepts `entries` holds, each once,
+    /// by its node, with its rules:
     /// every concept referenced (transitively) by a resolved rule's
     /// concept premises contributes its own resolved rules, so
     /// cycles that span concepts — including ones closed entirely by
@@ -4477,7 +4513,7 @@ impl<'a> QueryEnv<'a> {
     /// cheap after the first query at a given head.
     async fn program(
         &self,
-        roots: Vec<(ConceptDescriptor, ConceptRules)>,
+        mut entries: Vec<(Entity, ConceptDescriptor, ConceptRules)>,
     ) -> Result<Program, EvaluationError> {
         // What each rule's body reads, as the analysis draws its edges
         // (`ProgramAnalysis::reads`): a concept premise's concept, and an
@@ -4499,29 +4535,8 @@ impl<'a> QueryEnv<'a> {
             bundle: &ConceptRules,
             queue: &mut Vec<ConceptDescriptor>,
         ) -> Result<(), EvaluationError> {
-            // A read of `domain/key` is one of the entry under `key` of
-            // the collection over `domain` to the analysis, where the
-            // walk reached the collection's rules. A read evaluates none
-            // of them unless rewritten to, and walks to none; a commit is
-            // judged alike from wherever its walk starts, so it walks to
-            // them from each such read.
-            if env.judging.is_some() {
-                let derivations = match derivations {
-                    Some(derivations) => derivations,
-                    None => derivations.insert(env.derivations().await?),
-                };
-                if derivations.contains(COLLECTED) {
-                    queue.extend(
-                        bundle
-                            .rules()
-                            .flat_map(ProgramAnalysis::reads_entries)
-                            .filter(|entries| {
-                                entries
-                                    .attribute_field()
-                                    .is_some_and(|(_, field)| derives(derivations, field.the()))
-                            }),
-                    );
-                }
+            if env.judging {
+                Box::pin(env.collections_read(derivations, bundle, queue)).await?;
             }
             let implicit = bundle.rules().count() - bundle.installed().len();
             for rule in bundle.rules().take(implicit) {
@@ -4559,22 +4574,16 @@ impl<'a> QueryEnv<'a> {
             Ok(())
         }
 
-        let mut entries: Vec<(Entity, ConceptDescriptor, ConceptRules)> = Vec::new();
         let mut seen = HashSet::new();
         let mut queue = Vec::new();
         // The analysis reads premises and never plans, so what is resolved
         // here shares a root's plan cache.
-        let plan_cache = roots
+        let plan_cache = entries
             .first()
-            .map(|(_, bundle)| bundle.plan_cache().clone())
+            .map(|(_, _, bundle)| bundle.plan_cache().clone())
             .unwrap_or_default();
 
-        for (root, bundle) in roots {
-            let node = ProgramAnalysis::node(&root);
-            if seen.insert(node.clone()) {
-                entries.push((node, root, bundle));
-            }
-        }
+        seen.extend(entries.iter().map(|(node, _, _)| node.clone()));
         for (_, _, bundle) in &entries {
             referenced(self, &mut derivations, &seen, bundle, &mut queue).await?;
         }

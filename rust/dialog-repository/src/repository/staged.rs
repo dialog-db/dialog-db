@@ -408,10 +408,17 @@ impl Staged {
         }
     }
 
-    /// Every fact the transaction retracted, one it asserted again since
-    /// among them.
-    pub(crate) fn retracted(&self) -> impl Iterator<Item = &Fact> {
-        self.0.retracted.values()
+    /// Whether the transaction retracted a fact of `of` under `the`, one
+    /// it asserted again since among them.
+    pub(crate) fn retracts(&self, the: &Relation, of: &Entity) -> bool {
+        // A sort key is the attribute, the entity and the value, in turn.
+        let (the, of) = (the.as_str().as_bytes(), of.as_str().as_bytes());
+        let first: SortKey = (the.to_vec(), of.to_vec(), Vec::new());
+        self.0
+            .retracted
+            .range(first..)
+            .next()
+            .is_some_and(|((attribute, entity, _), _)| attribute == the && entity == of)
     }
 
     /// Mark the rules written as ones the line holds already, in the

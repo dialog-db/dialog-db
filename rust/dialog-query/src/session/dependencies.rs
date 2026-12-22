@@ -77,6 +77,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
 use crate::types::{Any, Type};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
 
@@ -687,10 +688,13 @@ impl Node {
 }
 
 /// One rule's dependency edges: the identity it can be quarantined by
-/// (`None` for a concept's implicit rule), when it was installed, the
-/// node it concludes, and the nodes its body reads.
+/// ([`rule`](RuleEdges::rule)), when it was installed, the node it
+/// concludes, and the nodes its body reads.
 struct RuleEdges<'a> {
-    rule: Option<Entity>,
+    /// Whether the rule is one of the installed rules of its concept.
+    of_installed: bool,
+    /// The rule's identity, once asked for.
+    identity: OnceCell<Option<Entity>>,
     installed: Installed,
     concept: Node,
     /// The node of the concept whose rule set holds the rule: `concept`,
@@ -701,6 +705,21 @@ struct RuleEdges<'a> {
     /// concludes and reads under a type is read from it where its node
     /// is on a cycle ([`Graph::typed_recursion`]).
     source: Option<&'a DeductiveRule>,
+}
+
+impl RuleEdges<'_> {
+    /// The identity the rule can be quarantined by; `None` for a concept's
+    /// implicit rule. Computed when first asked: only a rule of a cycle is
+    /// asked, or any once some rule is set aside, and most programs have
+    /// neither.
+    fn rule(&self) -> Option<&Entity> {
+        self.identity
+            .get_or_init(|| match self.of_installed {
+                true => self.source.and_then(DeductiveRule::compiled_identity),
+                false => None,
+            })
+            .as_ref()
+    }
 }
 
 /// How the analysis tells the entries of a keyed collection apart.
@@ -875,7 +894,8 @@ impl<'a> Entries<'a> {
             .concluded
             .iter()
             .map(|(whole, (entries, any))| RuleEdges {
-                rule: None,
+                of_installed: false,
+                identity: OnceCell::new(),
                 installed: Installed::Builtin,
                 concept: Node::Concept(whole.clone()),
                 bundle: whole.clone(),
@@ -956,10 +976,10 @@ impl Graph {
             .map(|node| (node.clone(), Vec::new()))
             .collect();
         for rule in rules {
-            if rule
-                .rule
-                .as_ref()
-                .is_some_and(|id| quarantined.iter().any(|set_aside| set_aside.rule == *id))
+            if !quarantined.is_empty()
+                && rule
+                    .rule()
+                    .is_some_and(|id| quarantined.iter().any(|set_aside| set_aside.rule == *id))
             {
                 continue;
             }
@@ -1019,8 +1039,7 @@ impl Graph {
         for rule in rules {
             if !members.contains(&rule.concept)
                 || rule
-                    .rule
-                    .as_ref()
+                    .rule()
                     .is_some_and(|id| quarantined.iter().any(|set_aside| set_aside.rule == *id))
             {
                 continue;
@@ -1028,7 +1047,7 @@ impl Graph {
             for (target, polarity) in &rule.edges {
                 if polarity.tests_absence() && members.contains(target) {
                     tests.push(AbsenceTest {
-                        owner: rule.rule.clone(),
+                        owner: rule.rule().cloned(),
                         target: target.clone(),
                         polarity: *polarity,
                     });
@@ -1090,8 +1109,7 @@ impl Graph {
             return None;
         }
         let set_aside = |rule: &RuleEdges<'_>| {
-            rule.rule
-                .as_ref()
+            rule.rule()
                 .is_some_and(|id| quarantined.iter().any(|aside| aside.rule == *id))
         };
         let given = self.given_on_cycles(rules, selecting_typed, &set_aside);
@@ -1129,7 +1147,7 @@ impl Graph {
                         .filter(|rule| rule.installed != Installed::Builtin && !set_aside(rule))
                         .filter(|rule| in_component(&rule.concept))
                         .filter(|rule| rule.edges.iter().any(|(target, _)| in_component(target)))
-                        .filter_map(|rule| rule.rule.as_ref())
+                        .filter_map(|rule| rule.rule())
                         .min()
                 })
                 .cloned();
@@ -1138,7 +1156,7 @@ impl Graph {
             };
             let concept = rules
                 .iter()
-                .filter(|edges| edges.rule.as_ref() == Some(&rule))
+                .filter(|edges| edges.rule() == Some(&rule))
                 .map(|edges| &edges.bundle)
                 .min()?
                 .clone();
@@ -1193,12 +1211,12 @@ impl Graph {
             let component = self.component[at];
             // An installed rule's head gives the relation it concludes
             // its type; a concept's implicit rule concludes none.
-            if rule.rule.is_some()
+            if rule.rule().is_some()
                 && let Some(kind) = concluded_type(source)
             {
                 given.entry(rule.concept.clone()).or_default().push((
                     kind,
-                    rule.rule.as_ref(),
+                    rule.rule(),
                     &rule.installed,
                 ));
             }
@@ -1214,11 +1232,10 @@ impl Graph {
                     .is_some_and(|&index| self.component[index] == component)
                     && rule.edges.iter().any(|(read, _)| *read == node)
                 {
-                    given.entry(node).or_default().push((
-                        kind,
-                        rule.rule.as_ref(),
-                        &rule.installed,
-                    ));
+                    given
+                        .entry(node)
+                        .or_default()
+                        .push((kind, rule.rule(), &rule.installed));
                 }
             }
         }
@@ -1251,7 +1268,7 @@ impl Graph {
         // The rules concluding into each component, gathered once.
         let mut concluding: HashMap<usize, BTreeMap<Entity, Entity>> = HashMap::new();
         for rule in rules {
-            if let (Some(id), Some(&at)) = (&rule.rule, self.index_of.get(&rule.concept)) {
+            if let (Some(id), Some(&at)) = (rule.rule(), self.index_of.get(&rule.concept)) {
                 concluding
                     .entry(self.component[at])
                     .or_default()
@@ -1392,7 +1409,8 @@ impl<'a, 'w> Edges<'a, 'w> {
 
         let mut rules: Vec<RuleEdges<'_>> = Vec::with_capacity(rule_count);
         let mut aliases: HashMap<Entity, Entity> = HashMap::with_capacity(bundles.len() * 2);
-        let mut pending: VecDeque<ConceptDescriptor> = VecDeque::new();
+        // Each concept read, with its node.
+        let mut pending: VecDeque<(Node, ConceptDescriptor)> = VecDeque::new();
         let mut concluded: HashSet<Node> = HashSet::with_capacity(bundles.len());
         let mut entries = Entries::new(whole);
 
@@ -1436,18 +1454,18 @@ impl<'a, 'w> Edges<'a, 'w> {
                     let raw = rule_edges(rule);
                     let mut out = Vec::with_capacity(raw.len());
                     for (target, key, polarity) in raw {
-                        aliases.insert(target.this(), ProgramAnalysis::node(&target));
+                        let target_node = ProgramAnalysis::node(&target);
+                        aliases.insert(target.this(), target_node.clone());
                         entries.push_reads(&target, key.as_ref(), &own_rules, polarity, &mut out);
-                        pending.push_back(target);
+                        pending.push_back((Node::Concept(target_node), target));
                     }
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
                         .unwrap_or(Installed::Builtin);
                     rules.push(RuleEdges {
-                        rule: (position >= implicit)
-                            .then(|| rule.compiled_identity())
-                            .flatten(),
+                        of_installed: position >= implicit,
+                        identity: OnceCell::new(),
                         installed,
                         concept: node,
                         bundle: entity.clone(),
@@ -1474,17 +1492,17 @@ impl<'a, 'w> Edges<'a, 'w> {
                     for (target, _, polarity) in raw {
                         let target_node = ProgramAnalysis::node(&target);
                         aliases.insert(target.this(), target_node.clone());
-                        out.push((Node::Concept(target_node), polarity));
-                        pending.push_back(target);
+                        let target_node = Node::Concept(target_node);
+                        out.push((target_node.clone(), polarity));
+                        pending.push_back((target_node, target));
                     }
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
                         .unwrap_or(Installed::Builtin);
                     rules.push(RuleEdges {
-                        rule: (position >= implicit)
-                            .then(|| rule.compiled_identity())
-                            .flatten(),
+                        of_installed: position >= implicit,
+                        identity: OnceCell::new(),
                         installed,
                         concept: node.clone(),
                         bundle: entity.clone(),
@@ -1501,9 +1519,7 @@ impl<'a, 'w> Edges<'a, 'w> {
         // The relations a concept's selecting read reads under a type:
         // the concept, the relation, the type.
         let mut selecting_typed: Vec<(Node, Node, Type)> = Vec::new();
-        while let Some(descriptor) = pending.pop_front() {
-            let entity = ProgramAnalysis::node(&descriptor);
-            let node = Node::Concept(entity);
+        while let Some((node, descriptor)) = pending.pop_front() {
             if concluded.contains(&node) || selecting.contains_key(&node) {
                 continue;
             }
@@ -1511,11 +1527,12 @@ impl<'a, 'w> Edges<'a, 'w> {
             for (target, polarity) in selecting_edges(&descriptor, derived) {
                 let target_node = ProgramAnalysis::node(&target);
                 aliases.insert(target.this(), target_node.clone());
+                let target_node = Node::Concept(target_node);
                 if let Some(kind) = read_type(&target) {
-                    selecting_typed.push((node.clone(), Node::Concept(target_node.clone()), kind));
+                    selecting_typed.push((node.clone(), target_node.clone(), kind));
                 }
-                out.push((Node::Concept(target_node), polarity));
-                pending.push_back(target);
+                out.push((target_node.clone(), polarity));
+                pending.push_back((target_node, target));
             }
             selecting.insert(node, out);
         }
@@ -1677,7 +1694,12 @@ impl ProgramAnalysis {
         let mut whole: HashSet<Entity> = HashSet::new();
         loop {
             match Self::analyze_entries(&bundles, &derived, &whole) {
-                Ok(analysis) => return analysis,
+                Ok(analysis) => {
+                    return ProgramAnalysis {
+                        derived,
+                        ..analysis
+                    };
+                }
                 Err(folded) => whole.extend(folded),
             }
         }
@@ -1745,7 +1767,7 @@ impl ProgramAnalysis {
             };
             let members: HashSet<&Node> = cycle.iter().collect();
             let live = |rule: &RuleEdges<'_>| -> Option<Entity> {
-                let id = rule.rule.clone()?;
+                let id = rule.rule().cloned()?;
                 (!quarantined.iter().any(|set_aside| set_aside.rule == id)).then_some(id)
             };
             // The rules of the cycle that read the cycle, by the node
@@ -1815,7 +1837,7 @@ impl ProgramAnalysis {
             };
             let concept = rules
                 .iter()
-                .filter(|edges| edges.rule.as_ref() == Some(&rule))
+                .filter(|edges| edges.rule() == Some(&rule))
                 .map(|edges| &edges.bundle)
                 .min()
                 .expect("the chosen rule is one of the program's")
@@ -1913,7 +1935,8 @@ impl ProgramAnalysis {
             absences,
             quarantined,
             violations,
-            derived: derived.clone(),
+            // The caller's, which it gives the analysis it keeps.
+            derived: HashSet::new(),
         })
     }
 
