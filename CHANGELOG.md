@@ -978,8 +978,11 @@ were answered in the name's layer. A row the recursion gives after more
 than one hop is placed by its last hop alone: the layers of the earlier
 hops are neither counted nor reported (#1148).
 
-A rule or a concept that reads such a definition `:in _` is placed as the
-definition is, however many are between it and the read.
+A rule or a concept that reads such a definition `:in _` is placed by
+every layer the row it reads was read from, however many rules are
+between. Where a value is deduced in several ways, `:in _` reads it as
+one of them, as it reads a claim that stands in two layers as one: the
+definition can answer the value in a layer where its reader does not.
 
 What this changes for you:
 
