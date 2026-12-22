@@ -111,12 +111,15 @@ the text. `source:H` only names it, so a span stays exact for the text it was
 read from.
 
 When part of the text does not read, the reader reports an error at the first
-span that it cannot read.
+span that it cannot read. The source text is then refused, as the section "A
+change of source is atomic" states.
 
-Open: whether the forms that read before that span are compiled, and the layout
-and the hash function that name a tree. The exploration records the tree's
-layout as Dialog's composite value, in
-[design-clauses.md](../macros/design-clauses.md).
+A tree is one composite value of Dialog, a map as the table above gives it.
+`form:F` is the hash that Dialog gives to a composite value. The members of a
+map or a set in the text are hashed by their content, so the order they are
+written in does not change `F`. The items of a list and of an application keep
+their order. The names of variables are part of the tree, so `(app/a ?x)` and
+`(app/a ?y)` are two forms. They can still compile to one record.
 
 ## Rules about syntax
 
@@ -177,8 +180,19 @@ This rule turns a `concept` whose relation has a short name into a `deduce`:
   (unless (relation ?r)))
 ```
 
-Open: the tests for kinds of node, such as a variable or an application, and
-their spelling.
+These premises test the kind of node that a variable is bound to:
+
+| Premise | Holds for |
+| ------- | --------- |
+| `(variable ?x)` | a variable |
+| `(application ?x)` | a form with an operator |
+| `(map ?x)` | a map written with keys, `{:title ?t}` |
+| `(set ?x)` | a set, `#{…}` |
+| `(list ?x)` | a list, `[…]` |
+| `(fact ?x)` | a fact, with its subject or without one |
+
+A test holds for the node as it is written. So `(text ?x)` does not hold for a
+variable, because the text says nothing about its value.
 
 ### Variables an expansion introduces
 
@@ -194,9 +208,12 @@ Each use of the rule gets a variable that no other part of the compiled form
 uses. A rule whose expansion holds a variable that no premise binds is refused
 when it is asserted, with an error at that variable.
 
-Open: how the fresh name is derived. The exploration proposes the content of
-the form, the path of the node in its parent and the hint, and never an order
-or an arrival.
+The name is derived from the entity of the form being expanded, the path of that
+form in the top-level form, and the hint. It never depends on the order that
+rules are tried in, or on what arrived first. The name must be one that a reader
+cannot read, so that no author can write it. Two `syntax/fresh` premises with
+one hint, in one rule, give one variable. A rule that needs two variables uses
+two hints.
 
 ### Operators and who may define them
 
@@ -282,7 +299,15 @@ forms that the form becomes. It happens when a source text is compiled.
 8. Compiled forms stay. Expansion happens only when a source text is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
-Open: the value of the bound in invariant 7.
+The bounds of invariant 7 are these, for each top-level form:
+
+- A chain of expansions, each inside or after the one before, is at most 32 long.
+- The form takes at most 4,096 matches in all.
+- An expansion holds at most 16 times the nodes of the top-level form, and 1,024
+  more.
+
+The error names the bound that the form passed, and the rule whose match passed
+it.
 
 ### What two rules are compared by
 

@@ -236,6 +236,13 @@ Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either 
 
 Decided, Irakli (2026-12-22, "yes"): a macro sees every claim written in the same source text, wherever it is, and an answer that depends on a claim another macro in that source produces is an error. Refined by the agent while writing it, to confirm: no error when the form that asked produces an equal claim itself. Without this, two `concept` forms for one relation, which are alternatives (R14), would refuse each other.
 
+Taken by the agent, 2026-12-22, to confirm. Specification 001 states each:
+
+- A tree is named by the hash of its composite value. Variable names are part of it, the written order of a map's or a set's members is not. A text that does not read is refused whole, which follows from evaluation being atomic.
+- The tests for kinds of node are premises, spelled as the type tests are: `(variable ?x)`, `(application ?x)`, `(map ?x)`, `(set ?x)`, `(list ?x)`, `(fact ?x)`. The prelude has these as `(:variable ?x)` and so on. `:vector` becomes `list`, and `:send` goes.
+- A fresh variable is named by the form, its path in the top-level form, and the hint. The path is needed: the same form written once as a premise and once under `unless` must not share a variable.
+- The bounds: 32 expansions in a chain and 16 times the nodes plus 1,024, both as the prelude has them today, and 4,096 matches in all, which is new because every matching rule now runs.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
