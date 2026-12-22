@@ -228,8 +228,17 @@ premise that derives the subject:
 Its pattern matches only a head of two parts, so it does not match the form
 that it gives.
 
-Open: the order in which a form and the forms inside it are expanded. The
-exploration proposes the outer form first, as Lisp does.
+A rule reads the parts of its form as they were written. An implementation must
+expand a form before the forms inside it, and then expand the parts that its
+expansion left in place. For example, an `effect` says what it writes with
+`(assert …)`. That part belongs to the `effect`, so no rule for `assert` applies
+to it:
+
+```clj
+(effect (?todo :todo/toggle! {}) :name :app.todo/flip
+  (?todo :todo/done false)
+  (assert (?todo :todo/done true)))
+```
 
 An operator without a namespace, such as `concept` or `deduce`, belongs to
 Dialog. Only the implementation's own rules may be for such an operator.
@@ -530,6 +539,13 @@ refused when it is asserted, with an error at `?core`. Nothing is stored.
 Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds
 `(app/overdue ?t)` among its premises. Pass: the compiled rule has that fact in
 place of the premise, and its head and other premises are as written.
+
+### A rule reads the parts of its form as written
+
+Setup: one rule expands `(app/outer (app/inner ?x))` to a `deduce` that holds
+`?x`, and another expands `(app/inner ?x)` to a fact. Compile
+`(app/outer (app/inner 1))`. Pass: the first rule applies, and the second does
+not.
 
 ### A document's rule for an operator without a namespace is refused
 
