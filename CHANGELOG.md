@@ -14,60 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: what a write says is read, and what a retract of a rule takes is told
-
-[#1239](https://github.com/dialog-db/dialog-db/pull/1239) (fixes #1230,
-#1170, #1165).
-
-An attribute written beside the facts of an `assert` or a `retract` was
-ignored. `(assert (todo:1 :todo/title "milk") :in :session)` wrote into
-the primary, since a layer is written inside the fact. It is now refused
-at the check. Retracting a rule the branch does not hold failed when the
-document was applied; it now takes nothing and says so. A rule that
-writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
-as mistyped, the value taken for a record, `{}`; it is now checked by the
-type the concept's body gives the value.
-
-What this changes for you:
-
-- `Error::Unread(attributes)` is new, with the word `unread` where
-  refusals are named. It refuses `assert`, `retract`, `assert*`,
-  `retract*`, a send, and an `induce` with no premises, written with any
-  attribute but a `:description` that is text beside its facts: `:in`,
-  `:name`, or one the notation does not know. It names each, sorted.
-  `:on` there is refused as before, `Error::Untriggered`. A comment on a write, and the
-  `:description` it is another spelling of, stay accepted.
-- `(retract rule:…)` of an entity no rule is stored under is applied,
-  with the rest of its document. It writes nothing, and the report says
-  `Did::NoRule(entity)`, which is new. `ApplyError::NotARule` and
-  `Error::Unruled` are gone: a rule a revoke of the same document takes
-  may be retracted by its entity too.
-- A rule may write, and a view's handler may send, what a concept's read
-  binds, whole or as a record's member, whatever binds it in the
-  concept's body: a claim, a fold, a formula or another concept. A value
-  the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type.
-- Such a write is checked by the concept's definitions known when it is
-  checked. Where they give the value several types it is not refused, and
-  each value is concluded where it fits. Where they read it as cases of
-  listings it is a case of any of them, and is refused,
-  `Error::Unlisted`, by a listing without one of those cases. A
-  definition that comes later, from a document or a peer, is not checked
-  against the writes already installed (#1257).
-
-Why: what a check accepts must run, and mean what it says. A layer
-written in the wrong place wrote a fact into a history it was kept out
-of on purpose. A rule gone already is what its retraction asks for, as a
-revoke that matches nothing is.
-
-#### Compatibility and migration
-
-- Nothing a replica stores is rewritten, and an older release reads what
-  this one writes. There is nothing to run. A document of the refused
-  kind that an earlier release accepted is refused when it is checked
-  again; the facts it wrote stay.
-- No stored rule's identity changes.
-
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -998,6 +944,60 @@ would break documents that rely on it.
   through the concept's claim is refused. That a stored fact of a
   concept's relation is set aside and reported, not answered beside
   the derivation, is not built (to confirm).
+
+### Breaking: what a write says is read, and what a retract of a rule takes is told
+
+[#1239](https://github.com/dialog-db/dialog-db/pull/1239) (fixes #1230,
+#1170, #1165).
+
+An attribute written beside the facts of an `assert` or a `retract` was
+ignored. `(assert (todo:1 :todo/title "milk") :in :session)` wrote into
+the primary, since a layer is written inside the fact. It is now refused
+at the check. Retracting a rule the branch does not hold failed when the
+document was applied; it now takes nothing and says so. A rule that
+writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
+as mistyped, the value taken for a record, `{}`; it is now checked by the
+type the concept's body gives the value.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` is new, with the word `unread` where
+  refusals are named. It refuses `assert`, `retract`, `assert*`,
+  `retract*`, a send, and an `induce` with no premises, written with any
+  attribute but a `:description` that is text beside its facts: `:in`,
+  `:name`, or one the notation does not know. It names each, sorted.
+  `:on` there is refused as before, `Error::Untriggered`. A comment on a write, and the
+  `:description` it is another spelling of, stay accepted.
+- `(retract rule:…)` of an entity no rule is stored under is applied,
+  with the rest of its document. It writes nothing, and the report says
+  `Did::NoRule(entity)`, which is new. `ApplyError::NotARule` and
+  `Error::Unruled` are gone: a rule a revoke of the same document takes
+  may be retracted by its entity too.
+- A rule may write, and a view's handler may send, what a concept's read
+  binds, whole or as a record's member, whatever binds it in the
+  concept's body: a claim, a fold, a formula or another concept. A value
+  the claim takes none of is refused as before, `Error::Mistyped`, which
+  now names the value's type.
+- Such a write is checked by the concept's definitions known when it is
+  checked. Where they give the value several types it is not refused, and
+  each value is concluded where it fits. Where they read it as cases of
+  listings it is a case of any of them, and is refused,
+  `Error::Unlisted`, by a listing without one of those cases. A
+  definition that comes later, from a document or a peer, is not checked
+  against the writes already installed (#1257).
+
+Why: what a check accepts must run, and mean what it says. A layer
+written in the wrong place wrote a fact into a history it was kept out
+of on purpose. A rule gone already is what its retraction asks for, as a
+revoke that matches nothing is.
+
+#### Compatibility and migration
+
+- Nothing a replica stores is rewritten, and an older release reads what
+  this one writes. There is nothing to run. A document of the refused
+  kind that an earlier release accepted is refused when it is checked
+  again; the facts it wrote stay.
+- No stored rule's identity changes.
 
 ### A deduced relation read `:in` a layer is evaluated within that layer
 
