@@ -6,9 +6,9 @@
 //! - A map holds the head layer variable of a deduction, the one name a
 //!   refusal prints. A commit refuses such a deduction, so no rule a
 //!   commit installs stores a map: the commit's refusal reads the map it
-//!   would write, a laid rule's reads the map kept beside the query's
-//!   overlay (none is written into it), and a stored map is a peer's,
-//!   arriving as a peer's data does. Two spellings of one rule are one
+//!   would write, a laid rule's reads the map it writes into the query's
+//!   overlay as an ordinary fact, and a stored map is a peer's, arriving
+//!   as a peer's data does. Two spellings of one rule are one
 //!   `rule:` entity holding two values, and a refusal is said by the
 //!   smallest's names.
 //! - A rule with no map (decoded from its body, as an earlier release or
@@ -22,7 +22,10 @@
 //! - A branch holding maps dispatches and answers as the same branch
 //!   without them.
 //! - Retracting the rule, by its statement or by its body alone,
-//!   withdraws its map; a hand-written `dialog.source/*` fact is refused.
+//!   withdraws its map; a `dialog.source/names` fact a local commit
+//!   asserts is refused, beside a rule's body or not.
+//! - A map is read against each body its entity holds: one good for any
+//!   of them is neither passed over nor reported.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -34,7 +37,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::rule::source::{Name, SourceMap, SourceMapError, names_attr};
+use dialog_query::rule::source::{Name, SourceMap, SourceMapError, body_variables, names_attr};
 use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_query::{DeductiveRule, EvaluationError, InductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
@@ -256,8 +259,9 @@ async fn reported<S: PeerSpace>(
 
 /// A placed deduction brings its map with it: a commit writing it is
 /// refused naming its layer as written, `?layer`, from the map the commit
-/// would write beside it, and writes nothing; the same rule with no map
-/// names it as stored, `?~1`.
+/// would write beside it, and stores no map; laid over a query, the map
+/// is an ordinary fact of the overlay; the same rule with no map names
+/// its layer as stored, `?~1`.
 async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let branch = seeded(operator, peer).await?;
     let placed = placed("layer", "text")?;
@@ -285,13 +289,23 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         ),
         "{committed:?}"
     );
-    // Laid over a query, the map is kept beside the overlay, not in it.
+    // Laid over a query, the map is an ordinary fact of the overlay,
+    // beside the rule's body.
     let laid = branch.query().with(&placed);
-    assert!(
-        laid.changes()
-            .iter()
-            .all(|(_, the, _)| !the.as_str().starts_with("dialog.source/")),
-        "a laid rule writes no map into the overlay"
+    let laid_maps: Vec<_> = laid
+        .changes()
+        .iter()
+        .filter(|(_, the, _)| the.as_str().starts_with("dialog.source/"))
+        .map(|(of, the, change)| (of.clone(), the.to_string(), change.value().clone()))
+        .collect();
+    assert_eq!(
+        laid_maps,
+        vec![(
+            placed.this(),
+            "dialog.source/names".to_string(),
+            map.encode()
+        )],
+        "a laid rule writes its map into the overlay"
     );
     let bare = unmapped(&placed)?;
     assert!(bare.source_map().is_none(), "a decoded rule has no map");
@@ -316,16 +330,14 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
 }
 
 #[dialog_common::test]
-async fn it_writes_a_map_beside_a_rule_and_says_a_refusal_by_it_on_a_volatile_branch() -> Result<()>
-{
+async fn it_stores_no_map_and_says_a_refusal_as_written_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     written_scenario(&session, &peer).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_writes_a_map_beside_a_rule_and_says_a_refusal_by_it_on_a_filesystem_branch()
--> Result<()> {
+async fn it_stores_no_map_and_says_a_refusal_as_written_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     written_scenario(&session, &peer).await
@@ -741,12 +753,12 @@ async fn it_writes_no_map_for_a_rule_naming_no_layer_variable_on_a_filesystem_br
     unprinted_scenario(&session, &peer).await
 }
 
-/// A `dialog.source/names` fact an application writes through the
-/// engine's own path is refused unless it is the map of a rule the same
-/// commit installs: a hand-made `RuleFact` of junk on any entity, and a
-/// batch recording a well-formed map on a rule the branch holds but the
-/// commit does not write a body for. Each is
-/// `CommitError::Fact(ReservedRelation)`, and nothing is written.
+/// A `dialog.source/names` fact a local commit asserts is refused, since
+/// no rule a commit installs carries one: a hand-made `RuleFact` of junk
+/// on any entity, a well-formed `RuleFact` map naming the rule's own
+/// `this` beside its body in the same commit (the reviewer's probe), and
+/// a batch recording a well-formed map on a rule the branch holds. Each
+/// is `CommitError::Fact(ReservedRelation)`, and nothing is written.
 async fn hand_written_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -782,6 +794,35 @@ async fn hand_written_scenario<S: PeerSpace>(
         .await;
     assert!(refused(&committed), "a RuleFact of junk: {committed:?}");
     assert_eq!(branch.revision(), before, "nothing is written");
+
+    // A well-formed map, naming a variable the body holds, written by
+    // hand beside the rule's body in the same commit.
+    let forged = SourceMap::new([Name {
+        stored: "this".into(),
+        written: "evil".into(),
+    }])?;
+    let committed = branch
+        .transaction()
+        .assert(&rule)
+        .assert(RuleFact {
+            the: names_attr(),
+            of: rule.this(),
+            is: forged.encode(),
+        })
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(
+            &committed,
+            Err(CommitError::Fact(DialogCorpusError::ReservedRelation(the)))
+                if the.starts_with("dialog.source/names")
+        ),
+        "a well-formed map beside its rule: {committed:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+    assert!(maps(&branch, operator, &rule.this()).await?.is_empty());
 
     let map = placed("layer", "text")?.source_map().expect("a map");
     let mut recorded = Changes::new();
@@ -981,4 +1022,83 @@ async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> 
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     orphaned_scenario(&session, &peer).await
+}
+
+/// A map is read against each body its entity holds, not the first: a
+/// peer's entity holding a placed deduction's body beside another rule's
+/// body, and the deduction's map, which names a variable the other body
+/// does not hold. The map is not reported under `dialog.source/invalid`,
+/// and a refusal of the deduction laid over the branch is said by the
+/// laid map, `?place`, read against the body it describes.
+async fn two_bodies_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(operator, peer).await?;
+    let rule = placed("layer", "text")?;
+    let map = rule.source_map().expect("a map");
+    let other = seen()?;
+    let other_body = other.encode();
+    let other_variables = body_variables(&other_body).expect("the other body decodes");
+    assert!(
+        read_map(&map.encode(), Some(&other_variables)).is_err(),
+        "the map names a variable the other body does not hold: {other_variables:?}"
+    );
+    let mut changes = facts_of(&rule);
+    changes.associate(
+        "dialog.rule/source".parse()?,
+        rule.this(),
+        Value::Bytes(other_body),
+        dialog_corpus::Cardinality::Many,
+    );
+    arrive(&branch, operator, changes).await?;
+    branch.refresh(operator).await?;
+    assert_eq!(
+        maps(&branch, operator, &rule.this()).await?,
+        vec![map.encode()],
+        "the peer's map is held"
+    );
+    let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
+    assert!(
+        invalid.iter().all(|(at, _)| *at != rule.this()),
+        "a map good for one of two bodies is not reported: {invalid:?}"
+    );
+    // Laid under another spelling over the same entity, the refusal is
+    // said by the laid map, read against the body it describes.
+    let laid = placed("place", "text")?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let read = branch
+        .query()
+        .with(&laid)
+        .select(ConceptQuery {
+            predicate: laid.conclusion().clone(),
+            terms,
+        })
+        .perform(operator)
+        .try_vec()
+        .await;
+    assert!(
+        matches!(
+            &read,
+            Err(EvaluationError::RefusedRule { reason, .. }) if reason.contains("?place")
+        ),
+        "the refusal is said by the laid map: {read:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_map_against_each_body_its_entity_holds_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    two_bodies_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_map_against_each_body_its_entity_holds_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_bodies_scenario(&session, &peer).await
 }

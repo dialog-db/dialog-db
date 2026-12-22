@@ -48,10 +48,9 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, Value,
-    fact_index_keys, selector_admits_key, sort_key,
+    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
+    selector_admits_key, sort_key,
 };
-use dialog_query::rule::source::names_attr;
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
 
@@ -132,11 +131,6 @@ pub struct Ephemeral {
     /// reads layer declarations from: one refuses a declaration no stack
     /// can build ([`Ephemeral::session_store`]).
     guarded: bool,
-    /// The source maps of the rules a query lays over its read, each by
-    /// the rule it describes: kept beside the line, never written into
-    /// it, and read only to say a refusal of a laid rule as its author
-    /// wrote it ([`Ephemeral::laid_maps`]). `None` for every other line.
-    laid: Option<Arc<[(Entity, Value)]>>,
 }
 
 #[derive(Debug, Default)]
@@ -772,33 +766,8 @@ impl Ephemeral {
     pub(crate) fn session_store() -> Self {
         Self {
             guarded: true,
-            laid: None,
             ..Self::default()
         }
-    }
-
-    /// This line with `maps`, the source maps of the rules laid over a
-    /// query, kept beside it ([`laid_maps`](Self::laid_maps)).
-    pub(crate) fn laying(mut self, maps: Vec<(Entity, Value)>) -> Self {
-        if !maps.is_empty() {
-            self.laid = Some(maps.into());
-        }
-        self
-    }
-
-    /// The source maps laid beside this line of `subject`, as facts of
-    /// `dialog.source/names`: none for a line no query laid a rule over.
-    pub(crate) fn laid_maps(&self, subject: &Entity) -> Vec<Fact> {
-        self.laid
-            .iter()
-            .flat_map(|laid| laid.iter())
-            .filter(|(of, _)| of == subject)
-            .map(|(of, is)| Fact {
-                the: names_attr(),
-                of: of.clone(),
-                is: is.clone(),
-            })
-            .collect()
     }
 
     /// A line holding the facts of `changes` as one instant, with its
@@ -837,7 +806,6 @@ impl Ephemeral {
         Self {
             state: Arc::new(RwLock::new(state)),
             guarded: false,
-            laid: None,
         }
     }
 
@@ -861,7 +829,6 @@ impl Ephemeral {
         Self {
             state: Arc::new(RwLock::new(state)),
             guarded: false,
-            laid: None,
         }
     }
 

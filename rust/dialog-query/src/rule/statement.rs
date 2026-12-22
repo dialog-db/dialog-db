@@ -378,11 +378,14 @@ fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
 }
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
-/// beside it, [`dialog_corpus::tree::RULE_STORAGE`]) or of its source
-/// map ([`dialog_corpus::tree::SOURCE_STORAGE`]), written as the
+/// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
 /// engine's own ([`Update::record`]): what an upgrade or a `(retract
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
-/// A fact under any other attribute is written as an application's, so a
+/// A fact of a rule's source map
+/// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
+/// own too, but asserted as an application's: no rule a commit installs
+/// carries a map, so a map asserted one fact at a time is no rule's. A
+/// fact under any other attribute is written as an application's, so a
 /// commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
@@ -396,7 +399,7 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) || is_source_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);

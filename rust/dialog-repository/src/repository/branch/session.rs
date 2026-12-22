@@ -12,9 +12,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView,
-    LayerIndex, Layered, Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector,
-    SortKey, Speculation, Statement, sort_key,
+    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
+    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -74,7 +74,7 @@ use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use dialog_query::rule::source::{
-    SourceMapError, body_variables, invalid_attr as source_invalid_attr, names_attr,
+    SourceMapError, body_variables, invalid_attr as source_invalid_attr,
 };
 use std::future::ready;
 use std::str::from_utf8;
@@ -133,74 +133,6 @@ pub struct QueryLayer<'a> {
     /// layers.
     layers: Option<Box<StackLayers<'a>>>,
     changes: Changes,
-    /// The source maps of the rules laid over the read, each by the rule
-    /// it describes: kept beside the overlay, not written into it, and
-    /// read only to say a refusal of a laid rule as written
-    /// ([`Ephemeral::laid_maps`]). No second model of a rule's names: each
-    /// is the stored projection of the laid rule's own written spelling,
-    /// made by the one encoder ([`SourceMap::encode`]) as the rule's
-    /// statement writes it, and read by the one decoder. It is the
-    /// transport because [`with`](Self::with) takes any [`Statement`]:
-    /// the rule is known only by the writes it makes by the time they
-    /// reach the layer, and its refusal is found from those writes.
-    ///
-    /// [`SourceMap::encode`]: dialog_query::rule::source::SourceMap::encode
-    laid: Vec<(Entity, Value)>,
-}
-
-/// The `dialog.source/names` attribute, compared on every laid write.
-static NAMES: LazyLock<CorpusRelation> = LazyLock::new(names_attr);
-
-/// The writes a statement laid over a read makes: every one into the
-/// overlay's changes, as [`Overlaid`] makes it, but a rule's source map,
-/// which is kept beside them ([`QueryLayer::laid`]).
-struct Laying<'b> {
-    changes: &'b mut Changes,
-    laid: &'b mut Vec<(Entity, Value)>,
-}
-
-impl dialog_corpus::Update for Laying<'_> {
-    fn associate(&mut self, the: CorpusRelation, of: Entity, is: Value, cardinality: Cardinality) {
-        if the == *NAMES {
-            let map = (of, is);
-            if !self.laid.contains(&map) {
-                self.laid.push(map);
-            }
-            return;
-        }
-        Overlaid(&mut *self.changes).associate(the, of, is, cardinality);
-    }
-
-    fn dissociate(&mut self, the: CorpusRelation, of: Entity, is: Value) {
-        if the == *NAMES {
-            self.laid.retain(|(at, held)| *at != of || *held != is);
-            return;
-        }
-        Overlaid(&mut *self.changes).dissociate(the, of, is);
-    }
-
-    fn associate_in(
-        &mut self,
-        layer: Entity,
-        the: CorpusRelation,
-        of: Entity,
-        is: Value,
-        cardinality: Cardinality,
-    ) {
-        Overlaid(&mut *self.changes).associate_in(layer, the, of, is, cardinality);
-    }
-
-    fn dissociate_in(&mut self, layer: Entity, the: CorpusRelation, of: Entity, is: Value) {
-        Overlaid(&mut *self.changes).dissociate_in(layer, the, of, is);
-    }
-
-    fn import(&mut self, asset: dialog_corpus::Asset) {
-        Overlaid(&mut *self.changes).import(asset);
-    }
-
-    fn discard(&mut self, asset: dialog_corpus::Asset) {
-        Overlaid(&mut *self.changes).discard(asset);
-    }
 }
 
 /// The layers of a session a [`QueryLayer`] reads beside its lines.
@@ -328,12 +260,7 @@ impl<'a> QueryLayer<'a> {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
         // application's write.
-        // A rule's source map is kept beside the overlay, not written
-        // into it: it is read only if the rule is refused.
-        statement.assert(&mut Laying {
-            changes: &mut self.changes,
-            laid: &mut self.laid,
-        });
+        statement.assert(&mut Overlaid(&mut self.changes));
         self
     }
 
@@ -350,11 +277,6 @@ impl<'a> QueryLayer<'a> {
             ours.layout = ours.layout.or(theirs.layout);
         }
         other.changes.assert(&mut Overlaid(&mut self.changes));
-        for map in other.laid {
-            if !self.laid.contains(&map) {
-                self.laid.push(map);
-            }
-        }
         self
     }
 
@@ -533,11 +455,11 @@ impl<'a> QueryLayer<'a> {
     ) -> Ephemeral {
         let metadata = shared_metadata(views, operator);
         if self.changes.is_empty() {
-            return metadata.laying(self.laid.clone());
+            return metadata;
         }
         let mut overlay = self.changes.clone();
         metadata.export().assert(&mut overlay);
-        Ephemeral::holding(overlay).laying(self.laid.clone())
+        Ephemeral::holding(overlay)
     }
 
     /// Stage a query application. Call `.perform(&operator)` to execute.
@@ -3793,14 +3715,39 @@ impl<'a> QueryEnv<'a> {
         Ok(facts)
     }
 
+    /// The variables of each body held under `rule` that decodes, each
+    /// set once and sorted: one entity may hold two bodies (one rule
+    /// beside another a peer moved there), and a map describes one of
+    /// them. Empty where no body held there decodes.
+    async fn body_variables_held(
+        &self,
+        rule: &Entity,
+    ) -> Result<Vec<BTreeSet<String>>, EvaluationError> {
+        let mut held: Vec<BTreeSet<String>> = Vec::new();
+        for fact in self.held_facts(source_selector(rule)).await? {
+            let Value::Bytes(body) = fact.is else {
+                continue;
+            };
+            if let Some(variables) = body_variables(&body)
+                && !held.contains(&variables)
+            {
+                held.push(variables);
+            }
+        }
+        held.sort();
+        Ok(held)
+    }
+
     /// `error`, refusing the rule stored under `rule`, with the variable
     /// it names said as the rule's author wrote it ([`crate::rules::source`]):
-    /// from the map laid beside this query's overlay with the rule, where
-    /// the caller laid it, so the caller's own spelling wins as a commit's
-    /// does; otherwise from the first map the layers hold of the rule that
-    /// reads against its body. An error naming no variable, or a rule with
-    /// no map that reads, is given back as it is. `body` is the rule's
-    /// stored body where the caller has it; otherwise it is read.
+    /// from the first map of the rule that reads against its body, read
+    /// as every other fact is, first from this query's overlay, where a
+    /// rule the caller laid writes its map, so the caller's own spelling
+    /// wins as a commit's does, then from every layer the query reads
+    /// rules from. An error naming no variable, or a rule with no map
+    /// that reads, is given back as it is. `body` is the rule's stored
+    /// body where the caller has it; otherwise each body held under the
+    /// rule is tried.
     pub(crate) async fn said_as_written(
         &self,
         rule: &Entity,
@@ -3810,20 +3757,27 @@ impl<'a> QueryEnv<'a> {
         if error.stored_variable().is_none() {
             return Ok(error);
         }
-        let variables = match body {
-            Some(body) => body_variables(body),
-            None => source_bytes(self.held_facts(source_selector(rule)).await?)
-                .and_then(|body| body_variables(&body)),
+        let bodies: Vec<Option<BTreeSet<String>>> = match body {
+            Some(body) => vec![body_variables(body)],
+            None => {
+                let held = self.body_variables_held(rule).await?;
+                if held.is_empty() {
+                    vec![None]
+                } else {
+                    held.into_iter().map(Some).collect()
+                }
+            }
         };
-        let laid = source::map_values(self.overlay.laid_maps(rule));
-        if let Some(map) = source::pick(laid, variables.as_ref()).map {
-            return Ok(error.written(&map));
-        }
+        let laid = source::map_values(self.overlay.scan(&source::maps_of(rule)));
         let held = source::map_values(self.held_facts(source::maps_of(rule)).await?);
-        Ok(match source::pick(held, variables.as_ref()).map {
-            Some(map) => error.written(&map),
-            None => error,
-        })
+        for maps in [laid, held] {
+            for variables in &bodies {
+                if let Some(map) = source::pick(maps.clone(), variables.as_ref()).map {
+                    return Ok(error.written(&map));
+                }
+            }
+        }
+        Ok(error)
     }
 
     /// [`said_as_written`](Self::said_as_written), boxed and asked only
@@ -3862,20 +3816,30 @@ impl<'a> QueryEnv<'a> {
         }
         held.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| source::order(x, y)));
         let mut errors: Vec<(Entity, SourceMapError)> = Vec::new();
-        let mut variables: Option<(Entity, Option<BTreeSet<String>>)> = None;
+        let mut bodies: Option<(Entity, Vec<BTreeSet<String>>)> = None;
         for (subject, value) in held {
-            if variables.as_ref().is_none_or(|(of, _)| *of != subject) {
-                let body = source_bytes(self.held_facts(source_selector(&subject)).await?);
-                variables = Some((subject.clone(), body.and_then(|body| body_variables(&body))));
+            if bodies.as_ref().is_none_or(|(of, _)| *of != subject) {
+                let held = self.body_variables_held(&subject).await?;
+                bodies = Some((subject.clone(), held));
             }
-            let known = variables.as_ref().and_then(|(_, known)| known.as_ref());
+            let known = bodies
+                .as_ref()
+                .map_or(&[][..], |(_, known)| known.as_slice());
             // A map on an entity holding no body that reads describes no
             // rule here: one whose body a peer withdrew alone, say.
-            let Some(known) = known else {
+            let Some(first) = known.first() else {
                 errors.push((subject, SourceMapError::Orphaned));
                 continue;
             };
-            if let Err(error) = source::read_map(&value, Some(known)) {
+            // A map reads if it reads against any body held there: an
+            // entity may hold two, and a map describes one of them.
+            if known
+                .iter()
+                .any(|variables| source::read_map(&value, Some(variables)).is_ok())
+            {
+                continue;
+            }
+            if let Err(error) = source::read_map(&value, Some(first)) {
                 errors.push((subject, error));
             }
         }
@@ -4047,8 +4011,8 @@ impl<'a> QueryEnv<'a> {
                         | RuleError::Reserved { .. }
                 )
             {
-                // Said as the caller wrote it: the map is laid with the
-                // rule.
+                // Said as the caller wrote it: the rule's map is laid
+                // into the overlay with it.
                 let reason = self.said_boxed(rule, reason.clone(), None).await?;
                 return Err(EvaluationError::RefusedRule {
                     rule: rule.to_string(),
@@ -4588,65 +4552,6 @@ mod rule_tests {
     use dialog_query::rule::DeductiveRuleDescriptor;
     use dialog_query::{DeductiveRule, Parameters, Term, the};
     use dialog_storage::provider::storage::VolatileSpace;
-
-    /// A statement laid over a read writes a rule's source map beside the
-    /// overlay, once however often it is written and gone once it is
-    /// withdrawn, and every other write into the overlay's changes, into
-    /// a layer as into the primary.
-    #[dialog_common::test]
-    fn it_lays_a_map_beside_the_overlay_and_every_other_write_into_it() -> anyhow::Result<()> {
-        let names = names_attr();
-        let rule: Entity = "rule:a".parse()?;
-        let map = Value::Bytes(vec![1, 2, 3]);
-        let layer: Entity = "session:x".parse()?;
-        let title: CorpusRelation = "doc/title".parse()?;
-        let mut changes = Changes::new();
-        let mut laid = Vec::new();
-        let mut laying = Laying {
-            changes: &mut changes,
-            laid: &mut laid,
-        };
-        laying.associate(names.clone(), rule.clone(), map.clone(), Cardinality::Many);
-        laying.record(names.clone(), rule.clone(), map.clone(), Cardinality::Many);
-        laying.associate(
-            title.clone(),
-            rule.clone(),
-            Value::String("t".into()),
-            Cardinality::Many,
-        );
-        laying.associate_in(
-            layer.clone(),
-            title.clone(),
-            rule.clone(),
-            Value::String("u".into()),
-            Cardinality::Many,
-        );
-        laying.dissociate_in(
-            layer.clone(),
-            title.clone(),
-            rule.clone(),
-            Value::String("v".into()),
-        );
-        assert_eq!(
-            laid,
-            vec![(rule.clone(), map.clone())],
-            "the map is laid once"
-        );
-        assert!(
-            changes.iter().all(|(_, the, _)| *the != names),
-            "no map is written into the overlay"
-        );
-        assert_eq!(changes.iter().count(), 1, "the primary write");
-        assert_eq!(changes.iter_in().count(), 2, "the layer's two writes");
-        let mut laying = Laying {
-            changes: &mut changes,
-            laid: &mut laid,
-        };
-        laying.dissociate(title, rule.clone(), Value::String("t".into()));
-        laying.dissociate(names, rule, map);
-        assert!(laid.is_empty(), "a withdrawn map is gone");
-        Ok(())
-    }
 
     /// Conclusion concept `employee` (one `name` field). Derived — no
     /// `employee` fact is ever written; rows come only from rules.

@@ -32,8 +32,9 @@ stored rule prints a variable, so every other rule writes no map, and
 its install costs what it did. A commit refuses such a deduction, so no
 rule installed through this release's API stores a map: a commit's
 refusal reads the map the commit would write, a rule laid over a query
-keeps its map beside the query's overlay, and a stored map is one a peer
-or another release wrote. The map is no part of the rule's identity:
+writes its map into the query's overlay as an ordinary fact, read as a
+stored map is, and a stored map is one a peer or another release
+wrote. The map is no part of the rule's identity:
 the rule's `rule:` entity and body are what they were, and two documents
 writing one rule under different names write one rule holding two values
 of the attribute. It is read only where a refusal reaches a person. A name
@@ -48,13 +49,15 @@ What this changes for you:
   (`EvaluationError::RefusedRule`), `dialog.rule/error` and
   `dialog.rule/invalid` rows, and a read's `Entry::RuleSkipped` (and so
   the notation's `LeftOut::Rule`). Where a rule holds several maps, the
-  smallest value that reads is used. A commit's refusal uses the map the
-  commit itself writes, and a laid rule's the map laid with it, so a
-  caller's own spelling wins over any a peer stored.
+  smallest value that reads is used, read against each body the rule's
+  entity holds. A commit's refusal uses the map the commit itself
+  writes, and a laid rule's reads the query's overlay first, where the
+  map laid with it is, so a caller's own spelling wins over any a peer
+  stored.
 - A rule laid over a query (`QueryLayer::with`, a subscription's
-  `with`) keeps its map beside the query's overlay, not in it, and a
-  subscription's identity leaves maps out: two spellings of one rule laid
-  are one subscription.
+  `with`) writes its map into the query's overlay beside its body, as
+  `QueryLayer::changes` shows, and a subscription's identity leaves maps
+  out: two spellings of one rule laid are one subscription.
 - A rule with no map, one decoded from its stored body or stored by an
   earlier release, is said in its stored names, `?~1`, as before.
   `Branch::upgrade_rules` writes no map.
@@ -62,18 +65,19 @@ What this changes for you:
   row per map the branch holds and does not read (its names do not
   decode, it names a variable the rule's body does not hold, or it sits
   on an entity holding no body that reads, `orphaned`), of the
-  entity holding it and valued with why. Such a map is passed over; the
+  entity holding it and valued with why. A map that reads against any
+  of the bodies its entity holds is not reported. Such a map is passed over; the
   rule runs as before.
 - Retracting a rule withdraws its maps in the same commit, by its
   statement or by its body alone (as `(retract rule:…)` does): once no
   body is left under the rule's entity, the commit withdraws every
   `dialog.source/names` value on it.
-- `dialog.source/*` is reserved: an application's own write of one is
-  refused, `CommitError::Fact(ReservedRelation)`, through the engine's
-  own path too (a hand-made `RuleFact`, a batch recording one): a commit
-  takes a recorded map only beside the body of the rule it describes,
-  written by the same commit, and only where it reads against that
-  body.
+- `dialog.source/*` is reserved: a `dialog.source/names` fact a local
+  commit asserts is refused, `CommitError::Fact(ReservedRelation)`,
+  however it is written (an application's write, a hand-made
+  `RuleFact`, a batch recording one) and beside a rule's body or not,
+  since no rule a commit accepts carries a map. `RuleFact` asserts a map
+  as an application's write and withdraws one as the engine's own.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`
   and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's
