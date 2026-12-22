@@ -5575,7 +5575,7 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
 /// different premises that block the fold, the premise its refusal names
 /// and why: a supplied formula before a form a head fold does not take,
 /// before a read of what nothing binds, and of two alike the least by
-/// its written form.
+/// its form with no variable named, then by where its variables occur.
 #[dialog_common::test]
 fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() -> Result<()> {
     const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
@@ -5695,6 +5695,171 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
                 matches!(&found.refusal, Some(Error::Mistyped(mistyped))
                     if mistyped.bound == bound && mistyped.folds),
                 "{select}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Which premises a head fold's refusal names, and why, is the same
+/// whatever the select's variables are named and whatever order its
+/// premises are in: a variable's name is the author's, and premises are
+/// a set. Each case is checked as written, then with its variables
+/// renamed so that their alphabetical order is reversed and its premises
+/// in reverse order; the refusal is the same variant, and its message
+/// is the first one's in the second's names. In each case two blocking
+/// premises are written alike but for their variables' names, so a
+/// choice by the written form would name the other one once renamed.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:c/name text) :xyz.c/name)
+         (claim (:out/m integer) :xyz.out/m)";
+    /// The variable names in `text`, each `?name` but `?` alone.
+    fn variables(text: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('?') {
+            let name: String = rest[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+                .collect();
+            if !name.is_empty() {
+                found.insert(name.clone());
+            }
+            rest = &rest[at + 1 + name.len()..];
+        }
+        found
+    }
+    /// `text` with each `?name` in `names` named as `names` says.
+    fn renamed(text: &str, names: &BTreeMap<String, String>) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('?') {
+            out.push_str(&rest[..=at]);
+            let name: String = rest[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+                .collect();
+            out.push_str(names.get(&name).unwrap_or(&name));
+            rest = &rest[at + 1 + name.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+    fn refusal(head: &str, premises: &[String]) -> Result<(Option<Error>, String)> {
+        let select = format!("(select {head} {})", premises.join(" "));
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("{CLAIMS} {select}"),
+        );
+        let found = checked
+            .refusals()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+        Ok((found.refusal.clone(), found.message.clone()))
+    }
+    // The premises, and what the refusal names and why, as written.
+    let cases: [(&[&str], &str); 5] = [
+        (
+            &[
+                "(?c :c/v* ?n)",
+                "(?c :c/name ?s)",
+                "({:text ?s} syntax/read {:at ?k :tree ?t})",
+                "({:text ?u} syntax/read {:at ?j :tree ?w})",
+            ],
+            "({:text ?s} syntax/read {:at ?k :tree ?t}) asks a supplied formula",
+        ),
+        (
+            &[
+                "(?c :c/v* ?n)",
+                "(?c :c/name ?s)",
+                "(?a :c/v* (option ?b))",
+                "(?c :c/v* (option ?z))",
+            ],
+            "(?c :c/v* (option ?z)) is none of these",
+        ),
+        (
+            &[
+                "(?c :c/v* ?n)",
+                "(?a :c/v* (count ?b))",
+                "(?c :c/v* (count ?x))",
+            ],
+            "folds in its head and in a premise, (?a :c/v* (count ?b)):",
+        ),
+        (
+            &["(?c :c/v* ?n)", "(?a < ?b)", "(?q < ?n)"],
+            "(?q < ?n) reads a variable no other premise binds",
+        ),
+        (
+            &["(?c :c/v* ?n)", "(?q = ?r)", "(?a < ?b)"],
+            "(?a < ?b) reads a variable no other premise binds",
+        ),
+    ];
+    for (premises, named) in cases {
+        let written: Vec<String> = premises.iter().map(ToString::to_string).collect();
+        let all = variables(&written.join(" "));
+        let names: BTreeMap<String, String> = all
+            .iter()
+            .enumerate()
+            .map(|(at, name)| (name.clone(), format!("v{:02}", all.len() - at)))
+            .collect();
+        let other: Vec<String> = written
+            .iter()
+            .rev()
+            .map(|premise| renamed(premise, &names))
+            .collect();
+        const HEAD: &str = "(?c :out/m (max ?n))";
+        let (first, said) = refusal(HEAD, &written)?;
+        let (second, resaid) = refusal(&renamed(HEAD, &names), &other)?;
+        assert!(
+            matches!(first, Some(Error::Unsupported(_)))
+                && matches!(second, Some(Error::Unsupported(_))),
+            "{written:?}: {first:?}; {other:?}: {second:?}"
+        );
+        assert!(said.contains(named), "{written:?}: {said}");
+        assert_eq!(resaid, renamed(&said, &names), "{written:?} and {other:?}");
+    }
+    Ok(())
+}
+
+/// Blocking premises told apart neither by their form nor by where their
+/// variables occur are all named, whatever their variables are named and
+/// whatever order they are in: naming one would choose by the author's
+/// names.
+#[dialog_common::test]
+fn it_names_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:out/m integer) :xyz.out/m)";
+    for (one, other) in [("(?a < ?b)", "(?b < ?a)"), ("(?y < ?x)", "(?x < ?y)")] {
+        for premises in [[one, other], [other, one]] {
+            let select = format!(
+                "(select (?c :out/m (max ?n)) (?c :c/v* ?n) {})",
+                premises.join(" ")
+            );
+            let checked = dialog_notation::check(
+                &mut dialog_notation::Analyzer::new()?,
+                &format!("{CLAIMS} {select}"),
+            );
+            let found = checked
+                .refusals()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+            assert!(
+                matches!(found.refusal, Some(Error::Unsupported(_))),
+                "{select}: {found:?}"
+            );
+            let (first, second) = match one < other {
+                true => (one, other),
+                false => (other, one),
+            };
+            assert!(
+                found.message.contains(&format!(
+                    "{first} and {second} read variables no other premise binds"
+                )),
+                "{select}: {}",
+                found.message
             );
         }
     }

@@ -14,25 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
-### A head fold refused for its premises is refused alike in any premise order
+### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
 
 A select whose head folds, `(select (?t :out/m (max ?v)) …)`, refused
 for two premises that each block the fold named the first one written,
 and said why for that one. Its premises are a set, which a planner
-orders as it pleases, so nothing may depend on their order. Each check
-is now a pass over every premise, and a refusal names the least of the
-premises a pass finds, by its written form. A value the premises read
-as several kinds, none of them the head's claim's, is refused naming
-the least of those kinds by its written form.
+orders as it pleases, and its variables' names are the author's, so
+neither may change which premise a refusal names. Each check is now a
+pass over every premise, and a refusal names the least of the premises
+a pass finds by a form that names no variable: the premise as written
+with each variable named by where it occurs among the premises and in
+the head, as a rule's identity names them. Premises alike under that
+form are all named. A value the premises read as several kinds, none of
+them the head's claim's, is refused naming the least of those kinds by
+its written form.
 
 What this changes for you:
 
-- The same premises are refused with the same message whatever order
-  they are written in. A supplied formula is named before a premise of
-  another form a head fold does not take, that before a premise that
-  folds, and that before a premise that reads what nothing binds.
+- The same premises are refused for the same premise, and with the
+  same message in the author's names, whatever order they are written
+  in and whatever their variables are named. A supplied formula is
+  named before a premise of another form a head fold does not take,
+  that before a premise that folds, and that before a premise that
+  reads what nothing binds.
+- Two blocking premises nothing but their variables' names tells
+  apart, `(?a < ?b) (?b < ?a)`, are both named: `(?a < ?b) and (?b <
+  ?a) read variables no other premise binds`.
 - A head fold with a fold in a premise as well names the head and that
   premise, `(?t :out/m (max ?v)) folds in its head and in a premise,
   (?t :c/v* (count ?n))`, where it named the whole select as written.
@@ -44,8 +53,9 @@ What this changes for you:
 - The variants, `Error::Unsupported` and `Error::Mistyped`, are as
   before.
 
-Why: premise order must not matter to an answer, a refusal or a choice
-of claim; a planner is free to change it.
+Why: neither premise order nor variable naming may change an answer, a
+refusal or a choice of claim; a planner is free to reorder premises,
+and two authors name the same rule's variables differently.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
