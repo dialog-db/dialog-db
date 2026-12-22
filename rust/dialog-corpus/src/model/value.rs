@@ -344,6 +344,7 @@ impl Value {
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
             (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ if !self.data_type().is_number() || !other.data_type().is_number() => self == other,
             _ => match (self.number(), other.number()) {
                 (Some(a), Some(b)) => a == b,
                 _ => self == other,

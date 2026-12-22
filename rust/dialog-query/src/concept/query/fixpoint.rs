@@ -114,6 +114,9 @@ pub struct Answer {
     /// declares read a number of it as another: set at the exit
     /// ([`read_out`]).
     pub(crate) held: Option<Box<Row>>,
+    /// Whether the row reads as one before it in what a read answers
+    /// ([`mark_repeats`]).
+    repeats: bool,
 }
 
 impl Answer {
@@ -124,6 +127,7 @@ impl Answer {
             standing,
             displaced: BTreeSet::new(),
             held: None,
+            repeats: false,
         }
     }
 }
@@ -547,35 +551,58 @@ pub(crate) fn read_out(rows: Vec<Answer>, descriptor: &ConceptDescriptor) -> Vec
         .collect()
 }
 
-/// The places of `rows` ([`read_out`]) that read as a row before them: two
+/// Mark each of `rows` ([`read_out`]) that reads as a row before it: two
 /// numbers of one cell that a field's type reads as one are one row to a
 /// read of the field, and two only to a number written out.
-pub(crate) fn repeated(rows: &[Answer]) -> HashSet<usize> {
+pub(crate) fn mark_repeats(rows: &mut [Answer]) {
     if rows.iter().all(|answer| answer.held.is_none()) {
-        return HashSet::new();
+        return;
     }
     let mut seen = HashSet::new();
-    rows.iter()
-        .enumerate()
-        .filter(|(_, answer)| !seen.insert(row_key(&answer.row)))
-        .map(|(at, _)| at)
-        .collect()
+    for answer in rows {
+        answer.repeats = !seen.insert(row_key(&answer.row));
+    }
 }
 
-/// `answer`'s row as a caller of `terms` meets it, where the caller asks for
-/// a number written out ([`Asked::Written`]): that number, for a row that
-/// holds it, whatever type reads the row. `None` for a row that does not.
-/// `written` names the operands asked so.
-pub(crate) fn meeting(answer: &Answer, written: &[(String, Value)]) -> Option<Row> {
-    let held = answer.held.as_deref().unwrap_or(&answer.row);
-    let mut row = answer.row.clone();
-    for (operand, number) in written {
-        if !Asked::Written(number).met_by(held.get(operand)?) {
-            return None;
+/// `input` joined with `answer`'s row, standing as it stands; `None` where
+/// they do not meet. `written` names the operands `terms` asks for by a
+/// number written out ([`written_in`]): each is met by what the row was
+/// read from ([`Answer::held`]) and holds that number, whatever type reads
+/// the row. Any other operand is met by what the row reads as.
+pub(crate) fn met(
+    answer: &Answer,
+    input: &Match,
+    terms: &Parameters,
+    written: &[(String, Value)],
+) -> Result<Option<Match>, EvaluationError> {
+    let asked;
+    let row = if written.is_empty() {
+        if answer.repeats {
+            return Ok(None);
         }
-        row.insert(operand.clone(), number.clone());
+        &answer.row
+    } else {
+        let held = answer.held.as_deref().unwrap_or(&answer.row);
+        let mut row = answer.row.clone();
+        for (operand, number) in written {
+            if !held
+                .get(operand)
+                .is_some_and(|stored| Asked::Written(number).met_by(stored))
+            {
+                return Ok(None);
+            }
+            row.insert(operand.clone(), number.clone());
+        }
+        asked = row;
+        &asked
+    };
+    let Some(mut merged) = join(input, terms, row)? else {
+        return Ok(None);
+    };
+    if let Some(standing) = &answer.standing {
+        cite(&mut merged, terms, row, standing);
     }
-    Some(row)
+    Ok(Some(merged))
 }
 
 /// The numbers written out that `input` asks `terms` for, by operand.
@@ -1083,6 +1110,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         standing: standing_of(&member.descriptor, matched),
         displaced: displaced_by(member, split, matched),
         held: None,
+        repeats: false,
     })
 }
 

@@ -1049,7 +1049,7 @@ impl ConceptQuery {
                         table = election.elect_rows(table, name)?;
                     }
                 }
-                let repeated = fixpoint::repeated(&table);
+                fixpoint::mark_repeats(&mut table);
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1057,25 +1057,8 @@ impl ConceptQuery {
                     // A number written out is met by what each row was read
                     // from, any other by what the row reads as.
                     let written = fixpoint::written_in(&input, &app.terms);
-                    for (at, answer) in table.iter().enumerate() {
-                        if written.is_empty() && repeated.contains(&at) {
-                            continue;
-                        }
-                        let met;
-                        let row = match written.is_empty() {
-                            true => &answer.row,
-                            false => match fixpoint::meeting(answer, &written) {
-                                Some(row) => {
-                                    met = row;
-                                    &met
-                                }
-                                None => continue,
-                            },
-                        };
-                        if let Some(mut merged) = fixpoint::join(&input, &app.terms, row)? {
-                            if let Some(standing) = &answer.standing {
-                                fixpoint::cite(&mut merged, &app.terms, row, standing);
-                            }
+                    for answer in table.iter() {
+                        if let Some(merged) = fixpoint::met(answer, &input, &app.terms, &written)? {
                             matched = true;
                             yield merged;
                         }
