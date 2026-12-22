@@ -21,6 +21,7 @@ use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::Relation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::{AttributeQuery, Premise, Proposition, Term, the};
 use dialog_search_tree::nodes;
@@ -206,7 +207,7 @@ async fn moved<S: PeerSpace>(
 /// `doc/tag` of `doc:1` with its layer.
 fn tags() -> Result<PremiseQuery> {
     let read = AttributeQuery::new(
-        Term::from(dialog_query::attribute::Relation::from(
+        Term::from(Relation::from(
             "doc/tag".parse::<dialog_corpus::Relation>()?,
         )),
         Term::from(entity("doc:1")),

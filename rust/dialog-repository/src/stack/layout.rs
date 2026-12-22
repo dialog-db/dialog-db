@@ -248,31 +248,37 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<Resolved, CommitError> {
-        let read = {
+        {
             let state = self.state.read();
-            let stands = tree(state.at.as_ref()) == tree(head);
-            if stands && state.overlay == self.primary.overlay().revision().sequence {
+            if tree(state.at.as_ref()) == tree(head)
+                && state.overlay == self.primary.overlay().revision().sequence
+            {
                 return Ok(Resolved::held(self.durables()));
             }
-            !stands
-        };
-        let committed = match read {
-            true => Some(self.committed(head, store).await?),
-            false => None,
-        };
+        }
+        // Where the tree stands is asked again under the write lock: a
+        // read at another head can have ended since the lock above.
+        {
+            let mut state = self.state.write();
+            if tree(state.at.as_ref()) == tree(head) {
+                state.overlay(self.primary.overlay());
+                let resolved = state.resolved()?;
+                self.build(&mut state, resolved, false)?;
+                return Ok(Resolved::held(self.durables()));
+            }
+        }
+        let committed = self.committed(head, store).await?;
         // The session store is read under the lock, with no await between
         // its sequence and what it holds: however long the tree took to
         // read, what is held of the store is never older than what was.
         let mut state = self.state.write();
         state.overlay(self.primary.overlay());
         let mut apart = None;
-        if let Some(committed) = committed {
-            if state.outlives(head, self.primary.revision().as_ref()) {
-                apart = Some(self.apart(&state, committed)?);
-            } else {
-                state.committed = committed;
-                state.at = head.cloned();
-            }
+        if state.outlives(head, self.primary.revision().as_ref()) {
+            apart = Some(self.apart(&state, committed)?);
+        } else {
+            state.committed = committed;
+            state.at = head.cloned();
         }
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, false)?;
