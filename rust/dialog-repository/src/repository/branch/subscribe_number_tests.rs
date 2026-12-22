@@ -430,10 +430,21 @@ async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                             }
                             standing.extend(entities(&delta.asserted));
                         }
-                        let anew = branch.query().with(rule.clone()).select(query.clone());
-                        let anew = entities(&anew.perform(session).try_vec().await?);
-                        let off = branch.query().select(query.clone());
-                        let off = entities(&off.perform(session).try_vec().await?);
+                        let anew = branch
+                            .query()
+                            .with(rule.clone())
+                            .select(query.clone())
+                            .perform(session)
+                            .try_vec()
+                            .await?;
+                        let anew = entities(&anew);
+                        let off = branch
+                            .query()
+                            .select(query.clone())
+                            .perform(session)
+                            .try_vec()
+                            .await?;
+                        let off = entities(&off);
                         // The `1.5` is the newer number while it is there.
                         let found = !(read && present && *written_out);
                         assert_eq!(off.contains(&held), found, "on no cycle: {case}");

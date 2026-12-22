@@ -189,19 +189,20 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use std::cmp::Ordering;
 
     /// Whether `stored` lies in `reach` of `asked`.
     fn within(reach: &Reach, asked: &Value, stored: &Value) -> bool {
         let Reach::Range { lower, upper } = reach else {
             return stored.same_number(asked);
         };
-        let holds = |end: &Option<(Value, bool)>, outside: std::cmp::Ordering| {
+        let holds = |end: &Option<(Value, bool)>, outside: Ordering| {
             end.as_ref().is_none_or(|(end, included)| {
                 let order = stored.cmp_number(end).expect("two numbers");
                 order != outside && (*included || order.is_ne())
             })
         };
-        holds(lower, std::cmp::Ordering::Less) && holds(upper, std::cmp::Ordering::Greater)
+        holds(lower, Ordering::Less) && holds(upper, Ordering::Greater)
     }
 
     /// Every stored number a type reads as the number asked for lies in the
