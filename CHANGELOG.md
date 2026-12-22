@@ -25,15 +25,17 @@ Now a number written in a read is compared with what is stored by its value (`Va
 What this changes for you:
 
 - **A number written in a read** answers only the stored values that are that number. `(?p :a/f 1)` finds the `1` and the `1.0`, not the `1.5`, in a select, a `deduce` and a concept alike. This holds even where the read's field took a whole-number type from the literal, and for a rule an earlier release stored.
-- **A number under a sized float claim** is unchanged. `(?p :x/f32 0.1)` still finds every stored number that `float32` reads as its nearest `0.1`.
+- **A number under a sized float claim, for now.** `(?p :x/f32 0.1)` still finds every stored number that `float32` reads as its nearest `0.1`. This exception goes away with the sized float types `float32` and `float64` themselves (#1211, R78.6).
 - **A constant its field cannot hold as itself.** A field read with a constant that the field's type does not read as that number, `2.5` under `natural:`, answers nothing, stored, derived or picked. Before, a stored read answered the stored `2.5`.
 - **A variable bound by one read and read by another** is found through the second read's type, whichever read binds it first. `(?p :a/any ?v) (?q :r/i ?v)` over a stored `2.5` and an integer `2`, with `?v` narrowed to `integer`, joins in both orders. Before, it joined only through the written number's lens.
+- **A float read of a whole number of 2^53 or more** finds every stored number the float reads as it, whichever read binds the variable first. `(select (?p :a/any ?v) (?q :a/f ?v))` over an `any` natural `9007199254740993` and a float `9007199254740992.0` joins them in both orders, as `deduce` did. Before, the select joined them only with the float read first.
 - **Joins across number types are by value.** A variable bound to the integer `4` no longer takes a stored `4.3` through the integer lens.
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type (`1` over `1.0`) it is still a no-op.
 - **A peer's fraction under a whole-number claim**, a `4.3` under `integer`, is not found by the constant `(?p :a/i 4)`. A variable read of the claim still reads it as `4`. Before, both found it.
 - **Rust API changes:**
   - `dialog_corpus::Value::reads_as` compares two numbers by value (`Value::same_number`), whatever their types, except through the places of a decimal written with them (`decimal:2`, which still reads a stored `4.369` as `4.36`).
   - `Selector::is` with a number scans that one number across number types, not the numbers its type's lens reads as it.
+  - `dialog_corpus::Value::lens`, the view through which a constant or a write observes stored numbers, is public.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
 
 Why: a number is one value whatever type holds it (R78). Comparing a written number through its own type made two spellings of one rule, which share an identity, answer differently. That breaks what every content-addressed cache and rule equality assumes (#1145).

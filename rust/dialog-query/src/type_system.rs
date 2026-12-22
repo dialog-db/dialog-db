@@ -1230,25 +1230,27 @@ impl Type {
     }
 
     /// The type of a scan's value pinned to `read`, a value this type
-    /// reads some stored numbers as ([`Self::reads_numbers_apart`]): this
+    /// reads some stored numbers as ([`Self::reads_numbers_apart`], or a
+    /// float, `float:`, which reads the natural 2^53 + 1 as 2^53): this
     /// type's members and views, narrowed to the one value `read`, so the
     /// scan reads the interval of stored numbers that read as it and keeps
     /// those that do ([`Self::pinned`]). `None` where this type reads every
     /// number as it is, or `read` is no finite number of it.
     pub fn pin(&self, read: &Value) -> Option<Type> {
-        if self.float_view().is_none() {
+        if self.literal_reading().is_none() {
             return self.pin_whole(read);
         }
-        let Type::Refined(primitive, refinement) = self else {
-            return None;
-        };
         if !matches!(read, Value::Float(float) if float.is_finite()) {
             return None;
         }
+        let views = match self {
+            Type::Refined(_, refinement) => refinement.views,
+            Type::Primitive(_) => Views::default(),
+        };
         let bare = Type::Refined(
-            *primitive,
+            self.primitive_part(),
             Refinement {
-                views: refinement.views,
+                views,
                 ..Refinement::default()
             },
         );
@@ -1277,7 +1279,8 @@ impl Type {
     }
 
     /// The value a scan's value is pinned to ([`Self::pin`]): a type
-    /// reading some numbers as another whose interval holds that one value.
+    /// reading some numbers as another, a float among them, whose interval
+    /// holds that one value.
     /// An interval is advisory where a comparison states it, which checks
     /// each row itself; a pin has no comparison behind it, so the scan
     /// checks it.
@@ -1292,7 +1295,7 @@ impl Type {
         if !(lower.inclusive && upper.inclusive && lower.encoded == upper.encoded) {
             return None;
         }
-        if !self.reads_numbers_apart() {
+        if !self.reads_numbers_apart() && self.literal_reading().is_none() {
             return None;
         }
         match decode_value(interval.value_type, &lower.encoded) {

@@ -203,11 +203,12 @@ async fn it_asserts_a_number_over_another_and_not_over_itself() -> Result<()> {
 
 /// Each join of a float read, an `any` read, an integer read and a
 /// natural read concludes the same pairs whichever premise comes first
-/// and whatever its variables are named: what a rule does is a function
-/// of its identity, which neither changes.
-/// A number written in a read is compared by its value, and a variable
-/// another read bound is read through each read's own type, a type
-/// reading `2.5` as `2` included, so neither read's place in the body
+/// and whatever its variables are named, in a `deduce` and a `select`
+/// alike: what a rule or a select does is a function of its identity,
+/// which neither changes. A number written in a read is compared by its
+/// value, and a variable another read bound is read through each read's
+/// own type, a type reading `2.5` as `2` included, and a float reading
+/// the natural 2^53 + 1 as 2^53, so neither read's place in the body
 /// changes what the join holds of.
 #[dialog_common::test]
 async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
@@ -215,6 +216,16 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
     let mut facts = facts();
     facts.extend([
         ("xyz.a/any", "x:7", Float(2.5)),
+        // A float reads the natural 2^53 + 1 as the float 2^53.
+        ("xyz.a/any", "x:8", UnsignedInt(9_007_199_254_740_993)),
+        ("xyz.a/f", "x:8", Float(9_007_199_254_740_992.0)),
+        ("xyz.a/any", "x:9", Float(4.3)),
+        ("xyz.a/f", "z:9", Float(4.3)),
+        // A float reads a decimal as its nearest float.
+        ("xyz.a/any", "x:10", Value::Decimal("0.1".parse()?)),
+        ("xyz.a/f", "z:10", Float(0.1)),
+        ("xyz.a/any", "x:11", Value::Decimal("9007199254740993".parse()?)),
+        ("xyz.a/f", "z:11", Float(9_007_199_254_740_992.0)),
         ("xyz.r/i", "y:1", SignedInt(2)),
         ("xyz.r/i", "y:2", SignedInt(1)),
         ("xyz.r/i", "y:3", SignedInt(-1)),
@@ -244,6 +255,7 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
                 .replace("?w", "?m")
         };
         let mut answers = Vec::new();
+        let mut selected = Vec::new();
         for (order, body, head) in [
             ("ab", format!("{first} {second}"), "?p :j/v* ?q"),
             ("ba", format!("{second} {first}"), "?p :j/v* ?q"),
@@ -276,10 +288,41 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
                 .collect();
             rows.sort();
             answers.push(rows);
+            // A select answers its first premise's rows: the subjects
+            // the join holds of in that premise.
+            let (rows, _) = notebook.submit(&format!("(select {body})")).await?;
+            selected.push(subjects(&rows));
         }
+        // What the rules conclude, the same in every variant when the
+        // check below holds: each `?p` and each `?q` the join holds of.
+        let pairs = |at: usize| -> BTreeSet<String> {
+            answers[0]
+                .iter()
+                .filter_map(|row| {
+                    let row = row.trim_start_matches('(').trim_end_matches(')');
+                    let parts: Vec<&str> = row.split_whitespace().collect();
+                    match at {
+                        0 => parts.first().map(|part| part.to_string()),
+                        _ => parts.last().map(|part| part.to_string()),
+                    }
+                })
+                .collect()
+        };
+        let (left, right) = (pairs(0), pairs(1));
+        let expected = [&left, &right, &left, &right];
         if answers.iter().any(|answer| *answer != answers[0]) {
             wrong.push(format!(
-                "{first} {second}: as written, reversed, renamed and both: {answers:?}"
+                "deduce {first} {second}: as written, reversed, renamed and both: {answers:?}"
+            ));
+        }
+        if selected
+            .iter()
+            .zip(expected)
+            .any(|(selected, expected)| selected != expected)
+        {
+            wrong.push(format!(
+                "select {first} {second}: as written, reversed, renamed and both: {selected:?}, \
+                 where the rules hold of {left:?} and {right:?}"
             ));
         }
     }

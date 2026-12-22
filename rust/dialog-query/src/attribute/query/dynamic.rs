@@ -285,7 +285,7 @@ impl DynamicAttributeQuery {
         if !self
             .is()
             .kind()
-            .is_some_and(|kind| kind.reads_numbers_apart())
+            .is_some_and(|kind| kind.reads_numbers_apart() || kind.literal_reading().is_some())
         {
             return false;
         }

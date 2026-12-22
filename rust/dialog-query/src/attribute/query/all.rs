@@ -1350,7 +1350,11 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     && let Some((data_type, across)) =
                         pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
-                    let view = kind.float_view();
+                    // A float's pin ([`Pinning::Float`]) is the range of
+                    // the stored numbers whose nearest float it is.
+                    let view = kind
+                        .float_view()
+                        .or_else(|| pins(&from.is).then(|| kind.literal_reading()).flatten());
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
                         let Some(value) =
@@ -1459,17 +1463,75 @@ pub(crate) fn pinned_value(is: &Term<Any>, value: Value) -> Term<Any> {
         ..
     } = is
         && value.data_type().is_number()
-        && kind.reads_numbers_apart()
+        && let Some(reading) = Pinning::of(kind, &value)
         && let Some(read) = kind.view(value.clone())
-        // A whole number type pins only a value it reads as that value:
-        // `3.5` is no value of an integer read, which reads a stored `3`
-        // as `3`, so the scan of `3.5` finds no row the read gives.
-        && (kind.float_view().is_some() || read.same_number(&value))
+        && reading.pins(&read, &value)
         && let Some(pin) = kind.pin(&read)
     {
         return Term::<Any>::blank().with_kind(pin);
     }
     Term::Constant(value)
+}
+
+/// Which values another read bound a scan's type pins ([`pinned_value`]).
+#[derive(Clone, Copy)]
+enum Pinning {
+    /// A sized float pins every value: it reads each as its nearest. Goes
+    /// with the sized float types (#1211, R78.6).
+    Sized,
+    /// A natural or an integer pins only a value it reads as that value:
+    /// `3.5` is no value of an integer read, which reads a stored `3` as
+    /// `3`, so the scan of `3.5` finds no row the read gives.
+    Whole,
+    /// A float pins a value it reads as a whole number of 2^53 or more,
+    /// where it reads several stored numbers as one: the natural
+    /// 2^53 + 1 and the float 2^53 both read as 2^53, so each finds the
+    /// other, whichever read binds the variable first. Below 2^53 every
+    /// whole number is a float of its own, and the value is the number it
+    /// is.
+    Float,
+}
+
+impl Pinning {
+    /// How `kind` pins `value`, a number: `None` where it reads every
+    /// number as it is, or `value` is too small for a float to read
+    /// another number as it, asked without reading it.
+    fn of(kind: &Kind, value: &Value) -> Option<Self> {
+        if kind.float_view().is_some() {
+            Some(Self::Sized)
+        } else if kind.reads_numbers_apart() {
+            Some(Self::Whole)
+        } else if kind.literal_reading().is_some() && past_exact_float(value) {
+            Some(Self::Float)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the scan pins `value`, which its type reads as `read`.
+    fn pins(self, read: &Value, value: &Value) -> bool {
+        match self {
+            Self::Sized => true,
+            Self::Whole => read.same_number(value),
+            Self::Float => past_exact_float(read),
+        }
+    }
+}
+
+/// Whether `value` is a number of 2^53 or more in magnitude, where a
+/// float no longer holds every whole number.
+fn past_exact_float(value: &Value) -> bool {
+    const EXACT: u128 = 1 << f64::MANTISSA_DIGITS;
+    match value {
+        Value::Float(number) => number.is_finite() && number.abs() >= EXACT as f64,
+        Value::UnsignedInt(number) => *number >= EXACT,
+        Value::SignedInt(number) => number.unsigned_abs() >= EXACT,
+        Value::Decimal(_) => matches!(
+            value.clone().viewed_as(ValueDataType::Float),
+            Some(Value::Float(number)) if number.abs() >= EXACT as f64
+        ),
+        _ => false,
+    }
 }
 
 /// The type a scan reads its rows through, from its value term: a
