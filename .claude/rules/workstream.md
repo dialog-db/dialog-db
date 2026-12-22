@@ -61,4 +61,18 @@ next person needs is in the task issue or on a pushed branch.
   that do not conflict merge one after another, each on its own green head;
   the integration head's CI catches what they break together.
 - After the merge, close the task issue yourself (`Fixes #N` closes it
-  only on `main`) and run the status script.
+  only on `main`). Then read every other open issue the pull request
+  mentions: run what each one asks for on integration, and close it if it
+  is met, or say in it what is left. A merged pull request with no task of
+  its own goes into the milestone it delivered to. Then run the status
+  script.
+- Before you file a task, search the merged pull requests and the tests for
+  it. An issue for work that is already built hides progress.
+
+## Bugs
+
+- A bug gets the `bug` label. The status counts planned work and bugs apart.
+- Every issue filed for this work goes into a `0.6 · …` milestone when it is
+  filed. One that has no deliverable yet goes into "0.6 · Bugs found in
+  review", and the maintainer decides whether it blocks 0.6. The status
+  says how many issues are in no milestone, and that number stays at 0.

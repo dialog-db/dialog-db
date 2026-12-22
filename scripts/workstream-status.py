@@ -6,7 +6,9 @@ title starts with "0.6 ·" are the deliverables, their issues are the tasks,
 and each task's pull request, its draft state and its checks say how far it
 got. Only what GitHub cannot know is read from the issue: the sections of
 the task form (`.github/ISSUE_TEMPLATE/task.yml`), and the labels `uphill`,
-`needs-decision`, `blocked` and `now`.
+`needs-decision`, `blocked`, `now` and `bug`. A deliverable's planned work and
+the bugs found in it are counted apart, and a merged pull request put in a
+milestone counts as planned work it delivered.
 
 Usage:
     scripts/workstream-status.py                 print the status as markdown
@@ -25,7 +27,12 @@ REPO = "dialog-db/dialog-db"
 PREFIX = "0.6 ·"
 INTEGRATION = "feat/notation-integration"
 LINK = re.compile(r"\b(?:fixes|closes|resolves|refs|part of)\s+#(\d+)", re.I)
+# What a merged pull request finished, not what it only mentions or is part of.
+CLOSES = re.compile(r"\b(?:fixes|closes|resolves)\s+#(\d+)", re.I)
 REF = re.compile(r"#(\d+)")
+# When work on the notation started: a later open issue in no milestone is
+# counted as untracked, so it is sorted and not forgotten.
+SINCE = "2026-12-08T00:00:00Z"
 
 
 def api(path):
@@ -155,13 +162,20 @@ def collect():
         if not pr.get("merged_at"):
             continue
         prs.setdefault(pr["number"], pr)
-        for n in LINK.findall(pr.get("body") or ""):
+        for n in CLOSES.findall(pr.get("body") or ""):
             linked.setdefault(int(n), pr["number"])
 
     tasks = []
+    delivered = []
     for m in milestones:
         for issue in pages(f"issues?milestone={m['number']}&state=all"):
             if "pull_request" in issue:
+                # A merged pull request put in a milestone is work it
+                # delivered with no task issue of its own.
+                if issue["pull_request"].get("merged_at"):
+                    delivered.append(
+                        {"number": issue["number"], "title": issue["title"], "milestone": m["number"]}
+                    )
                 continue
             fields = sections(clean(issue.get("body")))
             named = REF.findall(fields.get("pull request", ""))
@@ -196,6 +210,7 @@ def collect():
         t["status"] = status(t)
 
     tracked = {t["pr"]["number"] for t in tasks if t["pr"]}
+    delivered = [d for d in delivered if d["number"] not in tracked]
     loose = [
         pr
         for pr in prs.values()
@@ -203,18 +218,26 @@ def collect():
         and pr["base"]["ref"] == INTEGRATION
         and pr["number"] not in tracked
     ]
+    untracked = sum(
+        1
+        for issue in pages(f"issues?state=open&since={SINCE}")
+        if "pull_request" not in issue
+        and not issue.get("milestone")
+        and issue["created_at"] >= SINCE
+        and "workstream" not in {l["name"] for l in issue["labels"]}
+    )
     head = api(f"repos/{REPO}/branches/{INTEGRATION.replace('/', '%2F')}")["commit"]["sha"]
-    return milestones, tasks, loose, head
+    return milestones, tasks, delivered, untracked, loose, head
 
 
-def mermaid(milestones, tasks):
+def mermaid(milestones, tasks, delivered):
     lines = ["```mermaid", "flowchart LR"]
     known = {t["number"] for t in tasks}
     for m in milestones:
         mine = [t for t in tasks if t["milestone"] == m["number"]]
         name = label(m["title"].removeprefix(PREFIX).strip(), 60)
-        done = sum(1 for t in mine if t["status"] == "done")
-        lines.append(f'  subgraph m{m["number"]}["{name} · {done}/{len(mine)}"]')
+        counts = " · ".join(tally(m, tasks, delivered))
+        lines.append(f'  subgraph m{m["number"]}["{name} · {counts}"]')
         if not mine:
             lines.append(f'    e{m["number"]}["no tasks yet"]:::uphill')
         for t in mine:
@@ -230,7 +253,22 @@ def mermaid(milestones, tasks):
     return lines
 
 
-def overview(milestones, tasks):
+def tally(m, tasks, delivered):
+    """The planned work of a deliverable and its bugs, done and in all."""
+    mine = [t for t in tasks if t["milestone"] == m["number"]]
+    bugs = [t for t in mine if "bug" in t["labels"]]
+    planned = [t for t in mine if "bug" not in t["labels"]]
+    merged = sum(1 for d in delivered if d["milestone"] == m["number"])
+    done = lambda group: sum(1 for t in group if t["status"] == "done")
+    parts = []
+    if planned or merged:
+        parts.append(f"planned {done(planned) + merged}/{len(planned) + merged}")
+    if bugs:
+        parts.append(f"bugs {done(bugs)}/{len(bugs)}")
+    return parts
+
+
+def overview(milestones, tasks, delivered):
     """One node per deliverable, with its counts, and the order between them."""
     short = {m["number"]: m["title"].removeprefix(PREFIX).strip() for m in milestones}
     by_name = {name.lower(): n for n, name in short.items()}
@@ -238,7 +276,7 @@ def overview(milestones, tasks):
     for m in milestones:
         mine = [t for t in tasks if t["milestone"] == m["number"]]
         count = {k: sum(1 for t in mine if t["status"] == k) for k in WORDS}
-        parts = [f"{count['done']}/{len(mine)} done"]
+        parts = tally(m, tasks, delivered)
         parts += [f"{count[k]} {WORDS[k]}" for k in WORDS if k not in ("done", "queued") and count[k]]
         if not mine:
             state = "uphill"
@@ -276,7 +314,7 @@ def row(t):
     return f"| #{t['number']} {title} | {WORDS[t['status']]} | {where} | {t['owner']} | {t['next']} |"
 
 
-def render(milestones, tasks, loose, head):
+def render(milestones, tasks, delivered, untracked, loose, head):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     out = [
         "<!-- Generated by scripts/workstream-status.py. Do not edit by hand: change the task issues, then run it with --write. -->",
@@ -286,17 +324,18 @@ def render(milestones, tasks, loose, head):
         "Work lands on `feat/notation-integration`, which merges to `main` once, as the squash of #1022. "
         "The rules for working on it are in `.claude/rules/workstream.md`.",
         "",
-        f"Generated {now} · integration at `{head[:9]}`.",
+        f"Generated {now} · integration at `{head[:9]}`."
+        + (f" **{untracked} open issues filed since {SINCE[:10]} are in no milestone, so not counted here.**" if untracked else ""),
         "",
         "## The whole work",
         "",
-        "Green: done · blue: in review · yellow: in progress · orange: needs a decision · red: blocked · grey dashed: uphill (still being figured out) · white: queued. An arrow points from what comes first to what comes after it; a deliverable's order is the `After:` line of its milestone.",
+        "Each deliverable counts its planned work and the bugs found in it apart. Green: done · blue: in review · yellow: in progress · orange: needs a decision · red: blocked · grey dashed: uphill (still being figured out) · white: queued. An arrow points from what comes first to what comes after it; a deliverable's order is the `After:` line of its milestone.",
         "",
-        *overview(milestones, tasks),
+        *overview(milestones, tasks, delivered),
         "",
         "<details><summary>Every task, by deliverable</summary>",
         "",
-        *mermaid(milestones, tasks),
+        *mermaid(milestones, tasks, delivered),
         "",
         "</details>",
         "",
@@ -321,6 +360,10 @@ def render(milestones, tasks, loose, head):
         out += ["| Task | State | Pull request | Owner | Next step |", "|---|---|---|---|---|"]
         order = list(WORDS)
         out += [row(t) for t in sorted(mine, key=lambda t: (order.index(t["status"]), t["number"]))]
+        merged = [d for d in delivered if d["milestone"] == m["number"]]
+        if merged:
+            out += ["", "Merged into integration without a task of its own:", ""]
+            out += [f"- #{d['number']} {d['title']}" for d in sorted(merged, key=lambda d: d["number"])]
     out += ["", "## Pull requests into integration with no task", ""]
     out += [f"- #{pr['number']}" for pr in sorted(loose, key=lambda p: p["number"])] or ["None."]
     return "\n".join(out) + "\n"
