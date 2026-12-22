@@ -82,15 +82,15 @@ pub(crate) struct Lifted {
 /// given back.
 ///
 /// The name is a hash of `the`, the claim, which holds the head's type
-/// and its word, and the body of the rule in its canonical spelling
-/// (`dialog_query::rule::canonical`), each with the fold's own domain
-/// held out. The body is the one a rule's identity is taken of, the same
-/// bytes whatever the premises' order and the variables' names. The bytes
-/// are hashed and not the identity, which holds `1` and `1.0` as one
-/// though a read by each answers differently (#1145): two selects that
-/// answer differently fold two relations. A rule that does not compile
-/// has no body and the select is refused where it is compiled, so the
-/// name only has to follow no order.
+/// and its word, and the rule in its canonical spelling, each with the
+/// fold's own domain held out. The spelling is the one that tells apart
+/// whatever answers differently
+/// ([`exact_spelling`](dialog_query::DeductiveRule::exact_spelling)), and
+/// not the identity, which holds `1` and `1.0` as one though a read by
+/// each answers differently (#1145): two selects that answer differently
+/// fold two relations. A rule that does not compile has no spelling and
+/// the select is refused where it is compiled, so the name only has to
+/// follow no order.
 pub(crate) fn named(
     fold: &str,
     the: &str,
@@ -114,7 +114,9 @@ pub(crate) fn named(
         let steps =
             super::compile::compiled_with(&held_out(rule), &Default::default(), &functional);
         bodies.extend(steps.into_iter().flatten().filter_map(|step| match step {
-            crate::Step::Deduce(rule) => Some(rule.encode()),
+            crate::Step::Deduce(rule) => {
+                Some(rule.exact_spelling().unwrap_or_else(|| rule.encode()))
+            }
             _ => None,
         }));
     }

@@ -133,6 +133,12 @@ impl State {
         }
         let mut primitives = Vec::new();
         for (at, rules) in done {
+            // A select answers as it is written, by the relation its head
+            // names, so one is a repeat only of the same select: two may
+            // come to one rule and name two claims of one attribute.
+            // Whatever it asks and lays is then its own.
+            let own = trees[at].applies() == Some("select")
+                && !trees[..at].iter().any(|earlier| *earlier == trees[at]);
             let folds = phased.folds.get(&at);
             for rule in rules {
                 let own_fold = folds.is_some_and(|folds| folds.contains(&rule));
@@ -141,7 +147,11 @@ impl State {
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
                 let stored_fold = own_fold && !phased.laid.contains(&at);
-                match primitives.iter().position(|kept| *kept == rule) {
+                let kept = primitives
+                    .iter()
+                    .zip(&self.origin)
+                    .position(|(kept, origin)| *kept == rule && (!own || *origin == at));
+                match kept {
                     Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
                         self.origin.push(at);

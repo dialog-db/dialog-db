@@ -27,7 +27,9 @@ const CLAIMS: &str = "
     (claim (:c/f* float) :xyz.c/f)
     (claim (:c/knows* entity) :xyz.c/knows)
     (claim (:c/name text) :xyz.c/name)
+    (claim (:c/tag* any) :xyz.c/tag)
     (claim (:out/m integer) :xyz.out/m)
+    (claim (:out/again integer) :xyz.out/m)
     (claim (:out/k integer) :xyz.out/k)
     (claim (:out/f float) :xyz.out/f)
     (claim (:out/any natural) :xyz.out/m)";
@@ -127,6 +129,43 @@ const SELECTS: &[(&str, &[&str])] = &[
         "(select (?t :out/f (max ?v)) %)",
         &["(?t :c/f* ?v)", "(?t :c/f* 1.0)", "(?t :c/v* 1)"],
     ),
+    // Premises alike but for the type of one number, which a rule's
+    // identity holds as one value.
+    (
+        "(select (?t :out/m (max ?v)) %)",
+        &["(?t :c/v* ?v)", "(?t :c/tag* 1)", "(?t :c/tag* 1.0)"],
+    ),
+    (
+        "(select (?t :out/m (max ?v)) %)",
+        &["(?t :c/v* ?v)", "(?v > 1)", "(?v > 1.0)"],
+    ),
+    (
+        "(select (?t :out/m (max ?v)) %)",
+        &[
+            "(?t :c/v* ?v) (?t :c/f* ?f)",
+            "({:of ?f :with 1} math/sum ?a)",
+            "({:of ?f :with 1.0} math/sum ?b)",
+        ],
+    ),
+    (
+        "(select (?t :out/m (max ?v)) %)",
+        &[
+            "(?t :c/v* ?v)",
+            "(?t :c/tag* ?x) (?t :c/tag* ?y)",
+            "(?x = 1)",
+            "(?y = 1.0)",
+        ],
+    ),
+    // The type of one number tells apart the variables beside it.
+    (
+        "(select (?t :out/m (max ?v)) %)",
+        &[
+            "(?t :c/v* ?v)",
+            "(?t :c/knows* ?a) (?t :c/knows* ?b)",
+            "(?a :c/tag* 1)",
+            "(?b :c/tag* 1.0)",
+        ],
+    ),
 ];
 
 /// Every order of a select's premises, as written and renamed, lays one
@@ -145,6 +184,25 @@ fn it_names_a_head_fold_alike_in_every_order_and_naming() -> Result<()> {
             let other = names.insert(name, (form, premises));
             assert!(other.is_none(), "{form} {premises:?} and {other:?}");
         }
+    }
+    Ok(())
+}
+
+/// An equality says one thing whichever side is written first.
+#[dialog_common::test]
+fn it_names_a_head_fold_alike_whichever_side_of_a_tie_is_first() -> Result<()> {
+    let analyzer = analyzer()?;
+    let tied = |tie: &str| {
+        let select = format!("(select (?t :out/m (max ?v)) (?t :c/v* ?a) (?t :c/w* ?b) {tie})");
+        name(&analyzer, &select).map(|(name, _)| name)
+    };
+    let one = tied("(?v = ?a) (?v = ?b)")?;
+    for other in [
+        "(?a = ?v) (?v = ?b)",
+        "(?v = ?a) (?b = ?v)",
+        "(?b = ?v) (?a = ?v)",
+    ] {
+        assert_eq!(tied(other)?, one, "{other}");
     }
     Ok(())
 }
@@ -263,6 +321,43 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
         ],
         "each select is answered"
     );
+    Ok(())
+}
+
+/// A select is answered as it is written: two of one meaning whose heads
+/// name two claims of one attribute are each answered, whether they fold
+/// or not, and only one written again is a repeat of the first.
+#[dialog_common::test]
+async fn it_answers_each_select_of_two_claims_of_one_attribute() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(FACTS).await?;
+    notebook.submit("(assert (c:3 :out/m 4))").await?;
+    for (one, other, rows) in [
+        (
+            "(select (?t :out/m (max ?v)) (?t :c/v* ?v))",
+            "(select (?t :out/again (max ?v)) (?t :c/v* ?v))",
+            vec!["(c:1 :out/m 5)", "(c:2 :out/m 7)"],
+        ),
+        (
+            "(select (?t :out/m ?v))",
+            "(select (?t :out/again ?v))",
+            vec!["(c:3 :out/m 4)"],
+        ),
+    ] {
+        let again: Vec<String> = rows
+            .iter()
+            .map(|row| row.replace(":out/m", ":out/again"))
+            .collect();
+        assert_eq!(notebook.submit(one).await?.0, rows, "{one}");
+        assert_eq!(notebook.submit(other).await?.0, again, "{other}");
+        let mut each: Vec<String> = rows.iter().map(ToString::to_string).chain(again).collect();
+        each.sort();
+        for text in [format!("{one} {other}"), format!("{other} {one}")] {
+            assert_eq!(notebook.submit(&text).await?.0, each, "{text}");
+        }
+        assert_eq!(notebook.submit(&format!("{one} {one}")).await?.0, rows);
+    }
     Ok(())
 }
 
