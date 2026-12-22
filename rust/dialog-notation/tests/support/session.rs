@@ -245,6 +245,30 @@ impl Notebook {
             .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
     }
 
+    /// The select `text` of a concept kept current as a page keeps it,
+    /// [`Live::standing`](dialog_notation::live::Live::standing) on the
+    /// branch, which lays the rules the query reads on the session's
+    /// overlay and holds them there, and a subscription of the query on
+    /// the same branch, by the call the standing select makes,
+    /// [`Branch::subscribe`], that counts the rows each of its
+    /// evaluations reads from the store. Polling the subscription reads
+    /// what polling the standing select would; the standing one is never
+    /// polled, so nothing is read twice.
+    #[allow(dead_code)]
+    pub fn counted(
+        &mut self,
+        text: &str,
+    ) -> Result<(
+        dialog_notation::Query,
+        dialog_notation::live::Standing,
+        dialog_repository::Subscription<dialog_query::ConceptQuery>,
+    )> {
+        let query = self.select(text)?;
+        let standing = dialog_notation::live::Live::new(self.branch.clone()).standing(&query)?;
+        let subscription = self.branch.subscribe(query.select.clone()).counting();
+        Ok((query, standing, subscription))
+    }
+
     /// The select `text` of a view, checked by what was submitted so far,
     /// kept on the branch as its subscription and drawn on `host`, a page
     /// holding nothing until its first [`frame`](Self::frame).
