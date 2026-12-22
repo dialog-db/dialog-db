@@ -1277,6 +1277,88 @@ async fn heads_in_layers_premises_bind<S: PeerSpace>(
     Ok(())
 }
 
+/// How [`title_where_bound`]'s body binds the layer its head writes in.
+#[derive(Clone, Copy, Debug)]
+enum BoundBy {
+    /// An equality with the layer (`?at == session:state`).
+    Equality,
+    /// The layer the premise reading the title reads it in
+    /// (`title in: ?at`).
+    Premise,
+}
+
+/// A rule titling a task what `draft/title` says of it, in the layer its
+/// body binds `?at` to as `by` says.
+fn title_where_bound(by: BoundBy) -> Result<InductiveRule> {
+    let mut draft = json!({ "the": "draft/title", "as": "text:" });
+    let mut binds = json!({ "this": var("this"), "title": var("title") });
+    if matches!(by, BoundBy::Premise) {
+        draft["in"] = var("at");
+        binds["at"] = var("at");
+    }
+    let mut when = vec![json!({ "assert": { "with": { "title": draft } }, "where": binds })];
+    if matches!(by, BoundBy::Equality) {
+        when.push(json!({
+            "assert": "==",
+            "where": { "this": var("at"), "is": { "entity:": "session:state" } }
+        }));
+    }
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": when
+    }))?)
+}
+
+/// A head writing into a variable layer writes into the layer an equality
+/// binds it to, or the layer the premise it reads its value from read it
+/// in, and nothing into the primary (#1008).
+async fn heads_in_layers_a_body_binds<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for by in [BoundBy::Equality, BoundBy::Premise] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        branch
+            .transaction()
+            .assert(title_where_bound(by)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        branch.refresh(session).await?;
+        let stack = branch.stack().perform(session).await?;
+        let mut draft = Changes::new();
+        draft.associate_in(
+            state(),
+            relation("draft/title"),
+            task(),
+            text("Buy milk"),
+            Cardinality::One,
+        );
+        stack
+            .transaction()
+            .integrate(draft)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            in_state(&stack, "task/title")?,
+            vec![text("Buy milk")],
+            "{by:?}: titled in the state layer"
+        );
+        assert_eq!(
+            values(&branch, session, "task/title", &task()).await?,
+            Vec::<Value>::new(),
+            "{by:?}: no title in the primary"
+        );
+    }
+    Ok(())
+}
+
 /// A head writing into a layer its body binds nowhere is refused as it
 /// compiles, so there is no rule to install: a command naming the state
 /// layer titles the task neither there nor in the primary.
@@ -1714,3 +1796,22 @@ cases!(
     root = tempfile::tempdir()?,
     filesystem_session_with_peer(root.path()).await?
 );
+
+#[dialog_common::test]
+async fn it_writes_a_head_into_the_layer_an_equality_or_a_read_binds_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    heads_in_layers_a_body_binds(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run of
+/// `it_writes_a_head_into_the_layer_an_equality_or_a_read_binds_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_head_into_the_layer_an_equality_or_a_read_binds_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    heads_in_layers_a_body_binds(&session, &peer).await
+}

@@ -26,7 +26,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
@@ -34,11 +34,14 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::error::TypeError;
+use dialog_query::query::Output as _;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeDescriptor, AttributeQuery, ConceptDescriptor, DeductiveRule, InductiveRule, Negation,
-    Premise, Proposition, Statement, Term, the,
+    AttributeDescriptor, AttributeQuery, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    InductiveRule, InductiveRuleDescriptor, Negation, Parameters, Premise, Proposition, Statement,
+    Term, the,
 };
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
@@ -546,4 +549,252 @@ async fn it_refuses_a_stored_inductive_rule_reading_a_variable_relation() -> Res
         assert!(rows.is_empty(), "nothing is written");
     }
     Ok(())
+}
+
+/// An inductive rule whose only premise reads an attribute directly fires
+/// on it (#1017): invoked through a stack, a command it reads fires it.
+async fn fires_on_its_only_premise<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = open(session, peer).await?;
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "out": { "the": "probe/out", "as": "entity:" } } },
+        "when": [{
+            "assert": { "the": { "symbol:": "cmd.ping/target" }, "cardinality": "many" },
+            "where": { "of": var("this"), "is": var("out") }
+        }]
+    }))?;
+    commit(&branch, session, rule).await?;
+    let stack = branch.stack().perform(session).await?;
+    let target = Value::Entity("doc:1".parse()?);
+    let mut ping = Changes::new();
+    ping.associate(
+        "cmd.ping/target".parse()?,
+        thing(),
+        target.clone(),
+        Cardinality::One,
+    );
+    stack.invoke(ping).perform(session).await?;
+    branch.refresh(session).await?;
+    assert_eq!(out(&branch, session).await?, vec![target]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_an_inductive_rule_on_its_only_premise_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    fires_on_its_only_premise(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_fires_an_inductive_rule_on_its_only_premise_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_inductive_rule_on_its_only_premise_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    fires_on_its_only_premise(&session, &peer).await
+}
+
+/// A deductive body concluding `probe/out` what `thing/color` of a thing
+/// says, beside the premises given.
+fn misread(when: &[Json], unless: &[Json]) -> Json {
+    let mut premises = vec![json!({
+        "assert": { "with": { "out": { "the": "thing/color", "as": "text:" } } },
+        "where": { "this": var("this"), "out": var("out") }
+    })];
+    premises.extend(when.iter().cloned());
+    json!({
+        "deduce": { "with": { "out": { "the": "probe/out", "as": "text:" } } },
+        "when": premises,
+        "unless": unless
+    })
+}
+
+/// A direct read of `the`, its `of` and `in` as given.
+fn direct(the: Json, of: Json, layer: Json) -> Json {
+    json!({
+        "assert": { "the": the, "cardinality": "many" },
+        "where": { "of": of, "is": { "?": {} }, "in": layer }
+    })
+}
+
+/// A rule reading an attribute directly through a constant that names
+/// nothing, a `the` that is no relation or an `of` or an `in` that is no
+/// entity, is refused as it compiles, under `when` and `unless` alike
+/// (#1011): accepted, it failed every read of what it concluded, "Could
+/// not convert value to Attribute". Of two such constants the same one is
+/// named in either order of the premises.
+#[dialog_common::test]
+fn it_refuses_a_direct_read_through_a_constant_naming_nothing() -> Result<()> {
+    let relation = || json!({ "symbol:": "p/b" });
+    let blank = || json!({ "?": {} });
+    let refused = |body: Json| {
+        serde_json::from_value::<DeductiveRuleDescriptor>(body)
+            .expect("a descriptor")
+            .compile()
+            .map(|rule| rule.this())
+    };
+    for (slot, read) in [
+        ("the", direct(json!("p/b"), var("this"), blank())),
+        ("the", direct(json!(5), var("this"), blank())),
+        ("of", direct(relation(), json!("no entity"), blank())),
+        ("of", direct(relation(), json!(5), blank())),
+        ("in", direct(relation(), var("this"), json!("no entity"))),
+        ("in", direct(relation(), var("this"), json!(5))),
+    ] {
+        for body in [misread(&[read.clone()], &[]), misread(&[], &[read.clone()])] {
+            let compiled = refused(body);
+            assert!(
+                matches!(
+                    &compiled,
+                    Err(TypeError::UnreadableConstant { slot: named, .. }) if named == slot
+                ),
+                "{read}: {compiled:?}"
+            );
+        }
+        if slot != "the" {
+            let mut induced = misread(&[read.clone()], &[]);
+            let head = induced["deduce"].take();
+            induced = json!({ "assert!": head, "when": induced["when"] });
+            let compiled = serde_json::from_value::<InductiveRuleDescriptor>(induced)?
+                .compile()
+                .map(|rule| rule.this());
+            assert!(
+                matches!(&compiled, Err(TypeError::UnreadableConstant { slot: named, .. }) if named == slot),
+                "{read}: {compiled:?}"
+            );
+        }
+    }
+
+    let (one, other) = (
+        direct(relation(), json!(5), blank()),
+        direct(json!("p/b"), var("this"), blank()),
+    );
+    let said: Vec<String> = [[one.clone(), other.clone()], [other, one]]
+        .iter()
+        .map(|reads| {
+            refused(misread(reads, &[]))
+                .expect_err("refused")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(said[0], said[1], "either order says the same");
+    Ok(())
+}
+
+/// A peer's rule reading through such a constant, which a release before
+/// this one stored, answers nothing and is reported under
+/// `dialog.rule/invalid`, and the rest of the branch answers as before: a
+/// rule concluding the same relation still derives, where the peer's rule
+/// failed every read of it. The branch still commits, and opens afresh.
+async fn sets_aside_a_peers_misreading_rule<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let sound: DeductiveRule = serde_json::from_value(misread(&[], &[]))?;
+    commit(&branch, session, sound).await?;
+    let mut arrived = Changes::new();
+    let mut misreading = Vec::new();
+    for (name, read) in [
+        ("the", direct(json!("p/b"), var("this"), json!({ "?": {} }))),
+        (
+            "of",
+            direct(json!({ "symbol:": "p/b" }), json!(5), json!({ "?": {} })),
+        ),
+        (
+            "in",
+            direct(json!({ "symbol:": "p/b" }), var("this"), json!(5)),
+        ),
+    ] {
+        let rule: Entity = format!("rule:misreads-{name}").parse()?;
+        let body = serde_ipld_dagcbor::to_vec(&json!({
+            "format": TERMS_FORMAT,
+            "rule": misread(&[read], &[])
+        }))?;
+        for (the, is) in [
+            ("dialog.rule/source", Value::Bytes(body)),
+            (
+                "dialog.rule/derives",
+                Value::Entity("on:probe/out".parse()?),
+            ),
+        ] {
+            arrived.associate(the.parse()?, rule.clone(), is, Cardinality::Many);
+        }
+        misreading.push(rule);
+    }
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+    commit(
+        &branch,
+        session,
+        the!("thing/color").of(thing()).is("red".to_string()),
+    )
+    .await?;
+
+    let reopened = repo.branch("main").open().perform(session).await?;
+    for branch in [&branch, &reopened] {
+        assert_eq!(
+            answers(branch, session, "probe/out").await?,
+            vec![(thing(), Value::String("red".into()))]
+        );
+        let reported = answers(branch, session, "dialog.rule/invalid").await?;
+        for rule in &misreading {
+            assert!(
+                reported.iter().any(|(of, why)| of == rule
+                    && matches!(why, Value::String(why) if why.contains("which is no"))),
+                "{rule}: {reported:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The rows a query of the text under `the` answers.
+async fn answers<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<(Entity, Value)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(
+                json!({ "with": { "text": { "the": the, "as": "text:" } } }),
+            )?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| Some((row.entity().clone(), row.source().value_of("text")?.clone())))
+        .collect())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sets_aside_a_peers_misreading_rule(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_rule_reading_through_a_constant_naming_nothing_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sets_aside_a_peers_misreading_rule(&session, &peer).await
 }

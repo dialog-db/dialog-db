@@ -1556,25 +1556,21 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
     Ok(kept)
 }
 
-/// A known fault, pinned as it is: a type of integers alone whose lower
-/// bound is not negative admits nothing. The bound is written and read
-/// as a natural, as every bound that is not negative is, while the type's
-/// one member is the integer, so no value is both and the rule derives
-/// nothing, from an integer 7 or a natural 7. A negative bound reads as
-/// an integer, and that rule derives every value, the bound being
-/// advisory. The release before named types derived the same: nothing
-/// for `{int} >= 5`, every value for `{int} >= -5`.
-/// `it_reads_an_integer_above_a_lower_bound_that_is_not_negative` is what
-/// should hold instead (dialog-db/dialog-db#1005).
+/// An integer type with a lower bound reads every integer above the bound,
+/// one stored as a natural among them, whether the bound is negative or
+/// not (dialog-db/dialog-db#1005). A bound that is not negative proves
+/// what it reads non-negative, and a non-negative integer is read as a
+/// natural, as it is where a comparison proves it; -7 and -1 are then
+/// read by nothing. A type's interval is advisory, so a negative bound
+/// holds nothing back.
 #[dialog_common::test]
-async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number()
--> Result<()> {
+async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     for bound in [0, 5] {
         assert_eq!(
             kept_by_an_integer_bound(&session, &peer, bound).await?,
-            Vec::<Value>::new(),
-            "at least {bound}: nothing"
+            vec![Value::UnsignedInt(7), Value::UnsignedInt(7)],
+            "at least {bound}: the integer 7 and the natural 7"
         );
     }
     assert_eq!(
@@ -1590,28 +1586,106 @@ async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative
     Ok(())
 }
 
-/// An integer above an integer type's lower bound is admitted, whether
-/// the bound is negative or not. It does not hold yet for a bound that is
-/// not negative: see
-/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`.
-/// It did not hold on the release before named types either: there the
-/// rule `{int} >= 5` derived no row from the same values, as here, and
-/// `{int} >= -5` derived every one, as here, so this is no regression of
-/// that release (dialog-db/dialog-db#1005).
+/// `demo.t/value` typed an integer and bounded by a comparison premise of
+/// its own, or by the bound its type states, derives the same: what the
+/// comparison proves of the variable does not take it out of the type.
+/// The order the premises are written in changes nothing.
 #[dialog_common::test]
-#[ignore = "an integer type with a lower bound that is not negative admits nothing; the bound reads as a natural"]
-async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {
+async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    for bound in [-5, 0, 5] {
-        let kept = kept_by_an_integer_bound(&session, &peer, bound).await?;
+    let value = || serde_json::json!({ "?": { "name": "value" } });
+    let premises = [
+        serde_json::json!({
+            "assert": { "with": { "value": { "the": "demo.t/value" } } },
+            "where": { "this": { "?": { "name": "this" } }, "value": value() }
+        }),
+        serde_json::json!({
+            "assert": "type",
+            "where": { "of": value(), "is": { "type": { "int": {} } } }
+        }),
+        serde_json::json!({ "assert": ">=", "where": { "of": value(), "with": 0 } }),
+    ];
+    let values = [
+        Value::SignedInt(7),
+        Value::SignedInt(-1),
+        Value::UnsignedInt(7),
+        Value::String("7".into()),
+    ];
+    let stated = demanding(serde_json::json!({ "type": { "int": {} }, ">=": 0 }))?;
+    let expected = vec![Value::UnsignedInt(7), Value::UnsignedInt(7)];
+    assert_eq!(
+        derived_from(&session, &peer, &stated, &values).await?,
+        expected
+    );
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let when: Vec<_> = order.iter().map(|at| premises[*at].clone()).collect();
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": when
+        }))?;
         assert_eq!(
-            kept.iter()
-                .filter(|value| **value == Value::SignedInt(7))
-                .count(),
-            2,
-            "at least {bound}: the integer 7 and the natural 7 are read: {kept:?}"
+            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            expected,
+            "{order:?}"
         );
     }
+    Ok(())
+}
+
+/// A stored integer is an integer whichever number type it was stored
+/// under: a rule demanding one derives every integer, and a rule denied
+/// one, by the same constraint under `unless`, only the text. No value is
+/// in both. The bound a type states does not narrow what it is denied, a
+/// type's interval being advisory.
+#[dialog_common::test]
+async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let values = [
+        Value::SignedInt(7),
+        Value::SignedInt(-7),
+        Value::UnsignedInt(8),
+        Value::String("7".into()),
+    ];
+    for kind in [
+        serde_json::json!({ "type": { "int": {} } }),
+        serde_json::json!({ "type": { "int": {} }, ">=": 5 }),
+    ] {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            }],
+            "unless": [{
+                "assert": "type",
+                "where": { "of": { "?": { "name": "value" } }, "is": kind }
+            }]
+        }))?;
+        assert_eq!(
+            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            vec![Value::String("7".into())],
+            "{kind}"
+        );
+    }
+    let demanded = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    assert_eq!(
+        derived_from(&session, &peer, &demanded, &values).await?,
+        vec![
+            Value::SignedInt(-7),
+            Value::SignedInt(7),
+            Value::SignedInt(8),
+        ]
+    );
     Ok(())
 }
 

@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes the integers above its bound, and a rule keeps what it needs written out
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1005,
+#1011, #1129).
+
+Three faults of the rule engine:
+
+- A premise that reads an attribute directly names its relation, its
+  entity and its layer. A deduction naming one with a constant of another
+  kind, `"the": "p/b"` where `{"symbol:": "p/b"}` was meant, compiled and
+  committed, and then failed every read of what it concluded, "Could not
+  convert value to Attribute", the rows of every other rule and stored
+  fact among them. It is now refused as it compiles.
+- A `type` constraint of integers alone bounded below by a number that is
+  not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
+- A rule that needs a relation derived (`needing`) lost the need when it
+  was written as JSON or as its descriptor, and came back as another rule.
+  `Branch::upgrade_rules` renames a rule's layer that way.
+
+What this changes for you:
+
+- New: `TypeError::UnreadableConstant { slot, value, expected }`, raised
+  for a direct read, under `when` or `unless`, whose `the` is a constant
+  that is no relation, or whose `of` or `in` is one that is no entity. An
+  induction whose `the` is no constant relation is refused as before,
+  `TypeError::UnnamedRelation`.
+- A `type` constraint of integers counts a natural among them. A rule
+  demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
+  an integer or as a natural, and so does one demanding `{int}` beside a
+  `>= 0` of its own. Each derives it as a natural, as any variable a
+  comparison proves non-negative is read. Under `unless`, `{int}` now
+  leaves out a value stored as a natural, which it let through while
+  `{int}` under `when` took it.
+- `InductiveRule::descriptor`, `InductiveRule::canonical_descriptor`,
+  `DeductiveRule::definition` and `DeductiveRule::canonical_descriptor`
+  carry `needs`, as does the JSON of either rule. A deduction of one
+  concept that needs a relation is written as its set of writes, since a
+  concept's descriptor has no place for a need.
+  `InductiveRule::concept_descriptor` is `None` for a rule that needs a
+  relation or is named as an effect.
+
+Why: what a check accepts must run, and a peer's rule must not fail a
+replica's reads. A rule's identity is what it says, so writing it out and
+reading it back may not change it.
+
 ### Breaking: a claim that would take another claim's place is refused
 
 [#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
@@ -64,6 +109,14 @@ own; until then it is refused.
 
 #### Compatibility and migration
 
+- A replica may hold a deduction, its own or a peer's, that reads an
+  attribute directly through a constant naming no relation or no entity.
+  It is set aside and reported under `dialog.rule/invalid` and
+  `dialog.rule/error`, and what it failed to read answers again; nothing
+  is rewritten. A stored rule demanding or denying an integer type keeps
+  its body and its identity and answers as above. A rule keeps the body
+  and the identity it had, one that needs a relation derived among them.
+  An older release reads what this one writes. Nothing to run.
 - Nothing a replica stores changes, and nothing is rewritten. Claims
   are the checking session's; a stored rule keeps deriving into the
   attribute it names. A document of the refused kind that an earlier
@@ -6553,10 +6606,7 @@ What this changes for you:
   one rule with one body, written `>=: 5`, and so are a wide bound's
   digits tagged `natural:` and `integer:`. A `>=: -3` beside
   `<=: {"natural:": 5}`, refused before as bounds of two types, now
-  reads. A known fault remains: a type of integers alone with a lower
-  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
-  admits no value, the integer 7 included
-  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
+  reads.
 - A bound that does not read is refused naming the bound and what is
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not

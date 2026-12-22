@@ -441,6 +441,23 @@ pub enum TypeError {
         reason: String,
     },
 
+    /// A premise of a rule reads an attribute directly through a constant
+    /// that names nothing it could read: a `the` that is no relation, or
+    /// an `of` or an `in` that is no entity. Every read of what the rule
+    /// concludes would fail on it.
+    #[error(
+        "A premise that reads an attribute directly has {value} as its \"{slot}\", which is no \
+         {expected}"
+    )]
+    UnreadableConstant {
+        /// The slot of the read: `the`, `of` or `in`.
+        slot: String,
+        /// The constant, as it prints.
+        value: String,
+        /// What the slot names: a relation or an entity.
+        expected: String,
+    },
+
     /// A rule application omits a required parameter.
     #[error("Rule {rule} application omits required parameter \"{parameter}\"")]
     OmittedParameter {
