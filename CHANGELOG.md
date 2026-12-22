@@ -1079,8 +1079,10 @@ What this changes for you:
   relation is refused as before, `TypeError::UnnamedRelation`.
 - Under `unless`, a value of another type that reaches such a slot through
   a variable matches nothing, so the premise denies nothing. A deduction
-  failed its reads for it, where the slot is `this` of a concept or the
-  `of`, `in` or `cause` of a direct read of cardinality one. Two faults
+  failed its reads for it, where the slot is `this` of a concept, the
+  parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
+  direct read of cardinality one, or the `of` of a direct read of a derived
+  relation. Two faults
   like it remain: some values that reach a slot through a variable under
   `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
   deduction writing about a value that is no entity
@@ -1127,8 +1129,10 @@ writing it out and reading it back may not change it.
   constant value or conforms to a concept: the premise denied nothing.
 - An induction with a value through a variable, under `unless`, in a slot
   that does not take it, committed and wrote nothing for such a row where
-  the slot is `this` or that of a read of cardinality one. It writes for
-  the row now, from the next commit that wakes it.
+  the slot is `this` of a concept, the parameter naming a field's layer,
+  the `of`, `in` or `cause` of a direct read of cardinality one, or the
+  `of` of a direct read of a derived relation. It writes for the row now,
+  from the next commit that wakes it.
 - A stored rule demanding or denying an integer type keeps its body and
   its identity and answers as above. A rule keeps the body and the
   identity it had, one that needs a relation derived among them, so an
