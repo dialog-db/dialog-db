@@ -719,6 +719,51 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     Ok(())
 }
 
+/// A concept's claim stays once its rule is retracted, so a claim of its
+/// name and value under another attribute is refused after that too
+/// (#1180): facts written through the name since are kept under the
+/// concept's attribute, and the claim would cut them off. The refusal is
+/// `Error::Supplants` of a concept's claim, and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_claim_of_a_retracted_concepts_name() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(claim (:c/k natural) :xyz.c/k)
+         (assert (c:1 :c/k 1))
+         (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
+    )
+    .await?;
+    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    let before = branch.revision();
+    let refused = submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(ApplyError::Refused(found))
+            if matches!(found.refusal, Some(dialog_notation::Error::Supplants(_, _, true)))),
+        "{refused:?}"
+    );
+    assert_eq!(branch.revision(), before);
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
