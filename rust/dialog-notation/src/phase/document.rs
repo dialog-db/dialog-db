@@ -306,6 +306,7 @@ fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {
         steps,
         refused,
         by_macro,
+        ..
     } = rules.walked(tree);
     let mut macroed = Vec::new();
     let mut before = tree.clone();
@@ -324,6 +325,21 @@ fn traced<'r>(tree: &Syntax, rules: &'r Rules) -> Traced<'r> {
             from.by_macro |= step.builtin;
             from
         };
+        // A step inside a form leaves the forms the tree stands for as
+        // many as they were: a way past the form, or past one of several.
+        let top = usize::from(several(&before).is_some());
+        if step.path.len() > top {
+            if step.builtin {
+                match step.path.first() {
+                    Some(Segment::Item(at)) if top == 1 && *at < made.len() => {
+                        made[*at] = stamp(made[*at]);
+                    }
+                    _ => made = made.iter().copied().map(stamp).collect(),
+                }
+            }
+            before = step.form.clone();
+            continue;
+        }
         let after = forms_of(&step.form).len();
         made = match step.path.as_slice() {
             [Segment::Item(at)] if *at < made.len() && after + 1 >= made.len() => {
