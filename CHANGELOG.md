@@ -718,8 +718,9 @@ value in a read `:in _` and another in a read naming no layer.
 What this changes for you:
 
 - Every read of such a relation answers the same value, the one it
-  answers where all the facts lie in one layer. A read `:in _` or
-  `:in ?layer` can answer another value of the two than before.
+  answers where all the facts lie in one layer. Any read of
+  it, one naming no layer too, can answer another value of the two than
+  before.
 - `Cardinality::newer` and `Cardinality::elect` never consider
   `Standing::layer`, as the order of `Standing` does not.
 
