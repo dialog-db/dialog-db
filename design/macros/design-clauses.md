@@ -87,6 +87,12 @@ Three kinds of narrowing, the agent's sorting:
 2. What kind of thing a part is: `(text ?text)`. Today's prelude spells these `(:keyword ?k)`, `(:vector ?v)` and so on, nine of them, an agent's spelling Irakli did not decide.
 3. What other rules deduced about the form: `(?f :syntax/type …)` and the like, ordinary premises since `?f` is an entity.
 
+Decided, Irakli: "reuse type names, (text ?x) in any rule". The value types a claim declares (`text`, `natural`, `integer`, `float`, `boolean`, `entity`, `bytes`, `symbol`, the sized numbers) are tests usable in any rule's premises. Taken with it: a part of a form that is a constant binds its value, so `(text ?text)` tests it as any value; a part that is not a constant binds the form, tested by kinds forms add (a variable, an application, a list; spelling to settle). The backtick spelling is taken as confirmed by Irakli writing it in his example.
+
+Calls the agent takes to unblock, to confirm:
+- Expansion that does not end (a macro whose expansion holds itself) is refused at the check by a bound on the work a form may take, the same in every order, as today's expander bounds it.
+- Two expansions of one form differ when what they compile to differs, compared by canonical rule identity, which already ignores names and order and closes a rule over its equalities.
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
