@@ -56,6 +56,13 @@ How a macro is written. Irakli: "I think I'd do B as expanded version and have m
 2. the rule about syntax as written today, `(deduce {:when #{(expand P)} :assert #{(syntax T)}})`, the form a macro definition expands to ("B as expanded version");
 3. a word of the prelude that defines a macro, as `concept` defines a relation over `claim` and `deduce`, in the manner of Lisp's macro definitions. Its spelling is not decided ("not sure").
 
+Irakli, next: "overall it seems like perhaps sugar could be deferred". Taken: the first build writes a macro as the relations, layer 1; `expand`/`syntax` and a defining word are spellings added later. Syntax in a value position is written with the quotes decided 2026-11-26 (`design-quote.md`): a backtick is the form as data with `~?x` the variable's value, and `'form` the form as data with `?x` literal. The backtick is decided and not built.
+
+```clj
+(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
+  (?f :syntax/form `(app/greet ~?who ~?text)))
+```
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
