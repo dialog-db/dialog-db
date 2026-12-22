@@ -479,11 +479,15 @@ A form is expanded before the forms inside it, as the section "Operators and
 who may define them" states. So a form inside is expanded only when no rule
 matches a form around it.
 
-Open: whether the forms around a form inside are tried again once it is
-expanded. The exploration proposes that they are. Suppose no rule matches
-`(app/total (app/price ?x))`, and a rule expands `(app/price ?x)` to `?p`. A
-rule for `(app/total ?p)` then applies only if `app/total` is tried again. The
-algorithm below follows this proposal.
+A form around a form inside is not tried again once that form is expanded. A
+rule matches a form as its author wrote it, or as an expansion wrote it, and
+never as the expansion of one of its parts left it.
+
+For example, the only rule for `app/total` has the pattern
+`(app/total (app/cost ?a ?b))`, and another rule expands `(app/price ?x)` to
+`(app/cost ?x 1)`. The form `(app/total (app/price ?x))` is refused as
+unmatched. A rule that takes any part there has the pattern `(app/total ?p)`.
+It writes `?p` into its expansion, and `?p` is expanded there.
 
 Open: two matches on one form inside. The exploration proposes that they are
 two readings of one place, and that they are compared as invariant 4 states,
@@ -551,9 +555,10 @@ when no expansion holds for the form:
 
 ### Algorithm
 
-To expand a form, given a form `F` (a tree), the rules about syntax in force
-`R` (a set) and a count of steps `n` that starts at zero, perform the following
-steps. They return a set of core forms, or the errors that refuse `F`.
+To expand a form, given a top-level form `F` (a tree), the rules about syntax in
+force `R` (a set) and a count of steps `n` that starts at zero, perform the
+following steps. They return a set of core forms, or the errors that refuse
+`F`.
 
 1. If `n` is greater than the bound, return the bound error.
 2. Find every match of a rule in `R` that concludes an expansion of `F`.
@@ -562,28 +567,46 @@ steps. They return a set of core forms, or the errors that refuse `F`.
 4. If step 3 found an error, return every error that it found.
 5. If step 2 found a match, then for each match expand every form of its
    expansion with these steps and the count `n + 1`. The core forms they return
-   are the result of the match. Continue at step 10.
-6. Find the forms inside `F` that a rule in `R` matches, and that stand inside
-   no other such form.
-7. If step 6 found none, return `F` when it is a core form, and the unmatched
-   error when it is not.
-8. Find every match that concludes an error or a warning of a form that step 6
-   found. If one concludes an error, return every such error.
-9. For each form that step 6 found, and each match that concludes an expansion
-   of it, put that expansion in the place of the form. Expand the form that
-   this gives with these steps and the count `n + 1`. The core forms returned
-   are the result of the match.
-10. If a step returned an error for a form, return that error.
-11. For each kind of core form, compare the core forms of that kind among the
-    results that hold one. If two results differ, return the ambiguity error for
-    their rules.
-12. Return the core forms of every result, each equal one once, with the
+   are the result of the match. Continue at step 8.
+6. If `F` is not a core form, return the unmatched error.
+7. Expand the forms inside `F` with the steps below and the count `n`. Each
+   tree that they return is a result.
+8. If a step returned an error for a form, return that error.
+9. For each kind of core form, compare the core forms of that kind among the
+   results that hold one. If two results differ, return the ambiguity error for
+   their rules.
+10. Return the core forms of every result, each equal one once, with the
     occurrence of `F`.
 
-Steps on two forms that stand in different parts of `F` give the same result
-in either order, unless a rule matches a form around them after the first
-step. So an implementation need not take every order. It reports the bound as
-these steps count it.
+To expand the forms inside a tree `T`, given `R` and a count of steps `n`,
+perform the following steps. They return a set of trees, or errors.
+
+1. Find the forms inside `T` that stand outside every backtick and inside no
+   other form inside `T`.
+2. For each form `G` that step 1 found, expand it in place with the steps
+   below and the count `n`.
+3. If a step returned an error, return every error.
+4. Return `T` with each `G` replaced by a tree that step 2 returned for it. When
+   step 2 returned more than one tree for a `G`, return one tree for each
+   choice.
+
+To expand a form inside in place, given a form `G`, `R` and a count of steps
+`n`, perform the following steps. They return a set of trees, or errors.
+
+1. If `n` is greater than the bound, return the bound error.
+2. Find every match of a rule in `R` that concludes an expansion of `G`.
+3. Find every match of a rule in `R` that concludes an error or a warning of
+   `G`, with the expansions of step 2 known. If one concludes an error, return
+   every such error.
+4. If step 2 found a match, then for each match expand its expansion in place
+   with these steps and the count `n + 1`. Return every tree that they return.
+5. Otherwise expand the forms inside `G` with the steps above and the count
+   `n`. Return every tree that they return.
+
+No step matches a rule against a tree that step 4 of the second list returned.
+So steps on two forms that stand in different parts of `F` give the same result
+in either order, and an implementation can take them in any order or together.
+It reports the bound as these steps count it.
 
 ## Diagnostics
 
@@ -750,6 +773,14 @@ refused when it is asserted, with an error at `?core`. Nothing is stored.
 Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds
 `(app/overdue ?t)` among its premises. Pass: the compiled rule has that fact in
 place of the premise, and its head and other premises are as written.
+
+### The form around a form inside is not tried again
+
+Setup: the only rule for `app/total` has the pattern
+`(app/total (app/cost ?a ?b))`. Another rule expands `(app/price ?x)` to
+`(app/cost ?x 1)`. Expand `(app/total (app/price ?x))`. Pass: the form is
+refused as unmatched, and the error lists the pattern of `app/total`. Expand
+`(app/total (app/cost ?x 1))`. Pass: the rule for `app/total` matches.
 
 ### A rule reads the parts of its form as written
 
