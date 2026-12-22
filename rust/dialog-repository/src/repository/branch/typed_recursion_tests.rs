@@ -575,8 +575,9 @@ async fn refused_scenario<S: PeerSpace>(
 /// as the fixpoint's join binds a member table's rows without checking
 /// their type, so T beside the cycle is the refused shape. A commit of T
 /// over the cycle is refused naming T, and a commit of the cycle over T
-/// is refused too; neither writes anything. Issue #1200, which
-/// type-checks that join, flips both to accepted.
+/// is refused too; neither writes anything. T laid over a query of the
+/// cycle's relation fails the query, as a commit of it is refused. Issue
+/// #1200, which type-checks that join, flips all three to accepted.
 async fn refused_beside_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -585,6 +586,27 @@ async fn refused_beside_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, t, .. } = Program::new(order)?;
     let types = [Type::SignedInt, Type::String];
+    let laid = seeded(&repo, operator, "laid-beside").await?;
+    install(&laid, operator, &[&i1, &i2, &r]).await?;
+    let before = laid.revision();
+    for as_ in [Some("integer:"), Some("text:"), None] {
+        let selected = laid
+            .query()
+            .with(&t)
+            .select(query("x/v", as_, None)?)
+            .perform(operator)
+            .try_vec()
+            .await;
+        assert!(
+            matches!(
+                &selected,
+                Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
+                    if *rule == t.this().to_string() && reason.starts_with("typed-recursion: ")
+            ),
+            "laid beside, read {as_:?}: {selected:?}"
+        );
+    }
+    assert_eq!(laid.revision(), before, "laid beside: nothing is written");
     Ok(vec![
         refused(
             &repo,

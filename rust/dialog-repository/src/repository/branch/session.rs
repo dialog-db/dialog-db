@@ -4234,17 +4234,17 @@ impl<'a> QueryEnv<'a> {
     /// on a cycle of rules that types it twice
     /// ([`typed_recursions`](Self::typed_recursions)): the attribute each
     /// rule concludes, of each rule whose body reads a relation some rule
-    /// derives, here ([`rules_derive`](Self::rules_derive)) or among
-    /// `rules`, and of each rule concluding a relation some rule here
+    /// derives, here (`derivations`) or among `rules`, and of each rule
+    /// concluding a relation some rule here
     /// derives already. A rule reading only what no rule derives is on no
     /// cycle, but it may conclude into a relation one is on, and every
     /// rule concluding into a cycle's relation counts toward its types
     /// (the fixpoint's join binds a member table's rows without checking
     /// their type; issue #1200 lifts that). A commit writing only rules
     /// that read nothing derived, into relations no rule here derives,
-    /// asks for no analysis. Each relation the rules read or conclude is
-    /// asked once; the relations derived here are gathered whole only
-    /// where a rule reads or concludes a keyed collection.
+    /// asks for no analysis. The relations derived here are gathered
+    /// once, and each relation the rules read or conclude is looked up in
+    /// them.
     pub(crate) async fn recursion_roots(
         &self,
         rules: &[DeductiveRule],
@@ -4263,59 +4263,51 @@ impl<'a> QueryEnv<'a> {
             }
         }
         // The relations the rules read that they do not derive, and
-        // whether some rule reads a keyed collection, asked first.
+        // whether some rule reads a keyed collection.
         let (asked, reads_written, reads_collection) = asked_relations(rules, &written);
-        let mut derived_here: HashSet<String> = HashSet::new();
-        for name in asked {
-            if let Ok(relation) = name.parse::<CorpusRelation>()
-                && self.rules_derive(&relation).await?
-            {
-                derived_here.insert(name);
-            }
-        }
-        // The relations the rules conclude that rules here derive
+        // What the rules beneath derive, gathered once and kept per rule
+        // key (see `derivations`): a commit of many rules asks it of each
+        // relation they read and conclude without a lookup apiece.
+        let derivations = self.derivations().await?;
+        let derived_here: HashSet<String> = asked
+            .into_iter()
+            .filter(|name| derivations.contains(name.as_str()))
+            .collect();
+        // The relations the rules conclude that rules beneath derive
         // already: a cycle of those may run through them.
-        let mut concluded_here: HashSet<&str> = HashSet::new();
-        for &name in &written {
-            if derived_here.contains(name) {
-                concluded_here.insert(name);
-            } else if let Ok(relation) = name.parse::<CorpusRelation>()
-                && self.rules_derive(&relation).await?
-            {
-                concluded_here.insert(name);
-            }
-        }
+        let concluded_here: HashSet<&str> = written
+            .iter()
+            .copied()
+            .filter(|name| derivations.contains(*name))
+            .collect();
+        let concludes_collection =
+            |the: &The| matches!(the, The::Collection { .. }) && derives(&derivations, the);
         // No rule reads what a rule derives, nor concludes into it: none
         // is on a cycle, nor on a cycle's relation.
         if derived_here.is_empty()
             && concluded_here.is_empty()
             && !reads_written
             && !reads_collection
-            && !collects
+            && !(collects
+                && rules.iter().any(|rule| {
+                    rule.conclusion()
+                        .with()
+                        .iter()
+                        .any(|(_, field)| concludes_collection(field.the()))
+                }))
         {
             return Ok(Vec::new());
         }
-        let derivations = match reads_collection || collects {
-            true => Some(self.derivations().await?),
-            false => None,
-        };
         let relation = |name: &str| written.contains(name) || derived_here.contains(name);
         let derived = |the: &The| match the {
             The::Relation(named) => relation(named.as_str()),
-            The::Collection { .. } => {
-                collects
-                    || derivations
-                        .as_ref()
-                        .is_some_and(|derivations| derives(derivations, the))
-            }
+            The::Collection { .. } => collects || derives(&derivations, the),
         };
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut roots = Vec::new();
         let concluded = |the: &The| match the {
             The::Relation(named) => concluded_here.contains(named.as_str()),
-            The::Collection { .. } => derivations
-                .as_ref()
-                .is_some_and(|derivations| derives(derivations, the)),
+            The::Collection { .. } => concludes_collection(the),
         };
         for rule in rules {
             if !ProgramAnalysis::reads_derived(rule, &relation, &derived)
