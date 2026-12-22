@@ -2,8 +2,8 @@
 //! beyond each probe's seed: a number written out where a `float32`
 //! stands, wherever it is written and however it is read; a number
 //! written out reaching a formula through any variable; a concept's
-//! clauses kept for later documents once its rule is retracted; and one
-//! variable tied to one number written two ways.
+//! relation once its rule is retracted; and one variable tied to one
+//! number written two ways.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

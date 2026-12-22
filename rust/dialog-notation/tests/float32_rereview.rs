@@ -1,8 +1,8 @@
 //! The second re-review of the legacy-removal fix round (3b7ee1bec): a
 //! `float32` read compared with a number written out by `!=` and under a
 //! select's `unless`, a number written out reaching a `float32` field
-//! through a variable, a peer's unrounded float under a `float32` claim,
-//! and a concept defined again in the document that retracts its rule.
+//! through a variable, and a peer's unrounded float under a `float32`
+//! claim.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

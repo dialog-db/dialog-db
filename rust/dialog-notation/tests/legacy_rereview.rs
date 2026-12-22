@@ -1,8 +1,8 @@
 //! The checks the re-review of the legacy-removal fix round probed: a
 //! number written out reaching a formula through a variable, a quotient
 //! of a read of `any` by a whole float, a literal kept in a `float32`
-//! field read back by a pattern, a concept's kept clauses after its rule
-//! is retracted, and one variable tied to one number written two ways.
+//! field read back by a pattern, and one variable tied to one number
+//! written two ways.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
