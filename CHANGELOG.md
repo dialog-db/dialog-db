@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
-PRLINK. The milestone "Macros as data", task
+[#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
 [#1232](https://github.com/dialog-db/dialog-db/issues/1232).
 
 The core reads `(unless …)` among a rule's premises and writes once what a
