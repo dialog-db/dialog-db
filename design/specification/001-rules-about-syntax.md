@@ -231,8 +231,8 @@ that it gives.
 A rule reads the parts of its form as they were written. An implementation must
 expand a form before the forms inside it, and then expand the parts that its
 expansion left in place. For example, an `effect` says what it writes with
-`(assert …)`. That part belongs to the `effect`, so no rule for `assert` applies
-to it:
+`(assert …)`. That part belongs to the `effect`, so it is not the core form
+`assert`, which writes a fact once:
 
 ```clj
 (effect (?todo :todo/toggle! {}) :name :app.todo/flip

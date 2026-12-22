@@ -219,6 +219,12 @@ Decided, Irakli (2026-12-22), in place of proposal 2: a macro names the operator
 
 Irakli (2026-12-22), on the agent's example of an `(assert …)` inside an `effect`: "no assert there isn't meant to be a macro". It is part of the `effect`'s own form. Taken: a macro reads the parts of its form as written, and what it leaves in place is expanded afterwards, the outer form first.
 
+Decided, Irakli (2026-12-22): "yes keep assert and retract as core, drop the macros." A top-level `(assert FACT)` or `(retract FACT)` is a core form that writes once; no `induce` with an empty `:when` stands for it. The prelude's `assert`, `retract`, `assert*` and `retract*` go, and the starred forms with them. This completes his answer of 2026-12-16 (OQ8), "assert / retract meant to be prelude macros and I do think we could retire them", which had been recorded as retiring only the premised ones.
+
+On finding an entity and writing to it once, as tonk does to update a bug: "we just define effect and assert effects". A document defines an effect and asserts its trigger; premises on a top-level `assert` stay refused.
+
+Follows, to decide: with `assert` a core form, a fact with no subject under it, `(assert (:grocery/toggle {:item ?i}))`, has no rule around it that a macro could add a premise to, so the compiler derives its entity there, as Rust does in markup. Agent's proposal: the compiler does so in a rule's head too, one definition in place of three, and the macro above goes. The prelude's `:send`, which takes a bare fact by a pattern that is a variable, goes under the rule that a macro names its operator.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
