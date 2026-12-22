@@ -324,6 +324,13 @@ pub struct Rule {
 /// its tree.
 pub const QUOTE: &str = "quote";
 
+/// What the reader makes of a backtick before a form, `` `form ``:
+/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
+/// pattern it matches or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it
+/// stands.
+pub const QUASIQUOTE: &str = "quasiquote";
+
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
         Syntax::Variable(name) => Term::Variable(name.clone()),

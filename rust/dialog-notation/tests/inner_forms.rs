@@ -67,8 +67,8 @@ fn shown(members: &[phase::Member]) -> Vec<String> {
 }
 
 /// `(app/overdue ?t)` stands for a fact.
-const OVERDUE: &str = "(deduce {:when #{(expand (app/overdue ?t))} \
-     :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})";
+const OVERDUE: &str = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t))} \
+     :assert #{(?f :syntax/expansion* `(?t :todo/overdue true))} :name :app/overdue})";
 
 /// "A rule for a premise leaves the form around it alone": the compiled
 /// rule has the fact in place of the premise, and its head and other
@@ -133,8 +133,8 @@ fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
 /// premise.
 #[dialog_common::test]
 fn a_form_inside_markup_is_expanded_where_it_stands() -> Result<()> {
-    let rules = rules(&["(deduce {:when #{(expand (app/badge ?text))} \
-         :assert #{(syntax [:span {:class \"badge\"} ?text])} :name :app/badge})"])?;
+    let rules = rules(&["(deduce {:when #{(?f :syntax/form `(app/badge ?text))} \
+         :assert #{(?f :syntax/expansion* `[:span {:class \"badge\"} ?text])} :name :app/badge})"])?;
     let core = core(
         &rules,
         "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) \
@@ -154,10 +154,10 @@ fn a_form_inside_markup_is_expanded_where_it_stands() -> Result<()> {
 #[dialog_common::test]
 fn the_form_around_a_form_inside_is_not_tried_again() -> Result<()> {
     let rules = rules(&[
-        "(deduce {:when #{(expand (app/total (app/cost ?a ?b)))} \
-         :assert #{(syntax (?a :app/total ?b))} :name :app/total})",
-        "(deduce {:when #{(expand (app/price ?x))} \
-         :assert #{(syntax (app/cost ?x 1))} :name :app/price})",
+        "(deduce {:when #{(?f :syntax/form `(app/total (app/cost ?a ?b)))} \
+         :assert #{(?f :syntax/expansion* `(?a :app/total ?b))} :name :app/total})",
+        "(deduce {:when #{(?f :syntax/form `(app/price ?x))} \
+         :assert #{(?f :syntax/expansion* `(app/cost ?x 1))} :name :app/price})",
     ])?;
     // At the top level no rule matches, and the part is not expanded to
     // make one match.
@@ -195,10 +195,10 @@ fn the_form_around_a_form_inside_is_not_tried_again() -> Result<()> {
 #[dialog_common::test]
 fn a_rule_reads_the_parts_of_its_form_as_written() -> Result<()> {
     let rules = rules(&[
-        "(deduce {:when #{(expand (app/outer (app/inner ?x)))} \
-         :assert #{(syntax (deduce (thing:1 :app/seen ?x)))} :name :app/outer})",
-        "(deduce {:when #{(expand (app/inner ?x))} \
-         :assert #{(syntax (thing:1 :app/inner ?x))} :name :app/inner})",
+        "(deduce {:when #{(?f :syntax/form `(app/outer (app/inner ?x)))} \
+         :assert #{(?f :syntax/expansion* `(deduce (thing:1 :app/seen ?x)))} :name :app/outer})",
+        "(deduce {:when #{(?f :syntax/form `(app/inner ?x))} \
+         :assert #{(?f :syntax/expansion* `(thing:1 :app/inner ?x))} :name :app/inner})",
     ])?;
     assert_eq!(
         taken(&rules, "(app/outer (app/inner 1))")?,
@@ -220,8 +220,8 @@ fn a_rule_reads_the_parts_of_its_form_as_written() -> Result<()> {
 fn a_part_an_expansion_left_in_place_is_expanded_afterwards() -> Result<()> {
     let rules = rules(&[
         OVERDUE,
-        "(deduce {:when #{(expand (app/when-late ?head ?premise))} \
-         :assert #{(syntax (deduce ?head ?premise))} :name :app/when-late})",
+        "(deduce {:when #{(?f :syntax/form `(app/when-late ?head ?premise))} \
+         :assert #{(?f :syntax/expansion* `(deduce ?head ?premise))} :name :app/when-late})",
     ])?;
     let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
     assert_eq!(
@@ -244,8 +244,8 @@ fn a_part_an_expansion_left_in_place_is_expanded_afterwards() -> Result<()> {
 /// expanded once the effect is.
 #[dialog_common::test]
 fn an_assert_inside_an_effect_is_the_effects_own() -> Result<()> {
-    let rules = rules(&["(deduce {:when #{(expand (app/open ?t))} \
-         :assert #{(syntax (?t :todo/done false))} :name :app/open})"])?;
+    let rules = rules(&["(deduce {:when #{(?f :syntax/form `(app/open ?t))} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/done false))} :name :app/open})"])?;
     let form = "(effect (?todo :todo/toggle! {}) :name :app.todo/flip \
                 (app/open ?todo) (assert (?todo :todo/done true)))";
     assert_eq!(
@@ -270,8 +270,8 @@ fn an_assert_inside_an_effect_is_the_effects_own() -> Result<()> {
 /// form in them is not expanded where it stands.
 #[dialog_common::test]
 fn a_form_a_rule_about_syntax_holds_is_not_expanded() -> Result<()> {
-    const LATE: &str = "(deduce {:when #{(expand (app/late (app/overdue ?t)))} \
-         :assert #{(syntax (deduce (?t :app/late true) (app/overdue ?t)))} :name :app/late})";
+    const LATE: &str = "(deduce {:when #{(?f :syntax/form `(app/late (app/overdue ?t)))} \
+         :assert #{(?f :syntax/expansion* `(deduce (?t :app/late true) (app/overdue ?t)))} :name :app/late})";
     let rules = rules(&[OVERDUE, LATE])?;
     assert_eq!(taken(&rules, LATE)?, []);
     // The rule matches its pattern as written, and the form its
@@ -302,7 +302,7 @@ fn a_rule_is_for_the_operator_its_pattern_names() -> Result<()> {
     let before = rules.rules().count();
     for pattern in ["(?core ... ?parts)", "(:bug/close! ?payload)"] {
         let refused = rules.define(&one(&format!(
-            "(deduce {{:when #{{(expand {pattern})}} :assert #{{(syntax (thing:1 :app/seen true))}} \
+            "(deduce {{:when #{{(?f :syntax/form `{pattern})}} :assert #{{(?f :syntax/expansion* `(thing:1 :app/seen true))}} \
              :name :app/any}})"
         )));
         assert!(
@@ -331,8 +331,8 @@ fn a_rule_is_for_the_operator_its_pattern_names() -> Result<()> {
 /// form must stand, the form is refused.
 #[dialog_common::test]
 fn a_form_inside_becomes_several_where_several_can_stand() -> Result<()> {
-    let rules = rules(&["(deduce {:when #{(expand (app/due ?t ?d))} \
-         :assert #{(syntax (?t :todo/due ?d)) (syntax (?t :todo/done false))} :name :app/due})"])?;
+    let rules = rules(&["(deduce {:when #{(?f :syntax/form `(app/due ?t ?d))} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/due ?d)) (?f :syntax/expansion* `(?t :todo/done false))} :name :app/due})"])?;
     let core = core(
         &rules,
         "(deduce (?t :app/pending ?d) (?t :todo/title ?x) (app/due ?t ?d) (unless (app/due ?t 0)))",
@@ -366,10 +366,10 @@ fn a_form_inside_becomes_several_where_several_can_stand() -> Result<()> {
 fn a_form_inside_is_expanded_until_no_rule_matches_it() -> Result<()> {
     let rules = rules(&[
         OVERDUE,
-        "(deduce {:when #{(expand (app/stale ?t))} \
-         :assert #{(syntax (app/overdue ?t))} :name :app/stale})",
-        "(deduce {:when #{(expand (app/neither ?a ?b))} \
-         :assert #{(syntax (unless ?a ?b))} :name :app/neither})",
+        "(deduce {:when #{(?f :syntax/form `(app/stale ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/overdue ?t))} :name :app/stale})",
+        "(deduce {:when #{(?f :syntax/form `(app/neither ?a ?b))} \
+         :assert #{(?f :syntax/expansion* `(unless ?a ?b))} :name :app/neither})",
     ])?;
     let form = "(deduce (?t :app/fine true) (?t :todo/title ?x) \
                 (app/neither (app/stale ?t) (?t :todo/done true)))";
@@ -396,10 +396,10 @@ fn a_form_inside_is_expanded_until_no_rule_matches_it() -> Result<()> {
 fn the_bound_counts_one_chain_of_steps() -> Result<()> {
     let rules = rules(&[
         OVERDUE,
-        "(deduce {:when #{(expand (app/again ?t))} \
-         :assert #{(syntax (app/again [?t]))} :name :app/again})",
-        "(deduce {:when #{(expand (app/same ?t))} \
-         :assert #{(syntax (app/same ?t))} :name :app/same})",
+        "(deduce {:when #{(?f :syntax/form `(app/again ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/again [?t]))} :name :app/again})",
+        "(deduce {:when #{(?f :syntax/form `(app/same ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/same ?t))} :name :app/same})",
     ])?;
     // More forms inside than one chain may take steps.
     let many: String = (0..48)
@@ -463,10 +463,10 @@ fn many_forms_inside_one_rule_are_taken_until_the_fuel_runs_out() -> Result<()> 
 #[dialog_common::test]
 fn a_refusal_of_a_form_inside_is_said_where_it_was_written() -> Result<()> {
     let rules = rules(&[
-        "(deduce {:when #{(expand (app/todo ?t))} \
+        "(deduce {:when #{(?f :syntax/form `(app/todo ?t))} \
          :assert #{(refusal ?t \"is no todo\")} :name :app/todo})",
-        "(deduce {:when #{(expand (app/again ?t))} \
-         :assert #{(syntax (app/again [?t]))} :name :app/again})",
+        "(deduce {:when #{(?f :syntax/form `(app/again ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/again [?t]))} :name :app/again})",
     ])?;
     let refused = rules.steps(&one(
         "(deduce (?x :app/known true) (?x :todo/title ?y) (unless (app/todo :nope)))",
@@ -491,8 +491,10 @@ fn a_refusal_of_a_form_inside_is_said_where_it_was_written() -> Result<()> {
 /// use: two uses of one rule inside a form never share it.
 #[dialog_common::test]
 fn two_uses_of_a_rule_inside_a_form_share_no_variable() -> Result<()> {
-    let rules = rules(&["(deduce {:when #{(expand (app/has-due ?t))} \
-         :assert #{(syntax (?t :todo/due ?due))} :name :app/has-due})"])?;
+    let rules = rules(&[
+        "(deduce {:when #{(?f :syntax/form `(app/has-due ?t)) (:due syntax/fresh ?due)} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/due ?due))} :name :app/has-due})",
+    ])?;
     let core = core(
         &rules,
         "(deduce (?a :app/both ?b) (app/has-due ?a) (app/has-due ?b) (unless (app/has-due ?a)))",
@@ -540,7 +542,7 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
 (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
 (claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
 (claim (:todo/open {:title text}) {:the :app.todo/open})
-(deduce {:when #{(expand (app/done ?t))} :assert #{(syntax (?t :todo/done true))} :name :app/done})
+(deduce {:when #{(?f :syntax/form `(app/done ?t))} :assert #{(?f :syntax/expansion* `(?t :todo/done true))} :name :app/done})
 (concept (?t :todo/open {:title ?title})
   (?t :todo/title ?title)
   (unless (app/done ?t)))

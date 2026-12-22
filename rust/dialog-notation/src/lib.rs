@@ -967,7 +967,7 @@ pub enum Error {
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(expand (toggle …))`: the word, and why. A word without a
+    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
     /// namespace is the core's, the prelude's written forms among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]

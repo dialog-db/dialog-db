@@ -4,10 +4,16 @@
 //! short names (`guide/src/definitions.md`, "Expanding").
 //!
 //! A rule about syntax is written in the notation, and is a core form
-//! itself: a `deduce` whose premise is `(expand pattern)` and whose
-//! conclusion is `(syntax template)`. The written forms of the agreed
-//! spelling are the rules of the prelude, [`PRELUDE`]
-//! (`src/phase/prelude.clj`):
+//! itself: a `deduce` that reads a form, `(?f :syntax/form `pattern)`,
+//! and concludes what it expands to, `(?f :syntax/expansion*
+//! `expansion)` ([`Rule`]; specification 001,
+//! `design/specification/001-rules-about-syntax.md`, "Rules about
+//! syntax"). A backtick holds syntax, which the reader gives as
+//! `(quasiquote form)`. A test of a part is a premise, `(keyword ?k)`,
+//! and a variable the expansion introduces is bound by `(:hint
+//! syntax/fresh ?variable)`: a variable of an expansion that no premise
+//! binds refuses the rule. The written forms of the agreed spelling are
+//! the rules of the prelude, [`PRELUDE`] (`src/phase/prelude.clj`):
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
@@ -342,17 +348,37 @@ pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
 pub(crate) const GROWTH: usize = 16;
 pub(crate) const SPARE: usize = 1024;
 
-/// The tests a rule about syntax asks of a part beside `(expand …)`:
-/// `(:keyword ?k)` and the rest ([`is_shaped`]).
+/// The relation a rule about syntax reads the form it is about by,
+/// `(?f :syntax/form `pattern)` (specification 001, "Rules about
+/// syntax").
+pub const FORM: &str = "syntax/form";
+
+/// The relation a rule about syntax concludes what a form expands to
+/// by, `(?f :syntax/expansion* `expansion)`: starred, since every rule
+/// that matches a form concludes one.
+pub const EXPANSION: &str = "syntax/expansion*";
+
+/// The premise that binds a variable an expansion introduces,
+/// `(:invocation syntax/fresh ?invocation)`: a hint for its name, and
+/// the variable.
+pub const FRESH: &str = "syntax/fresh";
+
+/// The tests a rule about syntax asks of a part beside its pattern:
+/// `(keyword ?k)` and the rest ([`is_shaped`]). `keyword` and `text`
+/// test the value a part is; `variable`, `application`, `map`, `set`,
+/// `list` and `fact` the kind of node it is, as written (specification
+/// 001, "Premises beside the pattern"); `relation`, a relation written
+/// in full, is the prelude's own, which the specification does not
+/// have.
 pub(crate) const SHAPES: [&str; 9] = [
     "keyword",
+    "text",
     "application",
-    "vector",
+    "list",
     "set",
     "map",
     "variable",
     "fact",
-    "send",
     "relation",
 ];
 
@@ -360,8 +386,9 @@ pub(crate) const SHAPES: [&str; 9] = [
 pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
     match kind {
         "keyword" => part.as_label().is_some(),
+        "text" => matches!(part, Syntax::Constant(dialog_corpus::Value::String(_))),
         "application" => matches!(part, Syntax::Application(..)),
-        "vector" => matches!(part, Syntax::Tuple(_)),
+        "list" => matches!(part, Syntax::Tuple(_)),
         "set" => crate::select::is_set(part),
         "map" => matches!(part, Syntax::Map(_)) && !crate::select::is_set(part),
         "variable" => matches!(part, Syntax::Variable(_)),
@@ -371,7 +398,6 @@ pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
                     members.len() > 1 && members.iter().all(|member| crate::phase::is_fact(member))
                 })
         }
-        "send" => crate::phase::subjectless(part),
         "relation" => part
             .as_label()
             .is_some_and(crate::phase::claim::attribute_shape),
@@ -382,7 +408,7 @@ pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
 /// What one form may grow to on its way to its core form: no deeper than
 /// a tree may nest, and at most sixteen times the parts of the form as
 /// written, and 1024 more. A document's rule about syntax whose template
-/// writes a variable twice, `(syntax (grow [?x ?x]))`, doubles the form
+/// writes a variable twice, `` `(grow [?x ?x]) ``, doubles the form
 /// at each step, and would hold 2^32 parts by the last of [`STEPS`]; it
 /// is refused past this bound, at the step that crosses it.
 #[derive(Clone, Copy, Debug)]
@@ -439,8 +465,9 @@ impl Bound {
 /// What a rule about syntax concludes.
 #[derive(Clone, Debug)]
 enum Answer {
-    /// `(syntax template)…`: the form becomes the templates, filled, in
-    /// the order the rule's `:assert` writes them; one form, or several
+    /// `(?f :syntax/expansion* `template)…`: the form becomes the
+    /// templates, filled, in the order the rule's `:assert` writes them;
+    /// one form, or several
     /// where it concludes several, as a `concept` its claim and its
     /// `deduce`.
     Syntax(Vec<Syntax>),
@@ -450,11 +477,21 @@ enum Answer {
     Refusal(Syntax, String, Option<String>),
 }
 
-/// A rule about syntax:
+/// A rule about syntax: a `deduce` that reads a form and concludes what
+/// it expands to (specification 001, "Rules about syntax").
 ///
 /// ```clj
-/// (deduce {:when   #{(expand pattern) test… (unless test…)…}
-///          :assert #{(syntax template)}
+/// (deduce (?f :syntax/expansion* `expansion)
+///   (?f :syntax/form `pattern)
+///   test… (unless test…)…)
+/// ```
+///
+/// It is written so, or as the core form it stands for, which the
+/// prelude's own are written as:
+///
+/// ```clj
+/// (deduce {:when   #{(?f :syntax/form `pattern) test… (unless test…)…}
+///          :assert #{(?f :syntax/expansion* `expansion)}
 ///          :name   :word})
 /// ```
 #[derive(Clone, Debug)]
@@ -470,28 +507,99 @@ pub struct Rule {
     /// The formulas over syntax among its premises, `(input name
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
+    /// The variables its expansion introduces, each with the hint it is
+    /// named by, `(:hint syntax/fresh ?variable)`: two of one hint are
+    /// one variable.
+    fresh: Vec<(String, String)>,
     answer: Answer,
     /// Whether it is a rule of the prelude, whose matches are not
     /// counted against the bound of a form's work ([`WORK`]).
     prelude: bool,
 }
 
+/// The syntax a backtick holds, `` `tree `` as the reader gives it
+/// ([`crate::primitive::QUASIQUOTE`]); `None` for anything else.
+pub(crate) fn held(part: &Syntax) -> Option<&Syntax> {
+    let operand = part
+        .operand()
+        .filter(|_| part.applies() == Some(crate::primitive::QUASIQUOTE))?;
+    match operand.items.as_slice() {
+        [tree] if operand.terms.is_empty() => Some(tree),
+        _ => None,
+    }
+}
+
+/// The subject and the value of `fact`, where it is a fact of
+/// `relation`, `(?f :syntax/form value)`.
+fn fact_of<'a>(fact: &'a Syntax, relation: &str) -> Option<(&'a Syntax, &'a Syntax)> {
+    let Syntax::Application(subject, operand) = fact else {
+        return None;
+    };
+    match operand.items.as_slice() {
+        [name, value] if operand.terms.is_empty() && name.as_label() == Some(relation) => {
+            Some((subject, value))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `conclusion` is what a rule about syntax concludes: the
+/// expansion of a form, or a refusal of it.
+fn concludes(conclusion: &Syntax) -> bool {
+    fact_of(conclusion, EXPANSION).is_some() || conclusion.applies() == Some("refusal")
+}
+
 impl Rule {
     /// Whether `form` is a rule about syntax, as a document writes one:
-    /// a `deduce` that concludes `(syntax …)` or `(refusal …)`.
+    /// a `deduce` that concludes `(?f :syntax/expansion* …)` or
+    /// `(refusal …)`.
     pub fn is(form: &Syntax) -> bool {
-        matches!(Core::read(form), Ok(Some(core)) if core.kind == Kind::Deduce
-        && core.assert.iter().any(|member| {
-            matches!(member.form.applies(), Some("syntax" | "refusal"))
-        }))
+        Rule::core(form).is_some()
+    }
+
+    /// The core form the rule about syntax `form` is, each member with
+    /// where it was written in `form`; `None` where `form` is no rule
+    /// about syntax. One written with its head first, `(deduce (?f
+    /// :syntax/expansion* …) premise…)`, is the core form the prelude's
+    /// rule for `deduce` makes of it.
+    fn core(form: &Syntax) -> Option<Core> {
+        let rule = |core: &Core| {
+            core.kind == Kind::Deduce && core.assert.iter().any(|member| concludes(&member.form))
+        };
+        match Core::read(form) {
+            Ok(Some(core)) => rule(&core).then_some(core),
+            Ok(None) => {
+                let head = form
+                    .operand()
+                    .filter(|_| form.applies() == Some(Kind::Deduce.word()))?
+                    .items
+                    .first()?;
+                if !concludes(head) {
+                    return None;
+                }
+                // The prelude's own rules for `deduce` say what the head
+                // and the premises are.
+                let short = Rules::of(
+                    PRELUDE_RULES
+                        .iter()
+                        .filter(|rule| rule.word == Kind::Deduce.word())
+                        .cloned()
+                        .collect(),
+                );
+                let (made, _) = short.by_rules(form, "0", &Bound::of(form), true).ok()??;
+                let mut core = Core::read(&made).ok()??;
+                locate(&mut core, form, &facts(form));
+                rule(&core).then_some(core)
+            }
+            Err(_) => None,
+        }
     }
 
     /// The rule about syntax `form` is; `None` where it is none.
     pub fn read(form: &Syntax) -> Result<Option<Rule>, Refusal> {
-        if !Rule::is(form) {
+        let Some(core) = Rule::core(form) else {
             return Ok(None);
-        }
-        let core = Core::read(form)?.expect("a core form");
+        };
         let refusal = |at: &Member, why: String| -> Refusal {
             (
                 at.at.clone(),
@@ -506,7 +614,20 @@ impl Rule {
                 .operand()
                 .map(|operand| operand.items.as_slice()),
         ) {
-            (Some("syntax"), Some([template])) => Ok(Answer::Syntax(vec![template.clone()])),
+            _ if fact_of(&conclusion.form, EXPANSION).is_some() => {
+                let (_, value) = fact_of(&conclusion.form, EXPANSION).expect("an expansion");
+                match held(value) {
+                    Some(template) => Ok(Answer::Syntax(vec![template.clone()])),
+                    None => Err(refusal(
+                        conclusion,
+                        format!(
+                            "it concludes the expansion {value}, and an expansion is syntax, \
+                             written after a backtick: `(?f :syntax/expansion* `(assert (?who \
+                             :app/greeting ?text)))`"
+                        ),
+                    )),
+                }
+            }
             (
                 Some("refusal"),
                 Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
@@ -538,15 +659,15 @@ impl Rule {
             _ => Err(refusal(
                 conclusion,
                 format!(
-                    "it concludes {}, and a rule about syntax concludes `(syntax \
-                         template)`, one or several, or `(refusal ?part \"why\")`, with a code \
-                         after it where the author chooses one, `(refusal ?part \"why\" \
-                         :svg/unknown-element)`",
+                    "it concludes {}, and a rule about syntax concludes `(?f \
+                         :syntax/expansion* `expansion)`, one or several, or `(refusal ?part \
+                         \"why\")`, with a code after it where the author chooses one, \
+                         `(refusal ?part \"why\" :svg/unknown-element)`",
                     conclusion.form
                 ),
             )),
         };
-        // Several `(syntax …)` stand for several forms, in the order
+        // Several expansions stand for several forms, in the order
         // written; a refusal is the rule's one conclusion.
         let mut answer: Option<Answer> = None;
         for conclusion in &core.assert {
@@ -570,14 +691,46 @@ impl Rule {
             return Err((
                 Path::new(),
                 Error::Refused(format!(
-                    "{form} is a rule about syntax, and concludes `(syntax template)`"
+                    "{form} is a rule about syntax, and concludes `(?f :syntax/expansion* \
+                     `expansion)`"
                 )),
             ));
         };
         let mut pattern = None;
         let mut when = Vec::new();
         let mut formulas = Vec::new();
+        let mut fresh: Vec<(String, String)> = Vec::new();
+        // The form each conclusion and the pattern are about: one
+        // variable, the rule's form.
+        let mut about: Vec<(&Syntax, &Member)> = core
+            .assert
+            .iter()
+            .filter_map(|member| Some((fact_of(&member.form, EXPANSION)?.0, member)))
+            .collect();
         for premise in &core.when {
+            // `(:hint syntax/fresh ?variable)`: a variable the expansion
+            // introduces, named by the hint.
+            if let Some((hint, _, variable)) =
+                super::formula_parts(&premise.form).filter(|(_, name, _)| *name == FRESH)
+            {
+                match (hint.as_label(), variable) {
+                    (Some(hint), Syntax::Variable(variable)) => {
+                        fresh.push((hint.to_string(), variable.clone()));
+                    }
+                    _ => {
+                        return refuse(
+                            premise,
+                            format!(
+                                "{} binds no variable an expansion introduces: it is a hint \
+                                 for the variable's name and the variable, `(:invocation \
+                                 syntax/fresh ?invocation)`",
+                                premise.form
+                            ),
+                        );
+                    }
+                }
+                continue;
+            }
             if let Some((input, name, output)) =
                 super::formula_parts(&premise.form).filter(|(_, name, _)| formula::is_formula(name))
             {
@@ -598,23 +751,45 @@ impl Rule {
                 formulas.push((input.clone(), name.to_string(), output));
                 continue;
             }
-            if premise.form.applies() == Some("expand") {
-                match premise
-                    .form
-                    .operand()
-                    .map(|operand| operand.items.as_slice())
-                {
-                    Some([written]) if pattern.is_none() => pattern = Some(written.clone()),
-                    _ => {
+            if let Some((subject, value)) = fact_of(&premise.form, FORM) {
+                match held(value) {
+                    Some(written) if pattern.is_none() => pattern = Some(written.clone()),
+                    Some(_) => {
                         return refuse(
                             premise,
-                            "it has one `(expand pattern)` among its premises".into(),
+                            "it has one `(?f :syntax/form `pattern)` among its premises".into(),
+                        );
+                    }
+                    None => {
+                        return refuse(
+                            premise,
+                            format!(
+                                "it reads the form {value}, and a pattern is syntax, written \
+                                 after a backtick: `(?f :syntax/form `(app/greet ?who ?text))`"
+                            ),
                         );
                     }
                 }
+                about.push((subject, premise));
                 continue;
             }
             when.push(test(premise).map_err(|why| refusal(premise, why))?);
+        }
+        // Every conclusion is about the form the pattern reads.
+        if let Some((subject, _)) = about.last().copied() {
+            for (other, member) in &about {
+                if !matches!(subject, Syntax::Variable(_)) || *other != subject {
+                    return refuse(
+                        member,
+                        format!(
+                            "{} is about {other}, and a rule about syntax is about one form, \
+                             a variable that its pattern and each of its conclusions name: \
+                             `(?f :syntax/form `pattern)`, `(?f :syntax/expansion* `expansion)`",
+                            member.form
+                        ),
+                    );
+                }
+            }
         }
         let unless = core
             .unless
@@ -625,7 +800,8 @@ impl Rule {
             return Err((
                 Path::new(),
                 Error::Refused(format!(
-                    "{form} is a rule about syntax, and holds of a form by `(expand pattern)`"
+                    "{form} is a rule about syntax, and holds of a form by `(?f :syntax/form \
+                     `pattern)`"
                 )),
             ));
         };
@@ -635,8 +811,8 @@ impl Rule {
             return Err((
                 vec![Segment::Item(0)],
                 Error::Refused(format!(
-                    "{form}: a rule about syntax is for a word, `(expand (app/toggle ?x))`, \
-                     and its pattern applies none"
+                    "{form}: a rule about syntax is for a word, `(?f :syntax/form \
+                     `(app/toggle ?x))`, and its pattern applies none"
                 )),
             ));
         };
@@ -648,6 +824,64 @@ impl Rule {
             },
             None => word.clone(),
         };
+        // Every variable of an expansion is bound by a premise: by the
+        // pattern, by what a formula gives, or by `syntax/fresh`, which
+        // says the expansion introduces it.
+        let mut bound: Vec<String> = Vec::new();
+        pattern.variables(&mut bound);
+        // The form the rule is about is no part of it.
+        if let Some((Syntax::Variable(subject), member)) = about.last().copied()
+            && bound.contains(subject)
+        {
+            return refuse(
+                member,
+                format!(
+                    "?{subject} names the form the rule is about, and a part of its pattern \
+                     as well: name the form by a variable of its own, `(?f :syntax/form \
+                     `pattern)`"
+                ),
+            );
+        }
+        for (_, _, output) in &formulas {
+            output.variables(&mut bound);
+        }
+        for premise in &core.when {
+            let Some((_, _, Syntax::Variable(variable))) =
+                super::formula_parts(&premise.form).filter(|(_, name, _)| *name == FRESH)
+            else {
+                continue;
+            };
+            if bound.contains(variable) {
+                return refuse(
+                    premise,
+                    format!(
+                        "{} says the expansion introduces ?{variable}, which the pattern or a \
+                         formula of the rule binds",
+                        premise.form
+                    ),
+                );
+            }
+        }
+        bound.extend(fresh.iter().map(|(_, variable)| variable.clone()));
+        for conclusion in &core.assert {
+            // Of a conclusion about the form, its expansion: the form's
+            // own variable is the fact's subject, and bound by the pattern.
+            let expansion = fact_of(&conclusion.form, EXPANSION).is_some();
+            let unbound = parts_of(&conclusion.form)
+                .into_iter()
+                .filter(|(inside, _)| !expansion || inside.first() == Some(&Segment::Item(1)))
+                .find(|(_, node)| matches!(node, Syntax::Variable(name) if !bound.contains(name)));
+            if let Some((inside, variable)) = unbound {
+                return Err((
+                    conclusion.written(&inside),
+                    Error::Refused(format!(
+                        "{form} is a rule about syntax: its expansion holds {variable}, which \
+                         no premise binds. A variable the expansion introduces is bound by \
+                         `(:hint syntax/fresh {variable})`, the hint a keyword it is named by"
+                    )),
+                ));
+            }
+        }
         Ok(Some(Rule {
             name,
             word,
@@ -655,6 +889,7 @@ impl Rule {
             when,
             unless,
             formulas,
+            fresh,
             answer,
             prelude: false,
         }))
@@ -744,6 +979,14 @@ impl Rule {
         let Some(mut bindings) = matched else {
             return Ok(None);
         };
+        // A variable the expansion introduces is this use's own: named
+        // by its hint and the tag of the use.
+        for (hint, variable) in &self.fresh {
+            bindings.insert(
+                variable.clone(),
+                Binding::One(Syntax::Variable(crate::syntax::tagged(hint, fresh))),
+            );
+        }
         // Each test looks at the part it names, a set's or a map's keys
         // among it.
         let holds = |(kind, part): &(String, Syntax)| {
@@ -809,28 +1052,22 @@ fn namespaced(word: &str) -> bool {
         .is_some_and(|(namespace, name)| !namespace.is_empty() && !name.is_empty())
 }
 
-/// A test of a rule about syntax, `(:keyword ?k)`: what it says a part
+/// A test of a rule about syntax, `(keyword ?k)`: what it says a part
 /// is, and the part.
 fn test(premise: &Member) -> Result<(String, Syntax), String> {
     let form = &premise.form;
-    match (form, form.operand().map(|operand| operand.items.as_slice())) {
-        (Syntax::Application(operator, operand), Some([part]))
-            if operand.terms.is_empty()
-                && operator
-                    .as_label()
-                    .is_some_and(|kind| SHAPES.contains(&kind)) =>
+    match (form.applies(), form.operand()) {
+        (Some(kind), Some(operand))
+            if operand.terms.is_empty() && operand.items.len() == 1 && SHAPES.contains(&kind) =>
         {
-            Ok((
-                operator.as_label().unwrap_or_default().to_string(),
-                part.clone(),
-            ))
+            Ok((kind.to_string(), operand.items[0].clone()))
         }
         _ => Err(format!(
-            "{form} is no test: a rule about syntax tests what a part is, `(:keyword ?k)`, \
+            "{form} is no test: a rule about syntax tests what a part is, `(keyword ?k)`, \
              with one of {}",
             SHAPES
                 .iter()
-                .map(|kind| format!("`:{kind}`"))
+                .map(|kind| format!("`{kind}`"))
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -908,7 +1145,7 @@ fn starred(word: &str) -> bool {
 ///
 /// A starred word, `app/mark*`, keeps every candidate: the form becomes
 /// the forms of each, in the order written, as a rule concluding several
-/// `(syntax …)` makes several ([`SEVERAL`]).
+/// expansions makes several ([`SEVERAL`]).
 ///
 /// Interim: this lands on integration as a stand-in, replaced by later
 /// macro work (the A2 election in #1127). Any other word keeps its first
@@ -1281,7 +1518,7 @@ pub(crate) fn placed(written: &Syntax, part: &Syntax) -> Option<Path> {
 /// What a step that gave several forms holds them in, in order: a name
 /// under the notation's own namespace, which no document writes (a form
 /// naming it is refused, [`Error::Reserved`]). A rule about syntax gives
-/// several by concluding several `(syntax …)`; no form a document writes
+/// several by concluding several expansions; no form a document writes
 /// stands for several.
 pub const SEVERAL: &str = dialog_query::notation::SEVERAL;
 
@@ -1795,6 +2032,32 @@ impl Rules {
 
     /// The rule about syntax `form` is, as a document may define one.
     fn read(&self, form: &Syntax) -> Result<Rule, Refusal> {
+        // A backtick inside a backtick is the dialog core's to write: only
+        // a rule of its own gives a rule about syntax (specification 001,
+        // "Patterns and expansions").
+        if Rule::is(form) {
+            let held: Vec<Path> = parts_of(form)
+                .into_iter()
+                .filter(|(_, node)| node.applies() == Some(crate::primitive::QUASIQUOTE))
+                .map(|(path, _)| path)
+                .collect();
+            let inner = held
+                .iter()
+                .filter(|inner| {
+                    held.iter()
+                        .any(|outer| outer.len() < inner.len() && inner.starts_with(outer))
+                })
+                .min();
+            if let Some(inner) = inner {
+                return Err((
+                    inner.clone(),
+                    Error::Refused(format!(
+                        "{form} is a rule about syntax that holds a backtick inside a \
+                         backtick: only a rule of the dialog core gives a rule about syntax"
+                    )),
+                ));
+            }
+        }
         let Some(rule) = Rule::read(form)? else {
             return Err((
                 Path::new(),
@@ -2284,10 +2547,12 @@ impl Rules {
                 continue;
             };
             let held = match node.applies() {
-                // What a rule about syntax holds, and what is quoted, is
-                // data: no form in it is expanded where it stands.
-                Some("expand" | "syntax" | "refusal") => continue,
-                Some(word) if word == crate::primitive::QUOTE => continue,
+                // What a backtick holds is syntax a rule holds, and what
+                // is quoted is data: no form in it is expanded where it
+                // stands.
+                Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE | "refusal") => {
+                    continue;
+                }
                 Some(word) => self.builtin(word).is_some() || self.words.contains_key(word),
                 None => false,
             };

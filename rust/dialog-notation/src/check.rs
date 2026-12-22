@@ -1148,8 +1148,8 @@ mod tests {
                 "syntax.meta",
             ),
             (
-                "(deduce {:when #{(expand (app/mine ?x))}
-                          :assert #{(syntax (claim (:r/x text) :dialog.n.query.row/x))}
+                "(deduce {:when #{(?f :syntax/form `(app/mine ?x))}
+                          :assert #{(?f :syntax/expansion* `(claim (:r/x text) :dialog.n.query.row/x))}
                           :name :app/mine})",
                 "dialog.n.query.row/x",
             ),
@@ -1428,8 +1428,8 @@ mod tests {
             // A claim a macro's expansion declares, read by a rule and
             // a select of the same document: whatever the order.
             vec![
-                "(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
-                          :assert #{(syntax (claim (?rel text) ?the))}
+                "(deduce {:when #{(?f :syntax/form `(app/memo-claim ?rel ?the))}
+                          :assert #{(?f :syntax/expansion* `(claim (?rel text) ?the))}
                           :name :app/memo-claim})",
                 "(app/memo-claim :memo/note :xyz.memo/text)",
                 "(claim (:out/v text) :xyz.out/v)",

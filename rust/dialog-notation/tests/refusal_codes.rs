@@ -13,13 +13,13 @@ use dialog_notation::{Analyzer, Error, check};
 /// one code, a greeting of a list with another, and a greeting of text
 /// with no code, the generic refusal.
 const GREET: &str = r#"
-(deduce {:when   #{(expand (app/greet ?who)) (:keyword ?who)}
+(deduce {:when   #{(?f :syntax/form `(app/greet ?who)) (keyword ?who)}
          :assert #{(refusal ?who "is a keyword, and a greeting names someone" :app/keyword-greeted)}
          :name   :app/greet})
-(deduce {:when   #{(expand (app/greet ?who)) (:vector ?who)}
+(deduce {:when   #{(?f :syntax/form `(app/greet ?who)) (list ?who)}
          :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}
          :name   :app/greet})
-(deduce {:when   #{(expand (app/greet ?who))}
+(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
          :assert #{(refusal ?who "is not greeted yet")}
          :name   :app/greet})
 "#;
@@ -65,7 +65,7 @@ fn it_refuses_with_the_code_its_author_chose() -> Result<()> {
 fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<()> {
     for code in [":greeted", "\"app/greeted\"", "42", "?code"] {
         let rule = format!(
-            r#"(deduce {{:when   #{{(expand (app/greet ?who))}}
+            r#"(deduce {{:when   #{{(?f :syntax/form `(app/greet ?who))}}
          :assert #{{(refusal ?who "is not greeted" {code})}}
          :name   :app/greet}})"#
         );

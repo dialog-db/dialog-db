@@ -1695,8 +1695,8 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 /// `Error::Undeclared`, saying what is missing, and nothing is written.
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
-    let kind = "(deduce {:when #{(expand (app/memo-kind ?name))}
-                 :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
+    let kind = "(deduce {:when #{(?form :syntax/form `(app/memo-kind ?name)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                 :assert #{(?form :syntax/expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
                  :name :app/memo-kind})";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
@@ -1807,8 +1807,8 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
-        (deduce {:when #{(expand (app/memo-kind ?name))}
-                 :assert #{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}
+        (deduce {:when #{(?form :syntax/form `(app/memo-kind ?name)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                 :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
                  :name :memo-kind})";
     let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
@@ -4785,8 +4785,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
         (
-            "(deduce {:when #{(expand (app/my-kind ?name))}
-                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
@@ -4799,8 +4799,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(expand (app/my-kind ?name))}
-                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
@@ -4827,9 +4827,9 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A named `deduce` a rule about syntax expands to infers its
         // claim as a concept does.
         (
-            "(deduce {:when #{(expand (app/pair ?a ?b))}
-                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
-                                (syntax (deduce {:when #{(?t :c/k ?x)}
+            "(deduce {:when #{(?form :syntax/form `(app/pair ?a ?b)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?a ?x) (?t :c/k ?x)))
+                                (?form :syntax/expansion* `(deduce {:when #{(?t :c/k ?x)}
                                                  :assert #{(?t ?b ?x)} :name ?b}))}
                       :name :app/pair})
              (app/pair :k/p :k/n)
@@ -4837,9 +4837,9 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(expand (app/pair ?a ?b))}
-                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
-                                (syntax (deduce {:when #{(?t :c/k ?x)}
+            "(deduce {:when #{(?form :syntax/form `(app/pair ?a ?b)) (:t syntax/fresh ?t) (:x syntax/fresh ?x)}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?a ?x) (?t :c/k ?x)))
+                                (?form :syntax/expansion* `(deduce {:when #{(?t :c/k ?x)}
                                                  :assert #{(?t ?b ?x)} :name ?b}))}
                       :name :app/pair})
              (app/pair :k/p :k/n)
@@ -4920,8 +4920,9 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
          (assert (c:2 :c/v* 2))";
     let beside = |kind: &str, other: &str| {
         format!(
-            "(deduce {{:when #{{(expand (app/mc ?n ?f ?a))}}
-                       :assert #{{(syntax (claim (?n {kind}) ?f)) (syntax {other})}}
+            "(deduce {{:when #{{(?form :syntax/form `(app/mc ?n ?f ?a))
+                                (:t syntax/fresh ?t) (:x syntax/fresh ?x)}}
+                       :assert #{{(?form :syntax/expansion* `(claim (?n {kind}) ?f)) (?form :syntax/expansion* `{other})}}
                        :name :app/mc}})
              (app/mc :k/c :xyz.k/c :k/a)"
         )
@@ -5491,9 +5492,9 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a)) (:t syntax/fresh ?t) (:y syntax/fresh ?y)}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -5534,9 +5535,9 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
 async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a)) (:t syntax/fresh ?t) (:y syntax/fresh ?y)}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -6017,9 +6018,9 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a)) (:t syntax/fresh ?t) (:y syntax/fresh ?y)}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";

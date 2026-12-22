@@ -850,7 +850,7 @@ fn self_holding(premises: &[Syntax], concepts: &BTreeMap<String, Vec<Bindings>>)
 fn equates_left(tree: &Syntax) -> bool {
     match tree {
         Syntax::Application(operator, operand) => {
-            if matches!(tree.applies(), Some("syntax" | "quote")) {
+            if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return false;
             }
             let left = matches!(
@@ -878,7 +878,7 @@ fn equates_left(tree: &Syntax) -> bool {
 fn equated_right(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Application(operator, operand) => {
-            if matches!(tree.applies(), Some("syntax" | "quote")) {
+            if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return tree.clone();
             }
             if let (Syntax::Tuple(_), [Syntax::Reference(equal), variable @ Syntax::Variable(_)]) =
