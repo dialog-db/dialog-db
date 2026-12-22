@@ -19,23 +19,23 @@ she writes a rule about syntax that says what the form means:
       `(app/greet ?who ?text)))
 ```
 
-When her document is compiled, `(app/greet person:ada "Hello")` becomes
+When her source text is compiled, `(app/greet person:ada "Hello")` becomes
 `(assert (person:ada :app/greeting "Hello"))`, and that form is compiled.
 
 A rule about syntax is a rule like any other. The database stores it and syncs
 it to peers. Ben works in the same database on another laptop. After the next
-sync, he can write `app/greet` in his own documents. Dialog defines its own
+sync, he can write `app/greet` in his own source texts. Dialog defines its own
 forms beyond the core this way, such as `concept`. A library adds a form such
 as `view/tui` the same way, with no change to an implementation.
 
 This specification builds on specification 000 (Foundation). It states how text
 becomes forms. It states how a rule about syntax matches a form, and what the
 form becomes. It states how several matching rules combine, how errors and
-warnings are reported, and what is kept after a document is compiled.
+warnings are reported, and what is kept after a source text is compiled.
 
 ## Goals
 
-- A document compiles to the same records, with the same errors and warnings,
+- A source text compiles to the same records, with the same errors and warnings,
   whatever order its forms and its rules about syntax are written or arrive in,
   and whatever their variables are named.
 - A form that compiled keeps working. A rule about syntax that is added,
@@ -43,7 +43,7 @@ warnings are reported, and what is kept after a document is compiled.
 - A library or a peer defines a new form by asserting rules, with no change to
   an implementation.
 - Every error and warning is data, at the place in the text it concerns.
-- Two independent implementations expand a document to the same compiled
+- Two independent implementations expand a source text to the same compiled
   records and the same errors and warnings.
 
 ## Non-goals
@@ -56,7 +56,7 @@ warnings are reported, and what is kept after a document is compiled.
 - A way to declare which of two rules wins when they expand one form
   differently. Such a declaration can come later, because it only accepts forms
   that this specification refuses.
-- Reading the types that are inferred from the output of the same document. A
+- Reading the types that are inferred from the output of the same source text. A
   rule reads the claims in force, as the section "What a rule about syntax
   reads" states.
 - Storing the source text. A form names its text by a hash, and the text stays
@@ -93,7 +93,7 @@ For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 ```
 
 The reader gives the database two kinds of facts, in a layer that exists while
-the document is compiled:
+the source text is compiled:
 
 - A form, `(form:F :syntax/form T)`, where `T` is the tree. The entity
   `form:F` is named by the hash of `T` alone. So two places in the text that
@@ -231,7 +231,7 @@ The section "Forms inside a form" states where such a form is looked for.
 An operator without a namespace, such as `concept` or `deduce`, belongs to
 Dialog. Only the implementation's own rules may be for such an operator.
 
-- A document's rule for an operator without a namespace is refused, with an
+- A source text's rule for an operator without a namespace is refused, with an
   error at the operator.
 - A peer's rule for an operator without a namespace is set aside and reported,
   as specification 000 states. Every other rule keeps working.
@@ -246,12 +246,12 @@ A rule about syntax is stored and synced as other rules are. A peer's rule
 about syntax that does not decode, type or plan is set aside and reported, as
 specification 000 states.
 
-### The rules in force for a document
+### The rules in force for a source text
 
-A document can define a rule about syntax and use it, with the two in either
+A source text can define a rule about syntax and use it, with the two in either
 order. A rule that an expansion gives counts as well. For example, a stored
 rule expands `(app/define P E)` to a rule about syntax with the pattern `P` and
-the expansion `E`. One document can then hold both of these forms:
+the expansion `E`. One source text can then hold both of these forms:
 
 ```clj
 (app/define (app/greet ?who ?text)
@@ -260,29 +260,36 @@ the expansion `E`. One document can then hold both of these forms:
 (app/greet person:ada "Hello")
 ```
 
-The rules in force for a document are found in passes:
+The rules in force for a source text are found in passes:
 
-- The first pass expands every form of the document with the stored rules that
+- The first pass expands every form of the source text with the stored rules that
   are in force when compilation starts.
-- Each later pass expands every form of the document again, with those stored
+- Each later pass expands every form of the source text again, with those stored
   rules and the rules about syntax that the pass before it gave.
 - The passes end when a pass gives the same rules about syntax as the pass
-  before it. The document compiles to the core forms of that last pass.
-- The errors and warnings of the document are those of the last pass. A form
+  before it. The source text compiles to the core forms of that last pass.
+- The errors and warnings of the source text are those of the last pass. A form
   that an earlier pass refused, and that the last pass expands, is not refused.
 - A rule that is refused when it is asserted is in force in no pass.
-- A document whose passes do not end within a bound is refused. The error names
+- A source text whose passes do not end within a bound is refused. The error names
   the rules about syntax that the last two passes do not share.
 
-A pass takes the forms of the document as a set. So the passes are the same for
+A pass takes the forms of the source text as a set. So the passes are the same for
 every order of the forms.
 
 Open: the value of the bound on passes.
 
+Open: a rule that an expansion gives is in force for its own source text, as
+this section states. A claim that an expansion gives is not, as the section
+"What a rule about syntax reads" states, and a test that it would change is an
+error. The two answer one kind of question in two ways. The second way would
+need no passes and no bound here: a form that only such a rule expands would
+be refused, with an error that says to evaluate the definition first.
+
 ## Expansion
 
 Expansion takes a form and the rules about syntax in force, and gives the core
-forms that the form becomes. It happens when a document is compiled.
+forms that the form becomes. It happens when a source text is compiled.
 
 ### Definitions
 
@@ -298,7 +305,7 @@ forms that the form becomes. It happens when a document is compiled.
 ### Invariants
 
 1. Order does not matter. The expansion of a form is the same for every order
-   of the rules in force and of the forms of the document. So are its errors
+   of the rules in force and of the forms of the source text. So are its errors
    and warnings. They are also the same for every naming of the rules'
    variables, and for every order in which the rules arrived.
 2. Equal results are one. Core forms that are equal compile to one record,
@@ -317,7 +324,7 @@ forms that the form becomes. It happens when a document is compiled.
    bound. The bound counts the steps of one chain, and never every match that
    was tried. So it is the same in every order of the rules, and for every
    method of expanding.
-8. Compiled forms stay. Expansion happens only when a document is compiled. A
+8. Compiled forms stay. Expansion happens only when a source text is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
 Open: the value of the bound in invariant 7.
@@ -498,20 +505,29 @@ An error or a warning of a form is the relation `:syntax/error` or
 
 An implementation must report each diagnostic at that span. A warning refuses
 nothing. Diagnostics are deduced, and a query can ask for them while the
-document is compiled.
+source text is compiled.
 
 ## What a rule about syntax reads
 
 A rule about syntax reads two things: the form it matches, with the expansions
-of that form, and the claims in force when the document is compiled. A rule
+of that form, and the claims in force when the source text is compiled. A rule
 whose premises read any other fact is refused when it is asserted.
 
 So two replicas that compile the same text with different claims in force can
 compile it to different records. Each compiled record is kept as it is.
 
-Open: whether a claim that the same document declares counts as in force while
-the document is compiled. The passes of the section "The rules in force for a
-document" could carry such a claim to the next pass, as they carry a rule.
+The claims in force include every claim written in the same source text, at any
+place in it. So a claim and a form that depends on it give the same result
+together as they give one after the other.
+
+A claim that an expansion gives is not in force while its source text is
+compiled. An implementation must report an error when a rule tested for a claim
+of a relation, found none, and another form of the same source text then
+expanded to one. The error names both forms, and says to write the claim or to
+evaluate that form first. There is no error when the form that made the test
+expands to an equal claim itself, because the result is the same either way. For
+example, two `concept` forms for `:bug/open` each expand to its claim, and the
+two equal claims are one.
 
 ## What is kept after compilation
 
@@ -527,8 +543,14 @@ fact asserted about it later does not change it.
 Expansions, errors and warnings are always deduced, so they are computed when a
 query asks, and never stored.
 
-Open: when a form of a document is refused, whether the document's other forms
-are committed.
+### A change of source is atomic
+
+A source text is what is evaluated at once. Either every form in it applies, or
+none does. When one form is refused, nothing of the source text is stored, no
+command in it is sent, and the errors of every form are reported together.
+
+A peer's rule that is set aside is not part of this. Its commit is already
+made, and everything else in it keeps working.
 
 ## Security and privacy considerations
 
@@ -552,7 +574,7 @@ are committed.
 
 ### A form expands alike in every order of its rules
 
-Setup: a document with three forms, and four rules about syntax for their
+Setup: a source text with three forms, and four rules about syntax for their
 operators. Compile it under every order of the rules and of the forms, and
 with the rules' variables renamed. Pass: every run gives the same compiled
 records, and the same errors and warnings with the same text.
@@ -669,23 +691,49 @@ Setup: compile `(:bug/close! {:ident "BUG-15"})` with any rules about syntax in
 force. Pass: no expansion is derived for that form, and it is not reported as
 unmatched.
 
-### A document uses a rule that one of its own forms expands to
+### A source text uses a rule that one of its own forms expands to
 
 Setup: a stored rule expands `(app/define P E)` to a rule about syntax with the
-pattern `P` and the expansion `E`. A document holds
+pattern `P` and the expansion `E`. A source text holds
 `(app/define (app/greet ?who ?text) (assert (?who :app/greeting ?text)))` and
-`(app/greet person:ada "Hello")`. Pass: the document compiles to that rule
+`(app/greet person:ada "Hello")`. Pass: the source text compiles to that rule
 about syntax and to one assertion, in both orders of its two forms.
 
-### A document whose rules do not settle is refused
+### A source text whose rules do not settle is refused
 
 Setup: a stored rule expands `(app/flip)` to a rule about syntax that concludes
-an error of `(app/flip)`. Compile a document that holds `(app/flip)`. Pass: the
-document is refused at the bound on passes, with the same error on every run.
+an error of `(app/flip)`. Compile a source text that holds `(app/flip)`. Pass:
+it is refused at the bound on passes, with the same error on every run.
 
-### A document's rule for an operator without a namespace is refused
+### A rule sees a claim written after its form
 
-Setup: a document asserts a rule for `greet`. Pass: the rule is refused, with
+Setup: a source text with a `concept` for `:bug/open`, followed by a claim for
+`:bug/open`. Pass: the `concept` expands to a rule and no claim, in every order
+of the two forms, and as when the claim is evaluated first.
+
+### Two forms that expand to one claim agree
+
+Setup: a source text with two `concept` forms for `:bug/open`, and no claim for
+it. Pass: there is no error. The result is one claim and two rules.
+
+### A test that another expansion would change is refused
+
+Setup: a rule expands `(app/label ?r)` one way when `?r` is claimed and another
+way when it is not. A source text has `(app/label :bug/open)` and a `concept` for
+`:bug/open`, and no claim for it is in force. Pass: the error names both forms, in every
+order of the two. With the claim written out, the source text compiles.
+
+### One refused form stops the whole source text
+
+Setup: a source text with a claim, a form with a misspelled operator, a command,
+and a second form that is refused. Evaluate it. Pass: both errors are reported,
+the claim is not stored, and no rule receives the command. Correct both forms
+and evaluate it again. Pass: the claim is stored, and the command is received
+once.
+
+### A source text's rule for an operator without a namespace is refused
+
+Setup: a source text asserts a rule for `greet`. Pass: the rule is refused, with
 an error at `greet`. Nothing is stored.
 
 ### A peer's rule for an operator without a namespace is set aside
@@ -710,8 +758,8 @@ the same form without those premises.
 ### A fresh variable is new in each use
 
 Setup: a rule that binds `?invocation` with `syntax/fresh`, used by two forms
-of one document. Pass: the two compiled records use different variables, and
-compiling the document again gives the same two variables.
+of one source text. Pass: the two compiled records use different variables, and
+compiling the source text again gives the same two variables.
 
 ### A rule that reads a fact other than a claim is refused
 
@@ -720,7 +768,7 @@ Pass: the rule is refused when it is asserted. Nothing is stored.
 
 ### Compilation leaves its source maps and drops its forms
 
-Setup: compile a document. Pass: the compiled records and their source maps
+Setup: compile a source text. Pass: the compiled records and their source maps
 are stored. No `:syntax/form`, occurrence, expansion or diagnostic remains
 once compilation ends.
 

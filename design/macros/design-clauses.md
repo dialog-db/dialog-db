@@ -232,6 +232,10 @@ Decided, Irakli (2026-12-22), "yes, commands only at top level, identical create
 
 `tests/commands.rs` pins the third point today (`it_runs_the_todo_list_each_todo_under_its_own_invocation`, `it_toggles_one_grocery_item_of_two`).
 
+Decided, Irakli (2026-12-22): "when you evaluate source change is atomic either all applies or nothing does." The specification says "source text" for what is evaluated at once, not "document", which he found unclear.
+
+Decided, Irakli (2026-12-22, "yes"): a macro sees every claim written in the same source text, wherever it is, and an answer that depends on a claim another macro in that source produces is an error. Refined by the agent while writing it, to confirm: no error when the form that asked produces an equal claim itself. Without this, two `concept` forms for one relation, which are alternatives (R14), would refuse each other.
+
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
 The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
@@ -253,6 +257,7 @@ Decided, Irakli (2026-12-22):
 - "Libraries too", asked whether a library can define sugar that sits inside another form. Read with the rule above: a library's rule says what its own form becomes where it stands, and changes nothing of the form around it. The question said "as `unless` does", and `unless` moved a premise to another part of its rule, which the rule above gives no library. To confirm that in place is all he meant.
 - "Complete expansions", to the question proposal 1 above answers, asked before the session had read his answer on this branch.
 - "Same document", asked whether a rule that an expansion gives is in force for the document it comes from, or only for later documents. The session recommended it, for the `syntax` sugar sketched above: with it every definition of a macro is the output of an expansion, and "later only" would stop a document from defining a form and using it. Written as passes: each pass expands the document with the stored rules and the rules the pass before it gave, until a pass gives the same rules; the last pass is the document's, and one that does not settle within a bound is refused. Today's expander already walks a document in passes and takes a walk again when its rules in force changed (`phase/expand.rs` on `feat/notation-integration`).
+- "I did not decide that", asked whether he decided that a concept with a short name gives only a rule, and one with a full name also a claim. The prelude does so, by its test `(:relation ?r)`, and specification 001's example under "Premises beside the pattern" still says "whose relation has a short name". What he has said of it: a concept needs no claim of its own (R55, 2026-12-14), and a concept's claim and its rule come from two clauses (above, 2026-12-22). The claims section written the same day has a concept give its claim when none is in force, which does not rest on how the name is written. So the example is to be rewritten, and `(relation ?r)` has no decided meaning or spelling.
 - "Anywhere outside quote", asked where the forms inside a form are looked for. The other option, which the session recommended, was only where a core form takes a premise or a head. So an application whose operator is a reference is expanded at any depth outside a backtick, and a form that is meant as data is quoted.
 
 Taken by the session, to confirm. Each is an "Open:" note or a changed line of specification 001:
@@ -268,11 +273,13 @@ Found by the session and not yet answered in the specification, to examine one a
 2. Answered above ("Same document"). Was: which rules about syntax are in force for the document that defines them, above all a rule that an expansion of the same document gives.
 3. A stored fact of `:syntax/expansion` or `:syntax/error`. `form:F` is named by content, so a peer can assert one about a form it knows. Nothing says these relations are read only from the temporary layer and from deduction.
 4. `:at ?part` binds a node and not a place: in `(f 1 1)` it cannot say which `1`.
-5. `(relation ?r)`. The prelude's test is of a shape, "a relation written in full, a dotted domain and a name" (`phase/prelude.clj`). The specification calls it a claim in force, and under that reading a concept compiles differently once its claim exists.
+5. See "I did not decide that" above. Was: `(relation ?r)`. The prelude's test is of a shape, "a relation written in full, a dotted domain and a name" (`phase/prelude.clj`). The specification calls it a claim in force, and under that reading a concept compiles differently once its claim exists.
 6. The reader has no grammar. The tree has no node for a set, though `#{}` is used, and none for the backtick. No labelled term is shown, and `?_` is written beside `_`.
 7. "Two core forms are equal when they compile to the same record" rests on a specification of the core forms that is not written, and specification 001 builds only on 000.
 8. `expand.py`'s `lift_unless` returns the first `unless` only, so no case ran two bindings of one rule, and no case has a form inside a form.
 9. A rule that gives a rule holds a backtick inside a backtick. The specification does not say that `?x` is filled in there too, nor how the inner rule's own variable is written: `?f` in `` `(deduce (?f :syntax/expansion `?output) (?f :syntax/form `?pattern) ... ?premises) `` is a variable that no premise binds, which is refused, unless `syntax/fresh` gives it. The `syntax` sugar above is such a rule, so it is the test.
+
+Two answers that meet, for Irakli to weigh. To the session he said a rule that an expansion gives is in force for its own source text ("Same document"). To the other session, the same day, he said a claim that an expansion gives is not, and that a test it would change is an error. Each may be right, but the difference should be chosen. The second answer also gives an option the session did not offer him for rules: not in force, with an error that says to evaluate the definition first, which needs no passes and no bound. It is an "Open:" note in the specification.
 
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
