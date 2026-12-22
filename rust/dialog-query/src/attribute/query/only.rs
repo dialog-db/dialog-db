@@ -7,6 +7,7 @@ use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
@@ -609,6 +610,12 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+        self.query.slots()
+    }
+
     /// Whether `other` reads what this query reads, bound as it binds
     /// and choosing alike (see [`AttributeQueryAll::reads_as`]).
     pub(crate) fn reads_as(&self, other: &Self) -> bool {

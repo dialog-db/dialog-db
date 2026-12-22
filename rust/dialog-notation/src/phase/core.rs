@@ -292,6 +292,7 @@ impl Core {
             .enumerate()
             .filter_map(|(at, [key, value])| Some((key.as_label()?, value, 1 + 2 * at)))
             .map(|(name, value, at)| (name, value, vec![Segment::Item(at)]));
+        let mut twice: Option<(&str, Path)> = None;
         for (name, value, at) in named {
             if matches!(name, "assert" | "retract") {
                 return Err((
@@ -304,9 +305,18 @@ impl Core {
                     )),
                 ));
             }
-            if !core.keys.iter().any(|(key, _)| key == name) {
-                core.keys.push((name.to_string(), value.clone()));
+            if core.key(name).is_some() {
+                // The least by its name, so the refusal is one whatever
+                // order the attributes are written in.
+                if twice.as_ref().is_none_or(|(least, _)| name < *least) {
+                    twice = Some((name, at));
+                }
+                continue;
             }
+            core.keys.push((name.to_string(), value.clone()));
+        }
+        if let Some((name, at)) = twice {
+            return Err((at, Error::Refused(format!("{tree} says `:{name}` twice"))));
         }
         core.order();
         Ok(Some(core))
@@ -371,8 +381,8 @@ impl Core {
                     key,
                     Error::Retired(
                         "the key `:unless`".into(),
-                        "write what must not hold among the premises of `:when`, `(unless \
-                         (?todo :todo/done true))`"
+                        "write what must not hold as a premise of its own, `(unless (?todo \
+                         :todo/done true))`, beside what must hold"
                             .into(),
                     ),
                 ));

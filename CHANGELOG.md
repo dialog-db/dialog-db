@@ -154,22 +154,27 @@ What this changes for you:
   in `:when`.
 - A refusal of a fact with no subject says the fact as written, not
   `(?invocation :todo/note …)`, and one that leaves a variable open says
-  so in place of Dialog-DB's own error.
-- A handler written with no subject may hold any value, `{:onclick
-  (:todo/title "x")}`; only a record or a variable was given an entity.
+  so in place of Dialog-DB's own error. So does a top-level write whose
+  entity is a variable, `(assert (?t :todo/title "x"))`, which said only
+  the domain.
 - `(assert FACT)` takes a primitive fact, `(:memory claim/one {…})`, as
   `induce` does.
 - A rule about syntax is for a word: `phase::Rule::read` refuses one whose
   pattern applies none, `(expand ?form)`. A document's was refused
   already. `phase::Rules::rules` gives each word's clauses and nothing
   after them.
-- A rule of many `(unless …)` is compiled in a time linear in how many, in
-  the notation and in the planner, which plans every rule as it did.
+- A rule is no longer limited to about thirty `(unless …)`, more of which
+  were refused, `Error::Endless`. It is compiled in a time linear in how
+  many, in the notation and in the planner, which plans every rule as it
+  did. Reading a rule of a few hundred premises, of any kind, can overflow
+  the stack, as it did before
+  ([#1277](https://github.com/dialog-db/dialog-db/issues/1277)).
 
 Why: rules with no word were tried at every form there is, and one of
-them took a step for each `unless`, so a rule of many took a time that
-grew with the square of them. The four rules for a fact with no subject and
-the Rust for handlers beside them were one decision written five times.
+them took a step of the expansion for each `unless`, so the bound on how
+many steps a form may take was a limit on how many a rule could have. The
+four rules for a fact with no subject and the Rust for handlers beside
+them were one decision written five times.
 
 #### Compatibility and migration
 
@@ -1217,6 +1222,100 @@ in").
 - An older release reads what this one writes, as nothing new is
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
+
+### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
+
+[#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
+#1011, #1129, #1245).
+
+Three faults of the rule engine:
+
+- A premise is read by an entity, by a layer, by a claim's cause, and a
+  direct read by its relation. A rule holding a constant of another kind
+  there, `"the": "p/b"` where `{"symbol:": "p/b"}` was meant or `"this": 5`,
+  compiled and committed, and then failed every read of what it concluded,
+  the rows of every other rule and stored fact among them. An induction
+  could fail every commit that woke it. It is now refused as it compiles.
+- A `type` constraint of integers alone bounded below by a number that is
+  not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
+- A rule that needs a relation derived (`needing`) lost the need when it
+  was written as JSON or as its descriptor, and came back as another rule.
+  `Branch::upgrade_rules` renames a rule's layer that way.
+
+What this changes for you:
+
+- New: `TypeError::UnreadableConstant { slot, value, expected }`, raised
+  under `when` or `unless` for a constant of another type than the slot it
+  stands in takes: the relation (a symbol), the entity, the layer or the
+  `cause` (a byte string) of a direct read, `this` of a concept, and the
+  layer a field of a concept is read in, whether the field names it or a
+  parameter does. A `cause` that is no byte string was ignored by some
+  reads, and is refused in all. An induction whose `the` is no constant
+  relation is refused as before, `TypeError::UnnamedRelation`.
+- Under `unless`, a value of another type that reaches such a slot through
+  a variable matches nothing, so the premise denies nothing. A deduction
+  failed its reads for it, where the slot is `this` of a concept, the
+  parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
+  direct read of cardinality one, or the `of` of a direct read of a derived
+  relation. Two faults
+  like it remain: some values that reach a slot through a variable under
+  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
+  deduction writing about a value that is no entity
+  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
+  the reads.
+- A `type` constraint of integers counts a natural among them. A rule
+  demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
+  an integer or as a natural, and so does one demanding `{int}` beside a
+  `>= 0` of its own. Each derives it as a natural, as any variable a
+  comparison proves non-negative is read. The bound of a type still holds
+  no value back: `{int} >= 5` derives a stored 0 too. Write the comparison
+  as a premise of its own to have it hold.
+- Over a field declared `natural:`, `{int}`, `{int} >= -5`, `{int} <= 9`
+  and `{int}` beside `{uint}` derive what the field reads, where they
+  derived nothing.
+- Under `unless`, `{int}` now leaves out a value stored as a natural,
+  which it let through while `{int}` under `when` took it. A rule
+  demanding `{uint}` `unless` `{int}` derives nothing.
+- `InductiveRule::descriptor`, `InductiveRule::canonical_descriptor`,
+  `DeductiveRule::definition` and `DeductiveRule::canonical_descriptor`
+  carry `needs`, as does the JSON of either rule. A deduction of one
+  concept that needs a relation is written as its set of writes, since a
+  concept's descriptor has no place for a need.
+  `InductiveRule::concept_descriptor` is `None` for a rule that needs a
+  relation or is named as an effect.
+
+Why: what a check accepts must run, and a peer's rule must not fail a
+replica's reads or its commits; this closes the constants a rule writes. A
+rule's identity is what it says, so
+writing it out and reading it back may not change it.
+
+#### Compatibility and migration
+
+- A replica may hold a rule, its own or a peer's, that reads through a
+  constant naming nothing. A deduction of the kind failed the reads of what
+  it concludes, and an induction could stop the replica's commits. Either
+  is set aside and reported under `dialog.rule/invalid` and
+  `dialog.rule/error`, and the reads and the commits work again. Nothing
+  is rewritten.
+- Two kinds of such a rule answered, and are set aside too, so they answer
+  nothing now. One has a constant `cause` that is no byte string, in a read
+  that ignored it. The other has a `this` that is no entity, under
+  `unless`, in a concept whose field is of cardinality many, is given a
+  constant value or conforms to a concept: the premise denied nothing.
+- An induction with a value through a variable, under `unless`, in a slot
+  that does not take it, committed and wrote nothing for such a row where
+  the slot is `this` of a concept, the parameter naming a field's layer,
+  the `of`, `in` or `cause` of a direct read of cardinality one, or the
+  `of` of a direct read of a derived relation. It writes for the row now,
+  from the next commit that wakes it.
+- A stored rule demanding or denying an integer type keeps its body and
+  its identity and answers as above. A rule keeps the body and the
+  identity it had, one that needs a relation derived among them, so an
+  older release reads of them what it read before. Nothing to run.
+- `Branch::upgrade_rules` renames a rule that needs a relation to the
+  identity of the rule with its need; a build before this one renamed it to
+  the identity of the rule without. Two replicas that upgrade the same rule
+  with the two builds hold two rules, one of them needing nothing.
 
 ### `(retract (s :a _))` retracts every fact it matches
 
@@ -6857,10 +6956,7 @@ What this changes for you:
   one rule with one body, written `>=: 5`, and so are a wide bound's
   digits tagged `natural:` and `integer:`. A `>=: -3` beside
   `<=: {"natural:": 5}`, refused before as bounds of two types, now
-  reads. A known fault remains: a type of integers alone with a lower
-  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
-  admits no value, the integer 7 included
-  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
+  reads.
 - A bound that does not read is refused naming the bound and what is
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not

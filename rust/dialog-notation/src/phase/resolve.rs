@@ -207,7 +207,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     resolve_given(&given.core, relations)
         .and_then(|mut resolved| {
             if core.kind.once() {
-                super::subject::settle(&mut resolved.primitive, &core.assert)?;
+                super::subject::settle(&mut resolved.primitive, core)?;
             }
             Ok(resolved)
         })

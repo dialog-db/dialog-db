@@ -75,7 +75,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 12] = [
+    let cases: [(&str, Refused, &str); 20] = [
         (
             r#"(n:1 :n/a "x")"#,
             |error| matches!(error, Error::Bare(_)),
@@ -106,7 +106,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(induce {:when #{(?n :n/a ?x)} :unless #{(?n :n/b _)} :assert #{(?n :n/tag* ?x)}})"#,
             |error| matches!(error, Error::Retired(..)),
-            "among the premises of `:when`",
+            "as a premise of its own, `(unless ",
         ),
         (
             r#"(assert (?n :n/a "x") (?n :n/b _))"#,
@@ -132,6 +132,51 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             "(:n/go! {:x ?x})",
             |error| matches!(error, Error::Refused(_)),
             "(:n/go! {:x ?x}) is written once",
+        ),
+        // Nothing binds a variable of a write made once, however its
+        // fact is written, and no refusal says to write one so.
+        (
+            r#"(?n :n/go! {:x "x"})"#,
+            |error| matches!(error, Error::Bare(_)),
+            r#"with no variable in it, say `(assert (?n :n/go! {:x "x"}))`"#,
+        ),
+        (
+            r#"(assert (?n :n/a "x"))"#,
+            |error| matches!(error, Error::Refused(_)),
+            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `assert`"#,
+        ),
+        (
+            r#"(retract (?n :n/a "x"))"#,
+            |error| matches!(error, Error::Refused(_)),
+            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
+        ),
+        (
+            r#"(assert (:memory claim/one {:the :xyz.n/a :of ?n :is "x"}))"#,
+            |error| matches!(error, Error::Refused(_)),
+            "leaves its entity open: a top-level `assert`",
+        ),
+        // The short form of a rule has no `:when`.
+        (
+            r#"(deduce (?n :n/b ?x) :unless #{(?n :n/tag* "s")} (?n :n/a ?x))"#,
+            |error| matches!(error, Error::Retired(..)),
+            "as a premise of its own, `(unless ",
+        ),
+        // One attribute has one value.
+        (
+            r#"(assert (n:1 :n/a "x") :name :a/b :name :a/c)"#,
+            |error| matches!(error, Error::Refused(_)),
+            "says `:name` twice",
+        ),
+        (
+            r#"(retract (n:1 :n/a "x") :description "one" :description "two")"#,
+            |error| matches!(error, Error::Refused(_)),
+            "says `:description` twice",
+        ),
+        // Of two such, the same one is named in either order.
+        (
+            r#"(assert (n:1 :n/a "x") :name :a/b :name :a/c :description "1" :description "2")"#,
+            |error| matches!(error, Error::Refused(_)),
+            "says `:description` twice",
         ),
         (
             r#"(retract (:n/a "x"))"#,
@@ -257,6 +302,41 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
         steps(r#"(assert (n:1 :n/a "x")) (assert (n:1 :n/a "x"))"#)? - none,
         2
     );
+    Ok(())
+}
+
+/// Of several commands sent to one entity the last is the one that holds,
+/// so one written again after another is sent again, however it is
+/// written. Only a command of the entity its payload derives is one
+/// invocation however often it is written.
+#[dialog_common::test]
+async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
+    const HEAR: &str = "(claim (:n/say text) :xyz.n/say) (claim (:n/heard* text) :xyz.n/heard)
+        (effect (?t :n/say! ?x) :name :n/h (assert (?t :n/heard* ?x)))";
+    type Spelled = fn(&str) -> String;
+    let spellings: [Spelled; 3] = [
+        |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),
+        |text| format!(r#"(assert (t:1 :n/say "{text}" :in :channel))"#),
+        |text| format!(r#"(induce {{:assert #{{(t:1 :n/say! "{text}")}}}})"#),
+    ];
+    for spelled in spellings {
+        for (sent, heard) in [
+            (&["a", "b", "a"][..], "a"),
+            (&["a", "b"], "b"),
+            (&["b", "a", "b", "b"], "b"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(HEAR).await?;
+            let text: String = sent.iter().map(|text| spelled(text)).collect();
+            let (_, said) = notebook.submit(&text).await?;
+            assert!(said.is_empty(), "{text}: {said:?}");
+            assert_eq!(
+                rows(&mut notebook, "(select (?t :n/heard* ?x))").await?,
+                [format!(r#"(t:1 :n/heard* "{heard}")"#)],
+                "{text}"
+            );
+        }
+    }
     Ok(())
 }
 
