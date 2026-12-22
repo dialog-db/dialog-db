@@ -91,6 +91,24 @@ Decided, Irakli: "reuse type names, (text ?x) in any rule". The value types a cl
 
 Irakli: "We already use that spelling in type refinement like :foo/bar (text ?t)". Checked: a read refines the type of its value in place, `(select (?p :a/any (text ?x)) (?q :a/n ?x))` (`tests/joined_reads.rs`), and so does an `induce`'s premise (`tests/phases.rs`). The test is that spelling; Decided, Irakli ("A is fine"): it is written in place, in the form's pattern, as a read refines its value: `` (?f :syntax/form `(app/greet ~(entity ?who) ~(text ?text))) ``. Inside a backtick, `~( … )` marks the refinement as the rule's own, as `~?x` marks a variable.
 
+Spelling, settled with Irakli 2026-12-22, superseding the `~` marks above:
+- Inside a backtick a variable is written plainly, `?x`, as Racket's `syntax-parse` writes pattern variables. In a pattern every `?x` binds; in an expansion every `?x` is filled from what the premises bound. The rest of a run stays `... ?x`.
+- A variable the expansion introduces is bound by a premise too (Irakli: "?invocation could be actually got bound by some premise that assigns it new variable"): `(:invocation syntax/fresh ?invocation)`, as Racket's `generate-temporaries`. A variable in an expansion that no premise binds is refused at the check. The fresh name derives from the form's content and the hint, never from order or arrival (agent's, to confirm).
+- A part's type is a premise of its own beside the form (Irakli: "the type as its own premise, like (keyword ?r)"), replacing the in-place `~(text ?t)` taken earlier. With it the backtick holds no `~` at all: it says only that its value is syntax.
+
+```clj
+(deduce
+  (?f :syntax/expansion
+      `(deduce {:when   #{... ?premises}
+                :assert #{(?s ?r ?v)}
+                :name   ?r}))
+  (?f :syntax/form
+      `(concept (?s ?r ?v)
+         ... ?premises))
+  (keyword ?r)
+  (unless (relation ?r)))
+```
+
 Minimal macros for 0.6. Irakli: "lets move things that can while we're figuring these out. We can also do minimal macros we need in a way that we'll be able to evolve". Checked: only the prelude defines macros (29 clauses in `phase/prelude.clj`, plus two test fixtures); tonk's library defines none. So 0.6 needs the prelude's words to work in every order, and nothing more. The plan, the agent's, to confirm:
 - Today's expander runs every clause that matches a form, expands each candidate fully, compares complete expansions by canonical rule identity, keeps one when they agree and refuses the form at the check naming both when they differ. That is the decided meaning; only where it runs (an expander, not rules over `:syntax/*`) differs, and moving it later changes no accepted document's meaning.
 - The prelude is rewritten so its clauses are disjoint or agree, with the three needs found above (complete expansions compared; a formula classifying a concept's head; a test for an absent labelled part), and the notation suite passes with the prelude's clauses reversed.
