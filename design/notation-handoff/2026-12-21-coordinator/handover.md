@@ -49,19 +49,18 @@ Late notes from the previous coordinator (2026-12-22, 09:45 UTC):
   result independent of the order, not to pick one.
 - The M1.2 session's status note (11493a424) is on `origin/docs-m1.2`
   (also `wip/docs-m1.2-status-saved`), not on this branch. Merge it here.
-- #1120 fails the Perf gate, and the M1.1 session says it is a real cost,
-  not noise (on 2b9b4e12b and on d41ae2f66, which someone else pushed).
-  Allocator bytes are up 1-13%: read-scan +4.8%, query-join +4.7%
-  (realloc +9.9%), window-joined +4.7% (realloc +13.3%),
-  concept-optional +4.6%. Instructions are up about 1.1%. Likely causes,
-  not yet measured: each number constant builds two pushed bounds where it
-  used to make one `Selector::is`; `resolved_value` clones the Kind and
-  calls `source.written` on every resolve; `pinned_value` checks every
-  typed variable; `read_kind` and `placement()` clone per scan. Fixes to
-  try, re-measuring each: give constants `Selector::is(value)` back (with
-  the across-number default in `for_manifest`), borrow the kind instead of
-  cloning it, and short-circuit `pinned_value` for kinds that contain
-  Float. Do not merge #1120 until the cost is recovered.
+- #1120 fails the Perf gate narrowly (M1.1's corrected report, on
+  d41ae2f66, pushed by someone else). Against the base sweep, 0 of 868
+  rows are past tolerance: the allocation growth seen on 2b9b4e12b is
+  gone. Against the baseline files, three rows fail, all instructions
+  outside the allocator, just past the 1% allowance: number-point +1.1%,
+  rule-point +1.0%, rule-session +1.1%. The base ran on a different CPU
+  model. Likely causes: `resolved_value` and `read_kind` clone the Kind
+  instead of borrowing it, and `pinned_value` checks every typed variable
+  (short-circuit it for kinds containing Float). Recover the ~1% and
+  re-measure; do not merge #1120 until the gate is green. Twenty-seven rows
+  beat their baseline files; re-recording them is the maintainer's call
+  only.
 - Saved WIP branches not listed in the table: `wip/m1.2-c5-2` @ e28a8ecc1
   (C5-2b seed). Already-merged WIP branches can be deleted later:
   `wip/m1.2-c1-memory`, `wip/m1.2-fs-abandoned-get`, `wip/m1.2-c1-default2`.
