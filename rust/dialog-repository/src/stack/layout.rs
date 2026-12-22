@@ -57,6 +57,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dialog_capability::Did;
 use dialog_corpus::{Change, Changes, Entity, Fact, Relation, Selector, Value};
+#[cfg(test)]
+use parking_lot::Mutex;
 use parking_lot::RwLock;
 
 use super::durable::{Durables, Pinned, Pointed, claims, standing};
@@ -207,6 +209,49 @@ pub(crate) struct Layout {
     durables: RwLock<Arc<Durables>>,
     generation: AtomicU64,
     scheduled: Arc<AtomicBool>,
+    /// What another read lands between the two locks of the next
+    /// [`resolve`](Self::resolve) that takes both (see
+    /// [`land_between_locks`](Self::land_between_locks)).
+    #[cfg(test)]
+    between: Mutex<Option<(Revision, Declarations)>>,
+}
+
+#[cfg(test)]
+impl Layout {
+    /// Have a read at `head` end inside the next [`resolve`](Self::resolve)
+    /// that finds the layout elsewhere: after it has let go of the read
+    /// lock and before it takes the write lock, where nothing awaits and
+    /// only another thread can come between.
+    pub(crate) async fn land_between_locks(
+        &self,
+        head: &Revision,
+        store: &dyn TreeEnv,
+    ) -> Result<(), CommitError> {
+        let committed = self.committed(Some(head), store).await?;
+        *self.between.lock() = Some((head.clone(), committed));
+        Ok(())
+    }
+
+    /// Whether the read [`land_between_locks`](Self::land_between_locks)
+    /// set up has yet to land.
+    pub(crate) fn is_to_land(&self) -> bool {
+        self.between.lock().is_some()
+    }
+
+    /// Land the read set up, if one is, as [`resolve`](Self::resolve) ends
+    /// it.
+    fn between_locks(&self) -> Result<(), CommitError> {
+        let Some((head, committed)) = self.between.lock().take() else {
+            return Ok(());
+        };
+        let mut state = self.state.write();
+        state.overlay(self.primary.overlay());
+        state.committed = committed;
+        state.at = Some(head);
+        let resolved = state.resolved()?;
+        self.build(&mut state, resolved, false)?;
+        Ok(())
+    }
 }
 
 impl Layout {
@@ -230,6 +275,8 @@ impl Layout {
             durables: RwLock::new(Arc::new(Durables::new(primary, Vec::new(), profile))),
             generation: AtomicU64::new(0),
             scheduled,
+            #[cfg(test)]
+            between: Mutex::default(),
         }
     }
 
@@ -290,6 +337,8 @@ impl Layout {
                 return Ok(Resolved::held(self.durables()));
             }
         }
+        #[cfg(test)]
+        self.between_locks()?;
         // Where the tree stands is asked again under the write lock: a
         // read at another head can have ended since the lock above.
         {

@@ -752,6 +752,13 @@ impl Stack {
         self.inner.layout.resolve(head, crate::erased(env)).await
     }
 
+    /// The stack's layout, for a test to land a read in the middle of
+    /// another.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.inner.layout
+    }
+
     /// Hold `declaration` in this stack: a
     /// [`LayerDeclaration`](crate::LayerDeclaration) of a durable layer,
     /// `memory:<name>`, or a [`Changes`] of them, whose retractions undo

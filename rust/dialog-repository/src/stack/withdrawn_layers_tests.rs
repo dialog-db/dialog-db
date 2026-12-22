@@ -9,6 +9,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::slice::from_ref;
+
 use anyhow::{Result, anyhow};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -380,7 +382,7 @@ async fn by_hand<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()>
                 [None, notes.clone()],
                 "{link:?}"
             );
-            assert_eq!(alike(&peers, &[link.clone()]).await?, [notes.clone()]);
+            assert_eq!(alike(&peers, from_ref(&link)).await?, [notes.clone()]);
         }
     }
     // Withdrawn, declared again, and written into; and in one commit.

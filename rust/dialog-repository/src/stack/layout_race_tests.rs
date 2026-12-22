@@ -31,7 +31,7 @@ use tokio::sync::Notify;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType, Revision, Stack};
+use crate::{Branch, LayerDeclaration, LayerType, Revision, Stack, erased};
 
 /// An env that holds back every read of one tree node until it is let go.
 #[derive(Clone)]
@@ -431,4 +431,57 @@ async fn it_follows_a_head_moved_backwards() -> Result<()> {
 async fn it_follows_a_head_moved_backwards_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     backwards(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A reader at the head the stack stands at, which finds the session
+/// store alone moved, is overtaken before it can take the write lock by a
+/// read at the head the primary has moved to: it is answered at its own
+/// head, and the stack keeps the later head's layers. Between the locks
+/// nothing awaits, so only another thread comes there; the layout lands
+/// the other read itself, at the very place, on every platform.
+async fn overtaken_between_locks<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let raced = Raced::of(peers).await?;
+    raced
+        .branch
+        .reset(raced.one.clone())
+        .perform_unchecked(&raced.env)
+        .await?;
+    raced.resolve(&raced.one).await?;
+    assert_eq!(raced.held(), vec![entity("memory:one")]);
+    raced
+        .branch
+        .reset(raced.two.clone())
+        .perform(&raced.env)
+        .await?;
+    raced
+        .branch
+        .overlay()
+        .assert(declaration("memory:overlaid"))?;
+
+    let layout = raced.stack.layout();
+    layout
+        .land_between_locks(&raced.two, erased(&raced.env))
+        .await?;
+    let answered = raced.stack.resolve_at(Some(&raced.one), &raced.env).await?;
+    assert!(!layout.is_to_land(), "the other read landed in between");
+    let mut layers = answered.durables.layers().to_vec();
+    layers.sort();
+    assert_eq!(layers, [entity("memory:one"), entity("memory:overlaid")]);
+    assert!(!answered.held);
+    let mut held = raced.held();
+    held.sort();
+    assert_eq!(held, [entity("memory:overlaid"), entity("memory:two")]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_a_reader_overtaken_between_its_locks() -> Result<()> {
+    overtaken_between_locks(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_a_reader_overtaken_between_its_locks_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    overtaken_between_locks(filesystem_session_with_peer(root.path()).await?).await
 }
