@@ -74,6 +74,19 @@ Then, asked whether "form" is a type a claim declares so that the compiler knows
 
 This replaces the unquoted spelling above, if confirmed.
 
+Irakli, on narrowing: "It would be nice to have a way to narrow things in premises though something like `(text ?text)` … I'm not sure quasi quotes match here though but point is to be able to describe forms and add more constraints".
+
+```clj
+(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
+  (?f :syntax/form `(app/greet ~?who ~?text))
+  (text ?text))
+```
+
+Three kinds of narrowing, the agent's sorting:
+1. Inside the pattern: a constant written in it must be there, `(app/greet ~?who "Hello")`.
+2. What kind of thing a part is: `(text ?text)`. Today's prelude spells these `(:keyword ?k)`, `(:vector ?v)` and so on, nine of them, an agent's spelling Irakli did not decide.
+3. What other rules deduced about the form: `(?f :syntax/type …)` and the like, ordinary premises since `?f` is an entity.
+
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
 ## Can the prelude be written so? (agent's check, 2026-12-21, from `phase/prelude.clj` and `phase/expand.rs` on integration)
