@@ -201,6 +201,36 @@ or an arrival.
 ### Operators and who may define them
 
 A rule about syntax is for the operator of its pattern, such as `app/greet`.
+The pattern must name that operator. A pattern whose operator is a variable is
+refused when the rule is asserted.
+
+A rule can rewrite anything inside the form it matches, and nothing outside it.
+For example, a rule for `deduce` can change the head of a `deduce` and add a
+premise to it. A rule for `app/overdue` says only what `(app/overdue ?t)`
+becomes, also when that form is a premise of a `deduce`.
+
+This rule gives a subject to a head that is written without one, and adds the
+premise that derives the subject:
+
+```clj
+(deduce
+  (?f :syntax/expansion
+      `(deduce (?invocation ?r ?v)
+         ({:relation ?r :payload ?v} entity/from ?invocation)
+         ... ?premises))
+  (?f :syntax/form
+      `(deduce (?r ?v)
+         ... ?premises))
+  (keyword ?r)
+  (:invocation syntax/fresh ?invocation))
+```
+
+Its pattern matches only a head of two parts, so it does not match the form
+that it gives.
+
+Open: the order in which a form and the forms inside it are expanded. The
+exploration proposes the outer form first, as Lisp does.
+
 An operator without a namespace, such as `concept` or `deduce`, belongs to
 Dialog. Only the implementation's own rules may be for such an operator.
 
@@ -489,6 +519,17 @@ refused with that rule's reason, at the span of `:grocery/item`.
 Setup: assert a rule whose expansion holds `?x`, which no premise binds. Pass:
 the rule is refused when it is asserted, with an error at `?x`. Nothing is
 stored.
+
+### A pattern whose operator is a variable refuses the rule
+
+Setup: assert a rule whose pattern is `(?core ... ?parts)`. Pass: the rule is
+refused when it is asserted, with an error at `?core`. Nothing is stored.
+
+### A rule for a premise leaves the form around it alone
+
+Setup: a rule expands `(app/overdue ?t)` to a fact, and a `deduce` holds
+`(app/overdue ?t)` among its premises. Pass: the compiled rule has that fact in
+place of the premise, and its head and other premises are as written.
 
 ### A document's rule for an operator without a namespace is refused
 
