@@ -361,11 +361,25 @@ fn admitted_placed(
         Placed::Corrupt => return Ok(None),
         Placed::Eager(winner) => winner,
     };
-    let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
-        selector
-            .admit_placed(placement, winner)
-            .map(|winner| (winner, standing))
-    }) else {
+    match materialize_winner(winner)? {
+        Some((winner, standing)) => {
+            admitted_whole(selector, placement, base, winner, standing, layer)
+        }
+        None => Ok(None),
+    }
+}
+
+/// [`admitted`] of a winner that is materialized.
+#[inline(always)]
+fn admitted_whole(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: Fact,
+    standing: Option<(Edition, [u8; 32])>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    let Some(winner) = selector.admit_placed(placement, winner) else {
         return Ok(None);
     };
     let mut extension = base.clone();
@@ -470,10 +484,10 @@ fn elected(
     admitted(electing, placement, base, winner, layer)
 }
 
-/// [`elected`] of a scan whose value is bound: the winner is met by what is
-/// stored, before the scan's type reads it to be bound. One whose value does
-/// not decode is left to the read of it. Out of line, so that a scan of any
-/// value moves its winners as if nothing were checked.
+/// [`elected`] of a scan whose value is bound: the winner is materialized to
+/// be met by what is stored, before the scan's type reads it to be bound.
+/// Out of line, so that a scan of any value moves its winners as if nothing
+/// were checked.
 #[inline(never)]
 fn elected_meeting(
     scan: &AttributeQueryAll,
@@ -484,14 +498,18 @@ fn elected_meeting(
     winner: FactView,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
+    let layer = layer.cloned().or_else(|| winner.layer().cloned());
+    let Some((winner, standing)) = materialize_winner(winner)? else {
+        return Ok(None);
+    };
     let kind = scan.is().kind();
-    if let Some(asked) = super::all::asked(scan.is(), resolved.is(), kind.as_ref(), base)
-        && let Ok(stored) = winner.value()
-        && !asked.met_by(&stored)
+    if super::all::asked(scan.is(), resolved.is(), kind.as_ref(), base)
+        .is_some_and(|asked| !asked.met_by(&winner.is))
     {
         return Ok(None);
     }
-    admitted(electing, placement, base, winner, layer)
+    let placement = placement.get_or_insert_with(|| electing.placement());
+    admitted_whole(electing, placement, base, winner, standing, layer.as_ref())
 }
 
 /// Winner verification.

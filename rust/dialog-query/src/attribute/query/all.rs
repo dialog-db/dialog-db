@@ -988,11 +988,13 @@ impl AttributeQueryAll {
     /// a claim holds no such row, whatever is stored under it.
     #[inline]
     pub(crate) fn refuses_written(&self, base: &Match) -> bool {
-        self.is
-            .name()
-            .filter(|name| base.written(name))
-            .and_then(|name| Some((base.value_of(name)?, self.is.kind()?)))
-            .is_some_and(|(value, kind)| !kind.reads(value))
+        base.writes()
+            && self
+                .is
+                .name()
+                .filter(|name| base.written(name))
+                .and_then(|name| Some((base.value_of(name)?, self.is.kind()?)))
+                .is_some_and(|(value, kind)| !kind.reads(value))
     }
 
     /// The scan that reads and meets the rows of `resolved`, this scan over
@@ -1001,8 +1003,9 @@ impl AttributeQueryAll {
     /// not bind, where that is a number written out, met by what is stored
     /// ([`Asked::Written`]), or a value pinned under a sized float, which its
     /// own [`admit`](Self::admit) checks.
+    #[inline]
     pub(crate) fn reading<'a>(&'a self, resolved: &'a Self, base: &Match) -> &'a Self {
-        let written = self.is.name().is_some_and(|name| base.written(name));
+        let written = base.writes() && self.is.name().is_some_and(|name| base.written(name));
         if written || resolved.pins_value() {
             resolved
         } else {
@@ -1499,6 +1502,7 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
 
 /// The term a scan's `is` resolves to over `source`: itself where `source`
 /// binds it no value.
+#[inline]
 pub(crate) fn resolved_is(is: &Term<Any>, source: &Match) -> Term<Any> {
     match source.lookup(is).and_then(|binding| binding.content()) {
         Ok(value) => resolved_value(is, value),

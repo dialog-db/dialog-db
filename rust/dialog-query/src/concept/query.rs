@@ -73,6 +73,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     // wherever a read in the scope meets it (#1145). It is bound after the
     // rest, into a frame of its own, which a scope of none never makes.
     let mut writes = false;
+    let holds = source.writes();
     for (param_name, user_param) in terms.iter() {
         match user_param {
             // The slot moves in as it is: a value the caller's row holds in
@@ -84,13 +85,15 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
             Term::Variable {
                 name: Some(name), ..
             } => {
-                if source.written(name) {
+                if holds && source.written(name) {
                     writes = true;
                     continue;
                 }
                 matched.bind_slot_of(&Term::<Any>::var(param_name.as_str()), source, name)?;
             }
-            Term::Constant(value) if value.data_type().is_number() => writes = true,
+            Term::Constant(
+                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
+            ) => writes = true,
             Term::Constant(value) => {
                 matched.bind_variable(param_name, None, value.clone())?;
             }

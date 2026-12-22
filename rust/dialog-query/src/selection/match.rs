@@ -965,17 +965,21 @@ impl Match {
     /// Whether a frame this row extends holds a written number
     /// ([`Frame::writes`]).
     #[inline]
-    fn writes(&self) -> bool {
+    pub(crate) fn writes(&self) -> bool {
         self.frame.as_ref().is_some_and(|frame| frame.writes)
     }
 
     /// Whether `name` is bound to a number written out
     /// ([`Self::bind_written`]). A row with no written number along its
     /// frames answers without looking `name` up.
+    #[inline]
     pub(crate) fn written(&self, name: &str) -> bool {
-        if !self.writes() {
-            return false;
-        }
+        self.writes() && self.holds_written(name)
+    }
+
+    /// [`Self::written`] of a row some frame of which holds a written number.
+    #[inline(never)]
+    fn holds_written(&self, name: &str) -> bool {
         if probe(&self.bindings, name).is_some() {
             return false;
         }

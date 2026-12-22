@@ -18,8 +18,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use dialog_corpus::Relation as CorpusRelation;
 use dialog_notation::apply::Writer;
-use dialog_query::{Cardinality, Type, Value};
+use dialog_query::attribute::Relation;
+use dialog_query::{AttributeStatement, Cardinality, Entity, Type, Value};
+use dialog_repository::CommitError;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "support/filesystem.rs"]
@@ -224,11 +227,9 @@ impl<E: Writer> Grid<E> {
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let mut statements = Vec::new();
         let mut state = |the: String, of: String, is: Value, cardinality| -> Result<()> {
-            statements.push(dialog_query::AttributeStatement {
-                the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-                    the,
-                )?),
-                of: of.parse::<dialog_query::Entity>()?,
+            statements.push(AttributeStatement {
+                the: Relation::from(CorpusRelation::try_from(the)?),
+                of: of.parse::<Entity>()?,
                 is,
                 cardinality: Some(cardinality),
             });
@@ -277,7 +278,7 @@ impl<E: Writer> Grid<E> {
                     for statement in statements {
                         transaction = transaction.assert(statement);
                     }
-                    Ok::<_, dialog_repository::CommitError>(transaction)
+                    Ok::<_, CommitError>(transaction)
                 }
             })
             .perform(&notebook.operator)

@@ -18,6 +18,7 @@ use crate::query::Output as _;
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::the;
+use crate::types::Any;
 use crate::{
     ConceptDescriptor, ConceptQuery, DeductiveRule, Entity, Match, Parameters, Premise,
     Proposition, Term, Value,
@@ -79,7 +80,7 @@ fn concept(the: &str, declared: Option<&str>, cardinality: &str) -> ConceptDescr
         .expect("a one-field concept is well formed")
 }
 
-fn read(predicate: ConceptDescriptor, value: Term<crate::types::Any>) -> ConceptQuery {
+fn read(predicate: ConceptDescriptor, value: Term<Any>) -> ConceptQuery {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("value".into(), value);
