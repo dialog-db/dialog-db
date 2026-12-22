@@ -309,20 +309,20 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             if !matches!(step, Step::Unrule(_) | Step::Revoke { .. }) {
                 continue;
             }
-            while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                trial.keep_stored(at, &tree, rules);
+            while let Some((_, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
+                trial.keep_stored(&tree, rules);
             }
             for rule in trial.retracting(step) {
                 // A rule the document defines again after retracting it
-                // stands, and so do the clauses it kept.
+                // stands.
                 if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
                     continue;
                 }
                 trial.unrule(&rule);
             }
         }
-        for (origin, tree, rules) in pending {
-            trial.keep_stored(origin, &tree, rules);
+        for (_, tree, rules) in pending {
+            trial.keep_stored(&tree, rules);
         }
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
@@ -629,8 +629,8 @@ fn retracted_again(
                 taken.remove(&rule.this());
             }
             Step::Unrule(_) | Step::Revoke { .. } => {
-                while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                    trial.keep_stored(at, &tree, rules);
+                while let Some((_, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
+                    trial.keep_stored(&tree, rules);
                 }
                 if let Step::Unrule(rule) = step
                     && let Some(earlier) = taken.get(rule)
@@ -856,7 +856,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         })
         .map(|(origin, _, _)| *origin)
         .collect();
-    let kept: Vec<(usize, &Syntax, &Vec<Step>, Vec<dialog_corpus::Entity>)> = compiled
+    let kept: Vec<(&Syntax, &Vec<Step>, Vec<dialog_corpus::Entity>)> = compiled
         .iter()
         .filter(|(origin, _, _)| !refused.contains(origin))
         .map(|(origin, tree, steps)| {
@@ -868,20 +868,20 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
                     _ => None,
                 })
                 .collect();
-            (*origin, tree, steps, rules)
+            (tree, steps, rules)
         })
         .collect();
     // In the document's order, as the branch applies it: a rule a later
-    // form defines again stands, and so do the clauses it kept.
-    for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
+    // form defines again stands.
+    for (at, (tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
-            analyzer.keep_stored(*origin, tree, rules.clone());
+            analyzer.keep_stored(tree, rules.clone());
         }
         for step in steps.iter() {
             for rule in analyzer.retracting(step) {
                 if !kept[at + 1..]
                     .iter()
-                    .any(|(_, _, _, later)| later.contains(&rule))
+                    .any(|(_, _, later)| later.contains(&rule))
                 {
                     analyzer.unrule(&rule);
                 }

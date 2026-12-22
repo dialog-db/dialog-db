@@ -13,7 +13,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::phase::claim::Clause;
 use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
@@ -337,12 +336,6 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
-    /// The clauses of concepts a document defined that are kept for the
-    /// documents after it ([`crate::phase::Relations::bindings`]), beside
-    /// the entities of the rules the concept was installed as and the
-    /// relation it concludes: a clause every rule of which is retracted
-    /// is forgotten.
-    clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
     /// The attributes a rule the document being applied retracted derived
     /// into, settled once its rules are all kept
     /// ([`settle_derived`](Self::settle_derived)).
@@ -379,7 +372,6 @@ impl Analyzer {
             state: State::default(),
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
-            clauses: Vec::new(),
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
         })
@@ -469,21 +461,12 @@ impl Analyzer {
     }
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
-    /// rules `rules`, of the tree `origin` of the document last
-    /// analyzed: the clauses of a concept that tree defined are tied to
-    /// those rules ([`unrule`](Self::unrule)).
+    /// rules `rules`, until those are retracted ([`unrule`](Self::unrule)).
     pub(crate) fn keep_stored(
         &mut self,
-        origin: usize,
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
-        for (at, relation, clause) in self.state.relations.fresh() {
-            if *at == origin {
-                self.clauses
-                    .push((rules.clone(), relation.clone(), clause.clone()));
-            }
-        }
         self.stored.push((rules, tree.clone()));
     }
 
@@ -520,12 +503,11 @@ impl Analyzer {
     }
 
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more, a clause of a
-    /// concept no rule kept installs any more no longer refuses a read
-    /// of the concept, and an attribute no kept deduction derives into,
-    /// once the document is settled ([`settle_derived`](Self::settle_derived)),
-    /// is written as a plain claim's again. Any kept deduction into it
-    /// keeps it refused, a plain `deduce` as much as a concept's.
+    /// retracted: it reads nothing stored any more, and an attribute no
+    /// kept deduction derives into, once the document is settled
+    /// ([`settle_derived`](Self::settle_derived)), is written as a plain
+    /// claim's again. Any kept deduction into it keeps it refused, a plain
+    /// `deduce` as much as a concept's.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
         let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
             .into_iter()
@@ -537,19 +519,6 @@ impl Analyzer {
         for attribute in gone.iter().flat_map(|(_, tree)| deduced(tree)) {
             if !self.unrooted.contains(&attribute) {
                 self.unrooted.push(attribute);
-            }
-        }
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
-            .into_iter()
-            .partition(|(rules, _, _)| rules.contains(rule));
-        self.clauses = kept;
-        for (_, relation, clause) in gone {
-            let still = self
-                .clauses
-                .iter()
-                .any(|(_, other, kept)| *other == relation && *kept == clause);
-            if !still {
-                self.state.relations.forget_bindings(&relation, &clause);
             }
         }
     }
