@@ -39,6 +39,7 @@ use futures_util::future::try_join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
@@ -1351,7 +1352,7 @@ impl<'a> QueryEnv<'a> {
             }
             for selector in [source_selector(rule), source::maps_of(rule)] {
                 for overlay in self.overlays() {
-                    let own = std::ptr::eq(overlay, &self.overlay);
+                    let own = ptr::eq(overlay, &self.overlay);
                     let facts = overlay.scan(&selector);
                     held.extend(facts.into_iter().map(|fact| (own, fact)));
                 }
