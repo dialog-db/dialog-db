@@ -512,6 +512,8 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 
 ## History
 
+- 2026-12-22, night. Irakli slept and had said to implement. The second session built #1233 (forms inside a form) and #1234 (a rule about syntax as relations of a form, the backtick, `syntax/fresh`), each on its own branch with every test of `dialog-notation` passing, and opened #1273 for the cost of the steps inside one form. It did not start #1235, which waits for his calls on the bound and on fresh names. Found by building and written into specification 001 as open notes: a rule whose expansion is a whole rule binds every variable of that rule with `syntax/fresh` (18 test rules needed it); the reader gives `(quasiquote form)` for a backtick; the variable that names the form is one variable. He asked that the tasks name the session as owner, which they do.
+
 - 2026-12-22. Irakli asked for this topic written as a specification. Decided with him: the corpus is `design/` (the older topics stay as they are); specification 000 states that input an implementation does not recognize is kept, passed on unchanged where data passes on, and otherwise set aside and reported, after the design principle "data never breaks a working system"; the reader's forms and the rules about syntax are one specification, 001. Each point the agent proposed and Irakli has not confirmed is an "Open:" note in specification 001.
 
 - 2026-12-21, night. The agent had written a made-up tree, `{head: … parts: …}`; replaced by the decided one. Irakli decided a form's location is a relation of its own and the rest shared, and asked for the pipeline from text to compiled, step by step, before more questions.
