@@ -1691,8 +1691,7 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
 /// variable or a hole gets the type, a record its members theirs, and a
 /// read of a record holds members it does not name, `... _`. A write's
 /// value, and a constant, is as written, but for a number written out
-/// where a float is written or a sized float read, which is the float
-/// nearest it ([`nearest`]).
+/// where a float stands, which is the float nearest it ([`nearest`]).
 fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
     // A value that may be missing is typed wherever it stands: the
     // engine tells a member that may be missing by its type.
@@ -1748,13 +1747,17 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         // the stored numbers that read as its nearest
                         // value of the type (a pin), of any other the
                         // number it is.
-                        (false, Syntax::Constant(constant)) => match field.word() {
-                            Some(word) if sized_float(word) && constant.data_type().is_number() => {
-                                let near = nearest(member_value, &field);
-                                (key.clone(), super::apply(word, vec![near]))
+                        (false, Syntax::Constant(constant)) => {
+                            let near = nearest(member_value, &field);
+                            match field.word() {
+                                Some(word)
+                                    if sized_float(word) && constant.data_type().is_number() =>
+                                {
+                                    (key.clone(), super::apply(word, vec![near]))
+                                }
+                                _ => (key.clone(), near),
                             }
-                            _ => (key.clone(), member_value.clone()),
-                        },
+                        }
                         (false, _) => (key.clone(), annotate(member_value, &field, role)),
                     }
                 })
@@ -1774,13 +1777,10 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
         (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
             match kind.word() {
                 Some(word) if sized_float(word) => super::apply(word, vec![nearest(value, kind)]),
-                // Of any other type it is the number written, which the
-                // read compares with what is stored (#1174): the float
-                // nearest it may be another stored number.
-                _ => value.clone(),
+                _ => nearest(value, kind),
             }
         }
-        _ => value.clone(),
+        _ => nearest(value, kind),
     }
 }
 
@@ -1804,11 +1804,9 @@ pub(crate) fn sized_number(word: &str) -> bool {
 /// is no value of it: `16777217` and `0.1` where a `float32` stands are
 /// `16777216.0` and `0.10000000149011612` (the maintainer, 2026-12-15: a
 /// literal flowing into a float type takes the nearest value of that
-/// type). So what a write keeps, what a rule concludes and what a command's
-/// payload derives its invocation from are the one value of the type,
-/// however the number was written; so is what a pattern matches where a
-/// sized float is read. Any other read compares the number as written with
-/// the stored one (#1174). A
+/// type). So what a write keeps, what a rule concludes, what a command's
+/// payload derives its invocation from and what a read's pattern matches
+/// are the one value of the type, however the number was written. A
 /// number the type holds as written, `7` or `0.5` where a float stands,
 /// is kept as written, and so is every other value: a natural or an
 /// integer field holds a number exactly or refuses it

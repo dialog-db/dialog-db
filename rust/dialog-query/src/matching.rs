@@ -5,6 +5,8 @@
 //! - A number written out ([`Asked::Written`]): a row matches when the stored
 //!   number is that same number, exactly, whatever type reads the row. A rule
 //!   body holds a constant without the claim's type, so no type can read it.
+//!   A literal takes its type where it stands, before it comes here: where
+//!   the notation writes one into a `float`, it is the float nearest it.
 //!
 //! [`Asked::met_by`] is the definition, and each path that meets a row with a
 //! number asks it. [`Asked::reach`] is where a scan looks: a range of stored

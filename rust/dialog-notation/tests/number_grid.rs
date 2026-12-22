@@ -4,7 +4,9 @@
 //! - a number another read bound: a row matches when the number the row's
 //!   type reads is the same number, exactly;
 //! - a number written out: a row matches when the stored number is the same
-//!   number, exactly, whatever the claim's type.
+//!   number, exactly, whatever the claim's type. A literal takes its type
+//!   where it stands first: where a `float` stands it is the float nearest
+//!   it, `9007199254740992.0` for `9007199254740993`.
 //!
 //! The grid stores each number of [`numbers`] under each claim of
 //! [`CLAIMS`], as a peer's facts arrive, whatever the claim's type, and
@@ -15,7 +17,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use dialog_corpus::Relation as CorpusRelation;
@@ -108,12 +110,31 @@ fn same(one: &Value, other: &Value) -> bool {
     one.number() == other.number()
 }
 
+/// The number `constant` is where a value of type `reading` stands: under
+/// `float` the float nearest it, under any other the one written.
+fn literal(constant: &Value, reading: Option<Type>) -> Value {
+    match reading {
+        Some(Type::Float) => read(constant, reading).expect("a float reads every number"),
+        _ => constant.clone(),
+    }
+}
+
 /// Which of `numbers` a read of a claim of type `reading` holds where
 /// `constant` is written out.
 fn written(numbers: &[Value], reading: Option<Type>, constant: &Value) -> BTreeSet<usize> {
+    let constant = literal(constant, reading);
     (0..numbers.len())
         .filter(|at| read(&numbers[*at], reading).is_some())
-        .filter(|at| same(&numbers[*at], constant))
+        .filter(|at| same(&numbers[*at], &constant))
+        .collect()
+}
+
+/// Which of `numbers` a read of a claim of type `reading` gives its
+/// variable as `constant`.
+fn tied(numbers: &[Value], reading: Option<Type>, constant: &Value) -> BTreeSet<usize> {
+    let constant = literal(constant, reading);
+    (0..numbers.len())
+        .filter(|at| read(&numbers[*at], reading).is_some_and(|read| same(&read, &constant)))
         .collect()
 }
 
@@ -182,6 +203,9 @@ struct Grid<E> {
     numbers: Vec<Value>,
     installed: usize,
     wrong: Vec<String>,
+    /// What a concept of a body holds of, where it is not what a select and
+    /// a deduce of it hold of (#1281).
+    in_concept: BTreeMap<String, BTreeSet<(usize, usize)>>,
 }
 
 /// The claims of the grid: `:g/any` and `:m/any*` hold each number at
@@ -294,6 +318,7 @@ impl<E: Writer> Grid<E> {
             numbers,
             installed: 0,
             wrong: Vec::new(),
+            in_concept: BTreeMap::new(),
         }
     }
 
@@ -361,6 +386,7 @@ impl<E: Writer> Grid<E> {
                 .map(|(p, q)| self.pair(*subject, *p, *q))
                 .collect();
             self.compare(&format!("deduce {body}"), &found, pairs);
+            let in_concept = self.in_concept.get(body).unwrap_or(pairs).clone();
             self.subjects(
                 if subject.other() == "?q" {
                     Subject::Left
@@ -369,7 +395,7 @@ impl<E: Writer> Grid<E> {
                 },
                 &format!("(select (?p :c{at}/p {{:x ?x}}))"),
                 format!("concept of ?p {body}"),
-                pairs,
+                &in_concept,
             )
             .await?;
             if subject.other() == "?q" {
@@ -381,8 +407,9 @@ impl<E: Writer> Grid<E> {
                 )
                 .await?;
             }
-            // A select reports its first read, which an `unless` is not.
-            if !body.starts_with("(unless") {
+            // A select reports its first read, which an `unless` is not, nor
+            // an `=`.
+            if !body.starts_with("(unless") && !body.starts_with("(?v =") {
                 self.select(question).await?;
             }
         }
@@ -702,6 +729,47 @@ async fn it_matches_a_written_number_of_a_derived_read_by_what_is_stored() -> Re
 #[dialog_common::test]
 async fn it_matches_a_written_number_of_a_recursive_read_by_what_is_stored() -> Result<()> {
     written_alike("c").await
+}
+
+/// A number tied to the variable a read binds, `(?v = 1)`, is met by what
+/// the read gives, in either order. In a concept it is the number written in
+/// the read, and so met by what is stored (#1281).
+#[dialog_common::test]
+async fn it_ties_a_number_to_what_a_read_gives() -> Result<()> {
+    let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
+    let whole = [
+        ("1", Value::UnsignedInt(1)),
+        ("0", Value::UnsignedInt(0)),
+        ("9007199254740992", Value::UnsignedInt(EXACT.unsigned_abs())),
+        (
+            "9007199254740993",
+            Value::UnsignedInt(EXACT.unsigned_abs() + 1),
+        ),
+    ];
+    let fractions = [("0.1", Value::Float(0.1)), ("1.5", Value::Float(1.5))];
+    let pairs = |held: BTreeSet<usize>| held.into_iter().map(|at| (at, at)).collect();
+    for source in SOURCES {
+        let mut questions = Vec::new();
+        for (word, reading) in CLAIMS {
+            let fits = matches!(word, "float" | "any");
+            for (spelled, constant) in whole.iter().chain(fractions.iter().filter(|_| fits)) {
+                let read = format!("(?p {} ?v)", relation(source, word));
+                let tie = format!("(?v = {spelled})");
+                for body in [format!("{read} {tie}"), format!("{tie} {read}")] {
+                    let stored = pairs(written(&grid.numbers, reading, constant));
+                    grid.in_concept.insert(body.clone(), stored);
+                    questions.push(Question {
+                        body,
+                        pairs: pairs(tied(&grid.numbers, reading, constant)),
+                        subject: Subject::Number,
+                    });
+                }
+            }
+        }
+        grid.ask(questions).await?;
+    }
+    grid.check();
+    Ok(())
 }
 
 /// A read under `unless` finds exactly the rows the read outside it gives

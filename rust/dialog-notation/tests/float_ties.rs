@@ -367,3 +367,122 @@ async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// A literal takes its type where it stands: written where a `float`
+/// stands, `9007199254740993` is the float 2^53, in a write, a read, under
+/// `unless`, for a concept's member and tied to a variable alike, and is
+/// then met exactly. A peer's natural 2^53 + 1 under the claim is another
+/// number, which no literal there finds; a concept that ties it finds what a
+/// read of it written out does (#1281).
+#[dialog_common::test]
+async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "y:1", Value::Float(9_007_199_254_740_992.0)),
+        ("xyz.a/f", "y:2", Value::UnsignedInt(9_007_199_254_740_993)),
+        ("xyz.a/t", "y:1", Value::String("q".into())),
+        ("xyz.a/t", "y:2", Value::String("q".into())),
+        ("xyz.a/t", "y:3", Value::String("q".into())),
+    ])
+    .await?;
+    let k = "9007199254740993";
+    let (_, said) = notebook
+        .submit(&format!(
+            "(claim (:a/t text) :xyz.a/t)\n\
+             (assert (y:3 :a/f {k}))\n\
+             (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))"
+        ))
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+
+    let near = set(&["y:1", "y:3"]);
+    let every = set(&["y:1", "y:2", "y:3"]);
+    let mut wrong = Vec::new();
+    for (at, (body, expected, in_concept)) in [
+        (format!("(?p :a/f {k})"), &near, &near),
+        (
+            format!("(?p :a/t ?t) (unless (?p :a/f {k}))"),
+            &set(&["y:2"]),
+            &set(&["y:2"]),
+        ),
+        // A member meets what the concept concluded, and its `float` read
+        // concludes 2^53 of each.
+        (format!("(?p :c/member {{:n {k}}})"), &every, &every),
+        // What a `float` read gives of each is 2^53.
+        (format!("(?p :a/f ?v) (?v = {k})"), &every, &near),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, said) = notebook
+            .submit(&format!(
+                "(claim (:d{at}/v* any) :xyz.d{at}/v)\n(deduce (?p :d{at}/v* ?p) {body})\n\
+                 (concept (?p :c{at}/k {{:x ?p}}) {body})"
+            ))
+            .await?;
+        assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+        for (read, expected) in [
+            (format!("(select {body})"), expected),
+            (format!("(select (?p :d{at}/v* ?q))"), expected),
+            (format!("(select (?p :c{at}/k {{:x ?q}}))"), in_concept),
+        ] {
+            let found = subjects(&notebook.submit(&read).await?.0);
+            if found != *expected {
+                wrong.push(format!("{body} by {read}: {found:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A decimal beside a float it is not, `0.10000000000000000001` and `0.1`:
+/// the constant `0.1` is met by the float alone, and a read of each number
+/// by a `float` joins both, in every premise order.
+#[dialog_common::test]
+async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "z:1", Value::Float(0.1)),
+        (
+            "xyz.a/f",
+            "z:2",
+            Value::Decimal("0.10000000000000000001".parse()?),
+        ),
+        ("xyz.a/t", "z:1", Value::Float(0.1)),
+        ("xyz.a/t", "z:2", Value::Float(0.1)),
+    ])
+    .await?;
+    let (_, said) = notebook.submit("(claim (:a/t float) :xyz.a/t)").await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let (one, both) = (set(&["z:1"]), set(&["z:1", "z:2"]));
+    for (at, (first, second, expected)) in [
+        ("(?p :a/f 0.1)", "(?p :a/t ?v)", &one),
+        ("(?p :a/f ?v)", "(?p :a/t ?v)", &both),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (order, body) in [
+            ("ab", format!("{first} {second}")),
+            ("ba", format!("{second} {first}")),
+        ] {
+            let name = format!("j{at}{order}");
+            let (_, said) = notebook
+                .submit(&format!(
+                    "(claim (:{name}/v* any) :xyz.{name}/v)\n\
+                     (deduce (?p :{name}/v* ?p) {body})\n\
+                     (concept (?p :{name}/k {{:x ?p}}) {body})"
+                ))
+                .await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            for read in [
+                format!("(select {body})"),
+                format!("(select (?p :{name}/v* ?q))"),
+                format!("(select (?p :{name}/k {{:x ?q}}))"),
+            ] {
+                let found = subjects(&notebook.submit(&read).await?.0);
+                assert_eq!(found, *expected, "{body} by {read}");
+            }
+        }
+    }
+    Ok(())
+}
