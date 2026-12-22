@@ -153,6 +153,13 @@ For example, `` `(app/greet ?who ?text) `` matches
 bound to `"Hello"`. It does not match `(app/greet person:ada "Hello" :loud)`,
 because the pattern does not account for `:loud`.
 
+Open: what a reader gives for a backtick. The implementation reads `` `form ``
+as `(quasiquote form)`, the way it reads `'x` as `(quote x)`, and prints it
+back with the backtick. So `quasiquote` is a word that no source text defines,
+and a form written `(quasiquote form)` is the same as `` `form ``. The reader
+knows nothing else about a backtick, which keeps its part small while dropping
+the backtick is undecided.
+
 A backtick must not stand inside a backtick, except in a rule for an operator
 without a namespace. Only an implementation's own rules are for such an
 operator, as the section "Operators and who may define them" states. Any other
@@ -245,6 +252,10 @@ These premises test the kind of node that a variable is bound to:
 A test holds for the node as it is written. So `(text ?x)` does not hold for a
 variable, because the text says nothing about its value.
 
+Open: the tests of today's prelude. Building the relational spelling kept
+`(relation ?r)` for the prelude's rule for `concept`, which needs it, and
+dropped `(send ?x)`, which no rule used. `(vector ?x)` is `(list ?x)`.
+
 Open: how a test of a claim in force is written. An earlier draft wrote
 `(relation ?r)`, after a test of today's prelude that asks whether a relation
 is written with its full name. No decision stands behind that test.
@@ -275,6 +286,35 @@ rules are tried in, or on what arrived first. The name must be one that a reader
 cannot read, so that no author can write it. Two `syntax/fresh` premises with
 one hint, in one rule, give one variable. A rule that needs two variables uses
 two hints.
+
+Open: an expansion that is a whole rule. Every variable of that rule is a
+variable of the expansion, so the rule about syntax binds each one with
+`syntax/fresh`:
+
+```clj
+(deduce
+  (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax/form `(app/memo-kind ?name))
+  (:t syntax/fresh ?t)
+  (:x syntax/fresh ?x))
+```
+
+Found by building. Of the rules about syntax that the tests of the
+implementation write, 18 needed one to three such premises. The refusal
+catches a variable whose name is misspelt. Its cost is one premise for each
+variable of a rule that the expansion writes. Not decided: whether it stays
+as it is, or one premise may bind several variables.
+
+Open: how the name of a fresh variable is derived. The implementation names it
+by the hint and a number, the least that no variable of the top-level form
+carries yet. So the name depends on the order of the steps. That order is fixed
+while one rule expands a form. It is not fixed once every matching rule runs,
+and the name must then be derived as this section states.
+
+Open: the variable that names the form, `?f` above. Taken to unblock, to
+confirm: it is one variable, the same in `:syntax/form` and in every
+conclusion, and the pattern does not bind it. A rule that breaks this is
+refused when it is asserted.
 
 ### Operators and who may define them
 
