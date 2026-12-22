@@ -14,81 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
-
-[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
-[#1202](https://github.com/dialog-db/dialog-db/issues/1202).
-
-A variable tied to two values, `(?n = ?a) (?n = ?b)`, was taken to hold
-what the tie written first gave it. So one program was accepted in one
-order of its premises and refused in another, or refused for different
-reasons. It now holds what all the ties give it at once, as a variable
-two premises read already did. Kinds it is given are met: a natural and
-an integer are a natural. A bound that is no one type, such as a
-quotient, which is some float, or a number written out, is kept beside
-the others, and a use of the variable has to fit each. The same goes for
-what formulas and folds make a variable.
-
-What this changes for you:
-
-- A program accepted in every order of its premises is accepted as
-  before, with the same answers. One accepted in some orders and refused
-  in others now has one verdict:
-  - `?n` tied to a natural and to an integer, folded by a select's head
-    or sent by a view's handler into a `natural`, is accepted. So is one
-    tied to an integer and a float, into an `integer`.
-  - `?n` tied to a float and to a natural or an integer, folded or sent
-    into a `float`, is refused with `Error::Mistyped`. Fold or send the
-    variable the float is read into, or use a claim of the narrower type.
-  - `?n` tied to an integer and to a number written out, `(?n = 5)`,
-    sent to a `float`, is refused with `Error::Mistyped`. Send a variable
-    read as a float.
-  - A declared `float` tied to a quotient, into a `float32`, is refused
-    with `Error::Mistyped`: declare the field `float`.
-  - `?n` tied to an integer, or a text, and to a boolean, folded into an
-    `integer`, is `Error::Mistyped` naming the boolean, never
-    `Error::Refused` for another premise.
-- Two sums that make one variable, or are tied to one, are both what it
-  is: one of naturals and one of integers fit a `natural` and not an
-  `integer`.
-- A rule's write follows the same meaning where formulas or folds make
-  the variable: `?n` made by a quotient of naturals and by `text/length`,
-  written into a `float32`, is `Error::Mistyped` in every order.
-- Arithmetic over a variable tied to two number types it cannot compute
-  as one, `?n` an integer and a float, is `Error::Unsupported` in every
-  order. One tied to what is no number, a text or a set, is
-  `Error::Mistyped` in every order. The refusal says the same premise and
-  lists the types in the same order whatever is written first.
-  Several premises alike but for their variables' names are counted and
-  their form is said, as a head fold's refusal does.
-
-Why: premises are a set and variables' names are the author's, so
-neither may change a verdict or a refusal. A tie and a direct read say
-the same thing of a variable, so they are checked alike.
-
-### A select's head fold is named by what it folds, not by how it is written
-
-[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
-[#1197](https://github.com/dialog-db/dialog-db/issues/1197).
-
-A select whose head folds, `(select (?t :out/m (max ?v)) …)`, is
-answered through a relation laid for it alone, which was named by a hash
-of the select's text. It is named by the canonical spelling of the rule
-laid there, the one a rule's identity is taken of, with the head's claim
-and word.
-
-What this changes for you:
-
-- Selects that differ only in the order of their premises or in their
-  variables' names fold one relation by one rule. They share its plan,
-  and two of them watched on one branch hold one laid rule between them.
-- Selects that answer differently fold different relations, those that
-  differ only in `1` and `1.0` among them.
-- The answers are as before. Text that shows the relation,
-  `dialog.n.h.<hash>/max`, shows another hash.
-
-Why: an identity follows what a thing means, never how it is written.
-
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -212,7 +137,7 @@ can replace. One author's later definition is an edit, and replaces.
   rewritten, an older release reads what this one writes, and there is
   nothing to run. What ties bind a variable to is asked where a document
   is checked: a rule already stored answers as before, and a document
-  checked again may be refused as the entry above says.
+  checked again may be refused as the entry on `=` ties says.
 - Nothing stored is rewritten. Rules about syntax are not stored until a
   later pull request in this release (rules about syntax are stored and
   synced in 0.6, R33): until then a document's macros live in the
@@ -1313,6 +1238,111 @@ would refuse is refused at the check.
   describes. v0.5.0, and a build of this line from before #1125, cannot
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
+
+### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
+
+[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
+[#1202](https://github.com/dialog-db/dialog-db/issues/1202).
+
+A variable tied to two values, `(?n = ?a) (?n = ?b)`, was taken to hold
+what the tie written first gave it. So one program was accepted in one
+order of its premises and refused in another, or refused for different
+reasons. It now holds what all the ties give it at once, as a variable
+two premises read already did. Kinds it is given are met: a natural and
+an integer are a natural. A bound that is no one type, such as a
+quotient, which is some float, or a number written out, is kept beside
+the others, and a use of the variable has to fit each. The same goes for
+what formulas and folds make a variable.
+
+What this changes for you:
+
+- A program accepted in every order of its premises is accepted as
+  before, with the same answers. One this check accepted in some orders
+  and refused in others now has one verdict from it. Accepted now:
+  - `?n` tied to a natural and to an integer, folded by a select's head
+    or sent by a view's handler into a `natural`. So is one tied to an
+    integer and a float, into an `integer`.
+  - `?n` made by a sum, a `text/length` or a rounding that fits the
+    claim, and by a `coalesce` of a wider number: a sum of naturals
+    beside `({:source ?d :fallback 0} coalesce ?n)` of an integer, into
+    a `natural`.
+- Refused now with `Error::Mistyped`, where some orders were accepted:
+  - `?n` tied to a float and to a natural or an integer, folded or sent
+    into a `float`. Fold or send the variable the float is read into, or
+    use a claim of the narrower type.
+  - `?n` tied to an integer and to a number written out, `(?n = 5)`,
+    folded or sent into a `float` or a `natural`. Use a variable read as
+    that type.
+  - `?n` tied to an `any` read and to a number written out or what a
+    formula makes, into a claim that number does not fit, a `text` say.
+    Use the variable of the `any` read, untied.
+  - A declared `float` tied to a quotient or to a number written out,
+    into a `float32`: declare the field `float`.
+  - `?n` made by a formula or a constant that fits the claim and by
+    another that does not, in a rule's write as in a fold or a send:
+    `text/length` and a quotient of naturals into a `float32`,
+    `(?n = 5)` and `text/length` into a `float`, `(?n = 1.5)` and a sum
+    of integers into an `integer`, `text/length` and a `coalesce` of a
+    float into a `float`. Give each its own variable and write the one
+    the claim takes.
+- `?n` tied to an integer, or a text, and to a boolean, folded into an
+  `integer`, is `Error::Mistyped` naming the boolean, never
+  `Error::Refused` for another premise. Others refused in every order,
+  as `Error::Mistyped` in some and `Error::Unsupported` in the rest, are
+  one of the two in every order.
+- Two sums that make one variable, or are tied to one, are both what it
+  is: one of naturals and one of integers fit a `natural` and not an
+  `integer`.
+- Arithmetic over a variable tied to reads of two number types it cannot
+  compute as one, `?n` an integer and a float, is `Error::Unsupported` in
+  every order. One tied to what is no number, a text or a set, is
+  `Error::Mistyped` in every order. The refusal says the same premise and
+  lists the types in the same order whatever is written first.
+  Several premises alike but for their variables' names are counted and
+  their form is said, as a head fold's refusal does.
+- A rule Dialog-DB refuses for a formula two of whose cells conflict
+  says the first of them by name. It said whichever cell the process
+  held first, so one document was refused with another message from one
+  run to the next.
+
+Not covered: what Dialog-DB's own type inference refuses still follows
+the order for some programs this check accepts, such as arithmetic over
+a variable tied to an integer and to a `text/length`
+([#1251](https://github.com/dialog-db/dialog-db/issues/1251)).
+
+Why: premises are a set and variables' names are the author's, so
+neither may change a verdict or a refusal. A tie and a direct read say
+the same thing of a variable, so they are checked alike.
+
+### A select's head fold is named by what it folds, not by how it is written
+
+[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
+[#1197](https://github.com/dialog-db/dialog-db/issues/1197).
+
+A select whose head folds, `(select (?t :out/m (max ?v)) …)`, is
+answered through a relation laid for it alone, which was named by a hash
+of the select's text. It is named by the canonical spelling of the rule
+laid there, with the head's claim and word.
+
+What this changes for you:
+
+- Selects that differ only in the order of their premises, in their
+  variables' names or in which side of an `=` is written first fold one
+  relation by one rule. They share its plan, and two of them watched on
+  one branch hold one laid rule between them.
+- Selects that answer differently fold different relations, those that
+  differ only in `1` and `1.0` among them.
+- Two selects of one document that name two claims of one attribute, in
+  a fold's head or in a plain select, are each answered. The second of
+  two plain selects was taken for the first written again, and answered
+  nothing.
+- `DeductiveRule::exact_spelling` gives a rule's canonical spelling with
+  each number of its premises in the type it is written in. A rule's
+  identity and stored body are as they were.
+- Otherwise the answers are as before. Text that shows the relation,
+  `dialog.n.h.<hash>/max`, shows another hash.
+
+Why: an identity follows what a thing means, never how it is written.
 
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
