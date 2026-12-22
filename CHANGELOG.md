@@ -242,13 +242,16 @@ There is one definition now, and every read asks it:
 
 What this changes for you:
 
-- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select, a `deduce`, a rule and a concept alike.
+- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
+- **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
 - **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
 - **A constant under `float`** is no longer rounded to the nearest float before it is compared: the constant `0.1` finds the decimal `0.1`.
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op.
 - **A live query** follows a number stored under a claim that reads it as another.
+- **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
+- **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
 - **Sized floats, for now.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
@@ -257,7 +260,7 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
 
 #### Compatibility and migration
 
-- **A number matched by its exact value (#1120).** Nothing stored is rewritten, and no identity moves.
+- **A number matched by its exact value (#1120).** Nothing stored is rewritten. One identity moves: a rule with a whole number no float holds, such as `9007199254740993`, written in a `float` read keeps that number, where it kept the nearest float. A replica holding the earlier rule and submitting the same source again holds both, until the earlier one is retracted.
   - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.

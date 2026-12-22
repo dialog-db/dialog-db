@@ -333,3 +333,37 @@ async fn it_answers_each_join_alike_in_either_premise_order() -> Result<()> {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// `coalesce` binds the value it chose, or meets a value another read
+/// bound, by its number: a float `1.0` chosen meets the `1` a natural read
+/// binds whichever premise runs first. The reversed body answered nothing.
+#[dialog_common::test]
+async fn it_coalesces_a_number_alike_in_either_premise_order() -> Result<()> {
+    let coalesce = "({:source ?o :fallback 0} coalesce ?x)";
+    for (chosen, met) in [(Value::Float(1.0), true), (Value::Float(1.5), false)] {
+        let mut notebook = notebook(&[
+            ("xyz.a/t", "a:1", Value::String("q".into())),
+            ("xyz.a/f", "a:1", chosen.clone()),
+            ("xyz.a/n", "a:1", Value::UnsignedInt(1)),
+        ])
+        .await?;
+        let claims = "(claim (:a/t text) :xyz.a/t)\n(claim (:a/n natural) :xyz.a/n)\n\
+                      (claim (:h/v* any) :xyz.h/v)\n(claim (:h/w* any) :xyz.h/w)";
+        let read = "(?p :a/t ?t) (?p :a/f (option ?o))";
+        for (head, body) in [
+            (":h/v*", format!("{read} (?p :a/n ?x) {coalesce}")),
+            (":h/w*", format!("{read} {coalesce} (?p :a/n ?x)")),
+        ] {
+            let rule = format!("{claims}\n(deduce (?p {head} ?p) {body})");
+            let (_, said) = notebook.submit(&rule).await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            let (rows, _) = notebook.submit(&format!("(select (?p {head} ?p))")).await?;
+            let expected = match met {
+                true => set(&["a:1"]),
+                false => BTreeSet::new(),
+            };
+            assert_eq!(subjects(&rows), expected, "{chosen:?}: {body}");
+        }
+    }
+    Ok(())
+}

@@ -80,7 +80,7 @@ impl Asked<'_> {
             || members.contains(ValueDataType::SignedInt);
         let near = members
             .contains(ValueDataType::Float)
-            .then(|| neighbours(bound))
+            .then(|| neighbours(bound, kind.sized_view() == Some(ValueDataType::F32)))
             .flatten();
         let above = whole.then(|| following(bound)).flatten();
         match (near, whole) {
@@ -138,7 +138,10 @@ fn decimal_places(kind: &Kind) -> Option<u32> {
 /// down to another. `None` for a number no decimal holds, which no decimal
 /// type reads.
 fn above_places(number: &Value, places: u32) -> Option<Value> {
-    let unit = format!("0.{}1", "0".repeat(places.checked_sub(1)? as usize));
+    let unit = match places.checked_sub(1) {
+        Some(zeros) => format!("0.{}1", "0".repeat(zeros as usize)),
+        None => "1".to_string(),
+    };
     let above = number.number()?.decimal_add(&unit.parse().ok()?).ok()?;
     Value::decimal(above).ok()
 }
@@ -148,8 +151,9 @@ type End = Option<(Value, bool)>;
 
 /// The floats on either side of the float nearest `number`, each `None`
 /// where the range has no end: a number past the greatest float reads as
-/// infinity. `None` for no number.
-fn neighbours(number: &Value) -> Option<(End, End)> {
+/// infinity. Of `single` precision, the floats of 32 bits, which stand
+/// further apart. `None` for no number.
+fn neighbours(number: &Value, single: bool) -> Option<(End, End)> {
     let Some(Value::Float(near)) = number.clone().viewed_as(ValueDataType::Float) else {
         return None;
     };
@@ -157,6 +161,10 @@ fn neighbours(number: &Value) -> Option<(End, End)> {
         return None;
     }
     let end = |float: f64| float.is_finite().then_some((Value::Float(float), true));
+    if single {
+        let near = near as f32;
+        return Some((end(near.next_down().into()), end(near.next_up().into())));
+    }
     Some((end(near.next_down()), end(near.next_up())))
 }
 
@@ -170,5 +178,82 @@ fn following(number: &Value) -> Option<Value> {
             let whole = number.clone().viewed_as(ValueDataType::SignedInt)?;
             following(&whole)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+
+    /// Whether `stored` lies in `reach` of `asked`.
+    fn within(reach: &Reach, asked: &Value, stored: &Value) -> bool {
+        let Reach::Range { lower, upper } = reach else {
+            return stored.same_number(asked);
+        };
+        let holds = |end: &Option<(Value, bool)>, outside: std::cmp::Ordering| {
+            end.as_ref().is_none_or(|(end, included)| {
+                let order = stored.cmp_number(end).expect("two numbers");
+                order != outside && (*included || order.is_ne())
+            })
+        };
+        holds(lower, std::cmp::Ordering::Less) && holds(upper, std::cmp::Ordering::Greater)
+    }
+
+    /// Every stored number a type reads as the number asked for lies in the
+    /// reach of the scan for it, or the scan would lose the row.
+    #[dialog_common::test]
+    fn it_reaches_every_number_that_matches() {
+        let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+        let mut numbers = vec![
+            Value::UnsignedInt(u64::MAX.into()),
+            Value::SignedInt(i64::MIN.into()),
+            Value::Float(f64::MAX),
+            Value::Float(f64::MIN_POSITIVE),
+            Value::Float(1e300),
+            Value::Float(16777217.0),
+            decimal("9007199254740992.5"),
+            decimal("0.10000000000000000001"),
+        ];
+        for whole in [0_i64, 1, 2, 16777216, 1 << 53, (1 << 53) + 1] {
+            numbers.push(Value::UnsignedInt(whole as u128));
+            numbers.push(Value::SignedInt(-(whole as i128)));
+        }
+        for fraction in [
+            1e-46, 1e-45, 1e-9, 0.004, 0.005, 0.1, 0.49, 0.5, 0.99, 1.00000001, 1.5, 2.5,
+        ] {
+            numbers.push(Value::Float(fraction));
+            numbers.push(Value::Float(-fraction));
+        }
+        for text in ["0.004", "0.005", "0.1", "0.5", "0.95", "1.05", "1.5"] {
+            numbers.push(decimal(text));
+            numbers.push(decimal(&format!("-{text}")));
+        }
+        let mut missed = Vec::new();
+        for declared in [
+            ValueDataType::UnsignedInt,
+            ValueDataType::SignedInt,
+            ValueDataType::Float,
+            ValueDataType::F32,
+            ValueDataType::F64,
+            ValueDataType::Decimal,
+            ValueDataType::DecimalPlaces(0),
+            ValueDataType::DecimalPlaces(1),
+            ValueDataType::DecimalPlaces(2),
+        ] {
+            let kind = Kind::from(declared);
+            for asked in &numbers {
+                let bound = Asked::Bound(asked, Some(&kind));
+                let reach = bound.reach();
+                for stored in &numbers {
+                    if bound.met_by(stored) && !within(&reach, asked, stored) {
+                        missed.push(format!("{declared:?}: {asked:?} misses {stored:?}"));
+                    }
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{} missed: {missed:#?}", missed.len());
     }
 }
