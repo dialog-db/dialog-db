@@ -1,5 +1,6 @@
 pub(crate) mod attribute;
 pub mod shaped;
+pub(crate) mod slots;
 
 use std::fmt;
 

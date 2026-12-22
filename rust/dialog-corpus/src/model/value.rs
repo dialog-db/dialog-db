@@ -1883,9 +1883,39 @@ impl ValueDataType {
             let scale = text.parse::<u32>().ok()?;
             return (text == scale.to_string()).then_some(Self::DecimalPlaces(scale));
         }
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        // Matched on the text rather than searched for among the names of
+        // every type: each field of a query read from its description
+        // names its type here.
+        Some(match name {
+            "bytes:" | "Bytes" => Self::Bytes,
+            "entity:" | "Entity" => Self::Entity,
+            "boolean:" | "Boolean" => Self::Boolean,
+            "text:" | "Text" => Self::String,
+            "natural:" | "UnsignedInteger" => Self::UnsignedInt,
+            "integer:" | "SignedInteger" => Self::SignedInt,
+            "float:" | "Float" => Self::Float,
+            "record:" | "Record" => Self::Record,
+            "symbol:" | "Symbol" => Self::Symbol,
+            "number:" | "Number" => Self::Number,
+            "natural:8" => Self::U8,
+            "natural:16" => Self::U16,
+            "natural:32" => Self::U32,
+            "natural:64" => Self::U64,
+            "natural:128" => Self::U128,
+            "integer:8" => Self::I8,
+            "integer:16" => Self::I16,
+            "integer:32" => Self::I32,
+            "integer:64" => Self::I64,
+            "integer:128" => Self::I128,
+            "float:32" => Self::F32,
+            "float:64" => Self::F64,
+            "composite:" => Self::Composite,
+            "composite:map" => Self::Map,
+            "composite:record" => Self::CompositeRecord,
+            "composite:list" => Self::List,
+            "decimal:" => Self::Decimal,
+            _ => return None,
+        })
     }
 }
 
@@ -2893,6 +2923,39 @@ mod view_tests {
                 "{value:?} as {view}"
             );
         }
+    }
+
+    /// A name is read as a search for it among the names of every type
+    /// reads it: each name every type is written by, and every near miss
+    /// of one (another case, a prefix, a suffix, a character more).
+    #[dialog_common::test]
+    fn it_reads_a_name_as_a_search_of_every_type_does() {
+        let search = |name: &str| {
+            ValueDataType::ALL
+                .into_iter()
+                .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        };
+        for kind in ValueDataType::ALL {
+            for name in [kind.uri(), kind.legacy_name()] {
+                assert_eq!(ValueDataType::named(&name), Some(kind), "{name}");
+                let mut near = vec![
+                    name.to_lowercase(),
+                    name.to_uppercase(),
+                    format!("{name}:"),
+                    format!("{name} "),
+                    format!(" {name}"),
+                    format!("{name}x"),
+                ];
+                near.extend((0..name.len()).map(|at| name[..at].to_string()));
+                near.extend((1..=name.len()).map(|at| name[at..].to_string()));
+                for near in near {
+                    assert_eq!(ValueDataType::named(&near), search(&near), "{near:?}");
+                }
+            }
+        }
+        let scaled = ValueDataType::DecimalPlaces(2);
+        assert_eq!(ValueDataType::named(&scaled.uri()), Some(scaled));
+        assert_eq!(ValueDataType::named(""), None);
     }
 
     /// A sized number type is named by its kind and width, under the
