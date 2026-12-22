@@ -4,6 +4,10 @@
 //! A peer may store a number under a claim of another type, a `1.5` under
 //! `natural`, which reads it as `1`. A change to such a fact reaches the
 //! rows the read of it gives, not those of the number stored.
+//!
+//! A premise that reads the attribute itself is joined from the changed
+//! value, and one that reads it as a concept from the entity it is of, so
+//! each is asked both ways.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -18,18 +22,53 @@ use dialog_query::concept::descriptor::{ConceptConclusion, ConceptDescriptor};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::{DeductiveRule, Parameters, Term, the};
+use dialog_query::type_system::Type as Kind;
+use dialog_query::types::Any;
+use dialog_query::{DeductiveRule, Parameters, Term, Type, the};
 
 use crate::helpers::test_repo;
 
+/// How a premise spells its read of an attribute.
+#[derive(Clone, Copy, Debug)]
+enum Spelled {
+    /// As the attribute concept of one field.
+    Concept,
+    /// As the attribute itself.
+    Attribute,
+}
+
 /// A read of `the` as `declared`, of `this` holding `value`.
-fn premise(the: &str, declared: &str, this: &str, value: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "assert": { "with": { "value": {
-            "the": the, "as": declared, "cardinality": "many"
-        } } },
-        "where": { "this": { "?": { "name": this } }, "value": value }
-    })
+fn premise(
+    spelled: Spelled,
+    the: &str,
+    declared: &str,
+    this: &str,
+    value: serde_json::Value,
+) -> serde_json::Value {
+    match spelled {
+        Spelled::Concept => serde_json::json!({
+            "assert": { "with": { "value": {
+                "the": the, "as": declared, "cardinality": "many"
+            } } },
+            "where": { "this": variable(this), "value": value }
+        }),
+        Spelled::Attribute => {
+            // The premise names no type of its own: its variable reads
+            // through the one the relation is declared with.
+            let value = match value["?"]["name"].as_str() {
+                Some(name) => {
+                    let kind: Type = serde_json::from_value(declared.into()).expect("a type");
+                    serde_json::to_value(Term::<Any>::typed_var(name, Kind::from(kind)))
+                        .expect("a term")
+                }
+                None => value,
+            };
+            serde_json::json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                "where": { "of": variable(this), "is": value }
+            })
+        }
+    }
 }
 
 fn variable(name: &str) -> serde_json::Value {
@@ -129,10 +168,16 @@ async fn follows(
 #[dialog_common::test]
 async fn it_follows_a_number_another_read_joins_as_its_type_reads_it() -> Result<()> {
     let (left, right) = (Entity::new()?, Entity::new()?);
-    for reversed in [false, true] {
+    for (spelled, reversed) in [
+        (Spelled::Concept, false),
+        (Spelled::Concept, true),
+        (Spelled::Attribute, false),
+        (Spelled::Attribute, true),
+    ] {
+        let read = |the, declared, this| premise(spelled, the, declared, this, variable("value"));
         let mut when = vec![
-            premise("left/value", "float:", "this", variable("value")),
-            premise("right/value", "natural:", "other", variable("value")),
+            read("left/value", "float:", "this"),
+            read("right/value", "natural:", "other"),
         ];
         if reversed {
             when.reverse();
@@ -149,23 +194,31 @@ async fn it_follows_a_number_another_read_joins_as_its_type_reads_it() -> Result
     Ok(())
 }
 
-/// A number written out as the float `1.0`, over a natural `1`.
+/// A number written out as the float `1.0`, over a natural `1` of another
+/// entity than the one concluded.
 #[dialog_common::test]
 async fn it_follows_a_number_written_out_whatever_type_spells_it() -> Result<()> {
-    let of = Entity::new()?;
-    let one = serde_json::json!(1.0);
-    let when = vec![
-        premise("right/value", "natural:", "this", one),
-        premise("left/value", "float:", "this", variable("value")),
-    ];
-    follows(
-        rule("joined/value", "float:", when)?,
-        select("joined/value", "float:")?,
-        vec![fact(&the!("left/value"), &of, Value::UnsignedInt(7))],
-        fact(&the!("right/value"), &of, Value::UnsignedInt(1)),
-        &of,
-    )
-    .await
+    let (left, right) = (Entity::new()?, Entity::new()?);
+    for spelled in [Spelled::Concept, Spelled::Attribute] {
+        let one = serde_json::json!(1.0);
+        let when = vec![
+            premise(spelled, "right/value", "natural:", "other", one),
+            premise(spelled, "left/other", "entity:", "this", variable("other")),
+            premise(spelled, "left/value", "float:", "this", variable("value")),
+        ];
+        follows(
+            rule("joined/value", "float:", when)?,
+            select("joined/value", "float:")?,
+            vec![
+                fact(&the!("left/value"), &left, Value::UnsignedInt(7)),
+                fact(&the!("left/other"), &left, Value::Entity(right.clone())),
+            ],
+            fact(&the!("right/value"), &right, Value::UnsignedInt(1)),
+            &left,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// A relation that derives itself, a chain of entities each holding what
@@ -173,20 +226,63 @@ async fn it_follows_a_number_written_out_whatever_type_spells_it() -> Result<()>
 #[dialog_common::test]
 async fn it_follows_a_number_a_recursive_relation_reads() -> Result<()> {
     let (first, last) = (Entity::new()?, Entity::new()?);
+    let next = Value::Entity(last.clone());
     let when = vec![
-        premise("chain/next", "entity:", "this", variable("next")),
-        premise("chain/value", "natural:", "next", variable("value")),
+        premise(
+            Spelled::Concept,
+            "chain/next",
+            "entity:",
+            "this",
+            variable("next"),
+        ),
+        premise(
+            Spelled::Concept,
+            "chain/value",
+            "natural:",
+            "next",
+            variable("value"),
+        ),
     ];
     follows(
         rule("chain/value", "natural:", when)?,
         select("chain/value", "natural:")?,
-        vec![fact(
-            &the!("chain/next"),
-            &first,
-            Value::Entity(last.clone()),
-        )],
+        vec![fact(&the!("chain/next"), &first, next)],
         fact(&the!("chain/value"), &last, Value::Float(1.5)),
         &first,
     )
     .await
+}
+
+/// The same chain, where an entity holds what the next does only if it is
+/// let to: the `1.5` that comes and goes is joined with the `1` the
+/// relation holds by the number its `natural` read gives.
+#[dialog_common::test]
+async fn it_follows_a_number_a_recursive_relation_is_joined_by() -> Result<()> {
+    let (first, last) = (Entity::new()?, Entity::new()?);
+    let next = Value::Entity(last.clone());
+    for spelled in [Spelled::Concept, Spelled::Attribute] {
+        let when = vec![
+            premise(spelled, "chain/next", "entity:", "this", variable("next")),
+            premise(
+                Spelled::Concept,
+                "chain/value",
+                "natural:",
+                "next",
+                variable("value"),
+            ),
+            premise(spelled, "chain/let", "natural:", "this", variable("value")),
+        ];
+        follows(
+            rule("chain/value", "natural:", when)?,
+            select("chain/value", "natural:")?,
+            vec![
+                fact(&the!("chain/next"), &first, next.clone()),
+                fact(&the!("chain/value"), &last, Value::UnsignedInt(1)),
+            ],
+            fact(&the!("chain/let"), &first, Value::Float(1.5)),
+            &first,
+        )
+        .await?;
+    }
+    Ok(())
 }
