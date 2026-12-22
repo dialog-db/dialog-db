@@ -212,6 +212,21 @@ What follows from it:
 - Still hard: an election inside a head, `{:at (max ?t)}`. The plain-head rule copies every head; a `max` head needs different `:rule/*` parts, so the plain rule must not match it. The shape of the head has to tell them apart.
 - Open: what the reader asserts. `:deduce/when` and `:concept/head` are per word; a reader knows only the tree (operator, items, labelled terms). Either each word has rules naming its parts from the generic tree (parsing as deduction), or the reader is told each word's parts.
 
+## When two expansions conflict: a flaw in the decided rule, and a proposal (agent's, 2026-12-22, to decide)
+
+Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
+
+The rule decided from the agent's option (b), "two clauses conflict only when they turn the same part into the same word", compares one step of expansion. It misses rules that mean the same kind of thing and reach it by different words:
+
+- One member expands `acme/badge` to a `concept`, another to a `deduce`. The words differ, so nothing conflicts, and the form silently compiles to both rules: a claim and two `deduce`s.
+- The prelude's own `max` clause gives a `deduce*` and a `concept`, the plain clause a `claim` and a `deduce`. No word is shared, so both are kept: the wrong answer with no error that this rule was meant to prevent.
+
+Proposal 1. Compare what is left once everything is expanded. Each rule's output is expanded to core forms, and two rules conflict when both give core forms of one kind (`deduce`, `claim`, `induce`) and those differ. A concept's claim clause and rule clause still never conflict. Both cases above are refused. `unless` and a send rewriting one `deduce` agree, since either order ends at one form, so no merging part by part is needed.
+
+Proposal 2. A rule about syntax takes only forms of its own operator, never the form around it. Of the prelude's clauses, four do otherwise: `unless`, and the three for a send in a rule's head. Comparing finished forms makes them agree, but the forms visited double with each `unless` (12 premises, 4,096 forms). Both can be the compiler's own reading instead: `(unless P)` among the premises is already what a core form's `:unless` means, and a fact concluded with no subject is the fact of the entity its relation and value derive. With them gone, no rule needs parts, carrying or merging.
+
+What stays possible under both: a member's rule that adds a form of another kind, an `induce` beside a badge's `deduce`, is kept without an error.
+
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
 
 Each: what an author writes, what it expands to, and the macro written as the base spelling (relations, backtick, refinement in place). `~@?x` is the splice Irakli's 2026-11-26 decision allows "if it comes for free"; it stands for today's `... ?x`.

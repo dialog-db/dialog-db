@@ -255,11 +255,12 @@ forms that the form becomes. It happens when a document is compiled.
 8. Compiled forms stay. Expansion happens only when a document is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
-Open: whether two matches with the same operator combine when they name
-different parts of a form. The exploration proposes that each part takes the
-expansion of the match that names it, and that a part a rest takes is carried
-unchanged. Under that proposal, invariant 4 refuses only matches that name one part. That
-change accepts more forms, so it can come after this text as growth.
+Open: invariants 3 and 4 compare one step of expansion, and that misses a
+conflict. When one rule expands a form to a `concept` and another expands it to
+a `deduce`, the operators differ, so both are kept. The exploration proposes to
+compare the core forms that each match ends at. It also proposes that a rule
+takes only forms of its own operator. See "When two expansions conflict" in
+[design-clauses.md](../macros/design-clauses.md).
 
 Open: the value of the bound in invariant 7.
 
