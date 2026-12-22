@@ -13,8 +13,12 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::DeduceDescriptor;
 use dialog_query::types::Any;
-use dialog_query::{AttributeQuery, Cardinality, Premise, Proposition, Term};
+use dialog_query::{
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Term,
+};
+use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -337,4 +341,101 @@ async fn it_elects_at_the_newest_copy_of_a_claim() -> Result<()> {
 async fn it_elects_at_the_newest_copy_of_a_claim_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     elects_at_the_newest_copy(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// `doc/tag` of an entity is its `doc/label`: a rule that derives the
+/// relation the test writes, so a write of it is settled against what every
+/// layer holds.
+fn labelling() -> Result<DeductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "doc/tag", "cardinality": "one" },
+            "of": var("this"),
+            "is": var("label")
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": "doc/label" }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("label") }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A single-valued write into the primary succeeds the claim a read
+/// returns, and so withdraws the primary's copy of it, when a durable layer
+/// holds a newer copy: with a rule deriving the relation and with none.
+async fn succeeds_the_claim_read<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for deriving in [false, true] {
+        for between in [false, true] {
+            let stack = stack(&peers).await?;
+            if deriving {
+                stack.assert(labelling()?).perform(env).await?;
+            }
+            stack
+                .assert(tagged("x", "memory:", true))
+                .perform(env)
+                .await?;
+            // Past every edition of the primary.
+            for pad in 0..8 {
+                let pad = dialog_query::the!("doc/pad")
+                    .of(entity("doc:1"))
+                    .is(pad.to_string())
+                    .at(entity("memory:notes"));
+                stack.assert(pad).perform(env).await?;
+            }
+            if between {
+                stack
+                    .assert(tagged("y", "memory:notes", true))
+                    .perform(env)
+                    .await?;
+            }
+            stack
+                .assert(tagged("x", "memory:notes", true))
+                .perform(env)
+                .await?;
+            stack
+                .assert(AttributeStatement {
+                    the: Relation::from("doc/tag".parse::<dialog_corpus::Relation>()?),
+                    of: entity("doc:1"),
+                    is: Value::String("w".into()),
+                    cardinality: Some(Cardinality::One),
+                })
+                .perform(env)
+                .await?;
+
+            let context = format!("deriving {deriving}, between {between}");
+            for (layer, held) in [
+                ("memory:", vec!["w"]),
+                (
+                    "memory:notes",
+                    if between { vec!["x", "y"] } else { vec!["x"] },
+                ),
+            ] {
+                let layer = entity(layer);
+                let query = tags(
+                    Cardinality::Many,
+                    Term::Constant(Value::Entity(layer.clone())),
+                )?;
+                let rows: Vec<PremiseRow> =
+                    stack.query().select(query).perform(env).try_vec().await?;
+                let held: Vec<String> = held.iter().map(|tag| format!("{tag}/{layer}")).collect();
+                assert_eq!(spelled(&rows, Some(&layer)), held, "{context}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_succeeds_the_claim_a_read_returns() -> Result<()> {
+    succeeds_the_claim_read(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_succeeds_the_claim_a_read_returns_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    succeeds_the_claim_read(filesystem_session_with_peer(root.path()).await?).await
 }

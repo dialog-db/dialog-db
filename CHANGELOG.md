@@ -257,6 +257,9 @@ What this changes for you:
 - A single-valued read across the layers, and a `last`, can answer
   another value than before, where the layers hold one claim at several
   versions.
+- A single-valued write into the primary succeeds the claim such a read
+  returns, where a rule derives the relation: it withdraws the primary's
+  copy of that claim, also when a layer holds a newer copy.
 - The answer no longer depends on the names of the layers, nor on the
   order they were declared in, which a stack forgot once opened again.
 

@@ -423,6 +423,7 @@ mod tests {
     use super::*;
     use crate::Ephemeral;
     use dialog_corpus::ArchiveDelta;
+    use dialog_corpus::history::Edition;
     use dialog_corpus::tree::Corpus;
     use dialog_corpus::{
         Changes, DialogCorpusError, Entity, Fact, Instruction, Update as _, Value,
@@ -496,6 +497,49 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert_eq!(items.len(), 1);
+        Ok(())
+    }
+
+    /// Of a claim two streams hold, the copy that stands highest comes out
+    /// whole: the layer it says it was read from is the one whose version
+    /// it carries, whichever stream is first and in either order.
+    #[dialog_common::test]
+    async fn it_keeps_the_copy_that_stands_highest() -> anyhow::Result<()> {
+        let copy = |edition: u64, layer: &str| {
+            FactView::pending(fact("id:a", "test/name", "Alice"), Edition::new(edition))
+                .in_layer(layer.parse().expect("a layer"))
+        };
+        for order in [Order::Ascending, Order::Descending] {
+            for [first, second] in [
+                [(1, "memory:a"), (3, "memory:z")],
+                [(3, "memory:z"), (1, "memory:a")],
+            ] {
+                let streams = [first, second]
+                    .map(|(edition, layer)| -> FactStream<'static> {
+                        Box::pin(stream::iter([Ok(copy(edition, layer))]))
+                    })
+                    .into();
+                let merged = merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order);
+                let rows: Vec<FactView> = merged
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .collect::<Result<_, _>>()?;
+                let kept: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.standing().map(|(edition, _)| edition),
+                            row.layer().map(ToString::to_string),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    kept,
+                    [(Some(Edition::new(3)), Some("memory:z".to_string()))]
+                );
+            }
+        }
         Ok(())
     }
 
