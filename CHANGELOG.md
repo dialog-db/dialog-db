@@ -46,6 +46,92 @@ Why: a number is one value whatever type holds it (R78). Comparing a written num
   - A rule an earlier release stored with a number written in a read keeps its identity and now answers by value. A rule written `(?p :a/f 1)` no longer concludes for a stored `1.5`, whichever spelling stored it, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the lens read it as the asserted number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
+
+[#1179](https://github.com/dialog-db/dialog-db/pull/1179). The milestone
+"Macros as data", plan pull request 3 (decision D2).
+
+A form is taken by the definition of its head word: the prelude's words
+and the words documents define are one table, and a form tries only its
+own word's clauses, each a candidate for it. A word's definition is the
+clauses one document writes for it, whatever each is named; several
+clauses, under one name or several, are candidates, not an error. A
+refused clause is no clause: the word's other clauses are kept. A later
+accepted document's definition of the word replaces the earlier one
+whole, and a refused document defines nothing. A document's macro word
+carries a namespace, `app/toggle`: a word without one is the dialog
+core's, the prelude's written forms among them, and is refused where the
+macro is defined.
+
+Which candidate takes the form is, for now, an interim choice that the
+election of #1127 (A2) replaces: a starred word, `app/mark*`, keeps
+every candidate, the form becoming the forms of each as a rule
+concluding several `(syntax …)` does; any other word keeps its first
+candidate in the order written. Do not rely on written order: it is a
+stand-in, not the rule. Later macro work refuses, at the check, two
+clauses of a word that expand one form to different results, naming
+both, so a document whose clauses overlap that way is refused then.
+
+What this changes for you:
+
+- New: `Error::Unnamespaced(word, why)`, for a macro word without a
+  namespace that a document's rule about syntax defines. A rule about
+  syntax for a word of the prelude, `(expand (effect …))`, was refused
+  as `Error::Refused` ("a written form of the prelude") and is now this
+  variant, since the word is the core's. A bare word the prelude does
+  not hold, `(expand (query …))` or `(expand (toggle …))`, was accepted
+  and is now refused. Name it under a namespace, `app/query`. A `match`
+  on `dialog_notation::Error` that lists every variant needs an arm for
+  it. The analyzer's rows of refusals say `unnamespaced` for it.
+- A form tries only the clauses of its head word, and the prelude's
+  rules with no word (a send on its own, the sends among a core form's
+  heads, `unless`) where its word's clauses take none; those were
+  tried before a document's clauses, and are now tried after them. A
+  form no longer burns fuel trying other words' clauses; a starred
+  word's form tries every clause of its word.
+- A later document that defines a word again replaced only the earlier
+  clauses of the same `:name`, and stood beside the others, tried after
+  them. It now replaces the earlier definition whole, every clause
+  whatever its name, as a concept defined again does. So does
+  `phase::Rules::define` called again for a word.
+- Checked form by form, a document of which one clause of a word is
+  refused, for whatever reason, keeps the word's other clauses as its
+  definition, which replaces an earlier document's; where every clause
+  of the word is refused, the earlier definition stays in force.
+- A document's rule for a namespaced word of a prelude (only a set of
+  rules taken as a prelude's, `phase::Rules::of`, has one) is refused as
+  `Error::Builtin`, as a built-in macro's word, `view/html`, already is.
+- `phase::Rules::rules` gives an iterator, each word's clauses in turn
+  and then the prelude's rules with no word, not a slice in the order
+  tried; `phase::Rules::definition(word)` gives one word's clauses.
+- A document whose check is accepted keeps its definitions in the
+  analyzer whether or not it is applied after, for macros as for
+  concepts; that is not changed here (#1167).
+
+Why: once macros are stored and synced, a word without a namespace is a
+name any peer could claim for every replica, which the maintainer keeps
+for the core (R40, D2: "Unnamespaced macros are reserved for the dialog
+core, user space defines namespaced ones"). Dispatching by head word
+makes a word's definition the one place its forms are decided, so the
+choice between its candidates is one function the election of #1127
+can replace. One author's later definition is an edit, and replaces.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. Rules about syntax are not stored until a
+  later pull request in this release (rules about syntax are stored and
+  synced in 0.6, R33): until then a document's macros live in the
+  analyzer's memory, and what a use
+  expands to is compiled and stored as before, without the macro's
+  word, so no stored rule identity moves.
+- A document that defined a bare macro word checked before and is now
+  refused at its check. Rename its macro words under a namespace,
+  `app/word`.
+- Data from peers: rules about syntax are not stored until a later pull
+  request in this release (R33). How a replica treats
+  a peer's macro that is unnamespaced comes with stored macros (plan
+  pull request 4), which sets such a definition aside and reports it
+  rather than refusing what a peer has already written.
 
 ### Breaking: a claim that would take another claim's place is refused
 
