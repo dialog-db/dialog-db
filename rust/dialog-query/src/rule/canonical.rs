@@ -2921,7 +2921,7 @@ mod tests {
         for cardinality in ["one", "many"] {
             let read = |layer: Option<Value>| {
                 let mut read = json!({
-                    "assert": { "the": "social/seen", "cardinality": cardinality },
+                    "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
                     "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} } }
                 });
                 if let Some(layer) = layer {
