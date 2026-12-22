@@ -86,6 +86,52 @@ answered at the head it pinned, and a subscription's poll reads the later
 head.
 
 Why: which of two reads ends last is an accident of timing.
+### A head fold refused for its premises is refused alike in any premise order and naming
+
+[#1194](https://github.com/dialog-db/dialog-db/pull/1194).
+
+A select whose head folds, `(select (?t :out/m (max ?v)) …)`, refused
+for two premises that each block the fold named the first one written,
+and said why for that one. Its premises are a set, which a planner
+orders as it pleases, and its variables' names are the author's, so
+neither may change which premise a refusal names. Each check is now a
+pass over every premise. The premises a pass finds are grouped by a form
+that names no variable: every variable written `?`, and the members of a
+set and of an `unless`, the fields of a struct and the relations of a
+fact of several sorted. The refusal is for the group of the least form.
+A value the premises read as several kinds, none of them the head's
+claim's, is refused naming the least of those kinds by its written form.
+
+What this changes for you:
+
+- The same premises are refused for the same reason and naming the same
+  premise, whatever order they are written in and whatever their
+  variables are named. A supplied formula is named before a premise of
+  another form a head fold does not take, that before a premise that
+  folds, and that before a premise that reads what nothing binds.
+- One premise is quoted as you wrote it. Several of one form are counted
+  and their form is said, not quoted: `(?a < ?b) (?b < ?a)` is refused
+  with "2 premises of the form `(? < ?)` read variables no other premise
+  binds".
+- A head fold with a fold in a premise as well names the head and that
+  premise, `(?t :out/m (max ?v)) folds the select's rows, and the
+  premise (?t :c/v* (count ?n)) folds as well`, where it named the whole
+  select as written.
+- `Error::Mistyped` for such a head fold gives the same kind as what the
+  value is bound to, whatever order the premises that read it are in.
+  So does one for a rule's write, and for what a page's handler sends:
+  of several kinds its premises read the variable as that the claim does
+  not hold, the least by its written form is named. A rule writing `?n`
+  into a `text` claim, with `?n` read as `integer` and then as
+  `float32`, was refused for `integer`, and for `float32` with the two
+  reads swapped; it is refused for `float32` in both orders. What `=`
+  ties bind a variable to is not yet alike in every order (#1202).
+- The variants, `Error::Unsupported` and `Error::Mistyped`, are as
+  before, and so is what is refused.
+
+Why: neither premise order nor variable naming may change an answer, a
+refusal or a choice of claim; a planner is free to reorder premises,
+and two authors name the same rule's variables differently.
 
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
