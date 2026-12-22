@@ -1361,7 +1361,7 @@ fn blocked(premises: &[Syntax], mut blocks: impl FnMut(&Syntax) -> bool) -> Opti
 /// several ([`super::read::several`]), in the order of their own such
 /// forms, at every depth. The order of a tuple and of a formula's
 /// positions is kept.
-fn unnamed(tree: &Syntax) -> Syntax {
+pub(super) fn unnamed(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(_) => Syntax::Variable(String::new()),
         Syntax::Application(operator, operand) => {
