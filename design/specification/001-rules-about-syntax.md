@@ -209,36 +209,22 @@ For example, a rule for `deduce` can change the head of a `deduce` and add a
 premise to it. A rule for `app/overdue` says only what `(app/overdue ?t)`
 becomes, also when that form is a premise of a `deduce`.
 
-This rule gives a subject to a head that is written without one, and adds the
-premise that derives the subject:
-
-```clj
-(deduce
-  (?f :syntax/expansion
-      `(deduce (?invocation ?r ?v)
-         ({:relation ?r :payload ?v} entity/from ?invocation)
-         ... ?premises))
-  (?f :syntax/form
-      `(deduce (?r ?v)
-         ... ?premises))
-  (keyword ?r)
-  (:invocation syntax/fresh ?invocation))
-```
-
-Its pattern matches only a head of two parts, so it does not match the form
-that it gives.
-
 A rule reads the parts of its form as they were written. An implementation must
 expand a form before the forms inside it, and then expand the parts that its
 expansion left in place. For example, an `effect` says what it writes with
-`(assert …)`. That part belongs to the `effect`, so no rule for `assert` applies
-to it:
+`(assert …)`. That part belongs to the `effect`, so it is not the core form
+`assert`, which writes a fact once:
 
 ```clj
 (effect (?todo :todo/toggle! {}) :name :app.todo/flip
   (?todo :todo/done false)
   (assert (?todo :todo/done true)))
 ```
+
+A fact is not a form that a rule can expand, because it has no operator. This
+includes a fact written without its subject, whose first part is a keyword, such
+as `(:bug/close! {:ident "BUG-15"})`. No rule about syntax matches it. The
+compiler gives it its subject, as the specification of the core forms states.
 
 The section "Forms inside a form" states where such a form is looked for.
 
@@ -259,6 +245,39 @@ is never refused for being a second.
 A rule about syntax is stored and synced as other rules are. A peer's rule
 about syntax that does not decode, type or plan is set aside and reported, as
 specification 000 states.
+
+### The rules in force for a document
+
+A document can define a rule about syntax and use it, with the two in either
+order. A rule that an expansion gives counts as well. For example, a stored
+rule expands `(app/define P E)` to a rule about syntax with the pattern `P` and
+the expansion `E`. One document can then hold both of these forms:
+
+```clj
+(app/define (app/greet ?who ?text)
+  (assert (?who :app/greeting ?text)))
+
+(app/greet person:ada "Hello")
+```
+
+The rules in force for a document are found in passes:
+
+- The first pass expands every form of the document with the stored rules that
+  are in force when compilation starts.
+- Each later pass expands every form of the document again, with those stored
+  rules and the rules about syntax that the pass before it gave.
+- The passes end when a pass gives the same rules about syntax as the pass
+  before it. The document compiles to the core forms of that last pass.
+- The errors and warnings of the document are those of the last pass. A form
+  that an earlier pass refused, and that the last pass expands, is not refused.
+- A rule that is refused when it is asserted is in force in no pass.
+- A document whose passes do not end within a bound is refused. The error names
+  the rules about syntax that the last two passes do not share.
+
+A pass takes the forms of the document as a set. So the passes are the same for
+every order of the forms.
+
+Open: the value of the bound on passes.
 
 ## Expansion
 
@@ -324,12 +343,12 @@ Two rules for `concept` can stand together when one ends at a `claim` and the
 other ends at a `deduce`. Two rules that each rewrite another part of one form
 agree when both orders of rewriting end at the same core forms.
 
-Every match must end at core forms. Suppose a plain rule for `deduce` takes any
-head, and so also matches a head that is written without a subject. Its
-expansion ends at a form that is no core form. The form is then refused, though
-the rule of the section "Operators and who may define them" expands it. So the
-pattern of the plain rule names a head of three parts,
-`(deduce (?s ?r ?v) ... ?premises)`, and the two rules match different forms.
+Every match is followed to its end, and no rule is preferred for naming more
+of the form. Suppose one rule expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`,
+and another expands `(app/pair ?a ?b)` to a `deduce` that holds `?a`. Both
+match `(app/pair 1 3)`. The first ends at a `deduce` that holds `2`, and the
+second at one that holds `1`, so the form is ambiguous. Rules for one operator
+have to match different forms, or end at the same core forms.
 
 ### Forms inside a form
 
@@ -362,9 +381,9 @@ who may define them" states. So a form inside is expanded only when no rule
 matches a form around it.
 
 Open: whether the forms around a form inside are tried again once it is
-expanded. The exploration proposes that they are. A library's form in a head
-can expand to a head that is written without a subject, and the rule for
-`deduce` that gives such a head its subject has to apply after it. The
+expanded. The exploration proposes that they are. Suppose no rule matches
+`(app/total (app/price ?x))`, and a rule expands `(app/price ?x)` to `?p`. A
+rule for `(app/total ?p)` then applies only if `app/total` is tried again. The
 algorithm below follows this proposal.
 
 Open: two matches on one form inside. The exploration proposes that they are
@@ -491,7 +510,8 @@ So two replicas that compile the same text with different claims in force can
 compile it to different records. Each compiled record is kept as it is.
 
 Open: whether a claim that the same document declares counts as in force while
-the document is compiled.
+the document is compiled. The passes of the section "The rules in force for a
+document" could carry such a claim to the next pass, as they carry a rule.
 
 ## What is kept after compilation
 
@@ -636,13 +656,32 @@ Setup: a rule for `app/overdue`, and a second rule about syntax whose pattern
 holds `(app/overdue ?t)` inside its backtick. Pass: the second rule is stored
 with its pattern as written.
 
-### A plain rule and a rule for a head without a subject match different forms
+### A rule that names more of a form is not preferred
 
-Setup: the rule of the section "Operators and who may define them", and a rule
-that expands `(deduce (?s ?r ?v) ... ?premises)` to its core form. Compile
-`(deduce (:grocery/toggle {:item ?i}) (?i :grocery/item ?x))`. Pass: the form
-compiles to one record, and its head has the subject that the first rule
-introduced.
+Setup: one rule expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`, and another
+expands `(app/pair ?a ?b)` to a `deduce` that holds `?a`. Compile
+`(app/pair 1 3)`. Pass: the form is refused as ambiguous, and the error names
+both rules.
+
+### No rule expands a fact without a subject
+
+Setup: compile `(:bug/close! {:ident "BUG-15"})` with any rules about syntax in
+force. Pass: no expansion is derived for that form, and it is not reported as
+unmatched.
+
+### A document uses a rule that one of its own forms expands to
+
+Setup: a stored rule expands `(app/define P E)` to a rule about syntax with the
+pattern `P` and the expansion `E`. A document holds
+`(app/define (app/greet ?who ?text) (assert (?who :app/greeting ?text)))` and
+`(app/greet person:ada "Hello")`. Pass: the document compiles to that rule
+about syntax and to one assertion, in both orders of its two forms.
+
+### A document whose rules do not settle is refused
+
+Setup: a stored rule expands `(app/flip)` to a rule about syntax that concludes
+an error of `(app/flip)`. Compile a document that holds `(app/flip)`. Pass: the
+document is refused at the bound on passes, with the same error on every run.
 
 ### A document's rule for an operator without a namespace is refused
 
