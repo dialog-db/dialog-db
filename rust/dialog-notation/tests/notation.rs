@@ -5883,7 +5883,8 @@ fn it_refuses_a_head_fold_alike_whatever_order_a_blocking_premise_is_written_in(
 fn it_refuses_a_head_fold_of_hundreds_of_alike_premises_promptly() -> Result<()> {
     const COUNT: usize = 400;
     let mut analyzer = head_fold_analyzer()?;
-    let cases: [(&str, fn(usize) -> String); 3] = [
+    type Premise = fn(usize) -> String;
+    let cases: [(&str, Premise); 3] = [
         ("(? < ?)", |at| format!("(?a{at} < ?b{at})")),
         ("(? < ?)", |at| format!("(?a{at} < ?a{})", at + 1)),
         ("(? = ?)", |at| format!("(?a = ?b{at})")),
