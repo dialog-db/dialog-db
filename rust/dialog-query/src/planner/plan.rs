@@ -539,9 +539,9 @@ where
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
-            // The value's identity: two reads of one number under two
-            // types meet here as they do where a row is matched
-            // ([`Asked::met_by`](crate::matching::Asked::met_by)), whichever type each reads it as.
+            // The value's identity: two reads of one number under two types
+            // meet here as they do where a row is matched
+            // ([`Asked::met_by`](crate::matching::Asked::met_by)).
             let encoded = row.value_of(name)?.identity_key();
             bytes.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
             bytes.extend_from_slice(&encoded);

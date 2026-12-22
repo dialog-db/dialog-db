@@ -112,11 +112,11 @@ pub struct Answer {
     pub displaced: BTreeSet<Vec<u8>>,
     /// The row as it was stored or concluded, where the types its concept
     /// declares read a number of it as another: set at the exit
-    /// ([`read_out`]).
-    pub(crate) held: Option<Box<Row>>,
+    /// (`read_out`).
+    pub held: Option<Box<Row>>,
     /// Whether the row reads as one before it in what a read answers
-    /// ([`mark_repeats`]).
-    repeats: bool,
+    /// (`mark_repeats`).
+    pub repeats: bool,
 }
 
 impl Answer {
