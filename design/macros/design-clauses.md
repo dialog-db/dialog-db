@@ -96,6 +96,8 @@ Minimal macros for 0.6. Irakli: "lets move things that can while we're figuring 
 - The prelude is rewritten so its clauses are disjoint or agree, with the three needs found above (complete expansions compared; a formula classifying a concept's head; a test for an absent labelled part), and the notation suite passes with the prelude's clauses reversed.
 - Deferred: the relational spelling and the backtick, user-defined and stored macros (#1189), the sugar.
 
+Decided, Irakli, on #1179: "unnamespaced form are reserved for dialog itself", so a document's macro for a word with no namespace is refused (`Error::Unnamespaced`), kept; and "Drop refusal": two definitions of one word are not refused (`Error::Definitions` goes). Two clauses of one word are refused only when they expand the same form to different results.
+
 Calls the agent takes to unblock, to confirm:
 - Expansion that does not end (a macro whose expansion holds itself) is refused at the check by a bound on the work a form may take, the same in every order, as today's expander bounds it.
 - Two expansions of one form differ when what they compile to differs, compared by canonical rule identity, which already ignores names and order and closes a rule over its equalities.
