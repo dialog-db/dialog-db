@@ -466,8 +466,8 @@ fn declare_with(
 /// The concepts one reads are found before it. Among concepts that read
 /// each other none is known at first: each round types the definitions
 /// that read what the round before told anew, once all they read is
-/// known. One that types only through itself is `any`, and so is one
-/// whose type does not come to rest.
+/// known. One defined only through itself holds nothing, and reads as its
+/// claim says; one whose type does not come to rest reads as `any`.
 pub(crate) fn settle_reads(relations: &mut Relations) {
     let held = relations.defined().clone();
     let concepts: Vec<&Concept> = held.keys().collect();
@@ -546,12 +546,6 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 .copied()
                 .collect();
             found.extend(changed);
-        }
-        for concept in within
-            .iter()
-            .filter(|concept| !found.contains_key(*concept))
-        {
-            relations.read_as_found(concepts[*concept], &Type::Any);
         }
     }
 }

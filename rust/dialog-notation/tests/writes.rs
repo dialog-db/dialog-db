@@ -1034,3 +1034,124 @@ async fn it_judges_a_write_without_a_refused_definition() -> Result<()> {
     }
     Ok(())
 }
+
+/// The claims of the programs below.
+const CASES: &str = "
+    (claim (:c/s [:done :todo]) :xyz.c/s)
+    (claim (:c/again [:todo :done]) :xyz.c/again)
+    (claim (:c/done [:done]) :xyz.c/done)
+    (claim (:c/wide [:done :huge]) :xyz.c/wide)
+    (claim (:c/n natural) :xyz.c/n)
+    (claim (:out/s* [:done :todo]) :xyz.out/s)
+    (claim (:out/three* [:done :huge :todo]) :xyz.out/three)
+    (claim (:out/n* natural) :xyz.out/n)
+    (claim (:out/t* text) :xyz.out/t)
+    (claim (:do/it {:v text}) :xyz.do/it)";
+
+/// What `write` is told in a document of its own after `documents`: the
+/// type a refusal, `Error::Mistyped`, names, `unlisted` for
+/// `Error::Unlisted`, or `taken`.
+fn told(documents: &[&str], write: &str) -> Result<String> {
+    let mut analyzer = Analyzer::new()?;
+    for document in std::iter::once(&CASES).chain(documents) {
+        assert!(taken(&mut analyzer, document), "{documents:?}: {document}");
+    }
+    let checked = check(&mut analyzer, write);
+    let Some(refused) = checked.refusals().next() else {
+        return Ok("taken".into());
+    };
+    match &refused.refusal {
+        Some(Error::Mistyped(mistyped)) => Ok(mistyped.bound.to_string()),
+        Some(Error::Unlisted(..)) => Ok("unlisted".into()),
+        other => anyhow::bail!("{documents:?} {write}: {other:?}"),
+    }
+}
+
+/// Programs whose definitions come before, after and beside the reader,
+/// again, and with the write, each with the verdict the same definitions
+/// give in one document.
+#[dialog_common::test]
+async fn it_judges_a_write_as_one_document_of_its_definitions_does() -> Result<()> {
+    let s = "(concept (?x :k/w* ?v) (?x :c/s ?v))";
+    let again = "(concept (?x :k/w* ?v) (?x :c/again ?v))";
+    let done = "(concept (?x :k/w* ?v) (?x :c/done ?v))";
+    let wide = "(concept (?x :k/w* ?v) (?x :c/wide ?v))";
+    let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
+    let r = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let c = "(concept (?x :k/c* ?v) (?x :k/w* ?v))";
+    let through = "(concept (?x :k/r* {:a ?v}) (?x :k/c* ?v))";
+    let s_r = &format!("{s} {r}");
+    let wide_r = &format!("{wide} {r}");
+    let again_r = &format!("{again} {r}");
+    let s_c = &format!("{s} {c}");
+    let s_wide_r = &format!("{s} {wide} {r}");
+    let (from_r, from_c) = ("(?t :k/r* {:a ?v})", "(?t :k/c* ?v)");
+    let all = "[:done :huge :todo]";
+    let programs: Vec<(Vec<&str>, &str, &str, &str)> = vec![
+        (vec![s_r, wide], ":out/three*", from_r, "taken"),
+        (vec![s_r, wide], ":out/t*", from_r, all),
+        (vec![s_r, wide], ":out/s*", from_r, "unlisted"),
+        (vec![wide_r, s], ":out/n*", from_r, all),
+        (vec![s_c, wide], ":out/three*", from_c, "taken"),
+        (vec![s_c, wide], ":out/t*", from_c, all),
+        (vec![again_r, done], ":out/s*", from_r, "taken"),
+        (vec![again_r, done], ":out/t*", from_r, "[:done :todo]"),
+        // Installed again, whole and one by one.
+        (vec![s_r, wide, s_wide_r], ":out/three*", from_r, "taken"),
+        (vec![s_r, wide, s, wide, r], ":out/three*", from_r, "taken"),
+        // The record again beside the late definition.
+        (vec![s_r, wide_r], ":out/three*", from_r, "taken"),
+        // A case it had already changes nothing.
+        (vec![s_r, done], ":out/s*", from_r, "taken"),
+    ];
+    for (documents, target, read, expected) in programs {
+        let write = format!("(deduce (?t {target} ?v) {read})");
+        assert_eq!(told(&documents, &write)?, expected, "{documents:?} {write}");
+        let whole = documents.join(" ");
+        assert_eq!(told(&[&whole], &write)?, expected, "{whole} {write}");
+    }
+
+    // The write in the document of the late definition.
+    let write = "(deduce (?t :out/three* ?v) (?t :k/r* {:a ?v}))";
+    assert_eq!(told(&[s_r], &format!("{wide} {write}"))?, "taken");
+
+    // A member the late definition does not feed.
+    let other = "(concept (?x :k/z* ?v) (?x :c/s ?v))";
+    let two = "(concept (?x :k/u* {:a ?v :b ?b}) (?x :k/w* ?v) (?x :k/z* ?b))";
+    let beside = "(deduce (?t :out/s* ?b) (?t :k/u* {:b ?b}))";
+    assert_eq!(told(&[wide, other, two, natural], beside)?, "taken");
+
+    // A chain, in every order it can be defined in.
+    let mut orders = 0;
+    for order in permutations(&[c, through, s, wide]) {
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, CASES);
+        if order.iter().all(|document| taken(&mut analyzer, document)) {
+            orders += 1;
+            assert_eq!(told(&order, write)?, "taken", "{order:?}");
+        }
+    }
+    assert!(orders > 1);
+
+    // A send from a view's handler.
+    let view = "(view/html (?t :v/row ?row) (?t :k/r* {:a ?v})
+                  (?row = [:li {:onclick (:do/it! {:v ?v})} \"x\"]))";
+    assert_eq!(told(&[s, r, wide], view)?, all);
+    Ok(())
+}
+
+/// A concept defined only through itself holds nothing: it reads as the
+/// record of no members, and a write of it is refused.
+#[dialog_common::test]
+async fn it_refuses_the_value_of_a_concept_defined_only_through_itself() -> Result<()> {
+    for documents in [
+        "(concept (?x :k/w* ?v) (?x :k/w* ?v))",
+        "(concept (?x :k/w* ?v) (?x :k/c* ?v)) (concept (?x :k/c* ?v) (?x :k/w* ?v))",
+    ] {
+        for target in [":out/t*", ":out/n*"] {
+            let write = format!("(deduce (?t {target} ?v) (?t :k/w* ?v))");
+            assert_eq!(told(&[documents], &write)?, "{}", "{documents}");
+        }
+    }
+    Ok(())
+}
