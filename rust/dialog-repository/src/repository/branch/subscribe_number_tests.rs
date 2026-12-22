@@ -471,7 +471,9 @@ async fn it_elects_a_number_beside_other_claims_on_a_volatile_branch() -> Result
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_elects_a_number_beside_other_claims_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     beside_scenario(&session, &peer).await
 }

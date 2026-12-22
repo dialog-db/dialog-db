@@ -1847,8 +1847,43 @@ mod tests {
     use crate::source::test::TestEnv;
     use crate::the;
     use crate::type_system::{Interval, IntervalBound, NameShape, Refinement, Views};
+    use crate::types::Typed;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use std::collections::BTreeSet;
+    use std::slice::from_ref;
+
+    /// Reading a number as stored changes how `is` is bound and no slot: a
+    /// constant that names nothing is found in each slot either way, alone
+    /// and beside the others.
+    #[dialog_common::test]
+    fn it_finds_a_constant_naming_nothing_whether_or_not_it_holds_numbers_as_stored() {
+        const SLOTS: [&str; 5] = ["the", "of", "cause", "in", "deduced"];
+        // A number is of no type that a slot takes.
+        fn held<T: Typed>(wrong: &[&str], slot: &str) -> Term<T> {
+            match wrong.contains(&slot) {
+                true => Term::Constant(Value::from(5i64)),
+                false => Term::var(slot),
+            }
+        }
+        let cases = SLOTS.iter().map(from_ref).chain([&SLOTS[..]]);
+        for wrong in cases {
+            let read = AttributeQueryAll::new(
+                held(wrong, "the"),
+                held(wrong, "of"),
+                Term::Constant(Value::from(5i64)),
+                held(wrong, "cause"),
+            )
+            .with_layer(held(wrong, "in"))
+            .with_deduced(held(wrong, "deduced"));
+            for read in [read.clone(), read.holding_stored()] {
+                let found = read.slots().into_iter().filter_map(|slot| {
+                    slot.misread()?;
+                    Some(slot.name)
+                });
+                assert_eq!(found.collect::<Vec<_>>(), wrong, "stored: {}", read.stored);
+            }
+        }
+    }
 
     /// A prefix refinement stamped onto a variable term becomes a
     /// range bound on the selector — the end of the
