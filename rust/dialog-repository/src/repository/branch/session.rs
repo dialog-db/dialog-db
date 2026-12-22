@@ -1650,9 +1650,9 @@ impl<'a> Reads<'a> {
             keys,
             order,
         } = self;
-        // Each stream's layer, as the index of its first stream: the
-        // merge tells the streams apart, and a row carries the index
-        // of its layer.
+        // Each stream's layer, as the index of its first stream: what
+        // the merge tells a claim of one layer from another's by, and
+        // what a row carries.
         let mut named: Vec<Entity> = Vec::new();
         let stamps: Vec<LayerIndex> = layers
             .into_iter()
@@ -1667,10 +1667,9 @@ impl<'a> Reads<'a> {
             )
             .map(|at| LayerIndex::try_from(at).expect("a read has fewer layers than u16::MAX"))
             .collect();
-        let rows = merge_grouped_in(streams, manifest, keys, order);
         Layered {
             layers: named,
-            rows: Box::pin(rows.map(move |row| row.map(|(view, index)| (view, stamps[index])))),
+            rows: merge_grouped_in(streams, stamps, manifest, keys, order),
         }
     }
 }
@@ -1682,7 +1681,8 @@ impl<'a> QueryEnv<'a> {
     /// per-query changes, which stand at no version. One fact can reach
     /// the merge from more than one stream (a value the line holds that
     /// the session overlay or a staged write holds too), and the merge
-    /// keeps the first stream's row of such a fact.
+    /// keeps the first stream's row of such a fact. A read that binds
+    /// each row's layer keeps the first within each layer.
     ///
     /// A read naming one layer (`in:` bound, [`Selector::layer`]) takes
     /// that layer's streams alone. Answered [`Named`], each stream comes

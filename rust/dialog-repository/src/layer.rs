@@ -18,7 +18,7 @@
 //!   union of multiple sources. It preserves the "as-if merged into a
 //!   single physical tree" order via [`sort_key`](dialog_corpus::sort_key)
 //!   and dedupes identical `(the, of, is)` facts within each
-//!   `(the, of)` run.
+//!   `(the, of)` run; [`merge_grouped_in`] dedupes them within each layer.
 //! - [`Hidden`] + [`filter_hidden`] apply the tombstones an overlay
 //!   holds, with a transaction's staged retracts, to a source stream as
 //!   a filter — the mechanism that lets a
@@ -26,12 +26,14 @@
 //!   suppress facts in the underlying branch view.
 
 use std::collections::HashSet;
-use std::pin::Pin;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{DialogCorpusError, FactStream, FactView, Selector, SortKey, sort_key};
+use dialog_corpus::{
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+};
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
 
@@ -115,8 +117,22 @@ pub(crate) fn merge_grouped<'a>(
         return streams.into_iter().next().expect("len == 1");
     }
     match order {
-        Order::Ascending => Box::pin(merged(streams, manifest, keys, |view, _| view, before)),
-        Order::Descending => Box::pin(merged(streams, manifest, keys, |view, _| view, after)),
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            before,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            after,
+        )),
     }
 }
 
@@ -142,69 +158,56 @@ fn after(key: &SortKey, best: &SortKey) -> bool {
     key > best
 }
 
-/// [`merge_grouped`], with each row paired with the index of the input
-/// it came from: what a read that binds each row's layer merges by,
-/// each input being one layer's rows. A claim held by more than one
-/// input comes out once, from the first input holding it.
+/// [`merge_grouped`], with each row paired with the layer it was read
+/// from, `layers` naming each input's: what a read that binds each row's
+/// layer merges by. A claim is one a layer: held in two layers it comes
+/// out once for each, and held by two inputs of one layer (a line and its
+/// session overlay) once, from the first of them.
 pub(crate) fn merge_grouped_in<'a>(
     streams: Vec<FactStream<'a>>,
+    layers: Vec<LayerIndex>,
     manifest: Manifest,
     keys: MergeKeys,
     order: Order,
-) -> IndexedStream<'a> {
+) -> LayeredStream<'a> {
     if streams.is_empty() {
         return Box::pin(stream::empty());
     }
     if streams.len() == 1 {
         let rows = streams.into_iter().next().expect("len == 1");
-        return Box::pin(rows.map(|row| row.map(|view| (view, 0))));
+        let layer = layers[0];
+        return Box::pin(rows.map(move |row| row.map(|view| (view, layer))));
     }
+    let named = layers.clone();
+    let emit = move |view: FactView, index: usize| (view, layers[index]);
+    let identify = move |tail: Vec<u8>, index: usize| (tail, named[index]);
     match order {
-        Order::Ascending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            before,
-        )),
-        Order::Descending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            after,
-        )),
+        Order::Ascending => Box::pin(merged(streams, manifest, keys, emit, identify, before)),
+        Order::Descending => Box::pin(merged(streams, manifest, keys, emit, identify, after)),
     }
 }
 
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + Send + 'a>>;
-
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(target_arch = "wasm32")]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + 'a>>;
-
 /// The k-way merge behind [`merge_grouped`] and [`merge_grouped_in`],
 /// over two or more inputs; `emit` makes each yielded row from the
-/// winning head and the index of the input it was read from, and `goes`
-/// says whether one head goes before another: [`before`] for an ascending
-/// merge, [`after`] for a descending one. Generic over it, so each order
-/// compiles to its own merge and neither pays for the other.
-fn merged<'a, Row, Emit, Goes>(
+/// winning head and the index of the input it was read from; `identify`
+/// makes, from its value tail and that index, what tells its claim apart
+/// from the others of its `(the, of)` run; and `goes` says whether one
+/// head goes before another: [`before`] for an ascending merge, [`after`]
+/// for a descending one. Generic over them, so each merge compiles to its
+/// own and none pays for another.
+fn merged<'a, Row, Emit, Claim, Identify, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
+    identify: Identify,
     goes: Goes,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
+    Claim: Eq + Hash + ConditionalSend + 'a,
+    Identify: Fn(Vec<u8>, usize) -> Claim + ConditionalSend + 'a,
     Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
@@ -230,7 +233,7 @@ where
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
         let mut current_group: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut seen: HashSet<Claim> = HashSet::new();
 
         loop {
             let mut min_idx: Option<usize> = None;
@@ -268,8 +271,9 @@ where
                 seen.clear();
             }
             // Within the (the, of) run the value tail identifies the claim,
-            // so the fingerprint needs only that.
-            if seen.insert(tail) {
+            // so the fingerprint needs only that, and the layer where a
+            // claim is one a layer.
+            if seen.insert(identify(tail, idx)) {
                 yield emit(view, idx);
             }
         }

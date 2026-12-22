@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM) (fixes #1007).
+
+A read of a many-valued attribute whose layer is a variable nothing
+binds (`:in ?layer`, or `AttributeQuery::with_layer` with a free
+variable) answered a claim two layers both hold once, in one of the
+layers. It now answers a row for each layer that holds the claim, which
+is what reading each layer by its name answers. A single-valued read of
+the same shape elects one claim in each layer: two layers holding one
+value answer a row each, and one layer answers one row whatever the
+others hold.
+
+What this changes for you:
+
+- A query, a rule body or a subscription that binds the layer of a
+  many-valued read can answer more rows than before, never fewer: the
+  added rows are a claim in the layers it was dropped from.
+- A subscription to such a read is told when a claim goes from one layer
+  and stays in another.
+- `Subscription::rows_read` counts those rows, each layer's.
+- A read that names no layer, or names one, answers as before.
+
+Why: which layer's row was kept depended on the order the layers were
+read in, and a reader asking where a claim is held was not told.
+
 ### Breaking: a claim that would take another claim's place is refused
 
 [#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).

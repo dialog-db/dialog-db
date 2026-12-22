@@ -954,6 +954,9 @@ mod separate_stores_tests;
 mod variable_layer_tests;
 
 #[cfg(test)]
+mod layer_rows_tests;
+
+#[cfg(test)]
 mod layer_change_tests;
 
 #[cfg(test)]
@@ -2801,11 +2804,11 @@ mod tests {
     }
 
     /// A counting subscription counts the rows its reads give to its
-    /// evaluations, after the layers merge: a claim held by two layers
-    /// of a read that binds each row's layer is one row, and counts once.
-    /// Two claims that differ count twice.
+    /// evaluations, after the layers merge: a read that binds each row's
+    /// layer reads a claim two layers hold as a row of each, and counts
+    /// both, as it does two claims that differ.
     #[dialog_common::test]
-    async fn it_counts_a_claim_two_layers_hold_once() -> Result<()> {
+    async fn it_counts_a_claim_in_each_layer_holding_it() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -2827,8 +2830,8 @@ mod tests {
         let query = selected_query().with_layer(Term::var("where"));
         assert_eq!(
             first_read(stack.subscription(query).counting(), &operator).await?,
-            3,
-            "doc:1's claim in both layers counts once, doc:2's two claims twice"
+            4,
+            "doc:1's claim is a row of each layer, and so are doc:2's two claims"
         );
         Ok(())
     }
