@@ -227,6 +227,34 @@ can replace. One author's later definition is an edit, and replaces.
   pull request 4), which sets such a definition aside and reports it
   rather than refusing what a peer has already written.
 
+### A single-valued write is stored where a rule derives a collection's entry, or makes the write
+
+Fixes #1285.
+
+A write under cardinality one of a value the store held already, under a
+newer one, could be dropped without an error in two cases:
+
+- The relation is an entry of a keyed collection, and a rule concludes
+  entries of the collection. The commit looked for rules deriving the
+  relation itself only. It now finds those concluding the collection's
+  entries too, and settles the write against what they conclude.
+- An inductive rule makes the write, and the newer value is a derived one,
+  or stands in the durable layer the rule writes into. The engine took a
+  value the store holds for no news. It now asks whether a read returns it.
+
+What this changes for you:
+
+- The value written is what a read answers next, staged and landed.
+- A write of an entry that takes the place of a derived value withdraws no
+  stored claim, as a write of a plain relation does not.
+
+Why: a write must not be lost without an error.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A write dropped by an older release is not
+  recovered: write the value again.
+
 ### Breaking: a claim that would take another claim's place is refused
 
 [#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).

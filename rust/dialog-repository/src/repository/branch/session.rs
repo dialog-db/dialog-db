@@ -1158,6 +1158,13 @@ impl<'a> QueryEnv<'a> {
         self.layers.iter().filter(|layer| layer.layer().is_none())
     }
 
+    /// The staged layers holding writes bound for the layer `name`.
+    pub(crate) fn writes_into(&self, name: &Entity) -> impl Iterator<Item = &Staged> {
+        self.layers
+            .iter()
+            .filter(move |layer| layer.layer() == Some(name))
+    }
+
     /// What a read settlement observes of this environment: the lines'
     /// heads, then the revision of every overlay read with them (see
     /// [`overlays`](Self::overlays)).
@@ -3853,52 +3860,6 @@ impl<'a> QueryEnv<'a> {
             cache.record_head(identity, on.clone(), heads.clone());
         }
         Ok(heads)
-    }
-
-    /// Whether some rule derives the relation `the` names, as
-    /// [`resolve_bundle`](Self::resolve_bundle) would find one for the
-    /// attribute concept over it: a built-in, or a rule under the
-    /// relation's `derives` key on any layer. Only the index is read
-    /// from the key the attribute spells; no concept is described or
-    /// hashed and no body is hydrated, which is what a commit asks once
-    /// per relation it writes.
-    pub(crate) async fn rules_derive(&self, the: &CorpusRelation) -> Result<bool, EvaluationError> {
-        let Some(on) = on_entity(the) else {
-            return Ok(false);
-        };
-        if builtin_derives(&on) {
-            return Ok(true);
-        }
-        let selector = Index::Deriving.selector(&on);
-        let manifest = &self.format().await?.manifest;
-        for (index, source) in self.sources.iter().enumerate() {
-            if !self
-                .durable_rule_entities(source, Index::Deriving, &on)
-                .await?
-                .is_empty()
-            {
-                return Ok(true);
-            }
-            self.read_rules(&selector, manifest);
-            if !self.line_overlay(index).scan(&selector).is_empty() {
-                return Ok(true);
-            }
-        }
-        // The memory layers of the stack read through, `session:` among
-        // them, which `resolve_rules` finds rules in as well.
-        for (_, memory) in self.memories() {
-            self.read_rules(&selector, manifest);
-            if !memory.scan(&selector).is_empty() {
-                return Ok(true);
-            }
-        }
-        self.read_rules(&selector, manifest);
-        if !self.overlay.scan(&selector).is_empty() {
-            return Ok(true);
-        }
-        Ok(self
-            .rule_layers()
-            .any(|layer| !layer.scan(&selector).is_empty()))
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.

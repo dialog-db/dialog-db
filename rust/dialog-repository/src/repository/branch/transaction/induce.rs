@@ -2512,14 +2512,14 @@ async fn emit_matches<'a>(
         // raises sets this match aside, before any of it lands, and what
         // the store fails with fails the commit.
         let mut kept = Changes::new();
-        match Box::pin(super::succession::resolve_against(
+        let news = match Box::pin(super::succession::resolve_against(
             view,
             &mut asserted,
             &mut kept,
         ))
         .await
         {
-            Ok(()) => {}
+            Ok(news) => news,
             Err(CommitError::Read(error)) => {
                 let cell = asserted
                     .iter()
@@ -2532,7 +2532,7 @@ async fn emit_matches<'a>(
                 continue;
             }
             Err(error) => return Err(error),
-        }
+        };
         absorb(emits.held_claims, kept);
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
@@ -2540,7 +2540,13 @@ async fn emit_matches<'a>(
         }
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
-            let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
+            let novel = is_novel_in(view, &instruction, Some(&layer)).await?
+                || match &instruction {
+                    Instruction::Assert(fact, cardinality) if cardinality.elects() => {
+                        super::succession::succeeds_in(view, fact, &layer).await?
+                    }
+                    _ => false,
+                };
             note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
             if novel {
                 match instruction {
@@ -2560,7 +2566,8 @@ async fn emit_matches<'a>(
         }
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
-                let novel = is_novel(view, &instruction).await?;
+                let novel = matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact))
+                    || is_novel(view, &instruction).await?;
                 note_held_claim(held_claims, None, &instruction, novel, polarity);
                 if novel {
                     match instruction {

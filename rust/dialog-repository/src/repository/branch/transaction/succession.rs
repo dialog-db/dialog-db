@@ -44,10 +44,10 @@ use dialog_corpus::{
     Selector, Value,
 };
 use dialog_query::Application as _;
-use dialog_query::attribute::{AttributeDescriptor, Relation, The};
+use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
 use dialog_query::query::Output as _;
 use dialog_query::rule::statement::Reach;
-use dialog_query::source::SelectRules;
+use dialog_query::source::{DerivesRelation, SelectRules};
 use dialog_query::types::Any;
 use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
@@ -296,14 +296,21 @@ impl ReadSettlement {
 /// and the candidates rules derive through it. A write the cell already
 /// reads as settles to nothing, and the claim it reads is noted as
 /// asserted in `held_claims`: the round asserted a claim that holds.
+///
+/// Answers the facts the writes under one assert that a read of the view
+/// does not return. Each is news even where the view holds a claim of it,
+/// an older one: the write makes it the newest. Once a commit: a fact the
+/// commit has written already is left to whether the view holds it, so two
+/// rules writing one cell over each other settle as before.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
     held_claims: &mut Changes,
-) -> Result<(), CommitError> {
+) -> Result<Vec<Fact>, CommitError> {
+    let mut news = Vec::new();
     let cells = head.cells_with_successions();
     if cells.is_empty() {
-        return Ok(());
+        return Ok(news);
     }
     let edition = view.pending_edition();
     for (the, of) in cells {
@@ -312,6 +319,19 @@ pub(crate) async fn resolve_against(
         let derived = derived_candidates(view, &the, &of).await?;
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
+            if let Change::Assert(value, cardinality) = change
+                && cardinality.elects()
+                && !written.is_empty()
+            {
+                let fact = Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is: value.clone(),
+                };
+                if !writes(view.primary_writes(), &fact) {
+                    news.push(fact);
+                }
+            }
             cell.settled.extend(written);
         }
         for value in cell.kept.drain(..) {
@@ -325,7 +345,46 @@ pub(crate) async fn resolve_against(
         }
         head.put_cell(the, of, cell.squashed());
     }
-    Ok(())
+    Ok(news)
+}
+
+/// Whether a write of `fact` under cardinality one into `layer`, which
+/// holds it, is news: a read of the layer returns another value, and the
+/// commit has not written the fact there yet (see [`resolve_against`]).
+/// Never into a session layer, whose rows have no order: writing one it
+/// holds changes nothing there.
+pub(crate) async fn succeeds_in(
+    view: &QueryEnv<'_>,
+    fact: &Fact,
+    layer: &Entity,
+) -> Result<bool, CommitError> {
+    if is_session(layer) || writes(view.writes_into(layer), fact) {
+        return Ok(false);
+    }
+    let stratum = fact.is.stratum();
+    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
+    claims.retain(|claim| claim.value.stratum() == stratum);
+    Ok(elected(claims.iter()).is_some_and(|claim| !claim.value.reads_as(&fact.is)))
+}
+
+/// Whether one of `layers` holds a write of `fact`.
+fn writes<'a>(mut layers: impl Iterator<Item = &'a Staged>, fact: &Fact) -> bool {
+    let selector = Selector::new()
+        .the(fact.the.clone())
+        .of(fact.of.clone())
+        .is(fact.is.clone());
+    layers.any(|layer| !layer.scan(&selector).is_empty())
+}
+
+/// The candidate a read returns of `pool`: the newest.
+fn elected<'a>(pool: impl Iterator<Item = &'a Candidate>) -> Option<&'a Candidate> {
+    let pool: Vec<&Candidate> = pool.collect();
+    Cardinality::One
+        .elect(
+            pool.iter()
+                .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
+        )
+        .map(|index| pool[index])
 }
 
 /// A claim or candidate a succession may elect: its value and its
@@ -413,15 +472,9 @@ async fn claims_in(
         // A row the commit's own writes hold is a claim the commit
         // makes: a later write under one succeeds it, as a transaction's
         // later write succeeds its earlier one.
-        let written = || {
-            let selector = Selector::new()
-                .the(the.clone())
-                .of(of.clone())
-                .is(fact.is.clone());
-            view.primary_writes()
-                .any(|layer| !layer.scan(&selector).is_empty())
-        };
-        let claim = row.key().is_some() || durable(&row) && primary.contains(&fact.is) || written();
+        let claim = row.key().is_some()
+            || durable(&row) && primary.contains(&fact.is)
+            || writes(view.primary_writes(), &fact);
         claims.push(Candidate {
             standing: Some(Standing::new(row.standing())),
             value: fact.is,
@@ -447,16 +500,37 @@ pub(crate) async fn stored_claims(
         .collect())
 }
 
-/// The attribute concept over `the`, under which the rules deriving the
-/// relation are found.
-fn relation_predicate(the: &CorpusRelation) -> ConceptDescriptor {
-    let attribute = AttributeDescriptor::over(
-        The::Relation(Relation::from(the.clone())),
-        "",
-        Cardinality::Many,
-        None,
-    );
-    ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(attribute))
+/// The attribute concepts the rules deriving `the` are found under: the
+/// relation's own, and that of the keyed collection it is an entry of,
+/// read at its key.
+fn relation_reads(the: &CorpusRelation, of: &Entity) -> Vec<ConceptQuery> {
+    let read = |the: The, key: Option<String>| {
+        let attribute = AttributeDescriptor::over(the, "", Cardinality::Many, None);
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+        terms.insert(
+            ConceptDescriptor::VALUE.to_string(),
+            Term::<Any>::var(ConceptDescriptor::VALUE),
+        );
+        if let Some(key) = key {
+            terms.insert(
+                The::key_operand(ConceptDescriptor::VALUE),
+                Term::<Any>::constant(key),
+            );
+        }
+        ConceptQuery {
+            terms,
+            predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
+                attribute,
+            )),
+        }
+    };
+    let mut reads = vec![read(The::Relation(Relation::from(the.clone())), None)];
+    if let Ok((domain, name)) = the.split() {
+        let collection = The::collection(domain, Keyed::from(name.shape()));
+        reads.push(read(collection, Some(the.name().to_string())));
+    }
+    reads
 }
 
 /// Which relations rules derive as a commit's writes are settled in
@@ -508,53 +582,52 @@ impl Derives {
     }
 }
 
-/// Whether some rule `view` knows derives the relation `the` names:
-/// read from the rule index alone, without assembling the relation's
-/// bundle.
+/// Whether some rule `view` knows derives the relation `the` names, or
+/// concludes entries of the keyed collection it is an entry of: asked of
+/// the relations the rules derive, kept while the rule facts are unchanged,
+/// so a commit no rule derives a write of reads nothing more.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    view.rules_derive(the)
+    Provider::<DerivesRelation>::execute(view, Reach::Relation(the.clone()))
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
 
 /// Every candidate a read of the relation sees for the entity through
-/// `view`, when some rule derives the relation; nothing otherwise, as
-/// the claims are then all there is. A derived one is what the read
-/// offers beyond the claims.
+/// `view`, when some rule derives the relation or concludes entries of the
+/// collection it is an entry of; nothing otherwise, as the claims are then
+/// all there is. A derived one is what the read offers beyond the claims.
 async fn derived_candidates(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let predicate = relation_predicate(the);
-    let rules = Provider::<SelectRules>::execute(view, predicate.clone())
-        .await
-        .map_err(|error| failed(&error))?;
-    if rules.installed().is_empty() {
-        return Ok(Vec::new());
+    let mut candidates = Vec::new();
+    if !rules_derive(view, the).await? {
+        return Ok(candidates);
     }
-    let query = |predicate| {
-        let mut terms = Parameters::new();
-        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
-        terms.insert(
-            ConceptDescriptor::VALUE.to_string(),
-            Term::<Any>::var(ConceptDescriptor::VALUE),
-        );
-        ConceptQuery { terms, predicate }
-    };
-    let mut predicate = Some(predicate);
+    for read in relation_reads(the, of) {
+        let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
+            .await
+            .map_err(|error| failed(&error))?;
+        if !rules.installed().is_empty() {
+            candidates.extend(candidates_of(view, &read).await?);
+        }
+    }
+    Ok(candidates)
+}
+
+/// The candidates `read` sees through `view`.
+async fn candidates_of(
+    view: &QueryEnv<'_>,
+    read: &ConceptQuery,
+) -> Result<Vec<Candidate>, CommitError> {
+    let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
     let rows: Vec<Match> = view
         .setting_aside(|| {
-            // The first run takes the predicate made above; a run again,
-            // once a rule of a cycle the read went round is set aside,
-            // makes it afresh.
-            let predicate = predicate.take().unwrap_or_else(|| relation_predicate(the));
-            Box::pin(
-                query(predicate)
-                    .evaluate(Match::new().seed(), view)
-                    .try_vec(),
-            )
+            // Run again once a rule of a cycle the read went round is set
+            // aside.
+            Box::pin(read.clone().evaluate(Match::new().seed(), view).try_vec())
         })
         .await
         .map_err(|error| match error {
@@ -689,20 +762,15 @@ impl Cell {
                 // written value's stratum: a claim of another is a claim
                 // of another relation, which the write succeeds none of.
                 let stratum = value.stratum();
-                let pool: Vec<&Candidate> = self
-                    .live
-                    .iter()
-                    .chain(derived.iter().filter(|candidate| {
-                        !self.live.iter().any(|claim| claim.value == candidate.value)
-                    }))
-                    .filter(|candidate| candidate.value.stratum() == stratum)
-                    .collect();
-                let elected = Cardinality::One
-                    .elect(
-                        pool.iter()
-                            .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
-                    )
-                    .map(|index| (pool[index].value.clone(), pool[index].claim));
+                let elected = elected(
+                    self.live
+                        .iter()
+                        .chain(derived.iter().filter(|candidate| {
+                            !self.live.iter().any(|claim| claim.value == candidate.value)
+                        }))
+                        .filter(|candidate| candidate.value.stratum() == stratum),
+                )
+                .map(|elected| (elected.value.clone(), elected.claim));
                 // The read returns a claim the written value already reads
                 // as, through the lens of its type (see `Value::reads_as`):
                 // the write changes nothing, as writing the integer 4 over
