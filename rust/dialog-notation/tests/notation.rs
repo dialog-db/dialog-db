@@ -4745,7 +4745,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         (
             "(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?t :c/v* (count ?n)))",
-            |error| matches!(error, Error::Unsupported(why) if why.contains("in a premise")),
+            |error| matches!(error, Error::Unsupported(why) if why.contains("folds as well")),
         ),
         ("(select (?t :out/m (max ?n)) (?t :c/name ?n))", |error| {
             matches!(error, Error::Mistyped(mistyped)
@@ -5559,6 +5559,451 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
             "{order}: {refused:?}"
         );
         assert_eq!(notebook.branch.revision(), before, "{order}");
+    }
+    Ok(())
+}
+
+/// Every order of `premises`.
+fn premise_orders(premises: &[&str]) -> Vec<Vec<String>> {
+    if premises.len() <= 1 {
+        return vec![premises.iter().map(|p| p.to_string()).collect()];
+    }
+    let mut all = Vec::new();
+    for (at, first) in premises.iter().enumerate() {
+        let mut rest = premises.to_vec();
+        rest.remove(at);
+        for mut order in premise_orders(&rest) {
+            order.insert(0, first.to_string());
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// The variable names in `text`, each `?name` but `?` alone.
+fn variable_names(text: &str) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('?') {
+        let name: String = rest[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+            .collect();
+        if !name.is_empty() {
+            found.insert(name.clone());
+        }
+        rest = &rest[at + 1 + name.len()..];
+    }
+    found
+}
+
+/// `text` with each `?name` in `names` named as `names` says.
+fn renamed_variables(text: &str, names: &std::collections::BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('?') {
+        out.push_str(&rest[..=at]);
+        let name: String = rest[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+            .collect();
+        out.push_str(names.get(&name).unwrap_or(&name));
+        rest = &rest[at + 1 + name.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A name for each variable in `text`, in the reverse of their
+/// alphabetical order.
+fn reversed_names(text: &str) -> std::collections::BTreeMap<String, String> {
+    let all = variable_names(text);
+    all.iter()
+        .enumerate()
+        .map(|(at, name)| (name.clone(), format!("v{:04}", all.len() - at)))
+        .collect()
+}
+
+/// The claims a head fold below reads, and its head.
+const HEAD_FOLD_CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+     (claim (:c/name text) :xyz.c/name)
+     (claim (:c/tag text) :xyz.c/tag)
+     (claim (:out/m integer) :xyz.out/m)";
+const HEAD_FOLD: &str = "(?h :out/m (max ?n))";
+
+/// An analyzer that knows [`HEAD_FOLD_CLAIMS`].
+fn head_fold_analyzer() -> Result<dialog_notation::Analyzer> {
+    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let checked = dialog_notation::check(&mut analyzer, HEAD_FOLD_CLAIMS);
+    assert_eq!(checked.refusals().count(), 0, "the claims are accepted");
+    Ok(analyzer)
+}
+
+/// What the select of [`HEAD_FOLD`] over `premises` is refused with,
+/// which is `Error::Unsupported`. `names` renames its variables.
+fn head_fold_refusal(
+    analyzer: &mut dialog_notation::Analyzer,
+    names: &std::collections::BTreeMap<String, String>,
+    premises: &[String],
+) -> Result<String> {
+    let select = renamed_variables(
+        &format!("(select {HEAD_FOLD} {})", premises.join(" ")),
+        names,
+    );
+    let checked = dialog_notation::check(analyzer, &select);
+    let found = checked
+        .refusals()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+    assert!(
+        matches!(found.refusal, Some(Error::Unsupported(_))),
+        "{select}: {found:?}"
+    );
+    Ok(found.message.clone())
+}
+
+/// Asserts that one select, in each of its `spellings`, is refused
+/// alike: in every order of its premises, as written and with every
+/// variable renamed so that their alphabetical order is reversed. A
+/// spelling is its premises and what its refusal says of those that
+/// block. Where that quotes a premise it is in the spelling's own names
+/// and order; the rest of the message is one text for all, the head's
+/// variables aside.
+fn assert_head_fold_refused_alike(spellings: &[(&[&str], &str)]) -> Result<()> {
+    let mut analyzer = head_fold_analyzer()?;
+    let mut expected: Option<String> = None;
+    for (premises, said) in spellings {
+        let reversed = reversed_names(&format!("{HEAD_FOLD} {}", premises.join(" ")));
+        for names in [Default::default(), reversed] {
+            let head = renamed_variables(HEAD_FOLD, &names);
+            let said = renamed_variables(said, &names);
+            for order in premise_orders(premises) {
+                let message = head_fold_refusal(&mut analyzer, &names, &order)?;
+                assert!(
+                    message.contains(&said),
+                    "{order:?}, renamed {names:?}, does not say {said}: {message}"
+                );
+                let rest = message.replace(&said, "<said>").replace(&head, "<head>");
+                assert_eq!(
+                    &rest,
+                    expected.get_or_insert_with(|| rest.clone()),
+                    "{order:?}, renamed {names:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A head fold refused for its premises names the same premise, and says
+/// the same of it, whatever order the premises are written in and
+/// whatever their variables are named: premises are a set, and names are
+/// the author's. Each case holds two blocking premises of different
+/// forms: a supplied formula is named before a form a head fold does not
+/// take, and of two refused alike the one of the least form.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() -> Result<()> {
+    let read = "(?h :c/v* ?n)";
+    let cases = [
+        (
+            "({:text ?s} syntax/read {:at ?k :tree ?t})",
+            "(?h :c/v* (option ?z))",
+            "rows, and ({:text ?s} syntax/read {:at ?k :tree ?t}) asks a supplied formula: ",
+        ),
+        (
+            "(?h :c/v* (option ?z))",
+            "(unless (?h :c/name _))",
+            "rows, and (?h :c/v* (option ?z)) is none of these: ",
+        ),
+        (
+            "(?h :c/v* (count ?x))",
+            "(?h :c/v* (distinct ?y))",
+            "rows, and the premise (?h :c/v* (count ?x)) folds as well: fold the premise's read ",
+        ),
+        (
+            "(?q = ?r)",
+            "(?a < ?b)",
+            "rows, and (?a < ?b) reads a variable no other premise binds, ",
+        ),
+    ];
+    for (one, other, said) in cases {
+        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
+    }
+    Ok(())
+}
+
+/// Blocking premises alike but for their variables' names are counted
+/// and said by their form with no variable named, whatever the names and
+/// the order: to quote one of them would choose by either. One case for
+/// each reason a premise blocks.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()> {
+    let read = "(?h :c/v* ?n)";
+    let cases = [
+        (
+            "({:text ?s} syntax/read {:at ?k :tree ?t})",
+            "({:text ?u} syntax/read {:at ?j :tree ?w})",
+            "rows, and 2 premises of the form `({:text ?} syntax/read {:at ? :tree ?})` ask a \
+             supplied formula: ",
+        ),
+        (
+            "(?a :c/v* (option ?b))",
+            "(?h :c/v* (option ?z))",
+            "rows, and 2 premises of the form `(? :c/v* (option ?))` are none of these: ",
+        ),
+        (
+            "(?a :c/v* (count ?b))",
+            "(?h :c/v* (count ?x))",
+            "rows, and 2 premises of the form `(? :c/v* (count ?))` fold as well: fold each \
+             premise's read ",
+        ),
+        (
+            "(?a < ?b)",
+            "(?q < ?n)",
+            "rows, and 2 premises of the form `(? < ?)` read variables no other premise binds, ",
+        ),
+    ];
+    for (one, other, said) in cases {
+        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
+    }
+    Ok(())
+}
+
+/// Blocking premises that share their variables, so that nothing or
+/// little but the names tells them apart, are counted alike in every
+/// order and naming: a cycle of three, two cycles of two, a premise
+/// written twice, and six where a variable compared with itself is no
+/// renaming of one that is not.
+#[dialog_common::test]
+fn it_counts_every_blocking_premise_alike_in_a_head_fold_refusal() -> Result<()> {
+    let cases: [(&[&str], usize); 4] = [
+        (&["(?h :c/v* ?n)", "(?p < ?q)", "(?q < ?r)", "(?r < ?p)"], 3),
+        (
+            &[
+                "(?h :c/v* ?n)",
+                "(?a < ?b)",
+                "(?b < ?a)",
+                "(?c < ?d)",
+                "(?d < ?c)",
+            ],
+            4,
+        ),
+        (&["(?h :c/v* ?n)", "(?a < ?b)", "(?a < ?b)"], 2),
+        (
+            &[
+                "(?h :c/v* ?n)",
+                "(?a < ?a)",
+                "(?a < ?b)",
+                "(?b < ?a)",
+                "(?b < ?c)",
+                "(?c < ?b)",
+                "(?c < ?c)",
+            ],
+            6,
+        ),
+    ];
+    for (premises, count) in cases {
+        let said = format!(
+            "rows, and {count} premises of the form `(? < ?)` read variables no other premise \
+             binds, "
+        );
+        assert_head_fold_refused_alike(&[(premises, &said)])?;
+    }
+    Ok(())
+}
+
+/// The order written inside a premise that carries no meaning, of the
+/// members of an `unless` or a set, the fields of a struct and the
+/// relations of a fact of several, at any depth, changes neither which
+/// premise a head fold's refusal names nor how many. In each case the
+/// first premise is named, and as text its second spelling sorts after
+/// the other premise.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_alike_whatever_order_a_blocking_premise_is_written_in() -> Result<()> {
+    let read = "(?h :c/v* ?n)";
+    let cases = [
+        (
+            "(unless (?h :c/name _) (?h :c/v* _))",
+            "(unless (?h :c/v* _) (?h :c/name _))",
+            "(unless (?h :c/tag _))",
+        ),
+        (
+            "(unless (?h :c/v* _) (unless (?h :c/name _) (?h :c/tag _)))",
+            "(unless (unless (?h :c/tag _) (?h :c/name _)) (?h :c/v* _))",
+            "(unless (?h :c/v* _) (unless (?h :c/name _) (?h :c/v* _)))",
+        ),
+        (
+            "(unless (?h :c/name #{\"a\" \"c\"}))",
+            "(unless (?h :c/name #{\"c\" \"a\"}))",
+            "(unless (?h :c/name #{\"b\"}))",
+        ),
+        (
+            "(unless (?h :c/name [{:a ?x :c ?y}]))",
+            "(unless (?h :c/name [{:c ?y :a ?x}]))",
+            "(unless (?h :c/name [{:b ?z}]))",
+        ),
+        (
+            "(?h :c/name ?s :c/v* ?k)",
+            "(?h :c/v* ?k :c/name ?s)",
+            "(?h :c/tag ?t :c/v* ?j)",
+        ),
+    ];
+    for (one, swapped, other) in cases {
+        let said = |premise: &str| format!("rows, and {premise} is none of these: ");
+        assert_head_fold_refused_alike(&[
+            (&[read, one, other], &said(one)),
+            (&[read, swapped, other], &said(swapped)),
+        ])?;
+    }
+    // Two premises that write one struct's fields in different orders
+    // are alike.
+    let (one, swapped) = (
+        "({:text ?s} syntax/read {:at ?k :tree ?t})",
+        "({:text ?s} syntax/read {:tree ?t :at ?k})",
+    );
+    let (other, other_swapped) = (
+        "({:text ?u} syntax/read {:at ?j :tree ?w})",
+        "({:text ?u} syntax/read {:tree ?w :at ?j})",
+    );
+    let said = "rows, and 2 premises of the form `({:text ?} syntax/read {:at ? :tree ?})` ask a \
+                supplied formula: ";
+    assert_head_fold_refused_alike(&[
+        (&[read, one, other_swapped], said),
+        (&[read, swapped, other], said),
+        (&[read, one, other], said),
+        (&[read, swapped, other_swapped], said),
+    ])
+}
+
+/// The order of a tuple's items and of a formula's positions carries
+/// meaning, so premises alike but for it are of two forms: the one of the
+/// least form is quoted, and the two are not counted as one.
+#[dialog_common::test]
+fn it_tells_the_order_of_a_tuple_and_a_formula_apart_in_a_head_fold_refusal() -> Result<()> {
+    let read = "(?h :c/v* ?n)";
+    let cases = [
+        (
+            "(unless (?h :c/name [1 ?a]))",
+            "(unless (?h :c/name [?b 1]))",
+            "rows, and (unless (?h :c/name [1 ?a])) is none of these: ",
+        ),
+        (
+            "(1 < ?a)",
+            "(?b < 1)",
+            "rows, and (1 < ?a) reads a variable no other premise binds, ",
+        ),
+    ];
+    for (one, other, said) in cases {
+        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
+    }
+    Ok(())
+}
+
+/// Several hundred premises alike are refused in time that does not run
+/// away with their number, and alike as written, backwards and renamed:
+/// comparisons of variables of their own, a chain of them, and ties of
+/// one variable to each of the others.
+#[dialog_common::test]
+fn it_refuses_a_head_fold_of_hundreds_of_alike_premises_promptly() -> Result<()> {
+    const COUNT: usize = 400;
+    let mut analyzer = head_fold_analyzer()?;
+    type Premise = fn(usize) -> String;
+    let cases: [(&str, Premise); 3] = [
+        ("(? < ?)", |at| format!("(?a{at} < ?b{at})")),
+        ("(? < ?)", |at| format!("(?a{at} < ?a{})", at + 1)),
+        ("(? = ?)", |at| format!("(?a = ?b{at})")),
+    ];
+    for (form, premise) in cases {
+        let mut premises: Vec<String> = std::iter::once("(?h :c/v* ?n)".to_string())
+            .chain((0..COUNT).map(premise))
+            .collect();
+        let said = format!(
+            "rows, and {COUNT} premises of the form `{form}` read variables no other premise \
+             binds, "
+        );
+        let reversed = reversed_names(&format!("{HEAD_FOLD} {}", premises.join(" ")));
+        let started = dialog_common::time::Instant::now();
+        let written = head_fold_refusal(&mut analyzer, &Default::default(), &premises)?;
+        assert!(written.contains(&said), "{written}");
+        premises.reverse();
+        assert_eq!(
+            head_fold_refusal(&mut analyzer, &Default::default(), &premises)?,
+            written
+        );
+        assert_eq!(
+            head_fold_refusal(&mut analyzer, &reversed, &premises)?,
+            written.replace(HEAD_FOLD, &renamed_variables(HEAD_FOLD, &reversed))
+        );
+        // Far more than it takes, and far less than a refusal that
+        // compares each premise with every other in rounds. That each
+        // variable is asked for once is counted beside `lift_head`, in
+        // `it_asks_once_whether_each_variable_of_a_head_fold_is_bound`.
+        let taken = started.elapsed();
+        assert!(taken.as_secs() < 10, "{form}: {taken:?}");
+    }
+    Ok(())
+}
+
+/// A head fold whose value the premises read as several kinds, none of
+/// them the head's claim's, is refused naming the same kind whatever
+/// order the premises are written in: the least by its written form.
+/// Every order of the premises is tried. A value tied, `(?n = ?a)`, to
+/// values read as several kinds is not yet alike in every order (#1202).
+#[dialog_common::test]
+fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:c/t* text) :xyz.c/t)
+         (claim (:c/b* boolean) :xyz.c/b)
+         (claim (:out/m integer) :xyz.out/m)";
+    let cases: [(&[&str], &str); 1] = [(
+        &["(?c :c/v* ?k)", "(?c :c/t* ?n)", "(?c :c/b* ?n)"],
+        "boolean",
+    )];
+    for (premises, bound) in cases {
+        for order in premise_orders(premises) {
+            let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
+            let checked = dialog_notation::check(
+                &mut dialog_notation::Analyzer::new()?,
+                &format!("{CLAIMS} {select}"),
+            );
+            let found = checked
+                .refusals()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("not refused: {select}"))?;
+            assert!(
+                matches!(&found.refusal, Some(Error::Mistyped(mistyped))
+                    if mistyped.bound == bound && mistyped.folds),
+                "{select}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A rule that writes a value its premises read as several kinds, more
+/// than one of which the written claim does not hold, is refused naming
+/// the same kind whatever order the premises are written in: the least
+/// by its written form.
+#[dialog_common::test]
+fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:d/f* float32) :xyz.d/f)
+         (claim (:o/t text) :xyz.o/t)";
+    for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
+        let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("{CLAIMS} {rule}"),
+        );
+        let found = checked
+            .refusals()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not refused: {rule}"))?;
+        assert!(
+            matches!(&found.refusal, Some(Error::Mistyped(mistyped))
+                if mistyped.bound == "float32" && mistyped.declared == "text" && !mistyped.folds),
+            "{rule}: {found:?}"
+        );
     }
     Ok(())
 }
