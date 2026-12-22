@@ -9,7 +9,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check, check_forms};
+use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -443,25 +443,6 @@ const PAIR: &str =
 
 /// The read [`PAIR`]'s clause answers nothing for.
 const CIRCLE: &str = "(select (?p :x/pair {:a ?h :b ?h}))";
-
-/// The rules `checked` installs.
-fn installed(checked: &dialog_notation::Checked) -> Vec<String> {
-    checked
-        .steps()
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn refused(analyzer: &mut Analyzer, document: &str) -> Vec<Error> {
-    check(analyzer, document)
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect()
-}
 
 /// A concept's rule retracted by a document submitted to a notebook
 /// leaves its relation a plain claim's: a fact written into it is

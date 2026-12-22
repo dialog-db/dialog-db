@@ -185,6 +185,7 @@ pub(crate) mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use crate::attribute::every_layer;
     use crate::optional::OptionalAttributeQuery;
     use crate::proposition::Proposition;
     use crate::selective::{Ranking, Selective};
@@ -219,7 +220,7 @@ pub(crate) mod tests {
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
-            ("in=every", crate::attribute::every_layer()),
+            ("in=every", every_layer()),
             ("in=var", Term::<Entity>::var("layer")),
             ("in=const", Term::<Entity>::from(layer.clone())),
         ];

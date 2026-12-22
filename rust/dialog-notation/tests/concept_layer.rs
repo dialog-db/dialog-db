@@ -773,3 +773,29 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A concept's declaration as data gives each line its layer as written:
+/// `_` for a member of every layer, a layer's name, a variable, and none
+/// where the member names none.
+#[dialog_common::test]
+fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
+    use dialog_notation::{Analyzer, Declaration, check};
+    let layer = |said: &str| -> Result<Option<String>> {
+        let checked = check(
+            &mut Analyzer::new()?,
+            &format!(
+                "{DECLARED} (concept (?t :todo/said* {{:title ?x}}) (?t :todo/title ?x{said}))"
+            ),
+        );
+        anyhow::ensure!(checked.refusals().count() == 0, "{said}: refused");
+        match checked.declarations().last() {
+            Some(Declaration::Concept(concept)) => Ok(concept.lines[0].layer.clone()),
+            other => Err(anyhow::anyhow!("a concept last: {other:?}")),
+        }
+    };
+    assert_eq!(layer("")?, None);
+    assert_eq!(layer(" :in _")?.as_deref(), Some("_"));
+    assert_eq!(layer(" :in :session")?.as_deref(), Some("session"));
+    assert_eq!(layer(" :in ?l")?.as_deref(), Some("?l"));
+    Ok(())
+}
