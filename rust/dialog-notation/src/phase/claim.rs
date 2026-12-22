@@ -61,6 +61,7 @@
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::Value;
 
@@ -557,34 +558,6 @@ impl Claim {
     /// far as its definitions are known ([`read`](Self::read)).
     pub(crate) fn reads(&self) -> &Type {
         self.read.as_deref().unwrap_or(&self.value)
-    }
-
-    /// Take `other` as one more definition of this concept: a read binds
-    /// what any definition concludes, whichever is met first ([`either`]).
-    pub(crate) fn join(&mut self, other: &Claim) {
-        if (self.read.is_some() || other.read.is_some()) && self.reads() != other.reads() {
-            self.read = Some(Box::new(either(self.reads(), other.reads())));
-        }
-    }
-
-    /// Have what [`read`](Self::read) alone says be `any`. Whether that
-    /// changed it.
-    fn unsettle(&mut self) -> bool {
-        let Some(read) = self.read.as_deref_mut() else {
-            return false;
-        };
-        let before = read.clone();
-        match (read, &self.value) {
-            (Type::Record(members), Type::Record(values)) if !values.is_empty() => {
-                for ((_, field), (_, value)) in members.iter_mut().zip(values) {
-                    if field.kind != value.kind {
-                        field.kind = Type::Any;
-                    }
-                }
-            }
-            (read, _) => *read = Type::Any,
-        }
-        self.read.as_deref() != Some(&before)
     }
 
     /// What it is called where a use names it: `claim:` or `concept:`
@@ -1099,7 +1072,7 @@ pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
 /// The type of a value that is of `one` or of `other`: of two records of
 /// the same members, member by member; of two listings, the cases they
 /// list between them ([`listed`]); and `any` of two other types.
-fn either(one: &Type, other: &Type) -> Type {
+pub(crate) fn either(one: &Type, other: &Type) -> Type {
     match (one, other) {
         (one, other) if one == other => one.clone(),
         (Type::Record(members), Type::Record(others))
@@ -1208,6 +1181,25 @@ pub struct Relations {
     /// no more of them than one document asks, however many selects it
     /// runs ([`crate::phase::fold`]).
     transient: Vec<(String, String)>,
+    /// Every definition of a concept held, a document's or an earlier
+    /// one's: what a read of the concept binds is found from all of them.
+    defined: Uncompared<BTreeMap<Concept, Vec<Arc<Defined>>>>,
+    /// The definitions the document last read gave, each by the tree that
+    /// gave it, as [`fresh`](Self::fresh) is of the clauses it kept.
+    fresh_definitions: Uncompared<Vec<(usize, Concept, Arc<Defined>)>>,
+}
+
+/// A concept, by its name and the attribute it derives into.
+pub(crate) type Concept = (String, String);
+
+/// A definition of a concept, as what a read of it binds is found from it
+/// ([`Claim::read`]): the head and the premises, and the type the claim it
+/// infers gives the value.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Defined {
+    pub(crate) head: Syntax,
+    pub(crate) when: Vec<Syntax>,
+    pub(crate) value: Type,
 }
 
 impl Relations {
@@ -1327,64 +1319,70 @@ impl Relations {
                 claims.retain(|known| !known.concept);
             }
         }
-        for mut claim in inferred {
+        for claim in inferred {
             let claims = self.claims.entry(claim.name.clone()).or_default();
-            if let Some(known) = claims
-                .iter_mut()
-                .find(|known| known.concept && refines(&known.value, &claim.value))
+            if claims
+                .iter()
+                .any(|known| known.concept && refines(&known.value, &claim.value))
             {
-                known.join(&claim);
                 continue;
             }
-            claims.retain(|known| {
-                let refined = known.concept && refines(&claim.value, &known.value);
-                if refined {
-                    claim.join(known);
-                }
-                !refined
-            });
+            claims.retain(|known| !(known.concept && refines(&claim.value, &known.value)));
             claims.push(claim);
         }
         self.claims.retain(|_, claims| !claims.is_empty());
         self.rechannel();
     }
 
-    /// Forget what is said of the reads ([`Claim::read`]) of each concept
-    /// `prior` held that reads one whose reads a document has changed,
-    /// and of each that reads such a one in turn: its body binds what it
-    /// did not when it was typed, so what is not known is `any`.
-    pub(crate) fn unsettle(&mut self, prior: &Relations) {
-        let mut changed: BTreeSet<String> = self
-            .claims
-            .iter()
-            .filter(|(name, claims)| {
-                let of = |claims: &[Claim]| -> Vec<Type> {
-                    let concepts = claims.iter().filter(|claim| claim.concept);
-                    concepts.map(|claim| claim.reads().clone()).collect()
-                };
-                let before = of(prior.declared(name));
-                !before.is_empty() && before != of(claims)
-            })
-            .map(|(name, _)| format!(":{name}"))
-            .collect();
-        loop {
-            let mut more = Vec::new();
-            for (attribute, (name, reads)) in self.derived.iter() {
-                if !reads.iter().any(|read| changed.contains(read))
-                    || prior.declared(name).is_empty()
-                {
-                    continue;
-                }
-                for claim in self.claims.get_mut(name).into_iter().flatten() {
-                    if claim.concept && claim.the == *attribute && claim.unsettle() {
-                        more.push(format!(":{name}"));
-                    }
-                }
+    /// Hold `defined`, the definitions a document gives concepts, each
+    /// with the tree that gives it, beside the ones before it; one held
+    /// already is held once.
+    pub(crate) fn define(&mut self, defined: &[(usize, Concept, Arc<Defined>)]) {
+        self.fresh_definitions.0 = defined.to_vec();
+        for (_, concept, definition) in defined {
+            let held = self.defined.entry(concept.clone()).or_default();
+            if !held.contains(definition) {
+                held.push(definition.clone());
             }
-            if more.is_empty() {
-                return;
+        }
+    }
+
+    /// Hold `definition` of `concept`, whose every rule is retracted, no
+    /// more.
+    pub(crate) fn undefine(&mut self, concept: &Concept, definition: &Defined) {
+        if let Some(held) = self.defined.get_mut(concept) {
+            held.retain(|known| **known != *definition);
+            if held.is_empty() {
+                self.defined.remove(concept);
             }
-            changed.extend(more);
+        }
+    }
+
+    /// Every definition of a concept held, by the concept.
+    pub(crate) fn defined(&self) -> &BTreeMap<Concept, Vec<Arc<Defined>>> {
+        &self.defined
+    }
+
+    /// The definitions the document last read gave, each with the tree
+    /// that gave it.
+    pub(crate) fn fresh_definitions(&self) -> &[(usize, Concept, Arc<Defined>)] {
+        &self.fresh_definitions
+    }
+
+    /// Have what a read of `concept` binds be `read`.
+    pub(crate) fn read_as_found(&mut self, (name, the): &Concept, read: &Type) {
+        for claim in self.claims.get_mut(name).into_iter().flatten() {
+            if claim.concept && claim.the == *the {
+                claim.read = (*read != claim.value).then(|| Box::new(read.clone()));
+            }
+        }
+    }
+
+    /// Have every concept read as its claim says, before what its
+    /// definitions bind is found: one none is held of stays so.
+    pub(crate) fn forget_reads(&mut self) {
+        for claim in self.claims.values_mut().flatten() {
+            claim.read = None;
         }
     }
 
@@ -1507,6 +1505,7 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
+        self.fresh_definitions.0.clear();
         self.forget_transient();
         self.begin_declaration();
     }

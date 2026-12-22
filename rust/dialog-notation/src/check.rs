@@ -824,6 +824,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             }
         }
     }
+    analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {

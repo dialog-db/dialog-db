@@ -7,14 +7,14 @@
 //! stays declared for the documents after it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Relations, Type};
+use super::claim::{Cardinality, Claim, Concept, Defined, Relations, Type};
 use super::expand::{Expanded, Rule, Rules, Walk, owned, placed, several};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
@@ -437,20 +437,123 @@ fn declare_with(
         .filter(|at| derives(&trees[*at], rules))
         .collect();
     let mut said = Vec::new();
+    let mut defined = Vec::new();
     // The concepts an earlier document inferred the claims of, which a
     // definition of one of them here must give the same record.
     let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
         relations.begin_pass();
-        said = infer(trees, &deriving, relations, &prior, rules);
+        defined.clear();
+        said = infer(trees, &deriving, relations, &prior, rules, &mut defined);
         if *relations == before {
             break;
         }
     }
-    relations.unsettle(&prior);
+    if !defined.is_empty() {
+        relations.define(&defined);
+        settle_reads(relations);
+    }
     refused.extend(said);
     refused
+}
+
+/// Find what a read of each concept binds, for the check of a write
+/// ([`Claim::reads`]), from every definition held, this document's and
+/// the ones before it, whatever order they came in: a concept is what its
+/// definitions are between them ([`super::claim::either`]).
+///
+/// The concepts one reads are found before it. Among concepts that read
+/// each other none is known at first: each round types the definitions
+/// that read what the round before told anew, once all they read is
+/// known. One that types only through itself is `any`, and so is one
+/// whose type does not come to rest.
+pub(crate) fn settle_reads(relations: &mut Relations) {
+    let held = relations.defined().clone();
+    let concepts: Vec<&Concept> = held.keys().collect();
+    let at: BTreeMap<&Concept, usize> = concepts.iter().copied().zip(0..).collect();
+    let definitions: Vec<(usize, &Defined)> = held
+        .values()
+        .enumerate()
+        .flat_map(|(at, definitions)| definitions.iter().map(move |known| (at, &**known)))
+        .collect();
+    let mut defining: Vec<Vec<usize>> = vec![Vec::new(); concepts.len()];
+    // The concepts each definition reads, and each concept reads.
+    let mut needs: Vec<BTreeSet<usize>> = Vec::new();
+    let mut reads: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); concepts.len()];
+    for (index, (concept, definition)) in definitions.iter().enumerate() {
+        let needed: BTreeSet<usize> = definition
+            .when
+            .iter()
+            .filter_map(|premise| super::fact_parts(premise)?.1.as_label())
+            .flat_map(|name| relations.claims(name))
+            .filter_map(|claim| at.get(&(claim.name.clone(), claim.the.clone())).copied())
+            .collect();
+        defining[*concept].push(index);
+        reads[*concept].extend(&needed);
+        needs.push(needed);
+    }
+    relations.forget_reads();
+    for group in super::closure::groups(&reads) {
+        let within: BTreeSet<usize> = group.iter().copied().collect();
+        let mut typed: BTreeMap<usize, Type> = BTreeMap::new();
+        let mut found: BTreeMap<usize, Type> = BTreeMap::new();
+        let mut restless: BTreeSet<usize> = BTreeSet::new();
+        let mut due: BTreeSet<usize> = within
+            .iter()
+            .flat_map(|at| &defining[*at])
+            .copied()
+            .collect();
+        let mut round = 0;
+        while !due.is_empty() {
+            round += 1;
+            let mut told: BTreeSet<usize> = BTreeSet::new();
+            for index in std::mem::take(&mut due) {
+                let (concept, definition) = definitions[index];
+                let known = |need: &usize| !within.contains(need) || found.contains_key(need);
+                if needs[index].iter().all(known) {
+                    typed.insert(index, resolve::defined_type(definition, relations));
+                    told.insert(concept);
+                }
+            }
+            let mut changed: BTreeMap<usize, Type> = BTreeMap::new();
+            for concept in told {
+                let between = defining[concept]
+                    .iter()
+                    .filter_map(|index| typed.get(index).cloned())
+                    .reduce(|one, other| super::claim::either(&one, &other));
+                if let Some(read) = between
+                    && !restless.contains(&concept)
+                    && found.get(&concept) != Some(&read)
+                {
+                    let read = match round > 2 * within.len() + 2 {
+                        true => {
+                            restless.insert(concept);
+                            Type::Any
+                        }
+                        false => read,
+                    };
+                    changed.insert(concept, read);
+                }
+            }
+            for (concept, read) in &changed {
+                relations.read_as_found(concepts[*concept], read);
+            }
+            due = within
+                .iter()
+                .flat_map(|at| &defining[*at])
+                .filter(|index| needs[**index].iter().any(|need| changed.contains_key(need)))
+                .copied()
+                .collect();
+            found.extend(changed);
+        }
+        for concept in within
+            .iter()
+            .filter(|concept| !found.contains_key(*concept))
+        {
+            relations.read_as_found(concepts[*concept], &Type::Any);
+        }
+    }
 }
 
 /// One pass of [`declare_with`] over the forms of `trees` at `deriving`:
@@ -463,6 +566,7 @@ fn infer(
     relations: &mut Relations,
     prior: &Relations,
     rules: &Rules,
+    defined: &mut Vec<(usize, Concept, Arc<Defined>)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     let mut inferred = Vec::new();
@@ -507,6 +611,7 @@ fn infer(
             if let Ok(found) = &concept {
                 keep_derived(core, found.as_ref(), relations);
             }
+            let kept = inferred.len();
             match concept {
                 // Every definition of a concept that infers its claim gives
                 // its head the same members.
@@ -564,13 +669,14 @@ fn infer(
                 Ok(None) => {}
                 Err(error) => refused.push((at, (vec![Segment::Item(0)], error))),
             }
-        }
-    }
-    // A definition an earlier document gave a concept still answers.
-    for claim in &mut inferred {
-        for known in prior.claims(&claim.name) {
-            if known.concept && known.the == claim.the {
-                claim.join(known);
+            if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
+                let concept = (claim.name.clone(), claim.the.clone());
+                let definition = Defined {
+                    head: head.form.clone(),
+                    when: core.when.iter().map(|member| member.form.clone()).collect(),
+                    value: claim.value.clone(),
+                };
+                defined.push((at, concept, Arc::new(definition)));
             }
         }
     }
@@ -654,14 +760,10 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
-    let read = |claim: &Claim| {
-        resolve::read_type(&head.form, &core.when, &claim.value, relations).map(Box::new)
-    };
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {
                 claim.read_as = read_as;
-                claim.read = read(&claim);
                 Some(claim)
             })
             .map_err(|(_, error)| error),
@@ -676,7 +778,6 @@ fn declare_concept(
                 },
             );
             claim.read_as = read_as;
-            claim.read = read(&claim);
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }

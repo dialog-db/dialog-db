@@ -1901,23 +1901,29 @@ fn unelected(member: &Member) -> Option<Member> {
     })
 }
 
+/// What a read of a concept binds through `definition`, one of its
+/// definitions, for the check of a write.
+pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
+    let super::claim::Defined { head, when, value } = definition;
+    read_type(head, when, value, relations).unwrap_or_else(|| value.clone())
+}
+
 /// What a read of the concept that concludes `head` from the body
-/// `written` binds, for the check of a write ([`Claim::read`]): `value`,
+/// `premises` binds, for the check of a write ([`Claim::read`]): `value`,
 /// the claim it infers, with the type the body binds a variable to where
 /// the claim types it as the record of no members. That is a plain value,
 /// `(?x :k/w ?v)`, and a record's member read from one. `None` where the
 /// claim says it all.
-pub(crate) fn read_type(
+fn read_type(
     head: &Syntax,
-    written: &[Member],
+    premises: &[Syntax],
     value: &Type,
     relations: &Relations,
 ) -> Option<Type> {
     let unsaid = |kind: &Type| matches!(kind, Type::Record(members) if members.is_empty());
     let (_, _, concluded) = fact_parts(head)?;
-    let premises: Vec<Syntax> = written.iter().map(|member| member.form.clone()).collect();
     match (&concluded, value) {
-        (Syntax::Variable(name), _) => Some(bound_to(name, &premises, relations)),
+        (Syntax::Variable(name), _) => Some(bound_to(name, premises, relations)),
         (Syntax::Map(entries), Type::Record(members)) => {
             let mut read = members.clone();
             for (key, entry) in entries {
@@ -1928,7 +1934,7 @@ pub(crate) fn read_type(
                 if let (Some((_, field)), Syntax::Variable(variable)) =
                     (field, option(entry).unwrap_or(entry))
                 {
-                    field.kind = bound_to(variable, &premises, relations);
+                    field.kind = bound_to(variable, premises, relations);
                 }
             }
             (read != *members).then_some(Type::Record(read))

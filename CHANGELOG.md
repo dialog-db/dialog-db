@@ -978,13 +978,14 @@ What this changes for you:
   concept's body: a claim, a fold, a formula or another concept. A value
   the claim takes none of is refused as before, `Error::Mistyped`, which
   now names the value's type.
-- Such a write is checked by the concept's definitions known when it is
-  checked. Where they give the value several types it is not refused, and
-  each value is concluded where it fits. Where they read it as cases of
-  listings it is a case of any of them, and is refused,
-  `Error::Unlisted`, by a listing without one of those cases. A
-  definition that comes later, from a document or a peer, is not checked
-  against the writes already installed (#1257).
+- Such a write is checked by the concept's definitions held when it is
+  checked, whatever order they came in; one retracted has no part. Where
+  they give the value several types it is not refused, and each value is
+  concluded where it fits. Where they read it as cases of listings it is
+  a case of any of them, and is refused, `Error::Unlisted`, by a listing
+  without one of those cases. A definition that comes later, from a
+  document or a peer, is not checked against the writes already
+  installed (#1257).
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out

@@ -5,7 +5,7 @@
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step, check, check_forms};
 
 #[path = "support/session.rs"]
 mod session;
@@ -400,7 +400,13 @@ async fn it_writes_beside_a_peers_definition_on_a_filesystem_branch() -> Result<
 
 /// Every order of `parts`, each as one document.
 fn orders(parts: &[&str]) -> Vec<String> {
-    let mut orders: Vec<Vec<&str>> = vec![Vec::new()];
+    let orders = permutations(parts);
+    orders.into_iter().map(|order| order.join(" ")).collect()
+}
+
+/// Every order of `parts`.
+fn permutations<'a>(parts: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut orders: Vec<Vec<&'a str>> = vec![Vec::new()];
     for part in parts {
         orders = orders
             .into_iter()
@@ -413,7 +419,7 @@ fn orders(parts: &[&str]) -> Vec<String> {
             })
             .collect();
     }
-    orders.into_iter().map(|order| order.join(" ")).collect()
+    orders
 }
 
 const LISTINGS: &str = r#"
@@ -744,6 +750,286 @@ async fn it_sends_what_a_concepts_read_binds() -> Result<()> {
                     );
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// The sets of definitions the verdicts of a write are compared over, each
+/// a document of its own, and the read of what the last concept holds.
+fn definition_sets() -> Vec<(Vec<&'static str>, &'static str)> {
+    let done = "(concept (?x :k/w* ?v) (?x :c/done ?v))";
+    let todo = "(concept (?x :k/w* ?v) (?x :c/s ?v))";
+    let wide = "(concept (?x :k/w* ?v) (?x :c/wide ?v))";
+    let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
+    let text = "(concept (?x :k/w* ?v) (?x :c/t ?v))";
+    let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let chain = "(concept (?x :k/q* {:b ?v}) (?x :k/r* {:a ?v}))";
+    // Around: through itself, and through a type with no end.
+    let again = "(concept (?x :k/w* ?v) (?x :k/q* {:b ?v}))";
+    let endless = "(concept (?x :k/w* ?v) (?x :k/r* ?v))";
+    // A value two reads type, one of them of a concept of two types.
+    let both = "(concept (?x :k/w* ?v) (?x :k/p* ?v) (?x :c/n ?v))";
+    let one = "(concept (?x :k/p* ?v) (?x :c/t ?v))";
+    let other = "(concept (?x :k/p* ?v) (?x :c/n ?v))";
+    let (a, b) = ("(?t :k/r* {:a ?v})", "(?t :k/q* {:b ?v})");
+    vec![
+        (vec![done, todo, record], a),
+        (vec![done, wide, record], a),
+        (vec![natural, text, record], a),
+        (vec![done, todo, record, chain], b),
+        (vec![natural, text, record, chain], b),
+        (vec![natural, record, chain, again], b),
+        (vec![todo, record, chain, again], b),
+        (vec![todo, record, endless], a),
+        (vec![both, one, other, record], a),
+    ]
+}
+
+/// The targets the writes are of.
+const TARGETS: [&str; 3] = [":out/s*", ":out/text*", ":out/integer*"];
+
+/// An analyzer that has read the claims.
+fn claimed() -> Result<Analyzer> {
+    let mut analyzer = Analyzer::new()?;
+    check(&mut analyzer, CLAIMS);
+    check(&mut analyzer, LISTINGS);
+    Ok(analyzer)
+}
+
+/// What `analyzer` says of a write of `read` into each target: the
+/// refusal's words, or that it is taken.
+fn verdicts(analyzer: &Analyzer, read: &str) -> Vec<Option<String>> {
+    TARGETS
+        .iter()
+        .map(|target| {
+            let write = format!("(deduce (?t {target} ?v) {read})");
+            let checked = check(&mut analyzer.clone(), &write);
+            checked
+                .refusals()
+                .next()
+                .map(|refused| refused.message.clone())
+        })
+        .collect()
+}
+
+/// Whether `document` is taken, and kept.
+fn taken(analyzer: &mut Analyzer, document: &str) -> bool {
+    check(analyzer, document).refusals().next().is_none()
+}
+
+/// A write of what a concept reads is taken or refused, and for the same
+/// reason, in every order the definitions come in, each a document of its
+/// own, and in one document.
+#[dialog_common::test]
+async fn it_gives_a_write_one_verdict_in_any_document_order() -> Result<()> {
+    for (definitions, read) in definition_sets() {
+        let mut whole = claimed()?;
+        assert!(taken(&mut whole, &definitions.join(" ")), "{definitions:?}");
+        let expected = verdicts(&whole, read);
+        let mut orders = 0;
+        for order in permutations(&definitions) {
+            let mut analyzer = claimed()?;
+            // A concept is defined after the one it reads.
+            if order.iter().all(|document| taken(&mut analyzer, document)) {
+                orders += 1;
+                assert_eq!(verdicts(&analyzer, read), expected, "{order:?}");
+            }
+        }
+        assert!(orders > 0, "{definitions:?}");
+    }
+    Ok(())
+}
+
+/// The smallest program whose write was taken in one order and refused in
+/// the others: the reader defined between the concept's two definitions.
+#[dialog_common::test]
+async fn it_reads_a_case_the_concept_gained_after_its_reader() -> Result<()> {
+    let mut analyzer = claimed()?;
+    for document in [
+        "(concept (?x :k/w* ?v) (?x :c/done ?v))",
+        "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/s ?v))",
+    ] {
+        assert!(taken(&mut analyzer, document), "{document}");
+    }
+    let listed = check(
+        &mut analyzer.clone(),
+        "(deduce (?t :out/s* ?v) (?t :k/r* {:a ?v}))",
+    );
+    assert_eq!(listed.refusals().count(), 0);
+    let misfit = check(
+        &mut analyzer,
+        "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
+    );
+    assert!(
+        matches!(
+            misfit.refusals().next().and_then(|refused| refused.refusal.as_ref()),
+            Some(Error::Mistyped(mistyped)) if mistyped.bound == "[:done :todo]"
+        ),
+        "{:?}",
+        misfit.diagnostics()
+    );
+    Ok(())
+}
+
+/// The rules `document` installs once checked, retracted.
+fn retraction(analyzer: &mut Analyzer, document: &str) -> String {
+    let checked = check(analyzer, document);
+    assert_eq!(checked.refusals().count(), 0, "{document}");
+    checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(format!(
+                "(retract rule:{})",
+                rule.this().to_string().trim_start_matches("rule:")
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Once a definition is retracted, a write is told what one told by the
+/// definitions left alone is, wherever among them the retracted one came,
+/// and what it was told before once the definition is given again.
+#[dialog_common::test]
+async fn it_judges_a_write_by_the_definitions_left_after_a_retraction() -> Result<()> {
+    let mut compared = 0;
+    for (definitions, read) in definition_sets() {
+        for order in permutations(&definitions) {
+            for gone in &order {
+                let mut without = claimed()?;
+                let mut analyzer = claimed()?;
+                let mut retract = String::new();
+                let mut kept = true;
+                for document in &order {
+                    if document == gone {
+                        let mut trial = analyzer.clone();
+                        kept &= taken(&mut trial, document);
+                        if kept {
+                            retract = retraction(&mut analyzer, document);
+                        }
+                    } else {
+                        kept &= taken(&mut without, document) && taken(&mut analyzer, document);
+                    }
+                }
+                if !kept {
+                    continue;
+                }
+                compared += 1;
+                let before = verdicts(&analyzer, read);
+                assert!(taken(&mut analyzer, &retract), "{retract}");
+                let left = verdicts(&analyzer, read);
+                let alone = verdicts(&without, read);
+                // A concept whose last definition is retracted stays
+                // declared, and holds nothing: a write of it is refused
+                // for its value, where one never declared is undeclared.
+                let undeclared = alone
+                    .iter()
+                    .flatten()
+                    .any(|said| said.contains("no claim declares"));
+                match undeclared {
+                    true => assert!(left.iter().all(Option::is_some), "{order:?}: {left:?}"),
+                    false => assert_eq!(left, alone, "{order:?} without {gone}"),
+                }
+                assert!(taken(&mut analyzer, gone));
+                assert_eq!(
+                    verdicts(&analyzer, read),
+                    before,
+                    "{order:?} with {gone} again"
+                );
+            }
+        }
+    }
+    assert!(compared > 50, "{compared}");
+    Ok(())
+}
+
+/// Definitions that arrive from a peer, wherever among this replica's own,
+/// change no verdict here: this replica checks by the definitions it was
+/// given, and the write it takes concludes what fits (what does not is set
+/// aside, [`writes_beside_a_peers_definition`]).
+async fn judges_a_write_beside_a_peers_definition<E: Writer>(
+    mut notebooks: Vec<Notebook<E>>,
+) -> Result<()> {
+    let documents = [
+        "(concept (?x :k/w* ?v) (?x :c/done ?v))",
+        "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/s ?v))",
+    ];
+    for (arrives, notebook) in notebooks.iter_mut().enumerate() {
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(LISTINGS).await?;
+        for (at, document) in documents.iter().enumerate() {
+            if at == arrives {
+                from_a_peer(notebook, "(concept (?x :k/w* ?v) (?x :c/t ?v))").await?;
+            }
+            notebook.submit(document).await?;
+        }
+        if arrives == documents.len() {
+            from_a_peer(notebook, "(concept (?x :k/w* ?v) (?x :c/t ?v))").await?;
+        }
+        let error = notebook
+            .submit("(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))")
+            .await
+            .expect_err("no case is a text");
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::Mistyped(mistyped)) if mistyped.bound == "[:done :todo]"
+            ),
+            "{arrives}: {error:?}"
+        );
+        notebook
+            .submit("(deduce (?t :out/s* ?v) (?t :k/r* {:a ?v}))")
+            .await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_judges_a_write_beside_a_peers_definition_on_a_volatile_branch() -> Result<()> {
+    let mut notebooks = Vec::new();
+    for _ in 0..4 {
+        notebooks.push(Notebook::open().await?);
+    }
+    judges_a_write_beside_a_peers_definition(notebooks).await
+}
+
+/// On the filesystem provider, which is native; the volatile test covers
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_judges_a_write_beside_a_peers_definition_on_a_filesystem_branch() -> Result<()> {
+    let roots: Vec<_> = (0..4)
+        .map(|_| tempfile::tempdir())
+        .collect::<Result<_, _>>()?;
+    let mut notebooks = Vec::new();
+    for root in &roots {
+        let (operator, branch) = filesystem::branch(root.path()).await?;
+        notebooks.push(Notebook::on(operator, branch)?);
+    }
+    judges_a_write_beside_a_peers_definition(notebooks).await
+}
+
+/// A definition refused beside others that are kept, form by form, has no
+/// part in what a write is told.
+#[dialog_common::test]
+async fn it_judges_a_write_without_a_refused_definition() -> Result<()> {
+    let kept = "(concept (?x :k/w* ?v) (?x :c/s ?v))";
+    for refused in [
+        "(concept (?x :k/w* ?v) (?x :c/t ?v) (?v > ?unbound))",
+        "(concept (?x :k/w* ?v) (?x :c/t ?v) (?x :c/undeclared ?v))",
+    ] {
+        for text in [format!("{kept} {refused}"), format!("{refused} {kept}")] {
+            let mut analyzer = claimed()?;
+            let checked = check_forms(&mut analyzer, &text);
+            assert!(checked.refusals().count() > 0, "{text}");
+            let mut alone = claimed()?;
+            assert!(taken(&mut alone, kept));
+            let read = "(?t :k/w* ?v)";
+            assert_eq!(verdicts(&analyzer, read), verdicts(&alone, read), "{text}");
         }
     }
     Ok(())
