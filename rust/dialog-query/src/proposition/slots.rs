@@ -4,16 +4,21 @@
 //! A scan is keyed by its relation, its entity, its layer and its claim's
 //! cause, and a concept is read by its entity and its fields' layers. A
 //! value of another type in such a slot names nothing to read, and reading
-//! by it fails rather than answering no rows. Two places ask what these slots are, and
-//! both ask here, so that a slot one of them knows the other does too:
+//! by it can fail rather than answer no rows. Two places ask what these
+//! slots are, and both ask here, so that a slot one of them knows the other
+//! does too:
 //!
 //! - A rule is refused as it compiles where such a slot holds a constant
 //!   of another type (`readable_constants` in [`rule`](crate::rule)).
 //! - A value that arrives through a variable cannot be refused then. A
-//!   premise under `when` gives the variable its slot's type, so no row
-//!   holds it as another. A premise under `unless` gives its variables no
-//!   type, so there a row that holds another value matches nothing
-//!   (`negate` in the planner's `plan`).
+//!   premise under `unless` gives its variables no type, so a row may hold
+//!   another there: nothing matches it (`negate` in the planner's `plan`).
+//!
+//! Under `when` a premise gives the variable its slot's type, and a scan
+//! that binds the variable passes over a value of another. That does not
+//! hold of every way a variable is bound: a `coalesce` fallback, a member
+//! of a map, an absent optional field and a `cause` an equality gives can
+//! still fail the read (dialog-db/dialog-db#1265).
 //!
 //! Every premise kind and every field of a read is matched here with no
 //! wildcard: adding one does not compile until it says what it needs.

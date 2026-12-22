@@ -1077,9 +1077,15 @@ What this changes for you:
   parameter does. A `cause` that is no byte string was ignored by some
   reads, and is refused in all. An induction whose `the` is no constant
   relation is refused as before, `TypeError::UnnamedRelation`.
-- A value of another type that reaches such a slot through a variable
-  matches nothing. Under `unless` it failed the read of the rule; now the
-  premise denies nothing.
+- Under `unless`, a value of another type that reaches such a slot through
+  a variable matches nothing, so the premise denies nothing. A deduction
+  failed its reads for it, where the slot is `this` of a concept or the
+  `of`, `in` or `cause` of a direct read of cardinality one. Two faults
+  like it remain: some values that reach a slot through a variable under
+  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
+  deduction writing about a value that is no entity
+  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
+  the reads.
 - A `type` constraint of integers counts a natural among them. A rule
   demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
   an integer or as a natural, and so does one demanding `{int}` beside a
@@ -1102,7 +1108,8 @@ What this changes for you:
   relation or is named as an effect.
 
 Why: what a check accepts must run, and a peer's rule must not fail a
-replica's reads or its commits. A rule's identity is what it says, so
+replica's reads or its commits; this closes the constants a rule writes. A
+rule's identity is what it says, so
 writing it out and reading it back may not change it.
 
 #### Compatibility and migration
@@ -1111,13 +1118,25 @@ writing it out and reading it back may not change it.
   constant naming nothing. A deduction of the kind failed the reads of what
   it concludes, and an induction could stop the replica's commits. Either
   is set aside and reported under `dialog.rule/invalid` and
-  `dialog.rule/error`, and the reads and the commits work again. One whose
-  constant `cause` was ignored, and which answered, answers nothing now.
-  Nothing is rewritten.
+  `dialog.rule/error`, and the reads and the commits work again. Nothing
+  is rewritten.
+- Two kinds of such a rule answered, and are set aside too, so they answer
+  nothing now. One has a constant `cause` that is no byte string, in a read
+  that ignored it. The other has a `this` that is no entity, under
+  `unless`, in a concept whose field is of cardinality many, is given a
+  constant value or conforms to a concept: the premise denied nothing.
+- An induction with a value through a variable, under `unless`, in a slot
+  that does not take it, committed and wrote nothing for such a row where
+  the slot is `this` or that of a read of cardinality one. It writes for
+  the row now, from the next commit that wakes it.
 - A stored rule demanding or denying an integer type keeps its body and
   its identity and answers as above. A rule keeps the body and the
   identity it had, one that needs a relation derived among them, so an
   older release reads of them what it read before. Nothing to run.
+- `Branch::upgrade_rules` renames a rule that needs a relation to the
+  identity of the rule with its need; a build before this one renamed it to
+  the identity of the rule without. Two replicas that upgrade the same rule
+  with the two builds hold two rules, one of them needing nothing.
 
 ### `(retract (s :a _))` retracts every fact it matches
 
