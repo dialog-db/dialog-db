@@ -32,8 +32,10 @@
 ;
 ; Each rule applies to a whole form, and, where a rule concluded
 ; several forms, several `(syntax …)` in its `:assert`, to each of them.
-; The first rule written here that applies is the step; a document's
-; rules come after these.
+; A form is taken by the rules of its head word, tried in the order
+; written here; the rules whose pattern has no word (`?send`, `(?core
+; …)`) are tried at a form none of its word's rules takes. A document's
+; rules are for words of its own, under a namespace.
 
 ; A send on its own, `(:todo/create {:title "Buy milk"})`, is asserted.
 ; A bare fact with a subject, `(todo:1 :todo/title "milk")`, is no form:

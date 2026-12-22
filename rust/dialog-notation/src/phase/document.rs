@@ -176,7 +176,9 @@ fn hold(trees: &[Syntax], which: impl Fn(&Syntax) -> bool) -> (Vec<Syntax>, Vec<
 /// Keep into `rules` each rule about syntax `trees` write, in the order
 /// written, before any other form is expanded, so that a form may come
 /// before the rule it uses. What is refused is given back, by the tree;
-/// the trees that are rules about syntax are given back too.
+/// the trees that are rules about syntax are given back too. A refused
+/// rule is no clause of its word: the word's other clauses are kept
+/// ([`Rules::define_all`]).
 fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
     let written: Vec<(usize, &Syntax)> = trees
         .iter()
@@ -867,7 +869,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // as a concept's closure refuses it, in a select, a `deduce`, an
     // `induce`, an effect and a display macro's view as much as in a
     // concept: none of them ever matches
-    // (`crate::expand::closure::self_held`). A read of a concept is not
+    // (`crate::phase::closure::self_held`). A read of a concept is not
     // looked into: facts, other clauses and a peer's rules answer its
     // relation beside the clause that holds itself (#1046). A rule about
     // syntax is a template.
