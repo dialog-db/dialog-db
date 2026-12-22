@@ -287,7 +287,7 @@ impl<L: Line> Transaction<L> {
             allow_empty: false,
             canonicalize: false,
             amend: false,
-            stack: self.stack.clone(),
+            stack: self.stack,
         }
     }
 }

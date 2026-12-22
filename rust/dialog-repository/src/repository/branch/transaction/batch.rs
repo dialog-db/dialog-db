@@ -25,10 +25,9 @@ use super::withdraw;
 use super::{
     Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
 };
-use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
+    Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
     take_dispatched, writes_pointer,
 };
@@ -42,14 +41,15 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::stack::durable::{
-    Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
-    merge_claims, point, read_failure,
+    Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
+    point, read_failure,
 };
-use crate::stack::layout::{Layout, Written, declared_in};
+use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::Registry;
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
-    SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, origin_of,
+    SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, TreeReference,
+    origin_of,
 };
 use dialog_capability::history::Origin;
 use dialog_capability::{Capability, Did, Fork, Provider};
@@ -79,7 +79,7 @@ use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
 ///
@@ -150,45 +150,36 @@ pub struct TransactionBatch {
     /// lands, so what a transaction read is what its publish leaves.
     overlay: Ephemeral,
     overlay_retractions: Vec<Fact>,
-    /// What the stack the chain was committed through records where its
-    /// layers stand with: its publish then records, in the stack's own
-    /// layer, the revision of every layer that moved (see
-    /// [`record_revisions`]). `None` for a chain committed on the branch
-    /// alone.
-    revisions: Option<Recording>,
+    /// The stack the chain was committed through, as its last link read
+    /// it. [`transaction`](Self::transaction) carries it to where the
+    /// chain leaves the layers and hands it to the next link; the publish
+    /// lands in it what the chain wrote. `None` for a chain committed on
+    /// the branch alone.
+    stack: Option<StackContext>,
+    /// The tree of the head the chain was built on: where the stack's
+    /// layers were read, and where its layer names were resolved.
+    base: Option<TreeReference>,
+    /// How many ticks of [`shares`](Self::shares) the memory layers of
+    /// [`stack`](Self::stack) hold.
+    absorbed: usize,
     /// Where this chain left the stack's durable layers it moved, by
     /// layer: the revision each layer's writes left it at, or the one a
     /// pointer the chain wrote itself names (`None`: pointed nowhere),
     /// which the chain's primary commit points at. Nothing publishes
     /// them: the primary's publish is the layers' too.
     durables: Vec<Stood>,
-    /// The stack's durable layers and where the chain read them from:
-    /// once the publish has won, the layers stand where the chain left
-    /// them. `None` for a chain committed on the branch alone.
-    pinned: Option<(Arc<Durables>, Pinned)>,
     /// The commands the chain's transactions dispatched themselves, the
     /// writes into `channel:` among them, and their writes into the
     /// other channels, named for each: with [`induced`](Self::induced),
     /// what the publish lands on the stack's channels.
     dispatched: Changes,
-    /// The session layers and channels of the stack the chain was
-    /// committed through: the publish lands in them what was written
-    /// into them, creating the ones written into first. `None` for a
-    /// chain committed on the branch alone, which lands nothing in a
-    /// channel.
-    registry: Option<Registry>,
     /// How many ticks the chain's links ran, every link's induction
     /// rounds summed.
     ticks: u32,
-    /// What the layer names of the stack the chain was committed through
-    /// stand for, and the tree of the head the chain was built on: once
-    /// the publish has won, the stack's resolution is carried from there
-    /// to the tip, with `declared` laid over it (see
-    /// [`layout`](crate::stack::layout)). `None` for a chain committed on
-    /// the branch alone.
-    layout: Option<(Arc<Layout>, Option<crate::TreeReference>)>,
     /// The layer declarations the chain's commits wrote into the primary,
-    /// in the order they wrote them.
+    /// in the order they wrote them: once the publish has won, laid over
+    /// what the stack's layer names stand for (see
+    /// [`layout`](crate::stack::layout)).
     declared: Vec<Written>,
 }
 
@@ -226,12 +217,17 @@ pub(super) fn retract_from_overlay(
     if facts.is_empty() {
         return Ok(());
     }
+    overlay.apply(retractions(facts.into_iter()))?;
+    Ok(())
+}
+
+/// The retraction of each of `facts`.
+fn retractions(facts: impl Iterator<Item = Fact>) -> Changes {
     let mut changes = Changes::new();
     for fact in facts {
         changes.dissociate(fact.the, fact.of, fact.is);
     }
-    overlay.apply(changes)?;
-    Ok(())
+    changes
 }
 
 impl TransactionBatch {
@@ -317,8 +313,56 @@ impl TransactionBatch {
 
     /// Start the next transaction on this chain. Its commit extends the
     /// batch by one more staged revision.
-    pub fn transaction(self) -> Transaction<TransactionBatch> {
-        Transaction::on(self)
+    ///
+    /// On a chain committed through a stack it reads and writes every
+    /// layer the first link did, each as the chain leaves it. A durable
+    /// layer an earlier link declares is not among them: the stack builds
+    /// it once the chain publishes.
+    pub fn transaction(mut self) -> Transaction<TransactionBatch> {
+        match self.carried() {
+            Some(stack) => Transaction::on(self).with_stack(stack),
+            None => Transaction::on(self),
+        }
+    }
+
+    /// The stack the chain was committed through, taken out of the batch,
+    /// with each layer where the chain leaves it: the primary at the
+    /// chain's tip, under the branch's session overlay, each durable layer
+    /// at the tree the chain minted for it, and each memory layer with the
+    /// chain's writes into it applied, a session layer the publish would
+    /// create among them.
+    ///
+    /// What the outside ends of the channels sent, and the pointers a
+    /// sync's merge names, were the first link's, and are not read again.
+    fn carried(&mut self) -> Option<StackContext> {
+        let mut stack = self.stack.take()?;
+        let overlay = if self.overlay_retractions.is_empty() {
+            self.overlay.clone()
+        } else {
+            self.overlay
+                .extending(retractions(self.overlay_retractions.iter().cloned()))
+        };
+        let primary = self.snapshot.under(overlay);
+        if let Some(source) = stack.composite.sources.first_mut() {
+            *source = Live::Snapshot(&primary).pin().into_source();
+        }
+        if !self.durables.is_empty() {
+            let mut stands = stack.pinned.clone();
+            stack.state.settle(&mut stands, self.durables.clone());
+            stack.composite.read_durables(&stack.state.lines(&stands));
+        }
+        for (layer, share) in self.shares.iter().skip(self.absorbed).flatten() {
+            stack.composite.absorb(layer, share);
+        }
+        self.absorbed = self.shares.len();
+        stack.composite.unshared.clear();
+        stack.memories = stack.composite.memories.clone();
+        if let Some((_, own)) = stack.memories.first() {
+            stack.own = own.clone();
+        }
+        stack.received = Changes::new();
+        stack.pointers = Changes::new();
+        Some(stack)
     }
 
     /// Assert a claim into the next transaction on this chain.
@@ -401,13 +445,12 @@ impl BatchPublish {
             memories,
             overlay,
             overlay_retractions,
-            revisions,
+            stack,
+            base: root,
+            absorbed: _,
             durables,
-            pinned,
             dispatched,
-            registry,
             ticks: _,
-            layout,
             declared,
         } = self.batch;
         let tip = snapshot.revision();
@@ -422,45 +465,34 @@ impl BatchPublish {
         // where each stands once the dispatch is done.
         // A layer the chain wrote into that the stack did not hold yet is
         // created as it lands, and recorded with the rest.
-        let land = |registry: Option<Registry>| -> Result<(), CommitError> {
-            match registry {
-                Some(registry) => {
-                    let mut written = dispatched;
-                    written.merge(induced);
-                    land_in(&registry, written);
-                    if let Some(recording) = &revisions {
-                        let memories = registry.memories();
-                        let channels = registry.channels();
-                        record_revisions(recording, &memories, &channels, &tip)?;
-                    }
-                    Ok(())
-                }
-                None => Ok(()),
+        let land = || -> Result<(), CommitError> {
+            if let Some(stack) = &stack {
+                let mut written = dispatched;
+                written.merge(induced);
+                land_in(&stack.registry, written);
+                record_revisions(stack, &tip)?;
             }
+            Ok(())
         };
         // The durable layers have no head: the trees the chain minted
         // for them are named by the primary's commit, so once the
         // primary's publish has won they stand there, and a lost one
         // leaves them pointed where they were, the minted trees an orphan
         // block set nothing names.
-        let settle = |tip: &Revision| {
-            if let Some((state, mut pinned)) = pinned {
-                for stood in durables {
-                    if let Some(at) = state.layers().iter().position(|held| *held == stood.layer) {
-                        pinned.settle(at, stood);
-                    }
-                }
-                pinned.at = Some(tip.tree.clone());
-                state.set(pinned);
-            }
+        let settle = || {
+            let Some(stack) = &stack else {
+                return Ok(());
+            };
+            let mut stands = stack.pinned.clone();
+            stack.state.settle(&mut stands, durables);
+            stands.at = Some(tip.tree.clone());
+            stack.state.set(stands);
             // What the stack's layer names stand for moves to the tip with
             // what the chain declared; a stack that resolved elsewhere
             // meanwhile resolves at its next read.
-            match &layout {
-                Some((layout, base)) => layout.published(base.as_ref(), &tip.tree, &declared),
-                None => Ok(()),
-            }
+            stack.layout.published(root.as_ref(), &tip, &declared)
         };
+        let registry = stack.as_ref().map(|stack| &stack.registry);
 
         if chain.is_empty() {
             // Nothing staged. A same-value publish would bump the cell
@@ -479,13 +511,13 @@ impl BatchPublish {
                 .into());
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            settle(&tip)?;
+            settle()?;
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
-            apply_shares(&memories, registry.as_ref(), shares)?;
-            land(registry)?;
-            if let Some(recording) = &revisions {
-                recording.schedule(false, wrote);
+            apply_shares(&memories, registry, shares)?;
+            land()?;
+            if let Some(stack) = &stack {
+                schedule(stack, false, wrote);
             }
             return Ok(tip);
         }
@@ -496,15 +528,15 @@ impl BatchPublish {
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
         head.publish(tip.clone(), env).await?;
-        settle(&tip)?;
+        settle()?;
         retract_from_overlay(&overlay, overlay_retractions)?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
         // tick lands as its own instant, in the order the ticks ran.
         let wrote = writes(&shares);
-        apply_shares(&memories, registry.as_ref(), shares)?;
-        if let Some(recording) = &revisions {
-            recording.schedule(true, wrote);
+        apply_shares(&memories, registry, shares)?;
+        if let Some(stack) = &stack {
+            schedule(stack, true, wrote);
         }
 
         // Only now that the head has actually advanced do the staged
@@ -522,7 +554,7 @@ impl BatchPublish {
         // commit-time induction, so the published head is fully induced.
         advance_watermark(&induction, &tip, base, env).await?;
 
-        land(registry)?;
+        land()?;
         Ok(tip)
     }
 }
@@ -751,7 +783,13 @@ impl Transaction<TransactionBatch> {
     pub fn query(&self) -> TransactionQuery<'_> {
         // The batch owns its snapshot, so nothing else moves it: pinning
         // it per query reads the chain tip.
-        TransactionQuery::new(Live::Snapshot(&self.line.snapshot).pin(), self.layers())
+        let view = Live::Snapshot(&self.line.snapshot).pin();
+        let Some(stack) = &self.stack else {
+            return TransactionQuery::new(view, self.layers());
+        };
+        let mut composite = stack.composite.clone();
+        let layers = self.layers_over(&mut composite);
+        TransactionQuery::new(view, layers).over(composite)
     }
 }
 
@@ -854,37 +892,13 @@ impl TransactionCommit<&Branch> {
         // The layers a write named for them lands in once the commit
         // publishes: the stack's, its own `session:` among them, and on
         // a branch alone, the branch's session overlay as `session:`.
-        let revisions = self.stack.as_ref().map(Recording::of);
-        let memories = match self.stack.as_ref() {
+        let stack = self.stack;
+        let memories = match &stack {
             Some(stack) => stack.memories.clone(),
             None => vec![(session_layer(), overlay.clone())],
         };
-        let registry = self.stack.as_ref().map(|stack| stack.registry.clone());
-        let pinned = self
-            .stack
-            .as_ref()
-            .map(|stack| (stack.state.clone(), stack.pinned.clone()));
-        let layout = self.stack.as_ref().map(|stack| {
-            (
-                stack.layout.clone(),
-                base.as_ref().map(|head| head.tree.clone()),
-            )
-        });
-        let scheduled = self.stack.as_ref().map(|stack| stack.scheduled.clone());
-        // The layers the link writes into: a read that fails in one of
-        // them, a rule's read the write fires included, refuses the write.
-        // Only a stack has durable layers to blame, and only a link writing
-        // into a layer has any: a branch alone, or a link writing into the
-        // primary alone, collects nothing.
-        let written: Vec<Entity> = match &self.stack {
-            Some(_) => self
-                .changes
-                .shares()
-                .iter()
-                .map(|(layer, _)| layer.clone())
-                .collect(),
-            None => Vec::new(),
-        };
+        let root = base.as_ref().map(|head| head.tree.clone());
+        let written = written_layers(stack.as_ref(), &self.changes);
         let minted = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
@@ -893,7 +907,7 @@ impl TransactionCommit<&Branch> {
             self.allow_empty,
             self.canonicalize,
             None,
-            self.stack,
+            stack.as_ref(),
             Vec::new(),
             env,
         ))
@@ -901,91 +915,13 @@ impl TransactionCommit<&Branch> {
         let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
             Ok(minted) => minted,
             Err(error) => {
-                // A read the commit made of a durable layer's tree in a
-                // rule's body met a block that is on no store this
-                // replica reaches. The tree is held as one that does not
-                // read through, and the stack reads the layers again
-                // without the claims naming it. When the tree is the one a
-                // layer stands at, its newest claim, the layer stands at
-                // it still, and the commit fails as a read of that layer
-                // fails, with `UnreadLayer` naming the layer, the tree and
-                // the block: run again, it meets the same layer. When the
-                // link writes into that layer, the read was one its write
-                // fired, and the write is refused as one into a layer
-                // standing at a tree that does not read, `LayerUnread`, as
-                // it is when run again (see `refuse_unread_layers`). When the
-                // tree is an older claim's, the commit is refused as one
-                // whose layers moved under it: run again, it reads the
-                // layer without that claim and lands. Nothing was written.
-                // A write into a layer that met the block has already said
-                // so (`LayerUnread`, or `RetractionUnread` beside an older
-                // claim), and any other failure is the commit's own.
-                // A write that met a block of the tree the layer stands at
-                // held that tree as one that does not read through: the
-                // layer stands at it, reported, as when a rule's read met
-                // it below.
-                if let (Some((state, _)), CommitError::LayerUnread { tree, .. }) = (&pinned, &error)
-                    && state.is_faulted(tree)
-                {
-                    state
-                        .repin(base.as_ref().map(|head| &head.tree), erased(env))
-                        .await?;
-                    if let Some(scheduled) = &scheduled {
-                        scheduled.store(true, Ordering::Release);
-                    }
-                    return Err(error);
-                }
-                let blamed = match &pinned {
-                    Some((state, read))
-                        if !matches!(
-                            error,
-                            CommitError::RetractionUnread { .. } | CommitError::LayerUnread { .. }
-                        ) =>
-                    {
-                        state.blame(read, &error, erased(env)).await
-                    }
-                    _ => None,
+                let refused = Refused {
+                    stack: stack.as_ref(),
+                    base: root.as_ref(),
+                    expected: base_version,
+                    written: &written,
                 };
-                if let Some((state, _)) = &pinned
-                    && let Some(tree) = &blamed
-                {
-                    let why = Unread {
-                        reason: read_failure(&error),
-                        later: true,
-                    };
-                    state.fault(tree, why.clone());
-                    let repinned = state
-                        .repin(base.as_ref().map(|head| &head.tree), erased(env))
-                        .await?;
-                    if let Some(scheduled) = scheduled {
-                        scheduled.store(true, Ordering::Release);
-                    }
-                    let standing = repinned.blocked.iter().position(|blocked| {
-                        blocked
-                            .as_ref()
-                            .is_some_and(|(claim, _)| claim.tree == *tree)
-                    });
-                    if let Some(layer) = standing.and_then(|index| state.layers().get(index)) {
-                        if written.contains(layer) {
-                            return Err(CommitError::LayerUnread {
-                                layer: layer.clone(),
-                                tree: tree.clone(),
-                                reason: why.reason,
-                            });
-                        }
-                        return Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
-                            layer: layer.clone(),
-                            tree: tree.to_string(),
-                            reason: why.reason,
-                        }));
-                    }
-                    return Err(PublishError::VersionMismatch {
-                        expected: base_version,
-                        current: Current::Unknown,
-                    }
-                    .into());
-                }
-                return Err(error);
+                return Err(Box::pin(refused.judge(error, erased(env))).await);
             }
         };
 
@@ -1017,13 +953,12 @@ impl TransactionCommit<&Branch> {
                 memories,
                 overlay,
                 overlay_retractions: retractions,
-                revisions,
+                stack,
+                base: root,
+                absorbed: 0,
                 durables,
-                pinned,
                 dispatched,
-                registry,
                 ticks,
-                layout,
                 declared,
             },
             Outcome::Minted(minted) => {
@@ -1053,13 +988,12 @@ impl TransactionCommit<&Branch> {
                     memories,
                     overlay,
                     overlay_retractions: retractions,
-                    revisions,
+                    stack,
+                    base: root,
+                    absorbed: 0,
                     durables,
-                    pinned,
                     dispatched,
-                    registry,
                     ticks,
-                    layout,
                     declared,
                 }
             }
@@ -1114,40 +1048,35 @@ impl TransactionCommit<TransactionBatch> {
         };
         let amending = amend.is_some();
         let retractions = overlay_retractions(&self.changes, &batch.overlay);
-        if batch.revisions.is_none() {
-            batch.revisions = self.stack.as_ref().map(Recording::of);
-        }
-        if batch.registry.is_none() {
-            batch.registry = self.stack.as_ref().map(|stack| stack.registry.clone());
-        }
-        if batch.pinned.is_none() {
-            batch.pinned = self
-                .stack
-                .as_ref()
-                .map(|stack| (stack.state.clone(), stack.pinned.clone()));
-        }
-        if batch.layout.is_none() {
-            batch.layout = self
-                .stack
-                .as_ref()
-                .map(|stack| (stack.layout.clone(), Some(base.tree.clone())));
-        }
         let staged = take(&mut batch.durables);
+        let written = written_layers(self.stack.as_ref(), &self.changes);
 
-        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
-            Box::pin(mint_link(
-                View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
-                |_, issuer| (line.clone(), origin_of(&line, issuer)),
-                self.changes,
-                self.transients,
-                self.allow_empty,
-                self.canonicalize,
-                amend,
-                self.stack,
-                staged,
-                env,
-            ))
-            .await?;
+        let minted = Box::pin(mint_link(
+            View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
+            |_, issuer| (line.clone(), origin_of(&line, issuer)),
+            self.changes,
+            self.transients,
+            self.allow_empty,
+            self.canonicalize,
+            amend,
+            self.stack.as_ref(),
+            staged,
+            env,
+        ))
+        .await;
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
+            Ok(minted) => minted,
+            Err(error) => {
+                let refused = Refused {
+                    stack: self.stack.as_ref(),
+                    base: batch.base.as_ref(),
+                    expected: batch.base_version.clone(),
+                    written: &written,
+                };
+                return Err(Box::pin(refused.judge(error, erased(env))).await);
+            }
+        };
+        batch.stack = self.stack;
         batch.durables = durables;
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
@@ -1232,35 +1161,124 @@ pub(super) fn apply_shares(
     Ok(())
 }
 
-/// What a stack records where its layers stand with, carried by a chain
-/// committed through it to its publish: the primary's branch entity, the
-/// stack's own layer and its mark of where it last recorded the primary.
-#[derive(Clone)]
-pub(crate) struct Recording {
-    branch: Entity,
-    own: Ephemeral,
-    observed: Observed,
-    /// The stack's mark that a poll of its subscriptions is scheduled.
-    scheduled: Arc<AtomicBool>,
+/// The layers `changes`, a link through `stack`, is written into: a read
+/// that fails in one of them, a rule's read the write fires included,
+/// refuses the write. Only a stack has durable layers to blame, and only a
+/// link writing into a layer has any: a branch alone, or a link writing
+/// into the primary alone, collects nothing.
+fn written_layers(stack: Option<&StackContext>, changes: &Staged) -> Vec<Entity> {
+    if stack.is_none() {
+        return Vec::new();
+    }
+    changes
+        .shares()
+        .iter()
+        .map(|(layer, _)| layer.clone())
+        .collect()
 }
 
-impl Recording {
-    fn of(stack: &StackContext) -> Self {
-        Self {
-            branch: stack.branch.clone(),
-            own: stack.own.clone(),
-            observed: stack.observed.clone(),
-            scheduled: stack.scheduled.clone(),
+/// A link of a chain whose mint failed, and what its failure is judged by.
+struct Refused<'a> {
+    /// The stack the link was committed through, if one.
+    stack: Option<&'a StackContext>,
+    /// The tree of the head the chain was built on.
+    base: Option<&'a TreeReference>,
+    /// The version of that head's cell.
+    expected: Option<MemoryVersion>,
+    /// The layers the link writes into.
+    written: &'a [Entity],
+}
+
+impl Refused<'_> {
+    /// The error the commit of a link whose mint failed with `error`
+    /// answers. Nothing was written.
+    ///
+    /// A read the commit made of a durable layer's tree in a rule's body
+    /// can meet a block that is on no store this replica reaches. The tree
+    /// is then held as one that does not read through, and the stack reads
+    /// the layers again without the claims naming it. When the tree is the
+    /// one a layer stands at, its newest claim, the layer stands at it
+    /// still, and the commit fails as a read of that layer fails, with
+    /// `UnreadLayer` naming the layer, the tree and the block: run again,
+    /// it meets the same layer. When the link writes into that layer, the
+    /// read was one its write fired, and the write is refused as one into
+    /// a layer standing at a tree that does not read, `LayerUnread`, as it
+    /// is when run again (see [`refuse_unread_layers`]). When the tree is
+    /// an older claim's, the commit is refused as one whose layers moved
+    /// under it: run again, it reads the layer without that claim and
+    /// lands.
+    ///
+    /// A write into a layer that met the block has already said so
+    /// (`LayerUnread`, or `RetractionUnread` beside an older claim), and
+    /// any other failure is the commit's own. A write that met a block of
+    /// the tree the layer stands at held that tree as one that does not
+    /// read through: the layer stands at it, reported, as when a rule's
+    /// read met it.
+    async fn judge(self, error: CommitError, store: &dyn TreeEnv) -> CommitError {
+        let Some(stack) = self.stack else {
+            return error;
+        };
+        let state = &stack.state;
+        let tree = match &error {
+            CommitError::LayerUnread { tree, .. } if state.is_faulted(tree) => {
+                return match state.repin(self.base, store).await {
+                    Ok(_) => {
+                        stack.scheduled.store(true, Ordering::Release);
+                        error
+                    }
+                    Err(unread) => unread,
+                };
+            }
+            CommitError::RetractionUnread { .. } | CommitError::LayerUnread { .. } => return error,
+            _ => match state.blame(&stack.pinned, &error, store).await {
+                Some(tree) => tree,
+                None => return error,
+            },
+        };
+        let reason = read_failure(&error);
+        state.fault(
+            &tree,
+            Unread {
+                reason: reason.clone(),
+                later: true,
+            },
+        );
+        let repinned = match state.repin(self.base, store).await {
+            Ok(repinned) => repinned,
+            Err(unread) => return unread,
+        };
+        stack.scheduled.store(true, Ordering::Release);
+        let standing = repinned.blocked.iter().position(|blocked| {
+            blocked
+                .as_ref()
+                .is_some_and(|(claim, _)| claim.tree == tree)
+        });
+        match standing.and_then(|index| state.layers().get(index)) {
+            Some(layer) if self.written.contains(layer) => CommitError::LayerUnread {
+                layer: layer.clone(),
+                tree,
+                reason,
+            },
+            Some(layer) => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer: layer.clone(),
+                tree: tree.to_string(),
+                reason,
+            }),
+            None => PublishError::VersionMismatch {
+                expected: self.expected,
+                current: Current::Unknown,
+            }
+            .into(),
         }
     }
+}
 
-    /// Schedule a poll of the stack's subscriptions, when the publish
-    /// moved the primary or wrote into a memory layer: what a
-    /// subscription reads. A write into a channel alone does not.
-    fn schedule(&self, published: bool, wrote: bool) {
-        if published || wrote {
-            self.scheduled.store(true, Ordering::Release);
-        }
+/// Schedule a poll of the subscriptions of `stack`, when the publish of a
+/// chain moved the primary or wrote into a memory layer: what a
+/// subscription reads. A write into a channel alone does not.
+fn schedule(stack: &StackContext, published: bool, wrote: bool) {
+    if published || wrote {
+        stack.scheduled.store(true, Ordering::Release);
     }
 }
 
@@ -1274,7 +1292,7 @@ fn writes(shares: &[Vec<(Entity, Changes)>]) -> bool {
 
 /// Record in the stack's own layer the revision of every layer of the
 /// stack that moved, once `tip` has published and the dispatch's writes
-/// have landed on `channels`: one row under `last` for each memory layer
+/// have landed on its channels: one row under `last` for each memory layer
 /// and channel whose revision is not the one the own layer holds,
 /// replacing the row it held, as one instant; a publish after which no
 /// layer stands anywhere new writes nothing and mints no instant. Every
@@ -1292,19 +1310,18 @@ fn writes(shares: &[Vec<(Entity, Changes)>]) -> bool {
 /// does not move that revision, so recording is never itself a move of
 /// the stack's own layer, and a dispatch that wrote nothing into
 /// `session:` and moved no other layer records nothing.
-fn record_revisions(
-    recording: &Recording,
-    memories: &[(Entity, Ephemeral)],
-    channels: &[Channel],
-    tip: &Revision,
-) -> Result<(), CommitError> {
+///
+/// The layers are the stack's own, read live, and not the ones `stack`
+/// holds, which a later link of a chain reads with the chain's writes
+/// applied.
+fn record_revisions(stack: &StackContext, tip: &Revision) -> Result<(), CommitError> {
     let recorded = Recorded {
-        branch: &recording.branch,
+        branch: &stack.branch,
         primary: Some(tip),
-        observed: &recording.observed,
-        memories,
-        channels,
-        own: &recording.own,
+        observed: &stack.observed,
+        memories: &stack.registry.memories(),
+        channels: &stack.registry.channels(),
+        own: stack.layout.own(),
     };
     recorded.record()?;
     Ok(())
@@ -1456,7 +1473,7 @@ pub(super) async fn mint_link<Env>(
     allow_empty: bool,
     canonicalize: bool,
     amend: Option<Amended>,
-    stack: Option<StackContext>,
+    stack: Option<&StackContext>,
     staged: Vec<Stood>,
     env: &Env,
 ) -> Result<Link, CommitError>
@@ -1521,7 +1538,7 @@ where
             })),
     )?;
     let operator = Identify.perform(env).await?;
-    let composite = match &stack {
+    let composite = match stack {
         Some(stack) => stack.composite.clone(),
         None => Composite::of(view.to_source()),
     };
@@ -1584,7 +1601,7 @@ where
     }
     let shares = routed;
     let (shares, primary) = route_shares(shares, &held, through_stack)?;
-    if let Some(stack) = &stack {
+    if let Some(stack) = stack {
         refuse_unread_layers(&shares, stack)?;
     }
     written.apply(primary);
@@ -1613,7 +1630,11 @@ where
     // `session:`: a rule premised on a layer's revision fires when the
     // layer moved. A recording does not move the stack's own layer, so
     // its row is stimulus only when something else wrote into it since.
-    if let Some(stack) = &stack {
+    // It is the first link's alone, the one on the branch: a later link of
+    // the chain, on the staged revision, follows a link that read it.
+    if let Some(stack) = stack
+        && view.branch().is_some()
+    {
         let recorded = Recorded {
             branch: &stack.branch,
             primary: view.revision(),
@@ -1707,7 +1728,7 @@ where
     // lands, and it is read by no rule of this commit.
     if !aside.is_empty() {
         let source = view.to_source();
-        let session = match &stack {
+        let session = match stack {
             Some(stack) => &stack.own,
             None => source.overlay(),
         };
@@ -1736,7 +1757,7 @@ where
     // sync's merge repoints then stands where the tree the link mints
     // points it, read back below. A link that writes none pays a probe of
     // two cells per durable layer.
-    let mut pointers = match &stack {
+    let mut pointers = match stack {
         Some(stack) => stack.pointers.clone(),
         None => Changes::new(),
     };
@@ -1745,7 +1766,7 @@ where
         .flat_map(|stack| stack.durables.iter())
         .filter(|durable| writes_pointer(&pointers, &durable.layer))
         .collect();
-    let mut durables = match &stack {
+    let mut durables = match stack {
         Some(stack) => {
             Box::pin(mint_durables(
                 &stack.state,
@@ -1824,7 +1845,7 @@ where
     .perform(env, line)
     .await?;
     if let Outcome::Minted(minted) = &outcome {
-        if let Some(stack) = &stack {
+        if let Some(stack) = stack {
             for durable in repointed {
                 let claims = Box::pin(durable.claims_in(&minted.revision.tree, env)).await?;
                 durables.retain(|stood| stood.layer != durable.layer);
@@ -2147,7 +2168,28 @@ where
         // that link's tree. Its pointer, written under `last`,
         // retired every claim; written beside claims it left
         // unmerged, it is retracted by name.
+        //
+        // The block a write of this link could not read under that tree
+        // is one of a claim the layer stood at when the chain began, since
+        // this replica holds what the chain minted: the write is refused
+        // as one into the layer standing at that claim, naming its tree.
         Some(stood) => {
+            if let Some(tree) = stood.revision.as_ref().map(|revision| &revision.tree)
+                && let Some(why) = state.faulted(tree)
+            {
+                let claimed = durable.revision.as_ref().map(|revision| &revision.tree);
+                for tree in claimed
+                    .into_iter()
+                    .chain(durable.contested.iter().map(|claim| &claim.tree))
+                {
+                    state.fault(tree, why.clone());
+                }
+                return Err(CommitError::LayerUnread {
+                    layer,
+                    tree: claimed.unwrap_or(tree).clone(),
+                    reason: why.reason,
+                });
+            }
             apart = stood.apart;
             (beside, unread) = match stood.left {
                 Left::Written { beside, unread } => (beside, unread),

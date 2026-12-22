@@ -333,6 +333,15 @@ impl Snapshot {
         }
     }
 
+    /// This view under `overlay` as its session overlay, sharing its
+    /// caches.
+    pub(crate) fn under(&self, overlay: Ephemeral) -> Self {
+        Snapshot {
+            overlay,
+            ..self.clone()
+        }
+    }
+
     /// A line of `subject` that is read and minted only at revisions its
     /// caller names, through a [`View`](crate::repository::source::View)
     /// or a [`Source`](crate::repository::source::Source) built on it: a

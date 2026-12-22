@@ -190,6 +190,15 @@ impl Composite {
         }
     }
 
+    /// Read each durable layer of a stack's composite as `durables` hold
+    /// it. The composite reads the primary first and each durable layer
+    /// after it, in the layers' order.
+    pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.source();
+        }
+    }
+
     /// Read `share`, written into `layer`, as that layer with the share
     /// applied, as the publish lands it: a memory layer the composite
     /// holds, a session layer a stack's composite does not hold yet,
@@ -322,8 +331,11 @@ impl<'a> QueryLayer<'a> {
                 let unread = |error: crate::CommitError| {
                     DialogCorpusError::Storage(format!("layer resolution: {error}"))
                 };
-                layout.resolve(primary, store).await.map_err(unread)?;
-                let durables = layout.durables();
+                let durables = layout
+                    .resolve(primary, store)
+                    .await
+                    .map_err(unread)?
+                    .durables;
                 let (pinned, _) = durables.at(primary, store).await.map_err(unread)?;
                 Some((durables, pinned))
             }

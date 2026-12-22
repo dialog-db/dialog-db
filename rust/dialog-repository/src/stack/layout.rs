@@ -43,6 +43,13 @@
 //! one range of the attribute index, only when the primary moved by
 //! something the stack did not publish itself, or by a dispatch that
 //! declared a layer it could not carry over.
+//!
+//! Two reads of the declarations at two heads can end in either order,
+//! and a release before dialog-db/dialog-db#682 can move a head
+//! backwards, so what a read may replace is decided by where the primary
+//! stands when it ends, and by edition only between two heads it has left
+//! (see [`State::outlives`]). A reader pinned at a head the stack has left is
+//! answered at its own head all the same, with layers of its own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -63,8 +70,8 @@ use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeRefe
 /// What the stack resolved, and where it read it.
 #[derive(Default)]
 struct State {
-    /// The tree of the primary whose declarations `committed` holds.
-    at: Option<TreeReference>,
+    /// The head of the primary whose declarations `committed` holds.
+    at: Option<Revision>,
     /// The sequence the primary's session store stood at when
     /// `overlaid` was read.
     overlay: u64,
@@ -84,6 +91,28 @@ struct State {
 }
 
 impl State {
+    /// Whether the declarations held stand, when a read at `head` ends
+    /// with the primary at `current`: they were read at `current` and
+    /// `head` is another, or neither was and `head` is of an earlier
+    /// edition. A read at `current` always replaces them.
+    fn outlives(&self, head: Option<&Revision>, current: Option<&Revision>) -> bool {
+        if tree(head) == tree(current) {
+            return false;
+        }
+        let edition = |head: Option<&Revision>| head.map(|head| head.version().edition);
+        let held = self.at.as_ref();
+        tree(held) == tree(current) || edition(held) > edition(head)
+    }
+
+    /// Hold what `session`, the primary's session store, declares now.
+    fn overlay(&mut self, session: &Ephemeral) {
+        let sequence = session.revision().sequence;
+        if self.overlay != sequence {
+            self.overlaid = declarations(session.scan(&Selector::new().the(layer_type_attr())));
+            self.overlay = sequence;
+        }
+    }
+
     /// What the three places declare together. A declaration of the
     /// session store set aside outranks the tree's of the same layer as
     /// any of its declarations does: the layer is not built.
@@ -106,6 +135,11 @@ impl State {
             .map(|(layer, LayerType::Branch)| layer)
             .collect())
     }
+}
+
+/// The tree `head` names.
+fn tree(head: Option<&Revision>) -> Option<&TreeReference> {
+    head.map(|head| &head.tree)
 }
 
 /// A declaration a published commit wrote into the primary: the layer,
@@ -177,70 +211,96 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<(), CommitError> {
-        let (committed, overlaid, sequence) = self.read(head, store, true, true).await?;
+        let committed = self.committed(head, store).await?;
         let mut state = self.state.write();
-        state.at = head.map(|head| head.tree.clone());
-        state.committed = committed.unwrap_or_default();
-        state.overlaid = overlaid.unwrap_or_default();
-        state.overlay = sequence;
+        state.overlay(self.primary.overlay());
+        state.at = head.cloned();
+        state.committed = committed;
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, true)?;
         Ok(())
     }
 
-    /// The declarations the primary's tree at `head` holds, when `tree`,
-    /// and its session store, when `overlay`, and the sequence the store
-    /// stood at.
-    async fn read(
+    /// The declarations the primary's tree at `head` holds.
+    async fn committed(
         &self,
         head: Option<&Revision>,
         store: &dyn TreeEnv,
-        tree: bool,
-        overlay: bool,
-    ) -> Result<(Option<Declarations>, Option<Declarations>, u64), CommitError> {
-        let session = self.primary.overlay();
-        let sequence = session.revision().sequence;
-        let committed = match (tree, head) {
-            (false, _) => None,
-            (true, None) => Some(Declarations::default()),
-            (true, Some(head)) => Some(committed(&self.durables(), &head.tree, store).await?),
-        };
-        let overlaid =
-            overlay.then(|| declarations(session.scan(&Selector::new().the(layer_type_attr()))));
-        Ok((committed, overlaid, sequence))
+    ) -> Result<Declarations, CommitError> {
+        match head {
+            Some(head) => committed(&self.durables(), &head.tree, store).await,
+            None => Ok(Declarations::default()),
+        }
     }
 
     /// Resolve again where `head`, a head of the primary, and its session
     /// store stand, when the stack last resolved elsewhere, and build
-    /// what changed. Answers whether what the stack holds changed. With
-    /// both where they were, it costs a comparison of two trees and of
-    /// two sequences.
+    /// what changed. With both where they were, it costs a comparison of
+    /// two trees and of two sequences.
+    ///
+    /// Answers the durable layers `head` declares. They are the stack's,
+    /// unless the stack holds what a later head declares by the time
+    /// `head` was read ([`State::outlives`]): the stack's then stay as
+    /// they are, and the ones answered are apart from them
+    /// ([`Resolved::held`]).
     pub(crate) async fn resolve(
         &self,
         head: Option<&Revision>,
         store: &dyn TreeEnv,
-    ) -> Result<bool, CommitError> {
-        let at = head.map(|head| head.tree.clone());
-        let sequence = self.primary.overlay().revision().sequence;
-        let (tree, overlay) = {
+    ) -> Result<Resolved, CommitError> {
+        let read = {
             let state = self.state.read();
-            (state.at != at, state.overlay != sequence)
+            let stands = tree(state.at.as_ref()) == tree(head);
+            if stands && state.overlay == self.primary.overlay().revision().sequence {
+                return Ok(Resolved::held(self.durables()));
+            }
+            !stands
         };
-        if !tree && !overlay {
-            return Ok(false);
-        }
-        let (committed, overlaid, sequence) = self.read(head, store, tree, overlay).await?;
+        let committed = match read {
+            true => Some(self.committed(head, store).await?),
+            false => None,
+        };
+        // The session store is read under the lock, with no await between
+        // its sequence and what it holds: however long the tree took to
+        // read, what is held of the store is never older than what was.
         let mut state = self.state.write();
+        state.overlay(self.primary.overlay());
+        let mut apart = None;
         if let Some(committed) = committed {
-            state.committed = committed;
-            state.at = at;
-        }
-        if let Some(overlaid) = overlaid {
-            state.overlaid = overlaid;
-            state.overlay = sequence;
+            if state.outlives(head, self.primary.revision().as_ref()) {
+                apart = Some(self.apart(&state, committed)?);
+            } else {
+                state.committed = committed;
+                state.at = head.cloned();
+            }
         }
         let resolved = state.resolved()?;
-        self.build(&mut state, resolved, false)
+        self.build(&mut state, resolved, false)?;
+        Ok(match apart {
+            Some(durables) => Resolved {
+                durables,
+                held: false,
+            },
+            None => Resolved::held(self.durables()),
+        })
+    }
+
+    /// The durable layers `committed`, the declarations of a head the
+    /// stack has left, declares with the session store and the stack
+    /// itself, pointed nowhere until they are read at that head.
+    fn apart(&self, state: &State, committed: Declarations) -> Result<Arc<Durables>, CommitError> {
+        let state = State {
+            committed,
+            overlaid: state.overlaid.clone(),
+            held: state.held.clone(),
+            ..State::default()
+        };
+        let layers = wanted(state.resolved()?, false)?;
+        let pinned = Pinned::of(None, layers.len());
+        let durables =
+            Durables::new(&self.primary, layers, &self.profile).carrying(&self.durables());
+        durables.set(pinned);
+        Ok(Arc::new(durables))
     }
 
     /// A commit through the stack built on `base` was published at
@@ -251,11 +311,11 @@ impl Layout {
     pub(crate) fn published(
         &self,
         base: Option<&TreeReference>,
-        tip: &TreeReference,
+        tip: &Revision,
         writes: &[Written],
     ) -> Result<(), CommitError> {
         let mut state = self.state.write();
-        if state.at.as_ref() != base {
+        if tree(state.at.as_ref()) != base {
             return Ok(());
         }
         state.at = Some(tip.clone());
@@ -357,19 +417,7 @@ impl Layout {
         resolved: Vec<Entity>,
         strict: bool,
     ) -> Result<bool, CommitError> {
-        let memory = memory_layer();
-        let mut wanted = Vec::with_capacity(resolved.len());
-        for layer in resolved {
-            match buildable(&layer, LayerType::Branch) {
-                Err(error) if strict => return Err(error),
-                Err(_) => continue,
-                Ok(()) => {}
-            }
-            if layer == memory {
-                continue;
-            }
-            wanted.push(layer);
-        }
+        let wanted = wanted(resolved, strict)?;
         let dropped: Vec<Entity> = state
             .built
             .iter()
@@ -560,6 +608,41 @@ impl Layout {
             )
             .collect()
     }
+}
+
+/// The durable layers a head declares, as [`Layout::resolve`] answers
+/// them.
+pub(crate) struct Resolved {
+    pub(crate) durables: Arc<Durables>,
+    /// Whether they are the stack's: not when the stack holds what a
+    /// later head declares.
+    pub(crate) held: bool,
+}
+
+impl Resolved {
+    /// `durables`, the stack's.
+    fn held(durables: Arc<Durables>) -> Self {
+        Self {
+            durables,
+            held: true,
+        }
+    }
+}
+
+/// The layers of `resolved` a stack builds, the primary left out: one no
+/// stack can build (see [`buildable`]) fails, when `strict`, and is
+/// otherwise left out too.
+fn wanted(resolved: Vec<Entity>, strict: bool) -> Result<Vec<Entity>, CommitError> {
+    let memory = memory_layer();
+    let mut wanted = Vec::with_capacity(resolved.len());
+    for layer in resolved {
+        match buildable(&layer, LayerType::Branch) {
+            Err(error) if strict => return Err(error),
+            Ok(()) if layer != memory => wanted.push(layer),
+            _ => {}
+        }
+    }
+    Ok(wanted)
 }
 
 /// The declarations the primary's tree `root` holds (see

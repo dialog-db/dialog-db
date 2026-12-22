@@ -214,7 +214,7 @@ use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
-use layout::Layout;
+use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
 /// What opening a stack and reading through it need of the
@@ -732,8 +732,7 @@ impl Stack {
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
-        self.resolve_at(head, env).await?;
-        let durables = self.inner.layout.durables();
+        let durables = self.resolve_at(head, env).await?.durables;
         if !durables.stale(head) {
             return Ok(false);
         }
@@ -743,15 +742,14 @@ impl Stack {
 
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare, when the stack last read either elsewhere,
-    /// and build what changed (see [`layout`]). A change schedules a
-    /// poll.
+    /// and build what changed (see [`Layout::resolve`]). A change
+    /// schedules a poll.
     pub(crate) async fn resolve_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
-    ) -> Result<(), CommitError> {
-        self.inner.layout.resolve(head, crate::erased(env)).await?;
-        Ok(())
+    ) -> Result<Resolved, CommitError> {
+        self.inner.layout.resolve(head, crate::erased(env)).await
     }
 
     /// Hold `declaration` in this stack: a
@@ -955,6 +953,12 @@ mod variable_layer_tests;
 
 #[cfg(test)]
 mod layer_rows_tests;
+
+#[cfg(test)]
+mod later_links_tests;
+
+#[cfg(test)]
+mod layout_race_tests;
 
 #[cfg(test)]
 mod layer_change_tests;

@@ -953,13 +953,7 @@ impl StackContext {
                 .repin(base.map(|head| &head.tree), crate::erased(env))
                 .await?;
             self.durables = self.state.lines(&pinned);
-            // The composite reads the primary first and each durable
-            // layer after it, in the layers' order.
-            for (at, durable) in self.durables.iter().enumerate() {
-                if let Some(source) = self.composite.sources.get_mut(at + 1) {
-                    *source = durable.source();
-                }
-            }
+            self.composite.read_durables(&self.durables);
             self.pinned = pinned;
         }
     }
