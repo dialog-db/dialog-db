@@ -1550,7 +1550,13 @@ fn it_makes_an_svg_element_in_the_svg_namespace() -> Result<(), JsValue> {
     let refused = page.apply(serde_json::json!([
         { "Set": { "id": 2, "node": element("circle", serde_json::json!([["r", "9"]])) } },
     ]));
-    assert!(refused.is_err(), "a Set of another namespace is refused");
+    assert!(
+        matches!(&refused, Err(error) if error
+            .dyn_ref::<js_sys::Error>()
+            .is_some_and(|error| String::from(error.message())
+                == "node 2 is not in the namespace its Set says")),
+        "a Set of another namespace is refused: {refused:?}"
+    );
     assert_eq!(
         page.at("circle")?.get_attribute("r").as_deref(),
         Some("4"),
