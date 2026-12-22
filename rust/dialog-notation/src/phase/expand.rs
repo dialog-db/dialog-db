@@ -32,6 +32,40 @@
 //! form is taken by the definition of its head word, the prelude's or a
 //! document's, whose clauses are its candidates ([`Rules`]).
 //!
+//! ## A form inside a form
+//!
+//! A rule about syntax takes a form wherever it is written in a core
+//! form, and not only a form of its own: `(app/overdue ?t)` among the
+//! premises of a rule, under `(unless …)`, or in the markup of a head
+//! ([`Rules::inside`]). Specification 001,
+//! `design/specification/001-rules-about-syntax.md`, "Operators and who
+//! may define them" and "Forms inside a form", says what holds:
+//!
+//! - The form around is expanded first. A rule reads the parts of its
+//!   form as they were written: an `effect` takes its `(assert …)` as
+//!   what it writes, and no rule sees that part on its own.
+//! - Once no rule takes the form, each form inside it is expanded where
+//!   it stands, and nothing else of the form changes. What a step made
+//!   is looked at again in its place, and then the forms inside it.
+//! - The form around a form inside is not tried again once that form is
+//!   expanded. A rule matches a form as its author wrote it, or as an
+//!   expansion wrote it, never as the expansion of one of its parts
+//!   left it.
+//! - A rule that concludes several forms gives each of them in that
+//!   place, where several can stand: among the premises of a rule, the
+//!   parts of a list and the parts of an application. Where one form
+//!   stands, as the value of a record's field, the form is refused.
+//! - What a rule about syntax holds, its pattern and its templates, is
+//!   syntax, and so is what is quoted: no form in it is expanded where
+//!   it stands. Nor is a form inside what is no core form, which the
+//!   notation reads itself: `(retract (effect :todo/toggle! :name
+//!   :app.todo/flip))` names an effect.
+//! - A member of the core form that a rule made of a form inside is
+//!   said where that form was written ([`Member::made`]).
+//!
+//! Pinned by the tests of `tests/inner_forms.rs`, each named after the
+//! case of the specification it checks.
+//!
 //! ## Not a rule about syntax
 //!
 //! What is done here in Rust, each with why, and the test that pins it
@@ -1006,6 +1040,230 @@ pub(crate) struct Walk {
     pub refused: Option<Refusal>,
     /// Whether a built-in macro refused it: what its display checks.
     pub by_macro: bool,
+    /// What each form inside the form became, with where that form was
+    /// written: what a member a rule made of it is said at
+    /// ([`Rules::inside`]).
+    pub placed: Placed,
+}
+
+/// What each form inside a form became, with the way to where that form
+/// was written ([`Rules::inside`]).
+pub(crate) type Placed = Vec<(Syntax, Path)>;
+
+/// A refusal, and whether a built-in macro refused.
+type Stopped = Box<(Refusal, bool)>;
+
+/// A place inside a form, still to be looked at for a form that a rule
+/// about syntax takes ([`Rules::inside`]).
+struct Inner {
+    /// The way to it in the form as it stands.
+    path: Path,
+    /// How many steps the chain it is on took before it: the steps of
+    /// the form around it, and each step that gave what stands here.
+    count: usize,
+    /// The rules of those steps, in order.
+    through: Arc<Vec<String>>,
+    /// The forms that stood here before, each rewritten by a step of
+    /// the chain: a step that gives one of them again goes round.
+    seen: Arc<Vec<Syntax>>,
+    /// Where the form inside the chain began at was written, where it is
+    /// written in the form as it stands there.
+    origin: Option<Path>,
+    /// Whether a step gave what stands here.
+    made: bool,
+}
+
+impl Inner {
+    /// Put each part of `node`, which stands at this place, that may
+    /// hold a form on `open`, the first part on top: its operator and a
+    /// map's keys hold none, and neither does a part that is no tree.
+    fn below(&self, node: &Syntax, open: &mut Vec<Inner>) {
+        for (segment, child) in children(node).into_iter().rev() {
+            if matches!(segment, Segment::Operator | Segment::Key(_))
+                || !matches!(
+                    child,
+                    Syntax::Application(..) | Syntax::Tuple(_) | Syntax::Map(_)
+                )
+            {
+                continue;
+            }
+            let mut path = self.path.clone();
+            path.push(segment);
+            open.push(Inner {
+                path,
+                count: self.count,
+                through: self.through.clone(),
+                seen: Arc::default(),
+                origin: self.origin.clone(),
+                made: false,
+            });
+        }
+    }
+}
+
+/// Where each part of a form as written stands, found by the part: what
+/// a form inside it, and a part a rule refuses, is said at.
+struct Places {
+    /// What the reader made of the form ([`facts`]).
+    read: Syntax,
+    /// The ways to its parts, by the digest of each ([`digests`]).
+    by: HashMap<u64, Vec<Path>>,
+}
+
+impl Places {
+    /// The places of `written`. It takes one walk of the form.
+    fn of(written: &Syntax) -> Places {
+        let read = facts(written);
+        let mut by: HashMap<u64, Vec<Path>> = HashMap::new();
+        {
+            let parts = parts_of(&read);
+            let nodes: Vec<&Syntax> = parts.iter().map(|(_, node)| *node).collect();
+            for ((path, _), digest) in parts.iter().zip(digests(&nodes, true)) {
+                by.entry(digest).or_default().push(path.clone());
+            }
+        }
+        Places { read, by }
+    }
+
+    /// The way into `written` to the first place `part` is written as it
+    /// stands; `None` where it is written nowhere.
+    fn find(&self, written: &Syntax, part: &Syntax) -> Option<Path> {
+        let digest = digests(&nodes_of(part), true)[0];
+        self.by
+            .get(&digest)?
+            .iter()
+            .find(|path| super::node_at(&self.read, path) == Some(part))
+            .map(|path| written_path(written, path))
+    }
+}
+
+/// The part of `tree` at `path`, to change.
+fn node_at_mut<'a>(tree: &'a mut Syntax, path: &[Segment]) -> Option<&'a mut Syntax> {
+    let Some((first, rest)) = path.split_first() else {
+        return Some(tree);
+    };
+    let next = match (tree, first) {
+        (Syntax::Application(_, operand), Segment::Item(at)) => operand.items.get_mut(*at)?,
+        (Syntax::Application(_, operand), Segment::Term(name)) => operand.terms.get_mut(name)?,
+        (Syntax::Application(operator, _), Segment::Operator) => &mut **operator,
+        (Syntax::Tuple(items), Segment::Item(at)) => items.get_mut(*at)?,
+        (Syntax::Map(entries), Segment::Key(at)) => &mut entries.get_mut(*at)?.0,
+        (Syntax::Map(entries), Segment::Value(at)) => &mut entries.get_mut(*at)?.1,
+        _ => return None,
+    };
+    node_at_mut(next, rest)
+}
+
+/// Put `forms` in `tree` in the place of the part at `path`: one form
+/// anywhere, and several where several can stand, among the parts of an
+/// application or a list and among the members of a set. `false` where
+/// they cannot stand there, with `tree` as it was.
+fn put(tree: &mut Syntax, path: &[Segment], mut forms: Vec<Syntax>) -> bool {
+    let one = forms.len() == 1;
+    let Some((last, parent)) = path.split_last() else {
+        if one {
+            *tree = forms.remove(0);
+        }
+        return one;
+    };
+    let Some(parent) = node_at_mut(tree, parent) else {
+        return false;
+    };
+    match (parent, last) {
+        (Syntax::Application(_, operand), Segment::Item(at)) if *at < operand.items.len() => {
+            operand.items.splice(*at..=*at, forms);
+            true
+        }
+        (Syntax::Tuple(items), Segment::Item(at)) if *at < items.len() => {
+            items.splice(*at..=*at, forms);
+            true
+        }
+        (Syntax::Application(_, operand), Segment::Term(name)) if one => {
+            operand.terms.insert(name.clone(), forms.remove(0));
+            true
+        }
+        (Syntax::Map(entries), Segment::Value(at)) if *at < entries.len() => {
+            let set = entries
+                .iter()
+                .all(|(key, _)| matches!(key, Syntax::Reference(name) if name.is_empty()));
+            match (one, set && !forms.is_empty()) {
+                (true, _) => entries[*at].1 = forms.remove(0),
+                (false, true) => {
+                    entries.splice(
+                        *at..=*at,
+                        forms
+                            .into_iter()
+                            .map(|form| (Syntax::Reference(String::new()), form)),
+                    );
+                }
+                (false, false) => return false,
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Move each place of `open` that follows the place `at` among the parts
+/// of what holds both: `by` parts were put there, or taken.
+fn shift(open: &mut [Inner], at: &[Segment], by: isize) {
+    let Some((last, parent)) = at.split_last() else {
+        return;
+    };
+    for inner in open {
+        if inner.path.len() <= parent.len() || inner.path[..parent.len()] != *parent {
+            continue;
+        }
+        match (&mut inner.path[parent.len()], last) {
+            (Segment::Item(place), Segment::Item(from))
+            | (Segment::Value(place), Segment::Value(from))
+                if *place > *from =>
+            {
+                *place = place.saturating_add_signed(by);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Say each member of `core` that a rule made of a form inside a form
+/// where that form was written: `placed` holds what each such form
+/// became, and where it was written ([`Rules::inside`]). A member made
+/// otherwise stays said at the whole form ([`locate`]). It takes a time
+/// linear in `placed` and the members.
+fn place_made(core: &mut Core, placed: &[(Syntax, Path)]) {
+    if placed.is_empty() {
+        return;
+    }
+    let mut by: HashMap<u64, Vec<(usize, &Syntax)>> = HashMap::new();
+    for (at, (tree, _)) in placed.iter().enumerate() {
+        let nodes = nodes_of(tree);
+        for (node, digest) in nodes.iter().zip(digests(&nodes, true)) {
+            by.entry(digest).or_default().push((at, *node));
+        }
+    }
+    let Core {
+        when,
+        unless,
+        assert,
+        retract,
+        ..
+    } = core;
+    let members = assert
+        .iter_mut()
+        .chain(retract.iter_mut())
+        .chain(when.iter_mut())
+        .chain(unless.iter_mut())
+        .filter(|member| member.made);
+    for member in members {
+        let digest = digests(&nodes_of(&member.form), true)[0];
+        let found = by
+            .get(&digest)
+            .and_then(|found| found.iter().find(|(_, node)| **node == member.form));
+        if let Some((at, _)) = found {
+            member.at = placed[*at].1.clone();
+        }
+    }
 }
 
 /// The way to `part` in `written`, a form as written, where it is
@@ -1651,6 +1909,130 @@ impl Rules {
         Ok(rule)
     }
 
+    /// What the built-in macro of `site`'s word makes of it, and the
+    /// macro's word: `None` where its word has no macro. What it made is
+    /// within `bound`. Where `site` stands `alone`, a form of its own and
+    /// no part of another, what it made is read as such a form: a core
+    /// form is printed the one way ([`printed`]), and what is not
+    /// written on its own is refused. A refusal says that a macro
+    /// refused.
+    fn by_macro(
+        &self,
+        site: &Syntax,
+        bound: &Bound,
+        alone: bool,
+    ) -> Result<Option<(Syntax, String)>, Box<Refused>> {
+        let Some(expander) = site.applies().and_then(|word| self.builtin(word)) else {
+            return Ok(None);
+        };
+        let refused = |part: &Syntax, error: Error| {
+            Box::new(Refused {
+                part: part.clone(),
+                error,
+                builtin: true,
+            })
+        };
+        let by_macro = |mut refusal: Box<Refused>| {
+            refusal.builtin = true;
+            refusal
+        };
+        let made = expander.expand(site).map_err(|(inside, error)| {
+            refused(super::node_at(site, &inside).unwrap_or(site), error)
+        })?;
+        let word = expander.word().to_string();
+        let made = bound.hold(made, site, &word).map_err(by_macro)?;
+        let made = match alone {
+            true => printed(made).map_err(|error| refused(site, error))?,
+            false => made,
+        };
+        Ok(Some((made, word)))
+    }
+
+    /// What the rules of `site`'s word make of it, and the names of the
+    /// rules that took it: `None` where its word has no rule, or none of
+    /// them applies. A rule's own variables are named apart by `tag`.
+    /// Several forms are held as several ([`SEVERAL`]). What they made is
+    /// within `bound`, and read as a form of its own where `site` stands
+    /// `alone` ([`by_macro`](Self::by_macro)): a part of another form is
+    /// left as the rule wrote it, a fact among the premises being no fact
+    /// on its own. A rule that refuses gives the part it refuses and why.
+    fn by_rules(
+        &self,
+        site: &Syntax,
+        tag: &str,
+        bound: &Bound,
+        alone: bool,
+    ) -> Result<Option<(Syntax, String)>, Box<Refused>> {
+        let refused = |part: &Syntax, error: Error| {
+            Box::new(Refused {
+                part: part.clone(),
+                error,
+                builtin: false,
+            })
+        };
+        let Some((word, definition)) = site
+            .applies()
+            .and_then(|word| Some((word, self.words.get(word)?)))
+        else {
+            return Ok(None);
+        };
+        let elected = elect(word, candidates(&definition.clauses, site, tag, bound))?;
+        if elected.is_empty() {
+            return Ok(None);
+        }
+        let mut names: Vec<&str> = Vec::new();
+        for (rule, _) in &elected {
+            if !names.contains(&rule.name.as_str()) {
+                names.push(&rule.name);
+            }
+        }
+        let name = names.join(" ");
+        let mut made = Vec::new();
+        for (rule, bindings) in &elected {
+            // A template is filled burning fuel as the match did, and
+            // refused where it ran out.
+            let fill = |template: &Syntax| {
+                rule.metered(|| match fill_in(template, bindings, tag, Order::Written) {
+                    // Refused whatever it gave, where it ran out: a
+                    // fill may give up only leaving a part as it was.
+                    _ if crate::pattern::exhausted() => Err(rule.spent(site)),
+                    filled => filled.map_err(|error| refused(site, error)),
+                })
+            };
+            match &rule.answer {
+                Answer::Syntax(templates) => {
+                    for template in templates {
+                        made.push(fill(template)?);
+                    }
+                }
+                Answer::Refusal(part, why, code) => {
+                    let part = bound.hold(fill(part)?, site, &rule.name)?;
+                    // A part that took several parts is said at the first.
+                    let part = match part {
+                        Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
+                        part => part,
+                    };
+                    let said = format!("{part} {why}");
+                    let error = match code {
+                        Some(code) => Error::Coded(code.clone(), said),
+                        None => Error::Refused(said),
+                    };
+                    return Err(refused(&part, error));
+                }
+            }
+        }
+        let made = match made.len() {
+            1 => made.remove(0),
+            _ => super::apply(SEVERAL, made),
+        };
+        let made = bound.hold(made, site, &name)?;
+        let made = match alone {
+            true => printed(made).map_err(|error| refused(site, error))?,
+            false => made,
+        };
+        Ok(Some((made, name)))
+    }
+
     /// The step a rule takes at `form`, the whole form or, where it is
     /// several forms ([`SEVERAL`]), one of them: the form after it, the rule's name
     /// and where it applied; `None` where none applies. A rule that
@@ -1692,16 +2074,7 @@ impl Rules {
                 }));
             }
             // A built-in macro of the site's word takes the step.
-            if let Some(expander) = site.applies().and_then(|word| self.builtin(word)) {
-                let made = expander.expand(site).map_err(|(inside, error)| {
-                    by_macro(refused(
-                        super::node_at(site, &inside).unwrap_or(site),
-                        error,
-                    ))
-                })?;
-                let word = expander.word().to_string();
-                let made = bound.hold(made, site, &word).map_err(by_macro)?;
-                let made = printed(made).map_err(|error| by_macro(refused(site, error)))?;
+            if let Some((made, word)) = self.by_macro(site, bound, true)? {
                 let whole = match path.as_slice() {
                     [] => made,
                     [Segment::Item(at)] => {
@@ -1729,63 +2102,9 @@ impl Rules {
                 return Err(refused(site, error));
             }
             // The form's word's definition gives its candidates.
-            let Some((word, definition)) = site
-                .applies()
-                .and_then(|word| Some((word, self.words.get(word)?)))
-            else {
+            let Some((made, name)) = self.by_rules(site, &tag, bound, true)? else {
                 continue;
             };
-            let elected = elect(word, candidates(&definition.clauses, site, &tag, bound))?;
-            if elected.is_empty() {
-                continue;
-            }
-            let mut names: Vec<&str> = Vec::new();
-            for (rule, _) in &elected {
-                if !names.contains(&rule.name.as_str()) {
-                    names.push(&rule.name);
-                }
-            }
-            let name = names.join(" ");
-            let mut made = Vec::new();
-            for (rule, bindings) in &elected {
-                // A template is filled burning fuel as the match did, and
-                // refused where it ran out.
-                let fill = |template: &Syntax| {
-                    rule.metered(|| match fill_in(template, bindings, &tag, Order::Written) {
-                        // Refused whatever it gave, where it ran out: a
-                        // fill may give up only leaving a part as it was.
-                        _ if crate::pattern::exhausted() => Err(rule.spent(site)),
-                        filled => filled.map_err(|error| refused(site, error)),
-                    })
-                };
-                match &rule.answer {
-                    Answer::Syntax(templates) => {
-                        for template in templates {
-                            made.push(fill(template)?);
-                        }
-                    }
-                    Answer::Refusal(part, why, code) => {
-                        let part = bound.hold(fill(part)?, site, &rule.name)?;
-                        // A part that took several parts is said at the first.
-                        let part = match part {
-                            Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
-                            part => part,
-                        };
-                        let said = format!("{part} {why}");
-                        let error = match code {
-                            Some(code) => Error::Coded(code.clone(), said),
-                            None => Error::Refused(said),
-                        };
-                        return Err(refused(&part, error));
-                    }
-                }
-            }
-            let made = match made.len() {
-                1 => made.remove(0),
-                _ => super::apply(SEVERAL, made),
-            };
-            let made = bound.hold(made, site, &name)?;
-            let made = printed(made).map_err(|error| refused(site, error))?;
             let whole = match path.as_slice() {
                 [] => made,
                 // A form of several that becomes several stands for each
@@ -1844,29 +2163,281 @@ impl Rules {
                 refused.builtin,
             ))
         })?;
-        Ok(step.map(
-            |Step {
-                 form: made,
-                 rule,
-                 path,
-                 builtin,
-             }| {
-                let (core, declares) = parts(&made);
-                let core = core.and_then(|core| {
-                    let mut core = Core::read(&core).ok().flatten()?;
-                    locate(&mut core, written, &read);
-                    Some(core)
-                });
-                Expansion {
-                    form: made,
-                    rule,
-                    path,
-                    core,
-                    declares,
-                    builtin,
+        Ok(step.map(|step| Self::expansion(step, written, &read)))
+    }
+
+    /// `step` as it is given: the core form among what it made, each
+    /// member with where it was written in `written`, which the reader
+    /// read as `read`, and the claim beside it.
+    fn expansion(step: Step, written: &Syntax, read: &Syntax) -> Expansion {
+        let Step {
+            form: made,
+            rule,
+            path,
+            builtin,
+        } = step;
+        let (core, declares) = parts(&made);
+        let core = core.and_then(|core| {
+            let mut core = Core::read(&core).ok().flatten()?;
+            locate(&mut core, written, read);
+            Some(core)
+        });
+        Expansion {
+            form: made,
+            rule,
+            path,
+            core,
+            declares,
+            builtin,
+        }
+    }
+
+    /// The forms inside `settled`, what `written` became once no rule
+    /// took it or any of the forms it stands for, each expanded where it
+    /// stands; each step is added to `steps`. What it gives is what each
+    /// form inside became, with where that form was written.
+    ///
+    /// A form inside is an application of a word that has a rule or a
+    /// built-in macro, at any depth of a core form: among its premises,
+    /// under `unless`, in its head, in markup. A form that is no core
+    /// form is the notation's own to read, and nothing inside it is
+    /// expanded: `(retract (effect :todo/toggle! :name :app.todo/flip))`
+    /// names an effect and writes none. Neither is what a rule about
+    /// syntax holds, its pattern and its templates, nor what is quoted.
+    ///
+    /// The form around is expanded first, so a rule reads the parts of
+    /// its form as they were written. A step puts what it made in the
+    /// place of the form inside, and nothing else of the form changes.
+    /// What it made is looked at again in its place, and then the forms
+    /// inside it. The form around a form inside is not tried again once
+    /// that form is expanded (specification 001, "Forms inside a form").
+    /// So the steps at two places that hold different parts of the form
+    /// give the same in either order; they are taken in the order
+    /// written.
+    ///
+    /// A rule that concludes several forms gives each of them in that
+    /// place, where several can stand ([`put`]).
+    ///
+    /// A chain of steps is counted from the first step of the form as
+    /// written, through the steps that gave the form inside: forms
+    /// inside one form, however many, are on a chain each. One past
+    /// [`STEPS`] is refused, and so is a form past `bound`. Each step
+    /// burns what copying the form takes, since it keeps the form as it
+    /// then stands.
+    fn inside(
+        &self,
+        settled: &Syntax,
+        written: &Syntax,
+        bound: &Bound,
+        steps: &mut Vec<Expansion>,
+    ) -> Result<Placed, Stopped> {
+        let mut whole = facts(settled);
+        let mut open: Vec<Inner> = Vec::new();
+        {
+            let tops: Vec<Path> = match several(&whole) {
+                Some(each) => (0..each.len()).map(|at| vec![Segment::Item(at)]).collect(),
+                None => vec![Path::new()],
+            };
+            let through: Arc<Vec<String>> =
+                Arc::new(steps.iter().map(|step| step.rule.clone()).collect());
+            for top in tops.into_iter().rev() {
+                let Some(site) = super::node_at(&whole, &top) else {
+                    continue;
+                };
+                if Rule::is(site) || !matches!(Core::read(site), Ok(Some(_))) {
+                    continue;
                 }
-            },
-        ))
+                Inner {
+                    path: top,
+                    count: steps.len(),
+                    through: through.clone(),
+                    seen: Arc::default(),
+                    origin: None,
+                    made: false,
+                }
+                .below(site, &mut open);
+            }
+        }
+        // Found once a form inside is: most forms hold none.
+        let mut places: Option<Places> = None;
+        // The tag a rule's own variables are named apart by: the least
+        // none of the form carries, and past it after each step.
+        let mut tag: Option<usize> = None;
+        let mut placed: Vec<(Path, Path)> = Vec::new();
+        // Past a bound is said of the form as written, where the form
+        // inside that went past it was written.
+        let endless = |past: String, through: Vec<String>, at: Option<Path>| {
+            Box::new((
+                (
+                    at.unwrap_or_default(),
+                    Error::Endless(Box::new(crate::Endless {
+                        form: written.to_string(),
+                        past,
+                        through,
+                    })),
+                ),
+                false,
+            ))
+        };
+        while let Some(inner) = open.pop() {
+            let Some(node) = super::node_at(&whole, &inner.path) else {
+                continue;
+            };
+            let held = match node.applies() {
+                // What a rule about syntax holds, and what is quoted, is
+                // data: no form in it is expanded where it stands.
+                Some("expand" | "syntax" | "refusal") => continue,
+                Some(word) if word == crate::primitive::QUOTE => continue,
+                Some(word) => self.builtin(word).is_some() || self.words.contains_key(word),
+                None => false,
+            };
+            let taken = match held {
+                false => None,
+                true => {
+                    let site = node.clone();
+                    let places = places.get_or_insert_with(|| Places::of(written));
+                    let origin = inner.origin.clone().or_else(|| places.find(written, &site));
+                    let named = *tag.get_or_insert_with(|| fresh(&whole).parse().unwrap_or(0));
+                    let by = match self.by_macro(&site, bound, false) {
+                        Ok(Some((made, word))) => Ok(Some((made, word, true))),
+                        Ok(None) => self
+                            .by_rules(&site, &named.to_string(), bound, false)
+                            .map(|taken| taken.map(|(made, name)| (made, name, false))),
+                        Err(refused) => Err(refused),
+                    };
+                    match by {
+                        Ok(taken) => taken.map(|taken| (taken, site, origin)),
+                        // Said where the part is written, or, where a
+                        // rule made the part, where the form inside is.
+                        Err(refused) => {
+                            let Refused {
+                                part,
+                                error,
+                                builtin,
+                            } = *refused;
+                            let at = places.find(written, &part).or(origin).unwrap_or_default();
+                            let error = match error {
+                                Error::Endless(mut endless) => {
+                                    let mut through = (*inner.through).clone();
+                                    through.append(&mut endless.through);
+                                    endless.form = written.to_string();
+                                    endless.through = through;
+                                    Error::Endless(endless)
+                                }
+                                error => error,
+                            };
+                            return Err(Box::new(((at, error), builtin)));
+                        }
+                    }
+                }
+            };
+            let Some(((made, rule, builtin), site, origin)) = taken else {
+                // No rule takes what stands here: where a step gave it,
+                // it is what the form inside became, and the forms
+                // inside it are looked at next.
+                if inner.made
+                    && let Some(origin) = &inner.origin
+                {
+                    placed.push((inner.path.clone(), origin.clone()));
+                }
+                inner.below(node, &mut open);
+                continue;
+            };
+            let mut through = (*inner.through).clone();
+            through.push(rule.clone());
+            let forms = several(&made)
+                .map(<[Syntax]>::to_vec)
+                .unwrap_or_else(|| vec![made]);
+            if let [one] = forms.as_slice()
+                && (*one == site || inner.seen.contains(one))
+            {
+                let error = Error::Cycle(written.to_string(), through);
+                return Err(Box::new(((origin.unwrap_or_default(), error), false)));
+            }
+            if inner.count >= STEPS {
+                return Err(endless(
+                    format!(
+                        "the limit of {STEPS} rewrites per input form (each conclusion rewritten separately counts as a step)"
+                    ),
+                    through,
+                    origin,
+                ));
+            }
+            let own = forms
+                .iter()
+                .filter_map(|form| fresh(form).parse::<usize>().ok())
+                .max()
+                .unwrap_or(0);
+            tag = tag.map(|tag| (tag + 1).max(own));
+            let many = forms.len();
+            if !put(&mut whole, &inner.path, forms) {
+                let error = Error::Refused(format!(
+                    "{site} expands to {many} forms by `{rule}`, and is written where one \
+                     form stands: several stand among the premises of a rule, the parts \
+                     of a list and the parts of a form"
+                ));
+                return Err(Box::new(((origin.unwrap_or_default(), error), builtin)));
+            }
+            if let Some(past) = bound.past(&whole) {
+                return Err(endless(past, through, origin));
+            }
+            // The step keeps the form as it stands, a copy of it.
+            if !crate::pattern::burn_copy(&whole) {
+                return Err(endless(
+                    format!(
+                        "the {WORK} units of fuel the rules about syntax may burn on one walk \
+                         of a form, each step inside the form copying it"
+                    ),
+                    through,
+                    origin,
+                ));
+            }
+            shift(&mut open, &inner.path, many as isize - 1);
+            if places.is_none() {
+                places = Some(Places::of(written));
+            }
+            let read = &places.as_ref().expect("the places of the form").read;
+            steps.push(Self::expansion(
+                Step {
+                    form: whole.clone(),
+                    rule,
+                    path: inner.path.clone(),
+                    builtin,
+                },
+                written,
+                read,
+            ));
+            // What the step made is looked at next, the first form on
+            // top, each one step further along the chain.
+            let through = Arc::new(through);
+            let mut seen = (*inner.seen).clone();
+            seen.push(site);
+            let seen = Arc::new(seen);
+            let (last, around) = inner
+                .path
+                .split_last()
+                .expect("a form inside stands at a part of the form");
+            for nth in (0..many).rev() {
+                let mut path = around.to_vec();
+                path.push(match last {
+                    Segment::Item(at) => Segment::Item(at + nth),
+                    Segment::Value(at) => Segment::Value(at + nth),
+                    other => other.clone(),
+                });
+                open.push(Inner {
+                    path,
+                    count: inner.count + 1,
+                    through: through.clone(),
+                    seen: seen.clone(),
+                    origin: origin.clone(),
+                    made: true,
+                });
+            }
+        }
+        Ok(placed
+            .into_iter()
+            .filter_map(|(path, origin)| Some((super::node_at(&whole, &path)?.clone(), origin)))
+            .collect())
     }
 
     /// Where in `written` a part a rule refused was written: `read` is
@@ -1962,15 +2533,24 @@ impl Rules {
             steps,
             refused: Some(refusal),
             by_macro,
+            placed: Vec::new(),
         };
         loop {
             let step = match self.once(&at, form, &bound).map_err(|refused| *refused) {
                 Ok(Some(step)) => step,
+                // No rule takes the form: the forms inside it are next.
                 Ok(None) => {
-                    return Walk {
-                        steps,
-                        refused: None,
-                        by_macro: false,
+                    return match self.inside(&at, form, &bound, &mut steps) {
+                        Ok(placed) => Walk {
+                            steps,
+                            refused: None,
+                            by_macro: false,
+                            placed,
+                        },
+                        Err(inside) => {
+                            let (refusal, by_macro) = *inside;
+                            refused(steps, refusal, by_macro)
+                        }
                     };
                 }
                 // Past the bound is said of the form as written, through
@@ -2045,7 +2625,15 @@ impl Rules {
             return Ok(None);
         }
         let read = facts(form);
-        let steps = self.steps(form)?;
+        let Walk {
+            steps,
+            refused,
+            placed,
+            ..
+        } = self.walked(form);
+        if let Some(refusal) = refused {
+            return Err(refusal);
+        }
         let last = steps.last().map_or(&read, |step| &step.form);
         let forms = several(last)
             .map(<[Syntax]>::to_vec)
@@ -2096,6 +2684,7 @@ impl Rules {
                 return Ok(None);
             };
             locate(&mut core, form, &read);
+            place_made(&mut core, &placed);
             for member in &core.when {
                 if let Some(refused) = unheld_handler(&member.form) {
                     return Err((member.written(&[]), refused));

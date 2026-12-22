@@ -32,6 +32,11 @@
 ;
 ; Each rule applies to a whole form, and, where a rule concluded
 ; several forms, several `(syntax …)` in its `:assert`, to each of them.
+; Once no rule applies to a form, the rules apply to the forms inside
+; it, each where it stands: a premise, a premise under `(unless …)`, a
+; part of markup. The form around is expanded first, so a rule reads the
+; parts of its form as written, and a form around is not tried again
+; once a form inside it is expanded.
 ; A form is taken by the rules of its head word, tried in the order
 ; written here: a rule's pattern applies a word. A document's rules are
 ; for words of its own, under a namespace.
