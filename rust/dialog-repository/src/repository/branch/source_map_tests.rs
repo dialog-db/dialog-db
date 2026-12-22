@@ -52,6 +52,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt as _;
 use std::result::Result as StdResult;
+use std::slice;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -1632,7 +1633,9 @@ async fn left_out_scenario<S: PeerSpace>(
         for laid in [laid_first, !laid_first, laid_first] {
             let (query, said) = match laid {
                 true => (
-                    branch.query().with(mapped(&rule.this(), &[map.clone()])),
+                    branch
+                        .query()
+                        .with(mapped(&rule.this(), slice::from_ref(&map))),
                     "?layer",
                 ),
                 false => (branch.query(), "?~1"),

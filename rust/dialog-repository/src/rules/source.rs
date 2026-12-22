@@ -124,7 +124,7 @@ mod tests {
     #[dialog_common::test]
     fn it_picks_the_first_map_naming_the_variable() {
         let body = variables(&["this", "~0", "~1"]);
-        let mut maps = vec![
+        let mut maps = [
             map(&[("~1", "place")]),
             Value::String("x".into()),
             map(&[("~0", "text")]),
