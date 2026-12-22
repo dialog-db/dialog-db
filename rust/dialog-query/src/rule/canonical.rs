@@ -1055,6 +1055,8 @@ pub fn labelling<E>(
         leaves: 0,
         seen: BTreeMap::new(),
         symmetries: Vec::new(),
+        cliques: Vec::new(),
+        orbits: Vec::new(),
         path: Vec::new(),
         abort: None,
         refused: false,
@@ -1077,8 +1079,11 @@ pub const SEARCH_LIMIT: usize = SEARCH_BOUND * 64;
 /// occur, the caller's naming and spelling, the best spelling found so
 /// far, how many leaves it has visited, the naming of the first leaf of
 /// each spelling, the symmetries found, each a permutation of the
-/// places of `locals`, the levels of the branch it is in, the level a
-/// symmetry just found closes the branch at, and whether it was refused.
+/// places of `locals` given by the places it moves, the alike branches
+/// any two of which swap (see [`alike`]), the orbits of each
+/// level of the branch it is in once asked (see [`orbit`]), the levels
+/// of that branch, the level a symmetry just found closes the branch at,
+/// and whether it was refused.
 struct Walk<'w, N, S> {
     locals: &'w [String],
     occurrences: &'w Occurrences<'w>,
@@ -1087,7 +1092,9 @@ struct Walk<'w, N, S> {
     best: Option<(Vec<u8>, Rename)>,
     leaves: usize,
     seen: BTreeMap<Vec<u8>, Rename>,
-    symmetries: Vec<Vec<usize>>,
+    symmetries: Vec<Moved>,
+    cliques: Vec<Vec<Vec<usize>>>,
+    orbits: Vec<Option<Orbits>>,
     path: Vec<Level>,
     abort: Option<usize>,
     refused: bool,
@@ -1127,6 +1134,9 @@ where
             continue;
         }
         walk.path[level].member = at;
+        // The orbits below this level are of the branch under the member
+        // it held before.
+        walk.orbits.truncate(level + 1);
         let mut split = colours.clone();
         split[at] = hash(&[b"!", &split[at]]);
         let refined = refine(split, walk.occurrences, true);
@@ -1138,6 +1148,7 @@ where
         walk.path[level].tried.push(at);
     }
     walk.path.pop();
+    walk.orbits.truncate(level);
     Ok(())
 }
 
@@ -1167,9 +1178,11 @@ where
     match walk.seen.get(&encoded) {
         Some(earlier) => {
             if let Some(symmetry) = permutation(walk.locals, earlier, &names) {
-                walk.symmetries.push(symmetry);
-                walk.abort =
-                    (0..walk.path.len()).find(|&level| orbit(walk, level, walk.path[level].member));
+                found(walk, moved(&symmetry));
+                walk.abort = (0..walk.path.len()).find(|&level| {
+                    let member = walk.path[level].member;
+                    orbit(walk, level, member)
+                });
             }
         }
         None if walk.seen.len() >= SEARCH_BOUND => {
@@ -1186,23 +1199,194 @@ where
     Ok(())
 }
 
+/// A symmetry, by the places it moves: each place it takes elsewhere
+/// and the place it takes it to. A swap of two alike branches moves only
+/// their variables, so keeping it whole would cost a rule of `n` alike
+/// branches `n` places for each of its `n * n / 2` swaps.
+type Moved = Vec<(usize, usize)>;
+
+/// The places a permutation moves, each with where it takes it.
+fn moved(permutation: &[usize]) -> Moved {
+    permutation
+        .iter()
+        .enumerate()
+        .filter(|&(from, &to)| from != to)
+        .map(|(from, &to)| (from, to))
+        .collect()
+}
+
+/// The orbits of the places of `locals` under a set of symmetries: the
+/// places each symmetry takes into one another, joined. For permutations
+/// these are the orbits of the group they generate, which is what
+/// following them from a place reaches.
+struct Orbits {
+    parent: Vec<usize>,
+}
+
+impl Orbits {
+    fn new(count: usize) -> Self {
+        Self {
+            parent: (0..count).collect(),
+        }
+    }
+
+    fn find(&mut self, mut at: usize) -> usize {
+        while self.parent[at] != at {
+            self.parent[at] = self.parent[self.parent[at]];
+            at = self.parent[at];
+        }
+        at
+    }
+
+    fn join(&mut self, symmetry: &Moved) {
+        for &(from, to) in symmetry {
+            let (one, other) = (self.find(from), self.find(to));
+            if one != other {
+                self.parent[one.max(other)] = one.min(other);
+            }
+        }
+    }
+}
+
+/// Whether `symmetry` fixes every member individualised above `level`.
+fn fixes_above(symmetry: &Moved, path: &[Level], level: usize) -> bool {
+    symmetry
+        .iter()
+        .all(|&(from, _)| path[..level].iter().all(|up| up.member != from))
+}
+
+/// Keep a symmetry found, and join it into the orbits of every level
+/// already asked whose members above it fixes.
+fn found<N, S>(walk: &mut Walk<'_, N, S>, symmetry: Moved) {
+    for (level, orbits) in walk.orbits.iter_mut().enumerate() {
+        if let Some(orbits) = orbits
+            && fixes_above(&symmetry, &walk.path, level)
+        {
+            orbits.join(&symmetry);
+        }
+    }
+    walk.symmetries.push(symmetry);
+}
+
 /// Whether the symmetries found so far that fix every member
 /// individualised above `level` take a member tried at `level` to the
 /// one at `at`.
-fn orbit<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bool {
-    let tried = &walk.path[level].tried;
-    if tried.is_empty() || walk.symmetries.is_empty() {
+///
+/// The orbits under them are taken once per level, the first time it is
+/// asked, and kept while the members above it stand: a member set at a
+/// level drops the orbits below it, and a symmetry found later is joined
+/// into those kept (see [`found`]). Taking them anew for each member a
+/// level tries, as each member is asked, cost a rule of `n` alike
+/// branches about `n` to the fifth.
+fn orbit<N, S>(walk: &mut Walk<'_, N, S>, level: usize, at: usize) -> bool {
+    if walk.path[level].tried.is_empty() || (walk.symmetries.is_empty() && walk.cliques.is_empty())
+    {
         return false;
     }
-    let above = &walk.path[..level];
-    let fixing: Vec<&Vec<usize>> = walk
+    if walk.orbits.len() <= level {
+        walk.orbits.resize_with(level + 1, || None);
+    }
+    if walk.orbits[level].is_none() {
+        // The members individualised above, marked once, so each
+        // symmetry is checked by the few places it moves.
+        let mut above = vec![false; walk.locals.len()];
+        for up in &walk.path[..level] {
+            above[up.member] = true;
+        }
+        let mut orbits = Orbits::new(walk.locals.len());
+        for symmetry in &walk.symmetries {
+            #[cfg(test)]
+            ORBIT_WORK.with(|work| work.set(work.get() + 1));
+            if symmetry.iter().all(|&(from, _)| !above[from]) {
+                orbits.join(symmetry);
+            }
+        }
+        // Of a clique, the swap of two branches fixes the members above
+        // when neither holds one: the branches holding none are one
+        // orbit, place by place, which joining each to the first of them
+        // gives without the swap of every pair.
+        for clique in &walk.cliques {
+            let mut first: Option<&Vec<usize>> = None;
+            for branch in clique {
+                #[cfg(test)]
+                ORBIT_WORK.with(|work| work.set(work.get() + 1));
+                if branch.iter().any(|&place| above[place]) {
+                    continue;
+                }
+                match first {
+                    None => first = Some(branch),
+                    Some(first) => {
+                        let swap: Moved =
+                            first.iter().copied().zip(branch.iter().copied()).collect();
+                        orbits.join(&swap);
+                    }
+                }
+            }
+        }
+        walk.orbits[level] = Some(orbits);
+    }
+    let Walk { orbits, path, .. } = &mut *walk;
+    let orbits = orbits[level].as_mut().expect("taken above");
+    let target = orbits.find(at);
+    let reached = path[level]
+        .tried
+        .iter()
+        .any(|&tried| orbits.find(tried) == target);
+    #[cfg(test)]
+    if CROSS_CHECK.with(Cell::get) {
+        assert_eq!(
+            reached,
+            reached_by_search(walk, level, at),
+            "the orbits agree with following the symmetries"
+        );
+    }
+    reached
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    /// The symmetries [`orbit`] has examined, which a test of how the
+    /// work grows reads.
+    static ORBIT_WORK: Cell<usize> = const { Cell::new(0) };
+    /// Whether [`orbit`] checks each answer against
+    /// [`reached_by_search`]: on, but for a test of how the work grows,
+    /// where that check would cost what the orbits save.
+    static CROSS_CHECK: Cell<bool> = const { Cell::new(true) };
+}
+
+/// [`orbit`] the way it was first written, by following every symmetry
+/// that fixes the members above from the members tried: what the orbits
+/// must agree with, checked on every call under test.
+#[cfg(test)]
+fn reached_by_search<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bool {
+    let tried = &walk.path[level].tried;
+    // Every swap of two branches of a clique, as `alike` once kept them.
+    let swaps: Vec<Moved> = walk
+        .cliques
+        .iter()
+        .flat_map(|clique| {
+            clique.iter().enumerate().flat_map(move |(at, one)| {
+                clique[at + 1..].iter().map(move |other| {
+                    let mut swap: Moved = one
+                        .iter()
+                        .zip(other)
+                        .flat_map(|(&a, &b)| [(a, b), (b, a)])
+                        .collect();
+                    swap.sort_unstable();
+                    swap
+                })
+            })
+        })
+        .collect();
+    let fixing: Vec<&Moved> = walk
         .symmetries
         .iter()
-        .filter(|symmetry| above.iter().all(|up| symmetry[up.member] == up.member))
+        .chain(&swaps)
+        .filter(|symmetry| fixes_above(symmetry, &walk.path, level))
         .collect();
-    if fixing.is_empty() {
-        return false;
-    }
     let mut reached = vec![false; walk.locals.len()];
     let mut pending: Vec<usize> = tried.clone();
     for &from in tried {
@@ -1210,8 +1394,9 @@ fn orbit<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bool {
     }
     while let Some(from) = pending.pop() {
         for symmetry in &fixing {
-            let to = symmetry[from];
-            if !reached[to] {
+            if let Some(&(_, to)) = symmetry.iter().find(|&&(moved, _)| moved == from)
+                && !reached[to]
+            {
                 reached[to] = true;
                 pending.push(to);
             }
@@ -1225,10 +1410,13 @@ fn orbit<N, S>(walk: &Walk<'_, N, S>, level: usize, at: usize) -> bool {
 /// tells apart, the rest fall into branches, the variables any atom
 /// joins; two branches whose variables take the same colours, each
 /// colour once, may swap, the variables of one colour for each other.
-/// The swap of the first of them with each other one is kept when the
-/// whole spells alike under some naming and under that naming swapped,
-/// and the swap of two others is then one too, the first swapped with
-/// each in turn.
+/// The swap of the first of them with each other one is a symmetry when
+/// the whole spells alike under some naming and under that naming
+/// swapped, and the swap of two others is then one too, the first
+/// swapped with each in turn. So the first and the others it swaps with
+/// are kept as one clique, any two of which swap, rather than as each
+/// swap: `n` alike branches are `n * n / 2` swaps, and the orbits they
+/// make are those of joining each branch to the first (see [`orbit`]).
 ///
 /// Without these, the search finds a swap of two branches only at a leaf
 /// below the second, and so descends once per level to find what it
@@ -1318,14 +1506,19 @@ where
                 .collect();
             let renamed = (walk.name)(&order)?;
             if (walk.spell)(&renamed)? == spelled {
-                walk.symmetries.push(swap);
                 swapping.push(other);
             }
         }
-        for (at, one) in swapping.iter().enumerate() {
-            for other in &swapping[at + 1..] {
-                walk.symmetries.push(swapped(colours.len(), one, other));
-            }
+        // The first swaps with each of these, and so any two of them
+        // swap: one clique, each branch its places in colour order.
+        if !swapping.is_empty() {
+            walk.cliques.push(
+                [first]
+                    .into_iter()
+                    .chain(swapping)
+                    .map(|branch| branch.into_values().collect())
+                    .collect(),
+            );
         }
     }
     Ok(())
@@ -2573,6 +2766,10 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use serde_json::{Value, json};
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::{Duration, Instant};
 
     use crate::error::TypeError;
 
@@ -3375,6 +3572,193 @@ mod tests {
                     100.0 * repeats.as_secs_f64() / compile.as_secs_f64()
                 );
             }
+        }
+    }
+
+    /// The atoms of `groups` alike branches, as in a select of concept
+    /// reads: one variable `e` every branch shares, and each branch a
+    /// variable of its own it uses twice, `(?e :t/v ?xi) (?xi :t/w _)`.
+    fn branches(groups: usize) -> (Vec<String>, Vec<super::Atom>) {
+        let mut locals = vec!["e".to_string()];
+        let mut atoms = Vec::new();
+        for branch in 0..groups {
+            let x = format!("x{branch}");
+            locals.push(x.clone());
+            atoms.push(super::Atom {
+                shape: b"t/v".to_vec(),
+                slots: vec![("is".into(), x.clone()), ("of".into(), "e".into())],
+            });
+            atoms.push(super::Atom {
+                shape: b"t/w".to_vec(),
+                slots: vec![("of".into(), x)],
+            });
+        }
+        (locals, atoms)
+    }
+
+    /// The labelling of `atoms`, with names by colour order and the
+    /// spelling the sorted atoms under them: what a rule's labelling is,
+    /// on atoms alone.
+    fn label_atoms(locals: &[String], atoms: &[super::Atom]) -> Option<BTreeMap<String, String>> {
+        let name = |classes: &[Vec<String>]| -> Result<BTreeMap<String, String>, ()> {
+            Ok(classes
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(at, local)| (local.clone(), format!("v{at:04}")))
+                .collect())
+        };
+        let spell = |names: &BTreeMap<String, String>| -> Result<Vec<u8>, ()> {
+            let mut spelled: Vec<Vec<u8>> = atoms
+                .iter()
+                .map(|atom| {
+                    let mut bytes = atom.shape.clone();
+                    for (key, local) in &atom.slots {
+                        bytes.push(b'|');
+                        bytes.extend_from_slice(key.as_bytes());
+                        bytes.push(b'=');
+                        bytes.extend_from_slice(names[local].as_bytes());
+                    }
+                    bytes
+                })
+                .collect();
+            spelled.sort();
+            Ok(spelled.join(&b';'))
+        };
+        super::labelling(locals, atoms, name, spell).expect("no error")
+    }
+
+    /// Random atoms over a few shapes and variables, many of them alike
+    /// up to renaming, labelled with every [`orbit`](super::orbit) answer
+    /// checked against following the symmetries one by one: the orbits
+    /// decide as the search did before them, so they label every body as
+    /// it was labelled, and its identity does not move.
+    #[dialog_common::test]
+    fn orbits_answer_as_following_the_symmetries_on_random_atoms() {
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let shapes: [&[u8]; 3] = [b"a", b"b", b"c"];
+        for _ in 0..300 {
+            let count = 2 + next(6);
+            let locals: Vec<String> = (0..count).map(|at| format!("x{at}")).collect();
+            let mut atoms = Vec::new();
+            // A few branches written alike, then some atoms at random.
+            let template = 1 + next(3);
+            for branch in 0..count / 2 {
+                for step in 0..template {
+                    atoms.push(super::Atom {
+                        shape: shapes[step % 3].to_vec(),
+                        slots: vec![
+                            ("of".into(), locals[branch].clone()),
+                            ("is".into(), locals[(branch + count / 2) % count].clone()),
+                        ],
+                    });
+                }
+            }
+            for _ in 0..next(4) {
+                atoms.push(super::Atom {
+                    shape: shapes[next(3)].to_vec(),
+                    slots: vec![
+                        ("of".into(), locals[next(count)].clone()),
+                        ("is".into(), locals[next(count)].clone()),
+                    ],
+                });
+            }
+            let labelled = label_atoms(&locals, &atoms);
+            // One body written in another order is labelled alike.
+            atoms.reverse();
+            assert_eq!(label_atoms(&locals, &atoms).is_some(), labelled.is_some());
+        }
+    }
+
+    /// How long compiling a rule of `n` alike branches takes, each
+    /// `(?e :t/v ?xi) (?xi :t/w ?yi)` with `?yi` used once: the shape of a
+    /// select of `n` concept reads (#1186). Run by hand:
+    /// `cargo test --release -p dialog-query --lib -- --ignored --nocapture
+    /// measure_compiling_alike_branches`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    #[ignore = "a measurement, run by hand"]
+    fn measure_compiling_alike_branches() {
+        super::CROSS_CHECK.with(|check| check.set(false));
+        for count in [20usize, 40, 80, 160, 320] {
+            // The first branch's variable is the head's field.
+            let name = |branch: usize| match branch {
+                0 => "v".to_string(),
+                _ => format!("x{branch}"),
+            };
+            let mut when = Vec::new();
+            for branch in 0..count {
+                when.push(json!({
+                    "assert": head("v", "t/v"),
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "v": { "?": { "name": name(branch) } }
+                    }
+                }));
+                when.push(json!({
+                    "assert": head("w", "t/w"),
+                    "where": {
+                        "this": { "?": { "name": name(branch) } },
+                        "w": { "?": { "name": format!("y{branch}") } }
+                    }
+                }));
+            }
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": head("v", "out/v"),
+                "when": when,
+            }))
+            .expect("descriptor parses");
+            super::ORBIT_WORK.with(|work| work.set(0));
+            let start = Instant::now();
+            let rule = descriptor.compile().expect("rule compiles");
+            let took = start.elapsed();
+            eprintln!(
+                "alike branches {count}: compile {took:?}, orbit work {}, {}",
+                super::ORBIT_WORK.with(Cell::get),
+                rule.this()
+            );
+        }
+        super::CROSS_CHECK.with(|check| check.set(true));
+    }
+
+    /// The work of the search's symmetry bookkeeping grows about as the
+    /// square of the number of alike branches, not as its fifth power: a
+    /// select of 160 concept reads took minutes to label (#1186).
+    #[dialog_common::test]
+    fn the_orbit_work_of_alike_branches_grows_about_quadratically() {
+        super::CROSS_CHECK.with(|check| check.set(false));
+        let mut work = Vec::new();
+        for groups in [40, 80, 160] {
+            let (locals, atoms) = branches(groups);
+            super::ORBIT_WORK.with(|work| work.set(0));
+            // Wall time only where a clock runs: the work counted below
+            // is the same on every target.
+            #[cfg(not(target_arch = "wasm32"))]
+            let started = Instant::now();
+            assert!(label_atoms(&locals, &atoms).is_some(), "{groups} label");
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let took = started.elapsed();
+                assert!(
+                    took < Duration::from_secs(120),
+                    "{groups} alike branches took {took:?}"
+                );
+            }
+            work.push(super::ORBIT_WORK.with(Cell::get));
+        }
+        super::CROSS_CHECK.with(|check| check.set(true));
+        // Doubling the branches at most about quadruples the work, where
+        // following each symmetry for each member multiplied it by about
+        // forty.
+        eprintln!("orbit work at 40, 80 and 160 alike branches: {work:?}");
+        for pair in work.windows(2) {
+            assert!(pair[1] <= pair[0] * 6, "work {work:?}");
         }
     }
 }
