@@ -37,6 +37,22 @@ top of 1093c9396 (#1181, #1182, #1184).
 | #1193 | test/permutation-invariance @ 103ce0890 | #1193, draft | red on purpose | lands last |
 | #1202, #1190, #1191, #1197, #1198, #1200, R78.6 | none | issues | not started | owners in the worker table |
 
+Late notes from the previous coordinator (2026-12-22, 09:45 UTC):
+- The follow-ups session reports #1201 merged after the maintainer marked
+  it ready. #1194 has new heads pushed by someone else (21ca50d, b3fc1b2,
+  64c761b); check them before acting on the table's 87a379665.
+- #1179 needs a call before it is ready. For a document word, the
+  prelude's headless rules (`?send`, `(?core …)`, `unless`) now run
+  *after* the word's own clauses instead of before. Under option U,
+  clause order must not change meaning. If this swap changes any result,
+  it is a ghost (written-order selection), and the fix is to make the
+  result independent of the order, not to pick one.
+- The M1.2 session's status note (11493a424) is on `origin/docs-m1.2`
+  (also `wip/docs-m1.2-status-saved`), not on this branch. Merge it here.
+- Saved WIP branches not listed in the table: `wip/m1.2-c5-2` @ e28a8ecc1
+  (C5-2b seed). Already-merged WIP branches can be deleted later:
+  `wip/m1.2-c1-memory`, `wip/m1.2-fs-abandoned-get`, `wip/m1.2-c1-default2`.
+
 ## The goal
 
 Reach the agreed notation (`design/updates/target-notation.md`). All
