@@ -14,6 +14,66 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139; taken
+by agents 2026-12-22, to confirm).
+
+A definition whose every positive member names a layer of its own, or
+reads every layer, `:in _`, is not evaluated within a layer when it is
+read `:in ?layer` with the layer free: each deduction lies in the topmost
+layer it cites. One citing two layers with no order, `session:` and a
+`memory:<name>` the stack holds beside it, say, lies in neither. A single
+such entity failed the whole read with
+`EvaluationError::UnorderedLayers`, for every other row too. That
+deduction now gives no row to such a read, every other row answers, and
+the read reports what it left out.
+
+What this changes for you:
+
+- A read `:in ?layer` answers the rows that lie in a layer. What it left
+  out is in the read's report as `Entry::Unplaced`, once for each rule,
+  relation and set of layers, naming the rule and the layers; a document's
+  read says it as a warning. Rows are not listed one by one.
+- A read naming no layer, naming one, or `:in _` is not affected: it
+  answers such a deduction and reports nothing.
+- An inductive rule whose premise is such a read fires for the rows that
+  lie in a layer. It was set aside. What was left out is under
+  `dialog.rule/set-aside` in `session:`, of the rule that deduced it.
+- What a commit's own write succeeds is elected through the same read, so
+  the write lands. That election does not report what it left out; a query
+  reading the same deduction does.
+- `EvaluationError::UnorderedLayers` is removed: nothing raises it.
+  `dialog_query::source::{LeaveOut, Unplaced}` are new, and a `Scope`, an
+  environment queries run in, provides `LeaveOut`. One with nowhere to
+  report does nothing with it.
+
+Why: which layers a deduction cites is data, and one entity's facts,
+which a peer may have written, must not stop a read from answering the
+rest.
+
+### Breaking: a fold in a named layer folds that layer wherever its definition is read
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
+
+A member of a definition that folds and names its layer, `(?t :todo/tag*
+(count ?n) :in _)`, `:in :memory` or `:in :session`, answered a count of
+`0` when the definition was read `:in :session`. The relation the fold
+is computed into was read in the layer the definition was read in, where
+it holds nothing. It is now read across every layer, since the member's
+own layer has already said what is folded.
+
+What this changes for you:
+
+- Such a member answers the same count, sum or set whatever layer its
+  definition is read in, under `unless` too.
+- A definition holding one has another identity (see compatibility
+  below).
+- A folding member that names no layer still answers `0` in a definition
+  read in a layer other than the primary (#1261).
+
+Why: a wrong answer nothing reports.
+
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
@@ -32,17 +92,24 @@ What this changes for you:
 - A positive, an optional or a negated member `:in _` of a concept, a
   view or a `deduce` reads every layer whatever layer the definition is
   read in. One naming no layer is filled by the layer read, as before.
+  The exception is a relation derived on a cycle of rules: it is not
+  evaluated within a layer, so a member reading one answers what it did
+  before, whichever way it is written (#1148).
 - A deductive rule holding such a member has another identity than the
   same rule naming no layer. So has one whose many-valued or negated
   member names a layer variable nothing else reads, `:in ?layer`: that
   member reads every layer too, and was filled before.
 - A one-valued read of a record by its members, `(?t :rec/one {:a ?x}
-  :in ?layer)`, answers each layer's record where nothing else reads
-  `?layer`, as a read of the whole value does. It elected one across
-  every layer, since the variable was stored as a blank; a rule holding
-  one has another identity.
-- An inductive rule's identity does not change: no read is evaluated
-  within a layer of one, and its premises spell the two alike.
+  :in ?layer)`, and a one-valued keyed read, `(?t :rec/keyed {"k" ?x} :in
+  ?layer)`, answer each layer's value where nothing else reads `?layer`,
+  as a read of the whole value does. They elected one across every layer,
+  since the variable was stored as a blank; a rule holding one has
+  another identity.
+- An `induce` or `effect` whose premise is one of those two reads has
+  another identity too, and fires for each layer's value: it writes one
+  fact a layer, where it wrote the elected one. Every other inductive
+  rule keeps its identity: no read is evaluated within a layer of one, so
+  its premises spell `:in _` and a layer nothing else reads as they did.
 - Read `:in ?layer`, the layer free, a definition whose every positive
   member is `:in _` binds no layer by a member, as one whose every
   positive member names a layer does (#1149): it answers its one
@@ -268,6 +335,19 @@ own; until then it is refused.
 
 #### Compatibility and migration
 
+- These stored rules have another identity in this release, so a document
+  submitted again stores a new rule and the old one stays beside it,
+  answering as it was stored, until it is retracted: a deductive rule
+  with a member written `:in _`; one with a many-valued or an `unless`
+  member naming a layer variable nothing else reads, `:in ?layer`; a rule
+  of either kind with a one-valued read of a record by its members or a
+  one-valued keyed read naming such a variable; and a definition with a
+  member that folds in a layer it names. Two inductive rules left side by
+  side both fire. Retract the old one by its entity, `(retract rule:…)`:
+  the entities a submission reports as installed, `Did::Installed`, are
+  the document's rules, and `(claim (:rule/source any)
+  :dialog.rule/source) (select (?r :rule/source _ :in _))` lists every
+  rule the branch stores. `Branch::upgrade_rules` does not do it.
 - A rule whose member reads every layer, `:in _`, stores the member's
   `in` as `{"?": {}}`; one naming no layer stores no `in`, as every rule
   body stored before does, so no stored rule changes its identity or its
@@ -276,9 +356,7 @@ own; until then it is refused.
   replica sets the rule aside as it does any body of that format. A
   replica on a build of `main` between the two releases reads the
   spelling as no layer named, so the body is not the one its identity
-  names, and holds it without running it. A rule such a build stored for
-  a member written `:in _` names no layer: retract it and submit the
-  document again. Nothing else to run.
+  names, and holds it without running it. Nothing else to run.
 - Nothing a replica stores changes, and nothing is rewritten. Claims
   are the checking session's; a stored rule keeps deriving into the
   attribute it names. A document of the refused kind that an earlier
@@ -659,9 +737,8 @@ What this changes for you:
   member in the layer it names, and its deduction lies in the layer read.
   It answered only where its deduction's topmost cited layer was the one
   read, so an unmarked read answered nothing; a body citing two layers
-  no stack orders no longer fails such a read with
-  `EvaluationError::UnorderedLayers` (read `:in ?layer` with the layer
-  free, or `:in _`, it still does). This is a change to `dialog-query`
+  no stack orders no longer fails such a read (read `:in ?layer` with the
+  layer free, it is left out and reported). This is a change to `dialog-query`
   (`DeductiveRule::within_layer`). The named-layer and the free-layer
   reads disagree: `:todo/pinned`, whose one member reads `:in :memory`,
   read `:in :session` answers the primary's title in the session, while
@@ -1062,8 +1139,8 @@ What this changes for you:
 - Such a read of a body naming no layer no longer fails with
   `EvaluationError::UnorderedLayers` where the facts lie in two layers
   with no order: it answers in neither. A body whose premises each name
-  their own layer is not evaluated within the read's layer, and still
-  raises it.
+  their own layer is not evaluated within the read's layer: such a
+  deduction is left out of the read and reported.
 - A member negated with `unless` and naming no layer, read in a layer,
   tests that layer alone: a block written in the session no longer hides
   the deduction read `:in :memory`. A bare read tests every layer as
@@ -6530,9 +6607,8 @@ What this changes for you:
   under `unless` and a formula cite no layer, and a premise that is
   itself deduced cites the layer inferred for it. Two layers above the
   primary (two session layers, a session layer and a channel) have no
-  order: a read that binds or narrows the layer of a deduction citing
-  both fails with the new `EvaluationError::UnorderedLayers`; a read
-  that asks no layer reads it.
+  order: a read that binds or narrows the layer leaves a deduction citing
+  both out and reports it; a read that asks no layer reads it.
 - A relation derived on a cycle of rules is read by its fixpoint, whose
   rows keep no layer or deduction: an attribute read of one that names a
   layer, a cause, a pick or `deduced` is refused with an evaluation

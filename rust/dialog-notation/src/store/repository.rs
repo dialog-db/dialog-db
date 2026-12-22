@@ -129,6 +129,7 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
                 ),
                 reason: reason.to_string(),
             },
+            Entry::Unplaced(unplaced) => LeftOut::Other(unplaced.to_string()),
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

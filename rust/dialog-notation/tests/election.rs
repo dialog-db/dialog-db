@@ -94,20 +94,25 @@ impl Replica {
 
     /// The rows `select` answers, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        Ok(self.warned(select).await?.0)
+    }
+
+    /// The rows `select` answers, sorted, and what is said of what its
+    /// read left out.
+    async fn warned(&self, select: &str) -> Result<(Vec<String>, Vec<String>)> {
         let checked = check(&mut self.analyzer.clone(), select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
         let mut rows = Vec::new();
-        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
-            .await
-            .forms
-        {
+        let answers = dialog_notation::answer(&self.stack, &checked, &self.operator).await;
+        for form in answers.forms {
             let answered = form.answered?;
             rows.extend(answered.iter().map(ToString::to_string));
         }
         rows.sort();
-        Ok(rows)
+        let warned = answers.diagnostics.into_iter();
+        Ok((rows, warned.map(|warning| warning.message).collect()))
     }
 
     /// `select`, a select of a shaped rule's value, subscribed.
@@ -1338,22 +1343,90 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     Ok(())
 }
 
-/// Whether `error`, or an error it was caused by, is the engine's
-/// refusal of a deduction citing two layers with no order between them.
-fn unordered(error: &anyhow::Error) -> bool {
+/// Whether `error`, or an error it was caused by, is a recursion's failure
+/// to end as it ran.
+fn diverged(error: &anyhow::Error) -> bool {
     use dialog_notation::live::LiveError;
     use dialog_query::error::EvaluationError;
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<LiveError>(),
             Some(LiveError::Evaluation(
-                EvaluationError::UnorderedLayers { .. }
+                EvaluationError::FixpointDivergence { .. }
             ))
         ) || matches!(
             cause.downcast_ref::<EvaluationError>(),
-            Some(EvaluationError::UnorderedLayers { .. })
+            Some(EvaluationError::FixpointDivergence { .. })
         )
     })
+}
+
+/// A deduction that lies in no one layer gives no row to a read asking
+/// for its layer, and costs that read no other row: `t:1`'s title is in
+/// `memory:a` and its tag in `memory:b`, which have no order, so a
+/// definition of members `:in _` read `:in ?l` answers `t:2` and warns
+/// that it left something out, whichever fact was written first. A read
+/// naming a layer evaluates the definition within it, and one `:in _`
+/// asks for no layer: both answer every row and warn of nothing. So too a
+/// body whose members name the two layers themselves.
+#[dialog_common::test]
+async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
+    let split = [
+        r#"(assert (t:1 :todo/title "split" :in memory:a))"#,
+        r#"(assert (t:1 :todo/tag* "s" :in memory:b))"#,
+    ];
+    let mut said = Vec::new();
+    for writes in [split, [split[1], split[0]]] {
+        let mut replica = Replica::open(
+            r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/tag* text) :app.todo/tag)
+(claim (:h/named* text) :app.h/named)
+(concept (?t :h/any* {:x ?x :y ?y}) (?t :todo/title ?x :in _) (?t :todo/tag* ?y :in _))
+(deduce (?t :h/named* ?x)
+  (?t :todo/title ?x :in memory:a) (?t :todo/tag* _ :in memory:b))
+(deduce (?t :h/named* ?x)
+  (?t :todo/title ?x :in :memory) (?t :todo/tag* _ :in :memory))"#,
+        )
+        .await?;
+        replica
+            .write(r#"(assert (t:2 :todo/title "fine")) (assert (t:2 :todo/tag* "ok"))"#)
+            .await?;
+        for write in writes {
+            replica.write(write).await?;
+        }
+        let one = r#"(t:1 :h/any* {:x "split" :y "s"})"#;
+        let two = r#"(t:2 :h/any* {:x "fine" :y "ok"})"#;
+        let (rows, warned) = replica
+            .warned("(select (?t :h/any* {:x ?x :y ?y} :in ?l))")
+            .await?;
+        assert_eq!(rows, [two]);
+        assert!(!warned.is_empty(), "what is left out is reported");
+        for warning in &warned {
+            assert!(
+                warning.contains("may answer fewer rows")
+                    && warning.contains("in memory:a and in memory:b, which have no order"),
+                "{warning}"
+            );
+        }
+        said.push(warned);
+        for layer in ["", ":in _", ":in :memory", ":in memory:a", ":in :session"] {
+            let select = format!("(select (?t :h/any* {{:x ?x :y ?y}} {layer}))");
+            let (rows, warned) = replica.warned(&select).await?;
+            assert_eq!(rows, [one, two], "read {layer}");
+            assert_eq!(warned, Vec::<String>::new(), "read {layer}");
+        }
+        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in ?l))").await?;
+        assert_eq!(rows, [r#"(t:2 :h/named* "fine")"#]);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in _))").await?;
+        assert_eq!(
+            rows,
+            [r#"(t:1 :h/named* "split")"#, r#"(t:2 :h/named* "fine")"#]
+        );
+        assert_eq!(warned, Vec::<String>::new());
+    }
+    assert_eq!(said[0], said[1], "whichever fact was written first");
+    Ok(())
 }
 
 /// A deduced relation whose premises read facts written in two layers no
@@ -1364,16 +1437,16 @@ fn unordered(error: &anyhow::Error) -> bool {
 /// deduced relation read `:in` a layer is evaluated within that layer,
 /// taken by agents 2026-12-19, to confirm): the rank is not there,
 /// so the select answers nothing and the view's subscription polls, where
-/// both failed with `EvaluationError::UnorderedLayers` before; with a rank
+/// both failed before; with a rank
 /// written in `memory:a` too, the select answers the card. The same
 /// relation read `:in _` answers the card across the layers (read naming
 /// no layer, it read so too until decision A' of 2026-12-20; it reads the
 /// primary now, which holds nothing of it).
 ///
 /// The same deduction with each premise naming its own layer, the two
-/// unordered, failed when it ran, with `EvaluationError::UnorderedLayers`
+/// unordered, lies in no one layer
 /// (`design/notation-integration.md` §5, "A deduction citing two
-/// unordered layers, read `:in ?l`"). Read in a named layer it is now
+/// unordered layers, read `:in ?l`"). Read in a named layer it is
 /// evaluated within that layer too, each member in the layer it names
 /// (decision A', taken by agents 2026-12-20, to confirm: a read naming no
 /// layer names the primary, so a body pinned to its own layers must answer
@@ -1457,35 +1530,26 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
-/// concept `:todo/placed*` read `:todo/card`, a deduction whose premises
-/// each name their own layer, the two unordered, in a layer `?l` that
-/// nothing binds, and so fail whenever they run, with the engine's
-/// `EvaluationError::UnorderedLayers`. The concept is selected `:in
-/// ?layer` for the tripwire: read in a named layer it would be evaluated
-/// within that layer, and answer (decision A' of 2026-12-20, as
-/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`
-/// pins). Beside them, in one document, a view of other markup over the
-/// same facts, `:todo/plain`, is subscribed alone. Commits that would
-/// make the tripwires fail land, the subscription's polls answer and fold
-/// to what a select answers, and nothing of either tripwire surfaces,
-/// while selecting each of them fails as it should.
+/// concept `:todo/placed*` read `:todo/climb*`, which a rule derives from
+/// itself plus one, and so fail whenever they run once it holds a number,
+/// with the engine's `EvaluationError::FixpointDivergence`. Beside them, in one document, a view of
+/// other markup over the same facts, `:todo/plain`, is subscribed alone.
+/// Commits that would make the tripwires fail land, the subscription's
+/// polls answer and fold to what a select answers, and nothing of either
+/// tripwire surfaces, while selecting each of them fails as it should.
 #[dialog_common::test]
 async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<()> {
     let mut replica = Replica::open(
         r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(claim (:todo/card {:title text :rank integer}) :app.todo/card)
-(claim (:app/layer entity) :app.app/layer)
+(claim (:todo/climb* integer) :app.todo/climb)
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
-(claim (:todo/placed* {:title text}) :app.todo/placed)
-(deduce (?t :todo/card {:title ?title :rank ?r})
-  (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
-(view/html (?t :todo/page [:ul ... #{[:li ?title]}])
+(claim (:todo/placed* {:at integer}) :app.todo/placed)
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
-  (?t :todo/card {:title ?title} :in ?l))
-(concept (?t :todo/placed* {:title ?title})
-  (?t :todo/card {:title ?title} :in ?l))
+  (?t :todo/climb* ?n))
+(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
@@ -1495,15 +1559,12 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     replica
         .write(
             r#"(assert (t:1 :todo/title "A" :in memory:a))
-(assert (t:1 :todo/rank 1 :in memory:b))
-(assert (cfg:main :app/layer memory:a))"#,
+(assert (t:1 :todo/climb* 1))"#,
         )
         .await?;
     plain.poll(&replica).await?;
     assert_eq!(plain.value(), "{:html [:h1 \"A\"]}");
-    replica
-        .write(r#"(assert (t:1 :todo/rank 2 :in memory:b))"#)
-        .await?;
+    replica.write(r#"(assert (t:1 :todo/climb* 5000))"#).await?;
     plain.poll(&replica).await?;
     assert_eq!(
         replica.rows("(select (t:1 :todo/plain ?v))").await?,
@@ -1511,11 +1572,11 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     );
     for tripwire in [
         "(select (?t :todo/page {:html ?h}))",
-        "(select (?t :todo/placed* {:title ?x} :in ?layer))",
+        "(select (?t :todo/placed* {:at ?x}))",
     ] {
         let selected = replica.rows(tripwire).await;
         assert!(
-            selected.as_ref().is_err_and(unordered),
+            selected.as_ref().is_err_and(diverged),
             "{tripwire} fails when it runs: {selected:?}"
         );
     }

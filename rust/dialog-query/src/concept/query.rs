@@ -32,7 +32,7 @@ use crate::rule::deductive::within::{LAYER, Within};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
-use crate::source::SelectRules;
+use crate::source::{LeaveOut, SelectRules, Unplaced};
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
@@ -49,7 +49,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
-use std::iter;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1710,6 +1709,9 @@ impl ConceptQuery {
                     }
                 };
                 let mut candidates: Vec<Candidate> = Vec::new();
+                // The deductions of this input that lie in no one layer,
+                // which a read asking for the layer leaves out.
+                let mut left_out: BTreeSet<Unplaced> = BTreeSet::new();
                 for (index, conjunction) in conjunctions.into_iter().enumerate() {
                     // The installed head this conjunction evaluates, if it
                     // is not the stored scan's.
@@ -1762,7 +1764,14 @@ impl ConceptQuery {
                                 let spelled = spelled_layer(recall.layer.as_deref(), row);
                                 let layer = match within_layer(in_layer, &spelled, row) {
                                     Some(layer) => primary_as_none(Some(layer)),
-                                    None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
+                                    None => match candidate_layer(spelled, row.cited_layers(), asks_layer) {
+                                        Ok(layer) => layer,
+                                        Err(NoOneLayer) => {
+                                            let rule = head.and_then(|at| planned.planned().nth(at));
+                                            left_out.insert(unplaced(rule, relation_name(), row));
+                                            continue;
+                                        }
+                                    },
                                 };
                                 lie_in(&mut standing, layer);
                                 candidates.push(Candidate {
@@ -1817,7 +1826,14 @@ impl ConceptQuery {
                                         let spelled = spelled_layer(write_layer, &row);
                                         let layer = match within_layer(in_layer, &spelled, &row) {
                                             Some(layer) => primary_as_none(Some(layer)),
-                                            None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
+                                            None => match candidate_layer(spelled, row.cited_layers(), asks_layer) {
+                                                Ok(layer) => layer,
+                                                Err(NoOneLayer) => {
+                                                    let rule = head.and_then(|at| planned.planned().nth(at));
+                                                    left_out.insert(unplaced(rule, relation_name(), &row));
+                                                    continue;
+                                                }
+                                            },
                                         };
                                         lie_in(&mut standing, layer);
                                         (standing, layer, true)
@@ -1847,12 +1863,11 @@ impl ConceptQuery {
                     {
                         continue;
                     }
-                    let layer = candidate_layer(
-                        None,
-                        iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
-                        asks_layer,
-                        &relation_name,
-                    )?;
+                    // A fold cites the one fact it chose, or none, so it
+                    // lies in that fact's layer, or in the primary.
+                    let layer = primary_as_none(
+                        folded.standing.as_ref().and_then(|standing| standing.layer),
+                    );
                     candidates.push(Candidate {
                         entity: encode_value_owned(this),
                         this: this.clone(),
@@ -1867,6 +1882,9 @@ impl ConceptQuery {
                         deduced: true,
                         source: Source::Folded,
                     });
+                }
+                if !left_out.is_empty() {
+                    Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
                 }
                 if let Some(kind) = &declared {
                     candidates.retain_mut(|candidate| read_as(kind, &mut candidate.value));
@@ -2859,25 +2877,43 @@ pub(crate) fn deduced_layer(
 }
 
 /// [`deduced_layer`] for a candidate of a read: a deduction citing two
-/// layers with no order between them is refused when the read binds or
-/// narrows the layer (`asks_layer`), which no layer would answer
-/// truthfully, and otherwise lies in the first of them, which nothing
-/// reads.
+/// layers with no order between them lies in no layer a read binding or
+/// narrowing the layer (`asks_layer`) could answer truthfully, so it is no
+/// candidate of that read (`Err`), which leaves it out and says so
+/// ([`unplaced`]). For any other read it lies in the first of them, which
+/// nothing reads.
 #[inline]
 fn candidate_layer(
     spelled: Option<Entity>,
     cited: impl IntoIterator<Item = Option<LayerId>>,
     asks_layer: bool,
-    relation: &dyn Fn() -> String,
-) -> Result<Option<LayerId>, EvaluationError> {
+) -> Result<Option<LayerId>, NoOneLayer> {
     match deduced_layer(spelled, cited) {
         Ok(layer) => Ok(layer),
         Err((first, _)) if !asks_layer => Ok(Some(first)),
-        Err((first, second)) => Err(EvaluationError::UnorderedLayers {
-            relation: relation(),
-            first: first.entity().to_string(),
-            second: second.entity().to_string(),
-        }),
+        Err(_) => Err(NoOneLayer),
+    }
+}
+
+/// A candidate citing layers with no order between them, for a read that
+/// asks for its layer.
+struct NoOneLayer;
+
+/// What a read reports of the candidate `row`, a deduction of `relation`
+/// by `rule` that lies in no one layer ([`NoOneLayer`]): every layer it
+/// cites, by name, so what is reported does not depend on the order its
+/// facts were read in.
+#[cold]
+fn unplaced(rule: Option<&DeductiveRule>, relation: String, row: &Match) -> Unplaced {
+    let layers: BTreeSet<Entity> = row
+        .cited_layers()
+        .filter_map(primary_as_none)
+        .map(LayerId::entity)
+        .collect();
+    Unplaced {
+        rule: rule.and_then(DeductiveRule::source_identity),
+        relation,
+        layers: layers.into_iter().collect(),
     }
 }
 

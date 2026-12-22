@@ -26,6 +26,7 @@ use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
+use dialog_query::source::Unplaced;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
@@ -47,6 +48,10 @@ pub enum Entry {
         /// Why it did not compile.
         reason: RuleError,
     },
+    /// Deductions left out of a read asking for their layer, because each
+    /// cites facts of layers with no order between them and so lies in no
+    /// one layer. The rest of what their rule deduces took part.
+    Unplaced(Unplaced),
 }
 
 /// What a query left out, so far: shared by the query and every reader,

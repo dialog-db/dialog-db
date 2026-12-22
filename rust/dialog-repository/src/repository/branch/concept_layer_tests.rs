@@ -17,10 +17,11 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Relation as CorpusRelation, Statement as _, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::source::Unplaced;
 use dialog_query::{
     AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters,
     Premise, Proposition, Relation, Term,
@@ -30,12 +31,14 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Stack, session_layer};
+use crate::{Entry, Stack, session_layer};
 
 use super::rule_layer_tests::rule_facts;
 
 /// The relation the concept's body reads, one value a subject.
 const TITLE: &str = "probe.layer/title";
+/// The other relation [`every_layer_pair`] reads.
+const TAG: &str = "probe.layer/tag";
 /// The relation the concept's rule concludes, one value a subject.
 const SHOWN: &str = "probe.layer/shown";
 
@@ -68,6 +71,21 @@ fn every_layer_rule() -> Result<DeductiveRule> {
             "assert": { "the": { "symbol:": TITLE }, "cardinality": "one" },
             "where": { "of": variable("this"), "is": variable("shown"), "in": { "?": {} } }
         }]
+    }))?)
+}
+
+/// A concept of [`SHOWN`] from [`TITLE`] beside [`TAG`], each member
+/// reading every layer.
+fn every_layer_pair() -> Result<DeductiveRule> {
+    let member = |the: &str, value: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": variable(value), "in": { "?": {} } }
+        })
+    };
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "shown": { "the": SHOWN, "as": "text:" } } },
+        "when": [member(TITLE, "shown"), member(TAG, "tag")]
     }))?)
 }
 
@@ -296,4 +314,82 @@ async fn it_reads_a_peers_rule_of_every_layer_across_them_on_a_filesystem_branch
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     every_layer_scenario(&session, &peer).await
+}
+
+/// A peer's rule whose members each read every layer, over an entity whose
+/// title is in one session layer and whose tag is in another, which have
+/// no order: that deduction lies in no one layer. A read binding the layer
+/// leaves it out and says so, naming the rule and the two layers, and
+/// answers `id:c`, whose facts are both in the primary; one naming no
+/// layer, or one layer, answers both and reports nothing (#1139). The read
+/// failed whole before, for `id:c` too, once such facts lay beside it.
+async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule = every_layer_pair()?;
+    let stack = peered(session, peer, &rule).await?;
+    let of = |the: &str, of: &str, is: &str| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            the: Relation::from(the.parse::<CorpusRelation>()?),
+            of: of.parse()?,
+            is: Value::String(is.into()),
+            cardinality: Some(Cardinality::One),
+        })
+    };
+    let layers: [Entity; 2] = ["session:a".parse()?, "session:b".parse()?];
+    stack
+        .transaction()
+        .assert(of(TITLE, "id:c", "whole")?)
+        .assert(of(TAG, "id:c", "t")?)
+        .assert(of(TITLE, "id:b", "split")?.at(layers[0].clone()))
+        .assert(of(TAG, "id:b", "t")?.at(layers[1].clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let read = async |layer: Option<Json>, select: &[&str]| -> Result<(Vec<String>, Vec<Entry>)> {
+        let premise = concept_read(layer.clone())?;
+        let query = PremiseQuery::new(vec![premise.clone()], select.iter().copied())?;
+        let (_, report) = stack
+            .query()
+            .select(query)
+            .perform(session)
+            .try_report()
+            .await?;
+        Ok((
+            answered(&stack, session, premise, select).await?,
+            report.entries(),
+        ))
+    };
+    let (rows, left_out) = read(Some(variable("where")), &["this", "shown", "where"]).await?;
+    assert_eq!(rows, ["id:c whole memory:"]);
+    assert_eq!(
+        left_out,
+        [Entry::Unplaced(Unplaced {
+            rule: Some(rule.this()),
+            relation: SHOWN.to_string(),
+            layers: layers.to_vec(),
+        })]
+    );
+    for layer in [None, Some(json!("memory:")), Some(json!("session:"))] {
+        let (rows, left_out) = read(layer.clone(), &["this", "shown"]).await?;
+        assert_eq!(rows, ["id:b split", "id:c whole"], "read in {layer:?}");
+        assert_eq!(left_out, [], "read in {layer:?}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_a_peers_deduction_in_no_one_layer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    unplaced_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_leaves_out_a_peers_deduction_in_no_one_layer_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_out_a_peers_deduction_in_no_one_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    unplaced_scenario(&session, &peer).await
 }

@@ -701,6 +701,15 @@ impl DeductiveRule {
         }
     }
 
+    /// The identity of the stored rule this one runs for: its own, or,
+    /// for a head split from a rule concluding several, or a rule
+    /// rewritten within a layer, that rule's. `None` for a concept's own
+    /// rule, which the engine builds.
+    pub(crate) fn source_identity(&self) -> Option<Entity> {
+        let source = self.origin().map_or(self, |origin| &origin.rule);
+        source.plan_key().map(|(identity, _)| identity)
+    }
+
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
