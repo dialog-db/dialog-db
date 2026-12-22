@@ -651,7 +651,7 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
-    let bare = resolve::bare_type(&head.form, &core.when, relations);
+    let bare = resolve::bare_type(&head.form, &core.when, relations).map(Box::new);
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {

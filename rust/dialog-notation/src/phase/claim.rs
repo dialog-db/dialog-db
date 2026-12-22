@@ -544,7 +544,7 @@ pub struct Claim {
     /// record of no members there, which types no read and keeps the
     /// identity of a rule that reads it, and what a read binds is checked
     /// by this ([`reads`](Self::reads)).
-    pub(crate) bare: Option<Type>,
+    pub(crate) bare: Option<Box<Type>>,
 }
 
 impl Claim {
@@ -552,7 +552,7 @@ impl Claim {
     /// or of a concept that concludes a variable, the variable's
     /// ([`bare`](Self::bare)).
     pub(crate) fn reads(&self) -> &Type {
-        self.bare.as_ref().unwrap_or(&self.value)
+        self.bare.as_deref().unwrap_or(&self.value)
     }
 
     /// Take `other` as one more definition of this concept: where either
@@ -560,7 +560,7 @@ impl Claim {
     /// so it is of the type they share, or `any`, whichever is met first.
     pub(crate) fn join(&mut self, other: &Claim) {
         if (self.bare.is_some() || other.bare.is_some()) && self.reads() != other.reads() {
-            self.bare = Some(Type::Any);
+            self.bare = Some(Box::new(Type::Any));
         }
     }
 
