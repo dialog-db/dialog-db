@@ -14,6 +14,80 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
+
+[#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
+[#1232](https://github.com/dialog-db/dialog-db/issues/1232).
+
+The core reads `(unless …)` among a rule's premises and writes once what a
+top-level `(assert FACT)` or `(retract FACT)` says; none of them is a rule
+of the prelude any more. A fact written with no subject, `(:todo/note
+{:text "x"})`, is of the entity its relation and value derive, and one
+place in the compiler gives it that entity: in a rule's head, in a
+top-level `assert`, as a command on its own and in a markup handler. A
+fact on its own at the top level is only a command, a relation whose name
+ends in `!`.
+
+What this changes for you:
+
+- **Rewrite** the `:unless` key of a core form as premises of its
+  `:when`: `{:when #{P} :unless #{Q R} …}` is `{:when #{P (unless Q)
+  (unless R)} …}`. The key is refused, `Error::Retired`. A rule about
+  syntax says its tests the same way.
+- **Rewrite** `(assert* [F G])` as `(assert F) (assert G)`, and `retract*`
+  alike. The starred forms are refused, `Error::Retired`; with premises
+  they are refused as before, `Error::PremisedWrite`.
+- **Rewrite** a fact on its own that is no command, `(:todo/title "x")`,
+  as `(assert (:todo/title "x"))`. It is refused, `Error::Bare`, and so is
+  one with a subject, which was refused as `Error::Unknown`. A command
+  with no subject, `(:todo/add! {…})`, is sent on its own as before, and
+  the same one twice in a submission is one.
+- `Error` has two new variants, `Bare(form)` and `Retired(form,
+  instead)`: a `match` that lists every variant needs an arm for each. The
+  analyzer's rows of refusals say `bare` and `retired`.
+- `phase::Kind` has two new variants, `Assert` and `Retract`. `phase::expand`
+  gives a top-level write as `(assert FACT)`, not as an `induce` with no
+  premises, and takes no step to; `phase::handler::send` and the primitive
+  form of a send say the entity itself, not a premise that derives it.
+  `syntax/expand` answers so too. What must not hold prints as `(unless P)`
+  in `:when`.
+- A refusal of a fact with no subject says the fact as written, not
+  `(?invocation :todo/note …)`, and one that leaves a variable open says
+  so in place of Dialog-DB's own error. So does a top-level write whose
+  entity is a variable, `(assert (?t :todo/title "x"))`, which said only
+  the domain.
+- `(assert FACT)` takes a primitive fact, `(:memory claim/one {…})`, as
+  `induce` does.
+- A rule about syntax is for a word: `phase::Rule::read` refuses one whose
+  pattern applies none, `(expand ?form)`. A document's was refused
+  already. `phase::Rules::rules` gives each word's clauses and nothing
+  after them.
+- A rule is no longer limited to about thirty `(unless …)`, more of which
+  were refused, `Error::Endless`. It is compiled in a time linear in how
+  many, in the notation and in the planner, which plans every rule as it
+  did. Reading a rule of a few hundred premises, of any kind, can overflow
+  the stack, as it did before
+  ([#1277](https://github.com/dialog-db/dialog-db/issues/1277)).
+
+Why: rules with no word were tried at every form there is, and one of
+them took a step of the expansion for each `unless`, so the bound on how
+many steps a form may take was a limit on how many a rule could have. The
+four rules for a fact with no subject and the Rust for handlers beside
+them were one decision written five times.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes, and nothing is rewritten. A
+  rule keeps what must not hold as it did, and every rule keeps its
+  identity: the rule each written form of the prelude compiles to is
+  pinned (`tests/prelude_identities.rs`), so a rule an older release
+  stored is the one this release compiles, and it keeps answering. An
+  older release reads what this one writes.
+- A command and any other fact with no subject derive the entity they did.
+- Notation text kept by an app, a script or a page that sends facts, is
+  checked again each time it is submitted: rewrite the four spellings
+  above in it.
+
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -52,8 +126,7 @@ What this changes for you:
   not hold, the least by its written form is named. A rule writing `?n`
   into a `text` claim, with `?n` read as `integer` and then as
   `float32`, was refused for `integer`, and for `float32` with the two
-  reads swapped; it is refused for `float32` in both orders. What `=`
-  ties bind a variable to is not yet alike in every order (#1202).
+  reads swapped; it is refused for `float32` in both orders.
 - The variants, `Error::Unsupported` and `Error::Mistyped`, are as
   before, and so is what is refused.
 
@@ -133,6 +206,12 @@ can replace. One author's later definition is an edit, and replaces.
 
 #### Compatibility and migration
 
+- The relation a select's head fold is laid in has another name. It is
+  laid over the select alone and never stored or synced, so nothing is
+  rewritten, an older release reads what this one writes, and there is
+  nothing to run. What ties bind a variable to is asked where a document
+  is checked: a rule already stored answers as before, and a document
+  checked again may be refused as the entry on `=` ties says.
 - Nothing stored is rewritten. Rules about syntax are not stored until a
   later pull request in this release (rules about syntax are stored and
   synced in 0.6, R33): until then a document's macros live in the
@@ -1164,6 +1243,100 @@ in").
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
+### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
+
+[#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
+#1011, #1129, #1245).
+
+Three faults of the rule engine:
+
+- A premise is read by an entity, by a layer, by a claim's cause, and a
+  direct read by its relation. A rule holding a constant of another kind
+  there, `"the": "p/b"` where `{"symbol:": "p/b"}` was meant or `"this": 5`,
+  compiled and committed, and then failed every read of what it concluded,
+  the rows of every other rule and stored fact among them. An induction
+  could fail every commit that woke it. It is now refused as it compiles.
+- A `type` constraint of integers alone bounded below by a number that is
+  not negative, `{"type": {"int": {}}, ">=": 5}`, admitted nothing.
+- A rule that needs a relation derived (`needing`) lost the need when it
+  was written as JSON or as its descriptor, and came back as another rule.
+  `Branch::upgrade_rules` renames a rule's layer that way.
+
+What this changes for you:
+
+- New: `TypeError::UnreadableConstant { slot, value, expected }`, raised
+  under `when` or `unless` for a constant of another type than the slot it
+  stands in takes: the relation (a symbol), the entity, the layer or the
+  `cause` (a byte string) of a direct read, `this` of a concept, and the
+  layer a field of a concept is read in, whether the field names it or a
+  parameter does. A `cause` that is no byte string was ignored by some
+  reads, and is refused in all. An induction whose `the` is no constant
+  relation is refused as before, `TypeError::UnnamedRelation`.
+- Under `unless`, a value of another type that reaches such a slot through
+  a variable matches nothing, so the premise denies nothing. A deduction
+  failed its reads for it, where the slot is `this` of a concept, the
+  parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
+  direct read of cardinality one, or the `of` of a direct read of a derived
+  relation. Two faults
+  like it remain: some values that reach a slot through a variable under
+  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
+  deduction writing about a value that is no entity
+  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
+  the reads.
+- A `type` constraint of integers counts a natural among them. A rule
+  demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
+  an integer or as a natural, and so does one demanding `{int}` beside a
+  `>= 0` of its own. Each derives it as a natural, as any variable a
+  comparison proves non-negative is read. The bound of a type still holds
+  no value back: `{int} >= 5` derives a stored 0 too. Write the comparison
+  as a premise of its own to have it hold.
+- Over a field declared `natural:`, `{int}`, `{int} >= -5`, `{int} <= 9`
+  and `{int}` beside `{uint}` derive what the field reads, where they
+  derived nothing.
+- Under `unless`, `{int}` now leaves out a value stored as a natural,
+  which it let through while `{int}` under `when` took it. A rule
+  demanding `{uint}` `unless` `{int}` derives nothing.
+- `InductiveRule::descriptor`, `InductiveRule::canonical_descriptor`,
+  `DeductiveRule::definition` and `DeductiveRule::canonical_descriptor`
+  carry `needs`, as does the JSON of either rule. A deduction of one
+  concept that needs a relation is written as its set of writes, since a
+  concept's descriptor has no place for a need.
+  `InductiveRule::concept_descriptor` is `None` for a rule that needs a
+  relation or is named as an effect.
+
+Why: what a check accepts must run, and a peer's rule must not fail a
+replica's reads or its commits; this closes the constants a rule writes. A
+rule's identity is what it says, so
+writing it out and reading it back may not change it.
+
+#### Compatibility and migration
+
+- A replica may hold a rule, its own or a peer's, that reads through a
+  constant naming nothing. A deduction of the kind failed the reads of what
+  it concludes, and an induction could stop the replica's commits. Either
+  is set aside and reported under `dialog.rule/invalid` and
+  `dialog.rule/error`, and the reads and the commits work again. Nothing
+  is rewritten.
+- Two kinds of such a rule answered, and are set aside too, so they answer
+  nothing now. One has a constant `cause` that is no byte string, in a read
+  that ignored it. The other has a `this` that is no entity, under
+  `unless`, in a concept whose field is of cardinality many, is given a
+  constant value or conforms to a concept: the premise denied nothing.
+- An induction with a value through a variable, under `unless`, in a slot
+  that does not take it, committed and wrote nothing for such a row where
+  the slot is `this` of a concept, the parameter naming a field's layer,
+  the `of`, `in` or `cause` of a direct read of cardinality one, or the
+  `of` of a direct read of a derived relation. It writes for the row now,
+  from the next commit that wakes it.
+- A stored rule demanding or denying an integer type keeps its body and
+  its identity and answers as above. A rule keeps the body and the
+  identity it had, one that needs a relation derived among them, so an
+  older release reads of them what it read before. Nothing to run.
+- `Branch::upgrade_rules` renames a rule that needs a relation to the
+  identity of the rule with its need; a build before this one renamed it to
+  the identity of the rule without. Two replicas that upgrade the same rule
+  with the two builds hold two rules, one of them needing nothing.
+
 ### `(retract (s :a _))` retracts every fact it matches
 
 [#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
@@ -1349,6 +1522,124 @@ would refuse is refused at the check.
   describes. v0.5.0, and a build of this line from before #1125, cannot
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
+
+### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
+
+[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
+[#1202](https://github.com/dialog-db/dialog-db/issues/1202).
+
+A variable tied to two values, `(?n = ?a) (?n = ?b)`, was taken to hold
+what the tie written first gave it. So one program was accepted in one
+order of its premises and refused in another, or refused for different
+reasons. It now holds what all the ties give it at once, as a variable
+two premises read already did. Kinds it is given are met: a natural and
+an integer are a natural. A bound that is no one type, such as a
+quotient, which is some float, or a number written out, is kept beside
+the others, and a use of the variable has to fit each. The same goes for
+what formulas and folds make a variable.
+
+What this changes for you:
+
+- A program accepted in every order of its premises is accepted as
+  before, with the same answers. One this check accepted in some orders
+  and refused in others now has one verdict from it. Accepted now:
+  - `?n` tied to a natural and to an integer, folded by a select's head
+    or sent by a view's handler into a `natural`. So is one tied to an
+    integer and a float, into an `integer`.
+  - `?n` made by a sum, a `text/length` or a rounding that fits the
+    claim, and by a `coalesce` of a wider number: a sum of naturals
+    beside `({:source ?d :fallback 0} coalesce ?n)` of an integer, into
+    a `natural`.
+- Refused now with `Error::Mistyped`, where some orders were accepted:
+  - `?n` tied to a float and to a natural or an integer, folded or sent
+    into a `float`. Fold or send the variable the float is read into, or
+    use a claim of the narrower type.
+  - `?n` tied to an integer and to a number written out, `(?n = 5)`,
+    folded or sent into a `float` or a `natural`. Use a variable read as
+    that type.
+  - `?n` tied to an `any` read and to a number written out or what a
+    formula makes, into a claim that number does not fit, a `text` say.
+    Use the variable of the `any` read, untied.
+  - A declared `float` tied to a quotient or to a number written out,
+    into a `float32`: declare the field `float`.
+  - `?n` made by a formula or a constant that fits the claim and by
+    another that does not, in a rule's write as in a fold or a send:
+    `text/length` and a quotient of naturals into a `float32`,
+    `(?n = 5)` and `text/length` into a `float`, `(?n = 1.5)` and a sum
+    of integers into an `integer`, `text/length` and a `coalesce` of a
+    float into a `float`. Give each its own variable and write the one
+    the claim takes.
+- `?n` tied to an integer, or a text, and to a boolean, folded into an
+  `integer`, is `Error::Mistyped` naming the boolean, never
+  `Error::Refused` for another premise. Others refused in every order,
+  as `Error::Mistyped` in some and `Error::Unsupported` in the rest, are
+  one of the two in every order.
+- Two sums that make one variable, or are tied to one, are both what it
+  is: one of naturals and one of integers fit a `natural` and not an
+  `integer`.
+- Arithmetic over a variable tied to reads of two number types it cannot
+  compute as one, `?n` an integer and a float, is `Error::Unsupported` in
+  every order. One tied to what is no number, a text or a set, is
+  `Error::Mistyped` in every order. The refusal says the same premise and
+  lists the types in the same order whatever is written first.
+  Several premises alike but for their variables' names are counted and
+  their form is said, as a head fold's refusal does.
+- A rule Dialog-DB refuses for a formula two of whose cells conflict
+  says the first of them by name. It said whichever cell the process
+  held first, so one document was refused with another message from one
+  run to the next.
+
+- An `=` with a list reads alike whichever side the list is on. A
+  select whose head folds took `(?x = [1 2])` and refused
+  `([1 2] = ?x)` as `Error::Unsupported`.
+
+Not covered, and as before
+([#1251](https://github.com/dialog-db/dialog-db/issues/1251)):
+
+- What Dialog-DB's own type inference refuses still follows the order for
+  some programs this check accepts, such as arithmetic over a variable
+  tied to an integer and to a `text/length`.
+- Some refusals still say what is written first, for a program refused in
+  every order. A variable tied to an integer read and to a text read is
+  refused for either read; one tied to `"a"` and to `:todo` lists the two
+  as written; and `Error::Unlisted`, for a variable tied to two number
+  types and written into a listing, says either.
+
+Why: premises are a set and variables' names are the author's, so
+neither may change a verdict or a refusal. A tie and a direct read say
+the same thing of a variable, so they are checked alike.
+
+### A select's head fold is named by what it folds, not by how it is written
+
+[#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
+[#1197](https://github.com/dialog-db/dialog-db/issues/1197).
+
+A select whose head folds, `(select (?t :out/m (max ?v)) …)`, is
+answered through a relation laid for it alone, which was named by a hash
+of the select's text. It is named by the canonical spelling of the rule
+laid there, with the head's claim and word.
+
+What this changes for you:
+
+- Selects that differ only in the order of their premises, in their
+  variables' names or in which side of an `=` is written first fold one
+  relation by one rule. They share its plan, and two of them watched on
+  one branch hold one laid rule between them.
+- Selects that answer differently fold different relations, those that
+  differ only in `1` and `1.0` among them. Inside a list, a set or a map
+  a number has no type of its own here, so selects that differ only in
+  `[1 2]` and `[1.0 2]` fold one relation, where they folded two.
+- Two selects of one document that name two claims of one attribute, in
+  a fold's head or in a plain select, are each answered. The second of
+  two plain selects was taken for the first written again, and answered
+  nothing.
+- `DeductiveRule::exact_spelling` gives a rule's canonical spelling with
+  each number of its premises in the type it is written in. A rule's
+  identity and stored body are as they were.
+- Otherwise the answers are as before. Text that shows the relation,
+  `dialog.n.h.<hash>/max`, shows another hash.
+
+Why: an identity follows what a thing means, never how it is written.
 
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
@@ -6803,10 +7094,7 @@ What this changes for you:
   one rule with one body, written `>=: 5`, and so are a wide bound's
   digits tagged `natural:` and `integer:`. A `>=: -3` beside
   `<=: {"natural:": 5}`, refused before as bounds of two types, now
-  reads. A known fault remains: a type of integers alone with a lower
-  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
-  admits no value, the integer 7 included
-  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
+  reads.
 - A bound that does not read is refused naming the bound and what is
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not

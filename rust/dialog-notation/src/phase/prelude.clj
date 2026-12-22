@@ -3,8 +3,7 @@
 ; is a core form itself, a `deduce` whose premise is `(expand pattern)`
 ; and whose conclusion is `(syntax template)`:
 ;
-;   (deduce {:when   #{(expand pattern) test…}
-;            :unless #{test…}
+;   (deduce {:when   #{(expand pattern) test… (unless test…)…}
 ;            :assert #{(syntax template)}
 ;            :name   :word})
 ;
@@ -15,8 +14,9 @@
 ; `(:set ?s)`, `(:map ?m)`, `(:variable ?x)`, `(:fact ?f)` (a fact,
 ; `(subject :relation value)`, or the set the reader reads a fact of
 ; several relations as) and `(:relation ?r)` (a relation written in full,
-; a dotted domain and a name). A rule may conclude `(refusal ?part
-; "why")` in place of a template: the form is refused, at the part.
+; a dotted domain and a name); under `(unless …)`, what it is not. A rule
+; may conclude `(refusal ?part "why")` in place of a template: the form
+; is refused, at the part.
 ;
 ; In a pattern's run of parts, `... {?key ?value}` takes the attributes
 ; written after a head, each a keyword and its value, and stops at the
@@ -33,16 +33,15 @@
 ; Each rule applies to a whole form, and, where a rule concluded
 ; several forms, several `(syntax …)` in its `:assert`, to each of them.
 ; A form is taken by the rules of its head word, tried in the order
-; written here; the rules whose pattern has no word (`?send`, `(?core
-; …)`) are tried at a form none of its word's rules takes. A document's
-; rules are for words of its own, under a namespace.
-
-; A send on its own, `(:todo/create {:title "Buy milk"})`, is asserted.
-; A bare fact with a subject, `(todo:1 :todo/title "milk")`, is no form:
-; write `(assert (todo:1 :todo/title "milk"))`.
-(deduce {:when   #{(expand ?send) (:send ?send)}
-         :assert #{(syntax (assert ?send))}
-         :name   :send})
+; written here: a rule's pattern applies a word. A document's rules are
+; for words of its own, under a namespace.
+;
+; What the core reads itself has no rule here (`phase/core.rs`): `deduce`
+; and `induce` of a map, `(unless premise…)` among a rule's premises, the
+; writes made once, `(assert (todo:1 :todo/title "milk"))` and `(retract
+; …)`, and a command on its own, `(:todo/create! {:title "Buy milk"})`.
+; Nor has a fact written with no subject: the compiler gives it the
+; entity its relation and value derive (`phase/subject.rs`).
 
 ; An effect: what is written when a fact of its trigger comes to hold,
 ; `(effect (?todo :todo/toggle! {}) :name :app.todo/flip premise…
@@ -52,9 +51,8 @@
 ; what it writes is each `(assert FACT)` and `(retract FACT)` among its
 ; premises (`syntax/effect`), one fact each, its layer inside the fact,
 ; `(assert (?todo :todo/status ?next :in :session))`. What must not hold
-; is written among its premises too, `(unless (?todo :todo/done true))`,
-; and goes under the `induce`'s `:unless` (the `unless` rule below). Its
-; name and trigger are part of what the rule is, and it is revoked by
+; is written among its premises too, `(unless (?todo :todo/done true))`.
+; Its name and trigger are part of what the rule is, and it is revoked by
 ; them, `(retract (effect :todo/toggle! :name :app.todo/flip))`, every
 ; effect on the trigger by `:name _`.
 (deduce {:when   #{(expand (effect ?head :name ?name ... {?key ?value} ... ?body))
@@ -81,46 +79,6 @@
 (deduce {:when   #{(expand (effect ... ?parts))}
          :assert #{(refusal (effect ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
          :name   :effect})
-
-; Asserting a fact, once. What follows the head is its attributes. A
-; top-level write with premises is retired (R58): what is written when
-; a fact comes to hold is an effect, and one with premises is refused,
-; `Error::PremisedWrite`, before any rule here takes it
-; (`expand.rs`, `premised_write`), so `... ?premise` takes nothing.
-(deduce {:when   #{(expand (assert ?head ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (induce {:when   #{... ?premise}
-                                    :assert #{?head}
-                                    ... {?key ?value}}))}
-         :name   :assert})
-
-; Retracting a fact, once.
-(deduce {:when   #{(expand (retract ?head ... {?key ?value} ... ?premise))
-                   (:fact ?head)}
-         :assert #{(syntax (induce {:when    #{... ?premise}
-                                    :retract #{?head}
-                                    ... {?key ?value}}))}
-         :name   :retract})
-
-; Asserting several facts, once: the heads in a list.
-(deduce {:when   #{(expand (assert* [... ?head] ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (induce {:when   #{... ?premise}
-                                    :assert #{... ?head}
-                                    ... {?key ?value}}))}
-         :name   :assert*})
-(deduce {:when   #{(expand (assert* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `assert*` not in a list: `(assert* [(a:1 :rel v) (b:1 :rel v)])` takes its heads in a list")}
-         :name   :assert*})
-
-; Retracting several facts, once.
-(deduce {:when   #{(expand (retract* [... ?head] ... {?key ?value} ... ?premise))}
-         :assert #{(syntax (induce {:when    #{... ?premise}
-                                    :retract #{... ?head}
-                                    ... {?key ?value}}))}
-         :name   :retract*})
-(deduce {:when   #{(expand (retract* ?head ... _)) (:fact ?head)}
-         :assert #{(refusal ?head "is a head of `retract*` not in a list: `(retract* [(a:1 :rel v) (b:1 :rel v)])` takes its heads in a list")}
-         :name   :retract*})
 
 ; Deducing a fact while the premises hold: the short form of `deduce`.
 (deduce {:when   #{(expand (deduce ?head ... {?key ?value} ... ?premise))
@@ -227,8 +185,7 @@
 ; itself, its record typed by its premises (`document.rs`).
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
-                   (:keyword ?relation)}
-         :unless #{(:relation ?relation)}
+                   (:keyword ?relation) (unless (:relation ?relation))}
          :assert #{(syntax (deduce {:when   #{... ?premise}
                                     :assert #{(?subject ?relation ?value)}
                                     :name   ?relation
@@ -251,54 +208,3 @@
 (deduce {:when   #{(expand (deduce {:the ?the ... _})) (:keyword ?the)}
          :assert #{(refusal ?the "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`")}
          :name   :the})
-
-; A send a rule concludes, `(:grocery/toggle {:item ?item})`, its name
-; and its payload: the fact of the invocation, an entity derived from
-; the relation and the payload, and that derivation among the premises.
-; A send held in markup, a handler, is written so where the form is
-; expanded (`expand.rs`, "Not a rule about syntax"). A rule that wants
-; the invocation writes the derivation and the fact itself. The payload
-; is a record, read as the call of its fields, `{... ?fields}`, a
-; variable bound to one, or any other value: a fact of any claim
-; written with no entity is the fact of the entity its relation and
-; value derive.
-(deduce {:when   #{(expand (?core {:assert #{(?relation {... ?fields}) ... ?head}
-                                   :when   #{... ?premise}
-                                   ... ?keys}))
-                   (:keyword ?relation)}
-         :assert #{(syntax (?core {:when   #{... ?premise
-                                             ({:relation ?relation :payload {... ?fields}}
-                                              entity/from ?invocation)}
-                                   :assert #{... ?head (?invocation ?relation {... ?fields})}
-                                   ... ?keys}))}
-         :name   :send})
-(deduce {:when   #{(expand (?core {:assert #{(?relation ?payload) ... ?head}
-                                   :when   #{... ?premise}
-                                   ... ?keys}))
-                   (:keyword ?relation) (:variable ?payload)}
-         :assert #{(syntax (?core {:when   #{... ?premise
-                                             ({:relation ?relation :payload ?payload}
-                                              entity/from ?invocation)}
-                                   :assert #{... ?head (?invocation ?relation ?payload)}
-                                   ... ?keys}))}
-         :name   :send})
-(deduce {:when   #{(expand (?core {:assert #{(?relation ?value) ... ?head}
-                                   :when   #{... ?premise}
-                                   ... ?keys}))
-                   (:keyword ?relation)}
-         :assert #{(syntax (?core {:when   #{... ?premise
-                                             ({:relation ?relation :payload ?value}
-                                              entity/from ?invocation)}
-                                   :assert #{... ?head (?invocation ?relation ?value)}
-                                   ... ?keys}))}
-         :name   :send})
-
-; `(unless premise…)` among the premises: what must not hold, the core
-; form's `:unless`.
-(deduce {:when   #{(expand (?core {:when   #{(unless ... ?not) ... ?premise}
-                                   :unless #{... ?unless}
-                                   ... ?keys}))}
-         :assert #{(syntax (?core {:when   #{... ?premise}
-                                   :unless #{... ?unless ... ?not}
-                                   ... ?keys}))}
-         :name   :unless})

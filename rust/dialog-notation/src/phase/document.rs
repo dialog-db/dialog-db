@@ -911,14 +911,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |_| true);
     refused.extend(held);
-    // A top-level write with premises is retired (R58): refused as
-    // written, before a fold or a closure of its premises says anything
-    // of them ([`super::expand::premised_write`]).
+    // A form not written on its own, a write with premises (R58) or a
+    // bare fact, is refused as written, before a fold or a closure of its
+    // premises says anything of them ([`super::core::unwritten`]).
     for (at, tree) in written.iter().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        if let Some(error) = super::expand::premised_write(tree) {
+        if let Some(error) = super::core::unwritten(tree) {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         }
@@ -929,6 +929,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // premises is a fold and no spread; the claims the document declares
     // say what each relation folded holds.
     let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
+    // The claim and the answer of each select's head fold, which is named
+    // by what it folds once its premises are resolved
+    // ([`super::fold::named`]).
+    let mut heads: BTreeMap<usize, (Syntax, (String, String, String))> = BTreeMap::new();
     // What the claims say is read only where a form folds: a document
     // with no fold, nearly every one, copies nothing.
     let display = |word: &str| rules.builtin(word).is_some();
@@ -970,9 +974,15 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        match super::fold::lift(tree, &declared, &display, &concepts_defined) {
+        match super::fold::lift(tree, at, &declared, &display, &concepts_defined) {
             Ok(Some(lifted)) => {
                 let fold = lifted.answers.first().map(|(fold, _, _)| fold.clone());
+                if lifted.transient
+                    && let (Some(claim), Some(answer)) =
+                        (lifted.claims.first(), lifted.answers.first())
+                {
+                    heads.insert(at, (claim.clone(), answer.clone()));
+                }
                 for (fold, domain, name) in lifted.answers {
                     relations.answer_fold(fold, domain, name);
                 }
@@ -1301,7 +1311,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         // A select is lowered first, so a fault in its premises is refused
         // as the select's, in its words, before the rule a fold of it lays
         // over the same premises is resolved.
-        let asked = match ask::lower(tree, relations) {
+        let mut asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
             Err(refusal) => {
                 phased.refuse(at, tree, refusal);
@@ -1326,9 +1336,31 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 .collect::<Result<Vec<_>, _>>();
             match resolved {
                 Ok(resolved) => {
-                    phased
-                        .folds
-                        .insert(at, resolved.into_iter().flatten().collect());
+                    let mut laid: Vec<Syntax> = resolved.into_iter().flatten().collect();
+                    if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
+                        let the = format!("{domain}/{name}");
+                        let named = super::fold::named(
+                            &fold,
+                            &the,
+                            &mut claim,
+                            &mut laid,
+                            asked.as_mut(),
+                            relations,
+                        )
+                        .map_err(|error| (Path::new(), error))
+                        .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                        match named {
+                            Ok((named, claim)) => {
+                                relations.declare_transient(claim, named.clone());
+                                relations.answer_fold(named, domain, name);
+                            }
+                            Err(refusal) => {
+                                phased.refuse(at, tree, refusal);
+                                continue;
+                            }
+                        }
+                    }
+                    phased.folds.insert(at, laid);
                 }
                 Err(refusal) => {
                     phased.refuse(at, tree, refusal);

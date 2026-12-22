@@ -1567,10 +1567,10 @@ fn compiled_under(
     shapes: &crate::phase::compile::Shapes,
     functional: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
-    // A primitive `deduce` or `induce`, the form the way down gives and
-    // one a document may write, is compiled by the phase that compiles
-    // the primitive forms.
-    if matches!(form.applies(), Some("deduce" | "induce")) {
+    // A primitive core form, a rule or a write made once, the form the
+    // way down gives and one a document may write, is compiled by the
+    // phase that compiles the primitive forms.
+    if form.applies().and_then(crate::phase::Kind::of).is_some() {
         return crate::phase::compile::compiled_with(form, shapes, functional);
     }
     if form.applies() == Some(UNRULED) {

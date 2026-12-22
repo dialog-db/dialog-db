@@ -454,14 +454,22 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
 }
 
 /// L19: a bare fact at the top level is no form: an assert is written
-/// `(assert FACT)`.
+/// `(assert FACT)`, and only a command, `(:todo/add! {…})`, is sent on its
+/// own.
 #[dialog_common::test]
 async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
-    let case = r#"(todo:1 :todo/title "milk")"#;
-    let refusal = refused(case, "(select (todo:1 :todo/title ?x))").await?;
-    assert!(
-        matches!(&refusal, Error::Unknown(form) if form == case),
-        "{refusal:?}"
-    );
+    for case in [r#"(todo:1 :todo/title "milk")"#, r#"(:todo/title "milk")"#] {
+        let refusal = refused(case, TITLES).await?;
+        assert!(
+            matches!(&refusal, Error::Bare(form) if form == case),
+            "{refusal:?}"
+        );
+        assert!(
+            refusal
+                .to_string()
+                .contains(&format!("say `(assert {case})`")),
+            "{refusal}"
+        );
+    }
     Ok(())
 }

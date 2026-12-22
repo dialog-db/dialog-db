@@ -1472,7 +1472,7 @@ mod tests {
                                "is": { "?": { "name": "todo" } } }
                 },
                 {
-                    "assert": { "the": "test.todo/title", "cardinality": "one" },
+                    "assert": { "the": { "symbol:": "test.todo/title" }, "cardinality": "one" },
                     "where": { "of": { "?": { "name": "todo" } },
                                "is": { "?": { "name": "title" } } }
                 }

@@ -31,8 +31,9 @@ pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::Canonical;
-use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
+use crate::rule::canonical::{
+    Canonical, Identity, canonicalize, canonicalize_writes, exact_writes,
+};
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
@@ -517,10 +518,9 @@ impl DeductiveRule {
     pub fn canonical_descriptor(&self) -> Option<DeduceDescriptor> {
         let identity = self.canonical_spelling();
         let writes = identity.writes.as_ref()?;
-        Some(DeduceDescriptor::new(
-            writes.assert.clone(),
-            &identity.premises,
-        ))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), &identity.premises);
+        descriptor.deduce.needs = identity.needs.clone();
+        Some(descriptor)
     }
 
     /// A folding rule in its canonical spelling, in the descriptor of one
@@ -548,7 +548,9 @@ impl DeductiveRule {
             ),
             None => (&self.analysis.premises, writes),
         };
-        Some(DeduceDescriptor::new(writes.assert.clone(), premises))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), premises);
+        descriptor.deduce.needs = self.analysis.needs().to_vec();
+        Some(descriptor)
     }
 
     /// The head's spelling: what the identity leaves out. Two rules of
@@ -866,6 +868,23 @@ impl DeductiveRule {
         body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
     }
 
+    /// The rule's body in a canonical spelling that tells apart whatever
+    /// answers differently, encoded: what names something by what a rule
+    /// answers. The same bytes for every order of the premises, every
+    /// naming of the variables and either way of writing an equality.
+    ///
+    /// It is not what the identity hashes: an identity holds a number
+    /// constant of a premise as the value it is, so `1` and `1.0` spell
+    /// one rule, whose stored body ([`encode`](Self::encode)) keeps the
+    /// types it was written with, in the order they were written in where
+    /// nothing else tells two premises apart. A number a head writes is
+    /// the value it is here too. `None` for a folding rule, and for one
+    /// too symmetric to be labelled so.
+    pub fn exact_spelling(&self) -> Option<Vec<u8>> {
+        let spelling = self.canonical_spelling();
+        exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
+    }
+
     /// This rule's content-addressed identity: `rule:` and the base58 of
     /// the merkle reference of its canonical spelling (see
     /// [`reference`](crate::rule::reference)). A pure function of that
@@ -982,11 +1001,14 @@ fn spell(
 }
 
 /// A rule written against a concept is serialized as that concept's
-/// descriptor, as it always was; any other as its set of writes.
+/// descriptor, as it always was; any other, and one needing a relation
+/// derived, which that descriptor has no place for, as its set of writes.
 impl Serialize for DeductiveRule {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.definition() {
-            Some(definition) if !self.is_shaped() => definition.serialize(serializer),
+            Some(definition) if !self.is_shaped() || !self.analysis.needs().is_empty() => {
+                definition.serialize(serializer)
+            }
             _ => self.descriptor().serialize(serializer),
         }
     }
