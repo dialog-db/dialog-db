@@ -12,7 +12,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::slice::from_ref;
 
 use anyhow::{Result, anyhow};
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Relation, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -23,7 +25,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{CommitError, LayerDeclaration, LayerType, Stack, StackBatch};
+use crate::{CommitError, LayerDeclaration, LayerType, Stack, StackBatch, session_layer};
 
 /// The durable layers the fixture declares.
 const DURABLE: [&str; 2] = ["memory:notes", "memory:other"];
@@ -271,10 +273,7 @@ async fn revealed<S: PeerSpace>(
     stack: &Stack,
     env: &Peer<S, Session>,
 ) -> Result<(Vec<Entity>, Vec<String>, Vec<String>)> {
-    // A stack lists its durable layers in the order it built them, and one
-    // withdrawn and declared again is built again between two publishes.
-    let mut layers = stack.layers();
-    layers.sort_by_key(Entity::to_string);
+    let layers = stack.layers();
     let before = held(stack, env).await?;
     let mut again = Changes::new();
     for layer in DURABLE {
@@ -549,4 +548,108 @@ async fn it_leaves_declared_and_withdrawn_layers_as_links_apart_do_on_the_filesy
 {
     let root = tempfile::tempdir()?;
     over(filesystem_session_with_peer(root.path()).await?, 20).await
+}
+
+/// A rule that derives into a layer the chain, or its own commit, has
+/// withdrawn is set aside alone: `session:` says why under
+/// `dialog.rule/set-aside` of the rule, the commit lands, and the other
+/// rules it fires write. What the layer held is kept, and is read again
+/// once it is declared again, with what the rule writes from then on.
+async fn sets_the_rule_aside<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let (notes, other) = (entity("memory:notes"), entity("memory:other"));
+    let kept = rule(
+        "doc/copy",
+        "memory:other",
+        "text:",
+        "tag",
+        vec![tagged("memory:")],
+    )?;
+    for links in [
+        vec![vec![Withdraw("memory:notes")], vec![Tag("p", "memory:")]],
+        vec![vec![Withdraw("memory:notes"), Tag("p", "memory:")]],
+    ] {
+        let stack = fixture(&peers, vec![noting_rule()?, kept.clone()]).await?;
+        staged(&stack, &links, env)
+            .await?
+            .publish()
+            .perform(env)
+            .await?;
+        assert!(!stack.layers().contains(&notes), "{links:?}");
+        let own = stack
+            .layer(&session_layer())
+            .and_then(|layer| layer.ephemeral().cloned())
+            .expect("its own layer");
+        let reasons = |rule: &InductiveRule| -> Result<Vec<Value>> {
+            Ok(own
+                .scan(
+                    &Selector::new()
+                        .the("dialog.rule/set-aside".parse::<Relation>()?)
+                        .of(rule.this()),
+                )
+                .into_iter()
+                .map(|fact| fact.is)
+                .collect())
+        };
+        let aside = reasons(&noting_rule()?)?;
+        assert!(
+            matches!(&aside[..], [Value::String(why)] if why.contains("memory:notes")),
+            "{links:?}: {aside:?}"
+        );
+        assert!(reasons(&kept)?.is_empty(), "{links:?}");
+        let copied = |layer: &Entity, tag: &str| {
+            format!("{layer} doc/copy {:?}", Some(Value::String(tag.into())))
+        };
+        let rows = held(&stack, env).await?;
+        assert!(rows.contains(&copied(&other, "p")), "{links:?}: {rows:?}");
+
+        stack
+            .assert(changes(&[Declare("memory:notes")])?)
+            .perform(env)
+            .await?;
+        stack
+            .assert(changes(&[Tag("q", "memory:")])?)
+            .perform(env)
+            .await?;
+        let rows = held(&stack, env).await?;
+        let tag = format!("{notes} doc/tag {:?}", Some(Value::String("held".into())));
+        assert!(rows.contains(&tag), "{links:?}: {rows:?}");
+        assert!(rows.contains(&copied(&notes, "q")), "{links:?}: {rows:?}");
+        assert!(!rows.contains(&copied(&notes, "p")), "{links:?}: {rows:?}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_deriving_into_a_withdrawn_layer() -> Result<()> {
+    sets_the_rule_aside(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_deriving_into_a_withdrawn_layer_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    sets_the_rule_aside(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// The durable layers are listed by name, whatever order they were
+/// declared in and whether one was withdrawn in between.
+#[dialog_common::test]
+async fn it_lists_durable_layers_by_name() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let stack = fixture(&peers, Vec::new()).await?;
+    let listed = stack.layers();
+    for link in [
+        vec![Withdraw("memory:notes")],
+        vec![Declare("memory:notes")],
+        vec![Withdraw("memory:notes"), Withdraw("memory:other")],
+        vec![Declare("memory:other")],
+        vec![Declare("memory:notes")],
+    ] {
+        stack.assert(changes(&link)?).perform(env).await?;
+    }
+    assert_eq!(stack.layers(), listed);
+    assert_eq!(stack.primary().stack().perform(env).await?.layers(), listed);
+    Ok(())
 }

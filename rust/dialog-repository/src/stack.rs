@@ -642,11 +642,9 @@ impl Stack {
     /// The layers this stack holds, by name: the three every stack has,
     /// [`MEMORY`](crate::MEMORY), the primary, first, then its own,
     /// [`SESSION`](crate::SESSION), then the loopback,
-    /// [`CHANNEL`](crate::CHANNEL); then the durable layers declared,
-    /// those declared when the stack opened in name order and those
-    /// declared since in the order they were, then the session layers the
-    /// stack created, then the channels it created, each in the order it
-    /// created them.
+    /// [`CHANNEL`](crate::CHANNEL); then the durable layers declared, in
+    /// name order, then the session layers the stack created, then the
+    /// channels it created, each of those in the order it created them.
     pub fn layers(&self) -> Vec<Entity> {
         [memory_layer(), session_layer(), channel_layer()]
             .into_iter()

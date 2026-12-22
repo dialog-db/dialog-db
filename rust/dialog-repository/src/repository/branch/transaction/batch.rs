@@ -163,11 +163,12 @@ pub struct TransactionBatch {
     /// How many ticks of [`shares`](Self::shares) the memory layers of
     /// [`stack`](Self::stack) hold.
     absorbed: usize,
-    /// What the last link dispatched and its rules wrote into the
-    /// channels, which the publish of the chain that far would land on
-    /// them: read by [`transaction`](Self::transaction) alone, and empty
-    /// for a chain committed on the branch alone.
-    landing: Changes,
+    /// What the last link through a stack dispatched and its rules wrote
+    /// into the channels, which the publish of the chain that far would
+    /// land on them: read by [`transaction`](Self::transaction) alone.
+    /// `None` after the first link, whose it is all of
+    /// [`dispatched`](Self::dispatched) and [`induced`](Self::induced).
+    landing: Option<Changes>,
     /// Where this chain left the stack's durable layers it moved, by
     /// layer: the revision each layer's writes left it at, or the one a
     /// pointer the chain wrote itself names (`None`: pointed nowhere),
@@ -379,7 +380,8 @@ impl TransactionBatch {
             stack.composite.absorb(layer, share);
         }
         stack.channels = stack.channels.iter().map(Channel::apart).collect();
-        let mut landing = take(&mut self.landing);
+        let mut landing =
+            take(&mut self.landing).unwrap_or_else(|| landing(&self.dispatched, &self.induced));
         let channelled = landing.take_shares();
         for (layer, _) in &channelled {
             if is_channel(layer) && !stack.composite.channels.contains(layer) {
@@ -996,11 +998,6 @@ impl TransactionCommit<&Branch> {
             }
         };
 
-        let landed = match &stack {
-            Some(_) => landing(&dispatched, &induced),
-            None => Changes::new(),
-        };
-
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
         // shared with the branch. The batch-local ones are sized by the
@@ -1032,7 +1029,7 @@ impl TransactionCommit<&Branch> {
                 stack,
                 base: root,
                 absorbed: 0,
-                landing: landed,
+                landing: None,
                 durables,
                 dispatched,
                 ticks,
@@ -1068,7 +1065,7 @@ impl TransactionCommit<&Branch> {
                     stack,
                     base: root,
                     absorbed: 0,
-                    landing: landed,
+                    landing: None,
                     durables,
                     dispatched,
                     ticks,
@@ -1156,7 +1153,7 @@ impl TransactionCommit<TransactionBatch> {
         };
         batch.durables = durables;
         if batch.stack.is_some() {
-            batch.landing = landing(&dispatched, &induced);
+            batch.landing = Some(landing(&dispatched, &induced));
         }
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
@@ -1670,7 +1667,9 @@ where
     // A durable layer the link itself withdraws is none it can write into,
     // nor its rules: the stack drops the layer as the link publishes, and
     // what it wrote there no read would answer.
-    if let Some(stack) = stack {
+    if let Some(stack) = stack
+        && !stack.durables.is_empty()
+    {
         let memory = memory_layer();
         let mut declares = declared_by(
             written

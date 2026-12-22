@@ -84,7 +84,7 @@ struct State {
     /// What the stack declares itself.
     held: Changes,
     /// The durable layers built for the resolution, the primary left
-    /// out, in the order they were built.
+    /// out, in name order.
     built: Vec<Entity>,
     /// Most recent removal or replacement of a durable layer.
     rebuilt_at: u64,
@@ -538,8 +538,9 @@ impl Layout {
         if dropped.is_empty() && added.is_empty() {
             return Ok(false);
         }
-        state.built.retain(|built| !dropped.contains(built));
-        state.built.extend(added.iter().cloned());
+        // By name, so that neither the order the layers were declared in nor
+        // a withdrawal undone since says which is read, or reported, first.
+        state.built = wanted;
         self.rebuild_durables(state);
         let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if dropped.is_empty() {
@@ -696,9 +697,9 @@ impl Layout {
         self.registry.channel(name)
     }
 
-    /// The durable layers built for the resolution, in the order they
-    /// were built, then the session layers created, then the channels
-    /// created, each in the order they were; the three every stack has
+    /// The durable layers built for the resolution, in name order, then
+    /// the session layers created, then the channels created, each of
+    /// those in the order they were; the three every stack has
     /// not among them.
     pub(crate) fn names(&self) -> Vec<Entity> {
         let durables = self.durables().layers().to_vec();
