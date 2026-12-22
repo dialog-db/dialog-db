@@ -196,7 +196,7 @@ What follows from it:
 ```
 
 - A claim and a rule from one concept are outputs into different relations, so they never conflict (Irakli's point). Gap 1 is gone with it: conflict is per output relation, as its claim's cardinality says, as Cinch's tables say.
-- It revisits 2026-11-11 ("a form is a record (C)"; option A, a form as facts, rejected because "a form is whole: no part of it can be retracted from under it"). Here the facts are read into a temporary layer and deduced, never retracted piecemeal, so that reason may not hold. Irakli to decide.
+- Decided, Irakli, on 2026-11-11's "a form is a record": "My main point there was that I did not wanted a compiled rule to get mutated in place if someone asserted or retracted something about it. Here it seems that would be happening at compile time and doing it then is kind of the goal. Compiled form however should still be an atomic record". So while a document is compiled, its forms are facts, one per part, in the temporary layer, and rules derive them part by part. What compilation gives, a rule or a claim, is one atomic record, as stored today, and no fact about it changes it.
 - Still hard: an election inside a head, `{:at (max ?t)}`. The plain-head rule copies every head; a `max` head needs different `:rule/*` parts, so the plain rule must not match it. The shape of the head has to tell them apart.
 - Open: what the reader asserts. `:deduce/when` and `:concept/head` are per word; a reader knows only the tree (operator, items, labelled terms). Either each word has rules naming its parts from the generic tree (parsing as deduction), or the reader is told each word's parts.
 
