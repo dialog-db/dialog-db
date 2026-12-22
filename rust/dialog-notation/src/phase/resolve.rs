@@ -494,8 +494,8 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
 /// ([`Definition::writes_once`]), [`Error::Unread`]: a rule is called by
 /// its `:name` and fires on its `:on`, and a write is neither. All of
 /// them are named, sorted, so the order they are written in changes
-/// nothing. A `:description` is let through: it is what a comment on the
-/// form says, which is for whoever reads the document.
+/// nothing. A `:description` that is text is let through: it is what a
+/// comment on the form says, which is for whoever reads the document.
 fn unread(definition: &Definition) -> Option<Error> {
     if !definition.writes_once() {
         return None;
@@ -503,7 +503,9 @@ fn unread(definition: &Definition) -> Option<Error> {
     let mut unread: Vec<String> = definition
         .keys
         .iter()
-        .filter(|(key, _)| key != "description")
+        .filter(|(key, value)| {
+            key != "description" || !matches!(value, Syntax::Constant(Value::String(_)))
+        })
         .map(|(key, _)| format!("`:{key}`"))
         .collect();
     unread.sort();
@@ -1018,7 +1020,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 };
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
-                    kinds(&fact.is, &claim.value, &mut found);
+                    kinds(&fact.is, claim.reads(), &mut found);
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind.clone()));
                     }
@@ -1902,8 +1904,9 @@ fn unelected(member: &Member) -> Option<Member> {
 /// The type the body `written` of a concept binds the variable that is
 /// the whole value of `head` to, `(?x :k/w ?v)`, as a rule reading the
 /// body itself would check it ([`super::view::bound_types`],
-/// [`Claim::bare`]): of several types, the one that holds the rest, and
-/// `any` where none does or none is known. A list or a record written out
+/// [`Claim::bare`]): of several types, the one that holds the rest, of
+/// several listings the cases they list, and `any` where there is no such
+/// type or none is known. A list or a record written out
 /// is of the claim's own, `{}`. `None` where the value is no variable.
 pub(crate) fn bare_type(head: &Syntax, written: &[Member], relations: &Relations) -> Option<Type> {
     use super::view::Bound;
@@ -1915,7 +1918,9 @@ pub(crate) fn bare_type(head: &Syntax, written: &[Member], relations: &Relations
     if let Some(bound) = types.remove(&name) {
         return Some(match bound {
             Bound::Typed(kind) => kind,
-            Bound::All(kinds) => super::view::holding(&kinds).unwrap_or(Type::Any),
+            Bound::All(kinds) => super::view::holding(&kinds)
+                .or_else(|| super::claim::listed(&kinds))
+                .unwrap_or(Type::Any),
             Bound::Written(Syntax::Constant(constant)) => constant_type(&constant),
             Bound::Written(Syntax::Tuple(_) | Syntax::Map(_)) => Type::Record(Vec::new()),
             Bound::Written(_) | Bound::Set | Bound::Number | Bound::Float => Type::Any,

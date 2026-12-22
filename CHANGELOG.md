@@ -33,8 +33,8 @@ What this changes for you:
 - `Error::Unread(attributes)` is new, with the word `unread` where
   refusals are named. It refuses `assert`, `retract`, `assert*`,
   `retract*`, a send, and an `induce` with no premises, written with any
-  attribute but `:description` beside its facts: `:in`, `:name`, or one
-  the notation does not know. It names each, sorted. `:on` there is
+  attribute but a `:description` that is text beside its facts: `:in`,
+  `:name`, or one the notation does not know. It names each, sorted. `:on` there is
   refused as before, `Error::Untriggered`. A comment on a write, and the
   `:description` it is another spelling of, stay accepted.
 - `(retract rule:…)` of an entity no rule is stored under is applied,
@@ -47,10 +47,17 @@ What this changes for you:
   the claim takes none of is refused as before, `Error::Mistyped`, which
   now names the value's type. Where a concept's definitions give its
   value several types, a write of it is not refused, and each value is
-  concluded where it fits.
+  concluded where it fits. A value its definitions read as cases of
+  listings is a case of any of them: written into a listing without one
+  of those cases, it is refused, `Error::Unlisted`, which names them.
 - A `float32` read of a concept is compared with a number written out as
   one read of its claim is: `(?v = 0.1)` finds the `0.1` it holds, and
   `(?v > 0.1)` no longer does.
+- A variable that a concept and a claim read as two number types, and
+  that is tied to a number, is refused, `Error::Unsupported`, as one two
+  claims read so was already: `(?t :k/w ?v) (?t :c/i ?v) (?v = 4)`, of a
+  natural and an integer. Read each in a variable of its own and tie
+  both: `(?t :k/w ?v) (?t :c/i ?w) (?v = 4) (?w = 4)`.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
@@ -63,13 +70,29 @@ revoke that matches nothing is.
   this one writes. There is nothing to run. A document of the refused
   kind that an earlier release accepted is refused when it is checked
   again; the facts it wrote stay.
-- A rule that reads a concept's plain value keeps its identity, with two
-  exceptions, where installing the document again installs a rule of
-  another identity beside the one stored: a rule that compares such a
-  value of a sized float type with a number written out, and a rule that
-  reads a record's member which another concept binds from such a value.
-  The stored rule answers as it did. Retract it by its entity to leave
-  the new one alone: the first kind differs in its answers, as above.
+- A rule that reads a concept's plain value keeps its identity, with
+  three exceptions, where installing the document again installs a rule
+  of another entity beside the one stored:
+  - a rule that compares such a value, of a sized float type, with a
+    number written out;
+  - a rule that reads a record's member which another concept binds from
+    such a value, of any type: `(?t :k/r {:m ?v})` of
+    `(concept (?t :k/r {:m ?v}) (?t :k/f ?v))`, where `:k/f` is a concept
+    of a plain value;
+  - that record's own rule, where the value is of a sized float type.
+- With both rules held, no answer and no count doubles. Of the first
+  kind, whose answers change, the stored rule's answers stay beside the
+  new one's until it is retracted. An effect of the second kind is stored
+  twice until then.
+- Neither `Branch::upgrade_rules` nor `Branch::migrate` settles this: the
+  stored rule is a rule like any other. Find it by what it concludes, and
+  retract it by its entity:
+  `(claim (:rule/derives* any) :dialog.rule/derives)`, then
+  `(select (?r :rule/derives* on:xyz.out/yes))` for a rule concluding
+  `:xyz.out/yes`, `on:concept.k/r` for the concept `:k/r`, and
+  `:dialog.rule/induces` in place of `derives` for an effect. Asked
+  before the document is installed again, it gives the stored rule's
+  entity; `(retract rule:…)` then takes it.
 
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
@@ -5426,8 +5449,8 @@ What this changes for you:
 - A rule whose body is stored in an earlier format is retracted whole.
   Retracting the rule through the engine, which encodes it again, leaves
   such a body behind.
-- An entity no rule is stored under is refused as the new
-  `ApplyError::NotARule`, and nothing of the document is written.
+- An entity no rule is stored under takes nothing, and the report says
+  `Did::NoRule(entity)`.
 - A form's report says `Did::Uninstalled(entity)`.
 - `Step::Unrule(Entity)` is a new step.
 

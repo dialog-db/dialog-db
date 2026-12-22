@@ -557,10 +557,12 @@ impl Claim {
 
     /// Take `other` as one more definition of this concept: where either
     /// concludes a variable, a read binds what any definition concludes,
-    /// so it is of the type they share, or `any`, whichever is met first.
+    /// so it is of the type they share, the cases they list between them
+    /// ([`listed`]), or `any`, whichever is met first.
     pub(crate) fn join(&mut self, other: &Claim) {
         if (self.bare.is_some() || other.bare.is_some()) && self.reads() != other.reads() {
-            self.bare = Some(Box::new(Type::Any));
+            let shared = listed(&[self.reads().clone(), other.reads().clone()]);
+            self.bare = Some(Box::new(shared.unwrap_or(Type::Any)));
         }
     }
 
@@ -1057,6 +1059,20 @@ impl Claim {
             bare: None,
         }
     }
+}
+
+/// The listing of every case `kinds` list, sorted, so neither the order
+/// of `kinds` nor of a listing's cases changes it. `None` where one of
+/// them is no listing.
+pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
+    let mut cases = std::collections::BTreeSet::new();
+    for kind in kinds {
+        let Type::Enum(listing) = kind else {
+            return None;
+        };
+        cases.extend(listing.iter().cloned());
+    }
+    Some(Type::Enum(cases.into_iter().collect()))
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
