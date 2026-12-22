@@ -791,10 +791,10 @@ value in a read `:in _` and another in a read naming no layer.
 
 What this changes for you:
 
-- Every read of such a relation answers the same value, the one it
-  answers where all the facts lie in one layer. Any read of
-  it, one naming no layer too, can answer another value of the two than
-  before.
+- Every read of such a relation answers the same value. Between values
+  that stand level it is the one answered where all the facts lie in one
+  layer. Any read of it, one naming no layer too, can answer another of
+  those values than before.
 - `Cardinality::newer` and `Cardinality::elect` never consider
   `Standing::layer`, as the order of `Standing` does not.
 
@@ -832,6 +832,9 @@ were answered in the name's layer. A row the recursion gives after more
 than one hop is placed by its last hop alone: the layers of the earlier
 hops are neither counted nor reported (#1148).
 
+A rule or a concept that reads such a definition `:in _` is placed as the
+definition is, however many are between it and the read.
+
 What this changes for you:
 
 - A read `:in ?layer` answers the rows that lie in a layer. What it left
@@ -843,9 +846,13 @@ What this changes for you:
 - Such a definition holds within every layer, so where one value is kept
   of a subject, a head folding by `min` or `max` or an unstarred
   relation, `:in ?layer` keeps the one a read naming a layer keeps, and
-  answers it once, in the layer it lies in. Where that one lies in no
+  answers it once in each layer it lies in. Where that one lies in no
   layer it is left out and reported, and no other value answers in its
   place.
+- Where one rule of a relation of one value reads every layer and another
+  names its own, a value that `:in :memory` answers can be missing from
+  `:in ?layer` with no report: the row lies in the session, say, and
+  another value is kept there.
 - The warning says that the read "may answer differently": a row left out
   under `unless` gives more rows, and one left out of a fold another
   value.

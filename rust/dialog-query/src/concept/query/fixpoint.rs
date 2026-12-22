@@ -597,8 +597,10 @@ fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answ
 }
 
 /// Cite `standing` for every variable of `terms` that `row` binds,
-/// keeping a newer standing the variable already cites.
+/// keeping a newer standing the variable already cites. The layer it lies
+/// in was read either way.
 pub(crate) fn cite(matched: &mut Match, terms: &Parameters, row: &Row, standing: &Standing) {
+    matched.read_from(standing.layer);
     for (param, term) in terms.iter() {
         let Some(name) = term.shared_name() else {
             continue;

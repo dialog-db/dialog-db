@@ -1770,7 +1770,7 @@ impl ConceptQuery {
                                 let unbound = unbound && spelled.is_none();
                                 let placed = match within_layer(in_layer, &spelled, row) {
                                     Some(layer) => Ok(primary_as_none(Some(layer))),
-                                    None => candidate_layer(spelled, row.cited_layers(), asks_layer),
+                                    None => candidate_layer(spelled, row.layers_read(), asks_layer),
                                 };
                                 let layer = placed.as_ref().ok().copied().flatten();
                                 lie_in(&mut standing, layer);
@@ -1838,7 +1838,7 @@ impl ConceptQuery {
                                         unbound &= spelled.is_none();
                                         let placed = match within_layer(in_layer, &spelled, &row) {
                                             Some(layer) => Ok(primary_as_none(Some(layer))),
-                                            None => candidate_layer(spelled, row.cited_layers(), asks_layer),
+                                            None => candidate_layer(spelled, row.layers_read(), asks_layer),
                                         };
                                         lie_in(&mut standing, placed.as_ref().ok().copied().flatten());
                                         placed
@@ -2763,6 +2763,7 @@ fn merge_candidate(
         Source::Shared(rows, index) => merged.adopt_citations(&rows[*index]),
         Source::Folded => {}
     }
+    merged.read_from(candidate.layer);
     // The value stands as the claim it was elected as, stored or derived,
     // so a fold over the caller's variable ranks it as that claim, as it
     // ranks a value a scan bound.
@@ -2864,9 +2865,9 @@ pub(crate) const CAUSE: &str = "~cause";
 const ASKED: char = '~';
 
 /// The layer a deduced fact lies in: the layer its write spells, and
-/// when the write spells none, the topmost layer among every fact it
-/// cites (`cited`, one entry per fact); the primary when it cites none
-/// outside it. `None` is the primary.
+/// when the write spells none, the one layer it was read from beside the
+/// primary (`read`, [`Match::layers_read`]); the primary when it was read
+/// from no other. `None` is the primary.
 ///
 /// A deduction holds only where every fact it cites is visible, so it
 /// lies in the layer nearest the reader among them, whichever fact is
@@ -2875,9 +2876,10 @@ const ASKED: char = '~';
 /// and a read through the stack sees it beside its layers. Two other
 /// layers (two session layers, a session layer and a channel, a durable
 /// layer and either) have no order between them, and a deduction citing
-/// both lies in neither: `Err` names the two. A premise under `unless`
-/// and a formula cite no fact; a premise that is itself deduced cites
-/// the facts it was deduced from, and the layer inferred for it.
+/// both lies in neither: `Err` names the first. A premise under `unless`
+/// and a formula cite no fact; a premise that is itself deduced was read
+/// from every layer its own deduction was, at any depth, and from the one
+/// it was read in.
 ///
 /// This is the supervising session's decision, recorded for the
 /// maintainer: it is this function alone. For a read naming a layer it is
@@ -2893,23 +2895,16 @@ const ASKED: char = '~';
 #[inline]
 pub(crate) fn deduced_layer(
     spelled: Option<Entity>,
-    cited: impl IntoIterator<Item = Option<LayerId>>,
-) -> Result<Option<LayerId>, (LayerId, LayerId)> {
+    read: &[LayerId],
+) -> Result<Option<LayerId>, LayerId> {
     if let Some(layer) = spelled {
         return Ok(primary_as_none(Some(LayerId::of(&layer))));
     }
-    let mut topmost: Option<LayerId> = None;
-    for layer in cited {
-        let Some(layer) = primary_as_none(layer) else {
-            continue;
-        };
-        match topmost {
-            None => topmost = Some(layer),
-            Some(known) if known == layer => {}
-            Some(known) => return Err((known, layer)),
-        }
+    match read {
+        [] => Ok(None),
+        [layer] => Ok(Some(*layer)),
+        [first, ..] => Err(*first),
     }
-    Ok(topmost)
 }
 
 /// [`deduced_layer`] for a candidate of a read: a deduction citing two
@@ -2921,12 +2916,12 @@ pub(crate) fn deduced_layer(
 #[inline]
 fn candidate_layer(
     spelled: Option<Entity>,
-    cited: impl IntoIterator<Item = Option<LayerId>>,
+    read: &[LayerId],
     asks_layer: bool,
 ) -> Result<Option<LayerId>, NoOneLayer> {
-    match deduced_layer(spelled, cited) {
+    match deduced_layer(spelled, read) {
         Ok(layer) => Ok(layer),
-        Err((first, _)) if !asks_layer => Ok(Some(first)),
+        Err(first) if !asks_layer => Ok(Some(first)),
         Err(_) => Err(NoOneLayer),
     }
 }
@@ -2942,9 +2937,9 @@ struct NoOneLayer;
 #[cold]
 fn unplaced(rule: Option<&DeductiveRule>, relation: String, row: &Match) -> Unplaced {
     let layers: BTreeSet<Entity> = row
-        .cited_layers()
-        .filter_map(primary_as_none)
-        .map(LayerId::entity)
+        .layers_read()
+        .iter()
+        .map(|layer| layer.entity())
         .collect();
     Unplaced {
         rule: rule.and_then(DeductiveRule::source_identity),

@@ -1808,6 +1808,84 @@ async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()>
     Ok(())
 }
 
+/// A definition whose one member reads a relation or a concept `:in _` is
+/// placed as what it reads is, at one remove and at two: the same rows
+/// read `:in ?l`, asked once and kept current, and a report wherever the
+/// other has one. A row that lies in no one layer lies in none however
+/// many rules are between it and the read, whatever they name their
+/// variables, and a head folding by `max` or `min` is no different.
+#[dialog_common::test]
+async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()> {
+    let layers = [":memory", ":session", "memory:a"];
+    let placed = layers
+        .iter()
+        .flat_map(|one| layers.iter().map(move |two| (*one, *two)));
+    for (one, two) in placed {
+        for (value, other) in [("n", "m"), ("m", "n")] {
+            let mut replica = Replica::open(&format!(
+                r#"(claim (:n/w integer) :app.n/w)
+(claim (:n/v integer) :app.n/v)
+(claim (:n/z* integer) :app.n/z)
+(claim (:h/a integer) :demo.h/a)
+(claim (:h/b integer) :demo.h/b)
+(claim (:h/c integer) :demo.h/c)
+(claim (:h/d integer) :demo.h/d)
+(claim (:h/e integer) :demo.h/e)
+(deduce (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
+(deduce (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
+(deduce (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
+(deduce (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
+(concept (?t :k/a {{:n (max ?n)}}) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
+(concept (?t :k/b {{:n ?n}}) (?t :k/a {{:n ?n}} :in _))
+(concept (?t :k/c {{:n ?n}}) (?t :k/b {{:n ?n}} :in _))
+(concept (?t :k/d {{:n (min ?n)}}) (?t :h/b ?n :in _))
+(concept (?t :k/e {{:n ?n}}) (?t :k/d {{:n ?n}} :in _))"#
+            ))
+            .await?;
+            let read = |name: &str| match name.starts_with('k') {
+                true => format!("(select (?t :{name} {{:n ?n}} :in ?l))"),
+                false => format!("(select (?t :{name} ?n :in ?l))"),
+            };
+            let mut kept = Vec::new();
+            for name in [
+                "h/a", "h/b", "h/c", "h/d", "h/e", "k/a", "k/b", "k/c", "k/d", "k/e",
+            ] {
+                kept.push((name, Kept::open(&replica, &read(name)).await?));
+            }
+            for write in [
+                format!("(assert (n:1 :n/w 7 :in {one}))"),
+                format!("(assert (n:1 :n/v 5 :in {two}))"),
+                format!("(assert (n:1 :n/z* 1 :in {two}))"),
+            ] {
+                replica.write(&write).await?;
+                for (_, kept) in &mut kept {
+                    kept.poll(&replica).await?;
+                }
+            }
+            let lies = one == two || one == ":memory" || two == ":memory";
+            for (name, kept) in &mut kept {
+                let said = format!(":{name}, {one} and {two}, value ?{value}");
+                let folded = if name.starts_with("h/d") || name.starts_with("h/e") {
+                    5
+                } else {
+                    7
+                };
+                let expected = match (lies, name.starts_with('k')) {
+                    (false, _) => Vec::new(),
+                    (true, true) => vec![format!("(n:1 :{name} {{:n {folded}}})")],
+                    (true, false) => vec![format!("(n:1 :{name} {folded})")],
+                };
+                let (rows, warned) = replica.warned(&read(name)).await?;
+                assert_eq!(rows, expected, "{said}");
+                assert_eq!(warned.is_empty(), lies, "{said}: {warned:?}");
+                assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What a read left out names the layers its rule read, one it names
 /// among them though it held no fact: a member `:in :session` of what
 /// holds in `memory:a` alone read the session.

@@ -15,6 +15,8 @@ use super::Selection;
 
 #[cfg(feature = "trace-hydration")]
 pub mod hydration;
+mod layers;
+use layers::Layers;
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;
@@ -144,6 +146,11 @@ pub struct Match {
     claims: Vec<(Arc<str>, Cited)>,
     /// The standing of the fact that bound each cited variable.
     standings: Vec<(Arc<str>, Standing)>,
+    /// Every layer this row was read from, itself or through the rows it
+    /// was deduced from. Held beside the citations, which are kept by
+    /// variable name: a nested scope's names are its own, so two of them
+    /// can be one name, and a citation lost to that must lose no layer.
+    layers: Layers,
     /// The bindings and claims this row extends, shared with every other
     /// row extending the same ones.
     frame: Option<Arc<Frame>>,
@@ -344,18 +351,24 @@ impl Match {
             .cloned()
     }
 
-    /// The layer of each fact this row cites, `None` for one of the
-    /// primary or read with no layer said: what a conclusion drawn from
-    /// the row is visible where.
-    pub(crate) fn cited_layers(&self) -> impl Iterator<Item = Option<LayerId>> + '_ {
-        self.standings().map(|(_, standing)| standing.layer)
+    /// The layers this row was read from but the primary, each once: what
+    /// a conclusion drawn from the row is visible where.
+    pub(crate) fn layers_read(&self) -> &[LayerId] {
+        self.layers.as_slice()
     }
 
-    /// Adopt every standing `other` cites for a variable this row cites
-    /// none for. Nothing is collected: each of `other`'s entries is
+    /// Record that this row was read from `layer`, `None` for the primary
+    /// or a read with no layer said.
+    pub(crate) fn read_from(&mut self, layer: Option<LayerId>) {
+        self.layers.add(layer);
+    }
+
+    /// Adopt every layer `other` was read from, and every standing it
+    /// cites for a variable this row cites none for. Nothing is collected: each of `other`'s entries is
     /// checked against this row as it stands, so the first entry for a
     /// name wins, as it does when `other` is read.
     fn adopt_standings(&mut self, other: &Match) {
+        self.layers.adopt(&other.layers);
         for (name, standing) in other.standings() {
             if self.standing_entry(name).is_none() {
                 self.standings.push((name.clone(), standing.clone()));
@@ -393,8 +406,10 @@ impl Match {
     }
 
     /// Record that `variable` was bound from a fact of `standing`, so
-    /// a value derived from it stands as that fact does.
+    /// a value derived from it stands as that fact does, and that the row
+    /// was read from the layer the fact lies in.
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
+        self.layers.add(standing.layer);
         match self.standings.iter_mut().find(|(held, _)| held == variable) {
             Some((_, slot)) => *slot = standing,
             None => self.standings.push((variable.clone(), standing)),
