@@ -809,13 +809,10 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
-    /// The rules written that a verdict on them reads this environment
-    /// for ([`judging`](Self::judging)). `None` for every evaluation.
-    judging: Option<Judged>,
-    /// Set when a read of rules met something this replica neither holds
-    /// nor could fetch, for a reader that goes on without it
-    /// ([`noting_unheld`](Self::noting_unheld)). `None` for every evaluation.
-    unheld: Option<Arc<AtomicBool>>,
+    /// What a verdict on rules written reads this environment by, held
+    /// apart so that an evaluation, which has none, is no larger for it
+    /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
+    verdict: Option<Arc<Verdict>>,
     env: &'a Erased,
 }
 
@@ -946,8 +943,7 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             fetches: Arc::default(),
             memo: Memo::default(),
-            judging: None,
-            unheld: None,
+            verdict: None,
             env,
         }
     }
@@ -1147,18 +1143,30 @@ impl<'a> QueryEnv<'a> {
     /// and evaluates none of them: a rule that does not resolve reads
     /// nothing, here as in a query of anything else, and stops no commit.
     fn judging(mut self, written: &Written, taken: usize, laid: bool) -> Self {
-        self.judging = Some(Judged {
-            written: written.clone(),
-            taken,
-            laid,
-        });
+        self.verdict = Some(Arc::new(Verdict {
+            judged: Some(Judged {
+                written: written.clone(),
+                taken,
+                laid,
+            }),
+            unheld: self
+                .verdict
+                .as_ref()
+                .map(|verdict| verdict.unheld.clone())
+                .unwrap_or_default(),
+        }));
         self
+    }
+
+    /// The rules this environment [judges](Self::judging), if it does.
+    fn verdict_on(&self) -> Option<&Judged> {
+        self.verdict.as_ref()?.judged.as_ref()
     }
 
     /// Whether this environment reads `rule`, held where a rule laid over
     /// a read is held (`laid`), or where a commit's is.
     fn admits(&self, rule: &Resolved, laid: bool) -> bool {
-        let Some(judged) = self.judging.as_ref().filter(|judged| judged.laid == laid) else {
+        let Some(judged) = self.verdict_on().filter(|judged| judged.laid == laid) else {
             return true;
         };
         judged
@@ -1169,7 +1177,7 @@ impl<'a> QueryEnv<'a> {
     /// Whether a staged layer `bound` names withdraws `rule` in the commit
     /// this environment [judges](Self::judging).
     fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
-        let Some(judged) = self.judging.as_ref().filter(|judged| !judged.laid) else {
+        let Some(judged) = self.verdict_on().filter(|judged| !judged.laid) else {
             return false;
         };
         let entity = &resolved_identity(rule);
@@ -1482,9 +1490,16 @@ impl Unreached {
     }
 }
 
+/// What a [`QueryEnv`] reads rules by for a verdict on some of them.
+struct Verdict {
+    judged: Option<Judged>,
+    /// Set when a read of rules met something this replica neither holds
+    /// nor could fetch.
+    unheld: Arc<AtomicBool>,
+}
+
 /// The rules a [`QueryEnv`] judges, and how many of them it reads (see
 /// [`QueryEnv::judging`]).
-#[derive(Clone)]
 struct Judged {
     written: Written,
     taken: usize,
@@ -1519,8 +1534,7 @@ impl Clone for QueryEnv<'_> {
             layers: self.layers.clone(),
             format: self.format.clone(),
             demand: self.demand.clone(),
-            unheld: self.unheld.clone(),
-            judging: self.judging.clone(),
+            verdict: self.verdict.clone(),
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
@@ -2495,18 +2509,36 @@ impl<'a> QueryEnv<'a> {
         source: &Source,
         selector: Selector<Constrained>,
     ) -> Result<Vec<FactView>, DialogCorpusError> {
+        // An evaluation has no verdict, and reads once.
+        let again = self
+            .verdict
+            .as_ref()
+            .map(|verdict| (verdict, selector.clone()));
         let read = async {
-            select_from_source(source, self.env, selector.clone())
+            select_from_source(source, self.env, selector)
                 .await?
                 .try_collect::<Vec<_>>()
                 .await
         }
         .await;
-        let (Err(error), Some(unheld)) = (&read, &self.unheld) else {
-            return read;
-        };
+        match (read, again) {
+            (Err(error), Some((verdict, selector))) => {
+                Box::pin(self.held_rows(source, selector, error, &verdict.unheld)).await
+            }
+            (read, _) => read,
+        }
+    }
+
+    /// What a read of rules that failed with `error` finds in the local
+    /// archive alone, `unheld` set where that does not hold it all.
+    async fn held_rows(
+        &self,
+        source: &Source,
+        selector: Selector<Constrained>,
+        error: DialogCorpusError,
+        unheld: &AtomicBool,
+    ) -> Result<Vec<FactView>, DialogCorpusError> {
         let reason = error.to_string();
-        let Err(error) = read else { return read };
         let held = Local(self.env);
         let again = async {
             let reads: &dyn TreeEnv = &held;
@@ -2533,7 +2565,10 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn noting_unheld(&self) -> (Self, Unreached) {
         let unheld = Unreached::default();
         let mut view = self.clone();
-        view.unheld = Some(unheld.0.clone());
+        view.verdict = Some(Arc::new(Verdict {
+            judged: None,
+            unheld: unheld.0.clone(),
+        }));
         (view, unheld)
     }
 
@@ -4109,7 +4144,7 @@ impl<'a> QueryEnv<'a> {
         for (line, source) in self.sources.iter().enumerate() {
             let mut durable = self.durable_rules(source, index, key).await?;
             let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
-            if self.judging.is_some() {
+            if self.verdict_on().is_some() {
                 durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));
                 let overlay = self.overlay_layer(line);
                 overlaid
@@ -4325,7 +4360,7 @@ impl<'a> QueryEnv<'a> {
                 for (rule, installed) in rules {
                     let heads = match self.head_for(&rule, &on) {
                         Ok(heads) => heads,
-                        Err(_) if self.judging.is_some() => continue,
+                        Err(_) if self.verdict_on().is_some() => continue,
                         Err(error) => return Err(error),
                     };
                     for head in heads.iter() {
@@ -4343,7 +4378,7 @@ impl<'a> QueryEnv<'a> {
                                 .reading_collections(&|the: &The| derives(derivations, the))
                             {
                                 Ok(read) => read,
-                                Err(_) if self.judging.is_some() => continue,
+                                Err(_) if self.verdict_on().is_some() => continue,
                                 Err(error) => {
                                     return Err(EvaluationError::Store(error.to_string()));
                                 }
@@ -4362,7 +4397,7 @@ impl<'a> QueryEnv<'a> {
                 }
             }
             // A verdict evaluates nothing, so it asks for no covering rule.
-            if self.judging.is_none()
+            if self.verdict_on().is_none()
                 && builtin_deriving(&concept).is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
@@ -4425,7 +4460,7 @@ impl<'a> QueryEnv<'a> {
                         || concludes()
                         || match self.head_for(&rule, &on) {
                             Ok(heads) => heads.iter().any(|head| head.concludes_for(kind)),
-                            Err(_) if self.judging.is_some() => false,
+                            Err(_) if self.verdict_on().is_some() => false,
                             Err(error) => return Err(error),
                         };
                     if read {
@@ -4487,7 +4522,7 @@ impl<'a> QueryEnv<'a> {
             let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
             derived_key.sort();
             // A verdict evaluates nothing, so it asks for no covering rule.
-            let sole = sole.flatten().filter(|_| self.judging.is_none());
+            let sole = sole.flatten().filter(|_| self.verdict_on().is_none());
             let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
             let selecting = match cache
                 .as_ref()
@@ -4500,7 +4535,7 @@ impl<'a> QueryEnv<'a> {
                     }) {
                         Ok(rule) => rule,
                         // A concept no read answers reads nothing.
-                        Err(_) if self.judging.is_some() => {
+                        Err(_) if self.verdict_on().is_some() => {
                             return Ok((
                                 ConceptRules::with_plan_cache(descriptor, plan_cache),
                                 None,

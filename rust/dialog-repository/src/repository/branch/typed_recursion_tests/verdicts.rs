@@ -303,12 +303,159 @@ async fn reported_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// `x/v` of an entity as an integer from its `k.d/c`, read by a premise
+/// naming the attribute and no concept; under `unless`, from its `x/n`
+/// where it has no `k.d/c`.
+fn from_attribute(order: Order, unless: bool) -> Result<DeductiveRule> {
+    let read = |is: serde_json::Value| {
+        serde_json::json!({
+            "assert": { "the": { "symbol:": "k.d/c" }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "this" } }, "is": is }
+        })
+    };
+    let deduce = serde_json::json!({ "with": { "v": field("x/v", Some("integer:")) } });
+    order.rule(match unless {
+        false => serde_json::json!({ "deduce": deduce, "when": [read(serde_json::json!({ "?": { "name": "v" } }))] }),
+        true => serde_json::json!({
+            "deduce": deduce,
+            "when": [{
+                "assert": { "with": { "value": field("x/n", Some("integer:")) } },
+                "where": { "this": { "?": { "name": "this" } }, "value": { "?": { "name": "v" } } }
+            }],
+            "unless": [read(serde_json::json!({ "?": {} }))]
+        }),
+    })
+}
+
+/// The entry of the dictionary `k.d` under `c` as an integer from `x/n`,
+/// where `k.d/c`, read as a relation, holds nothing.
+fn entry_unless(order: Order) -> Result<DeductiveRule> {
+    order.rule(serde_json::json!({
+        "deduce": [{
+            "attribute": {
+                "the": { "domain": "k.d", "keyed": "dictionary" },
+                "as": "integer:",
+                "cardinality": "many"
+            },
+            "of": { "?": { "name": "this" } },
+            "key": { "text:": "c" },
+            "is": { "?": { "name": "v" } }
+        }],
+        "when": [{
+            "assert": { "with": { "value": field("x/n", Some("integer:")) } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": { "name": "v" } } }
+        }],
+        "unless": [{
+            "assert": { "with": { "value": field("k.d/c", None) } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
+        }]
+    }))
+}
+
+/// `k.d/c`, as a relation, from the entry of `k.d` under `c`: with
+/// [`entry_unless`], a cycle through absence between the two names.
+fn own_of_entry(order: Order) -> Result<DeductiveRule> {
+    order.rule(serde_json::json!({
+        "deduce": { "with": { "w": { "the": "k.d/c" } } },
+        "when": [{
+            "assert": { "with": { "entry": {
+                "the": { "domain": "k.d", "keyed": "dictionary" },
+                "as": "integer:",
+                "cardinality": "many"
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "entry": { "the": { "text:": "c" }, "is": { "?": { "name": "w" } } }
+            }
+        }]
+    }))
+}
+
+/// `k.d/c` read by a premise naming the attribute, beside rules
+/// concluding the relation and rules concluding the entry: the read runs
+/// the collection's rules when none of the relation's is in force, so it
+/// closes a cycle through the entry whether one is held, waits or is in
+/// force. A rule typing that cycle a second time is refused, and from a
+/// peer set aside, before any read; the same read under `unless` closes a
+/// cycle through absence, which is set aside before any read too.
+async fn attribute_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let pool = pool(order)?;
+    for (own, name) in [
+        (None, "none"),
+        (Some("own-waiting"), "waits"),
+        (Some("own"), "holds"),
+    ] {
+        let mut names = vec!["i1", "entry-of-x", "x-of-attribute"];
+        names.extend(own);
+        let base: Vec<&DeductiveRule> = names.iter().map(|name| &pool[name]).collect();
+        let every: Vec<&DeductiveRule> = base.iter().copied().chain([&pool["t"]]).collect();
+        let branch = seeded(&repo, operator, name).await?;
+        install(&branch, operator, &base).await?;
+        let before = branch.revision();
+        let committed = install(&branch, operator, &[&pool["t"]]).await;
+        assert_eq!(refused_for(name, &committed), pool["t"].this(), "{name}");
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
+        let once = seeded(&repo, operator, &format!("{name}-once")).await?;
+        let committed = install(&once, operator, &every).await;
+        assert!(
+            every
+                .iter()
+                .any(|rule| rule.this() == refused_for(name, &committed)),
+            "{name}: one of the rules written is named"
+        );
+        // The relation's own rule written last changes no verdict.
+        if let Some(own) = own {
+            let last = seeded(&repo, operator, &format!("{name}-last")).await?;
+            install(&last, operator, &base[..3]).await?;
+            let committed = install(&last, operator, &[&pool[own], &pool["t"]]).await;
+            assert_eq!(refused_for(name, &committed), pool["t"].this(), "{name}");
+        }
+
+        let planted = seeded(&repo, operator, &format!("{name}-peer")).await?;
+        plant(&planted, operator, &every).await?;
+        let (aside, _) = set_aside(&planted, operator).await?;
+        assert_eq!(aside, vec![pool["t"].this()], "{name}: before any read");
+        assert_eq!(
+            read(&planted, operator, "x/v", None).await?,
+            vec![row(&alice, "integer:1")],
+            "{name}"
+        );
+
+        names[2] = "x-unless-attribute";
+        let absent: Vec<&DeductiveRule> = names.iter().map(|name| &pool[name]).collect();
+        let branch = seeded(&repo, operator, &format!("{name}-unless")).await?;
+        install(&branch, operator, &absent).await?;
+        let (aside, errors) = set_aside(&branch, operator).await?;
+        assert_eq!(aside.len(), 1, "{name}: before any read: {errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|(rule, error)| *rule == aside[0] && error.starts_with("cycle: ")),
+            "{name}: {errors:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The rules a generated program is drawn from, by name.
 fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
     let Program { i1, i2, r, t, r2 } = Program::new(order)?;
     let text = Some("text:");
     let named = serde_json::json!({ "text:": "c" });
+    let own = copy(order, "k.d/c", text, "x/s", text)?;
     Ok(BTreeMap::from([
+        ("own-waiting", own.clone().needing(vec!["q/d".to_string()])?),
+        ("own", own),
+        ("x-of-attribute", from_attribute(order, false)?),
+        ("x-unless-attribute", from_attribute(order, true)?),
+        ("entry-unless", entry_unless(order)?),
+        ("own-of-entry", own_of_entry(order)?),
         ("i1", i1),
         ("i2", i2),
         ("r", r),
@@ -449,6 +596,9 @@ async fn state<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Re
     Ok((aside, answers))
 }
 
+/// The rules of [`pool`] that test for absence.
+const ABSENT: [&str; 2] = ["entry-unless", "x-unless-attribute"];
+
 /// Programs drawn from [`pool`], over a clean base and over one a peer
 /// broke. Each written set is committed in every order and split: a split
 /// lands exactly where one commit of the set does, whatever rule a commit
@@ -456,6 +606,10 @@ async fn state<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Re
 /// beside them), what lands sets aside and answers the same, and the
 /// rules laid over a read of the relation get the commit's verdict. What
 /// is reported set aside is not answered, and what is not is.
+///
+/// A program with a rule testing for absence ([`ABSENT`]) is compared by
+/// its verdicts alone: of a cycle through absence the newest rule is set
+/// aside, so the order of the commits decides which, and what answers.
 async fn generated_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -477,7 +631,7 @@ async fn generated_scenario<S: PeerSpace>(
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         ((z ^ (z >> 31)) % below as u64) as usize
     };
-    let bases: [&[&'static str]; 7] = [
+    let bases: [&[&'static str]; 9] = [
         &[],
         &["i1", "i2"],
         &["i1", "i2", "r"],
@@ -485,6 +639,8 @@ async fn generated_scenario<S: PeerSpace>(
         &["i2", "r", "waiting"],
         &["entry", "from-entry"],
         &["i1", "t", "entry-of-x", "x-of-relation"],
+        &["i1", "entry-of-x", "own-waiting"],
+        &["entry-unless", "own-of-entry"],
     ];
     let serial = Cell::new(0usize);
     let mut landed = 0usize;
@@ -500,6 +656,10 @@ async fn generated_scenario<S: PeerSpace>(
             }
         }
         let what = format!("{base:?} then {written:?}");
+        let absent = base
+            .iter()
+            .chain(&written)
+            .any(|name| ABSENT.contains(name));
         let fresh = async || -> Result<Branch> {
             serial.set(serial.get() + 1);
             let branch = seeded(&repo, operator, &format!("g{}", serial.get())).await?;
@@ -599,10 +759,10 @@ async fn generated_scenario<S: PeerSpace>(
                 "{what}: {split:?} and one commit: {once:?}"
             );
             if let Some(expected) = &expected {
-                assert_eq!(
-                    &state(&branch, operator).await?,
-                    expected,
-                    "{what}: {split:?}"
+                let state = state(&branch, operator).await?;
+                assert!(
+                    absent || state == *expected,
+                    "{what}: {split:?}: {state:?}, and in one commit {expected:?}"
                 );
             }
         }
@@ -689,6 +849,7 @@ providers!({
     it_names_the_rule_with_two_heads_that_causes_a_typed_recursion => heads_scenario,
     it_judges_a_rule_waiting_for_a_relation_once_it_is_in_force => waiting_scenario,
     it_reports_no_rule_every_read_answers => reported_scenario,
+    it_sees_a_cycle_through_a_relation_whose_rules_are_not_in_force => attribute_scenario,
 });
 
 #[dialog_common::test]

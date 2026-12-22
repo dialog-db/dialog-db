@@ -67,8 +67,11 @@ pub struct ConceptRules {
     /// install of the rule wherever it was found.
     installs: Vec<Installed>,
     /// Beside each installed rule, the rules it was split or rewritten
-    /// from, as they are held; empty where it is the one held.
-    held: Vec<Vec<DeductiveRule>>,
+    /// from, as they are held; empty where it is the one held, and
+    /// shorter than `installed` where that is so of every rule after.
+    /// `None` where it is so of all, and shared by the clones of a bundle,
+    /// which each read makes.
+    held: Option<Arc<Vec<Vec<DeductiveRule>>>>,
     plans: Arc<RwLock<HashMap<Adornment, Arc<Disjunction>>>>,
     /// Cross-query cache of planned per-rule [`Conjunction`]s, keyed by
     /// content-addressed `(rule, adornment)`. Shared from the owning
@@ -157,7 +160,7 @@ impl ConceptRules {
             selecting,
             installed: Vec::new(),
             installs: Vec::new(),
-            held: Vec::new(),
+            held: None,
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache,
             recursion: None,
@@ -271,7 +274,10 @@ impl ConceptRules {
             }
             // Two rules held may have one head: both are remembered, the
             // one that is its own head among them.
-            let known = &mut self.held[position];
+            if held.is_empty() && self.held().len() <= position {
+                return;
+            }
+            let known = Self::held_at(&mut self.held, position);
             let own = match known.is_empty() != held.is_empty() {
                 true => from_ref(&self.installed[position]),
                 false => &[],
@@ -284,7 +290,9 @@ impl ConceptRules {
         } else {
             self.installed.push(rule);
             self.installs.push(installed);
-            self.held.push(held.to_vec());
+            if !held.is_empty() {
+                *Self::held_at(&mut self.held, self.installed.len() - 1) = held.to_vec();
+            }
             self.plans.write().unwrap().clear();
         }
     }
@@ -311,9 +319,10 @@ impl ConceptRules {
         let mut keep = kept.iter();
         self.installs
             .retain(|_| *keep.next().expect("one verdict per rule"));
-        let mut keep = kept.iter();
-        self.held
-            .retain(|_| *keep.next().expect("one verdict per rule"));
+        if let Some(held) = &mut self.held {
+            let mut keep = kept.iter();
+            Arc::make_mut(held).retain(|_| *keep.next().expect("one verdict per rule"));
+        }
         if self.installed.len() != before {
             self.plans = Arc::new(RwLock::new(HashMap::new()));
             self.exact = None;
@@ -348,9 +357,22 @@ impl ConceptRules {
 
     /// The rules each of [`installed`](Self::installed) was split or
     /// rewritten from, as they are held, in the same order: empty for one
-    /// that is the rule held.
+    /// that is the rule held, and left out where every rule after is too.
     pub fn held(&self) -> &[Vec<DeductiveRule>] {
-        &self.held
+        self.held.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// The place in `held` for the installed rule at `position`, made
+    /// where there is none yet.
+    fn held_at(
+        held: &mut Option<Arc<Vec<Vec<DeductiveRule>>>>,
+        position: usize,
+    ) -> &mut Vec<DeductiveRule> {
+        let held = Arc::make_mut(held.get_or_insert_default());
+        if held.len() <= position {
+            held.resize(position + 1, Vec::new());
+        }
+        &mut held[position]
     }
 
     /// The identities the installed rule `rule` is held under, sorted: its
@@ -360,10 +382,8 @@ impl ConceptRules {
             .installed
             .iter()
             .position(|installed| installed.compiled_identity().as_ref() == Some(rule));
-        held_as(
-            rule,
-            position.map_or(&[], |position| self.held[position].as_slice()),
-        )
+        let held = position.and_then(|position| self.held().get(position));
+        held_as(rule, held.map_or(&[], Vec::as_slice))
     }
 
     /// Every rule for this concept: the implicit rule (derived from
@@ -464,9 +484,8 @@ impl ConceptRules {
     /// rule is the same in both (it is derived from the concept descriptor)
     /// so only the `installed` set is merged.
     pub fn extend(&mut self, other: &ConceptRules) {
-        for ((rule, installed), held) in
-            other.installed.iter().zip(&other.installs).zip(&other.held)
-        {
+        for (at, (rule, installed)) in other.installed.iter().zip(&other.installs).enumerate() {
+            let held = other.held().get(at).map_or(&[][..], Vec::as_slice);
             self.install_held(rule.clone(), installed.clone(), held);
         }
     }
