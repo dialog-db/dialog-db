@@ -108,10 +108,6 @@ fn steps(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// `form` printed, the invocation the rule `send` names apart,
 /// `?invocation[0]`, written as a primitive form writes it.
-fn apart(form: &Syntax) -> String {
-    form.to_string().replace("?invocation[0]", "?invocation")
-}
-
 /// The rows `select` answers.
 async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(select).await?.0)
@@ -167,12 +163,12 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
     Ok(())
 }
 
-/// Expanding a send, `(:grocery/toggle! {:item item:1})`, takes it to the
-/// fact of its invocation and the derivation of that entity: the rule
-/// `fact` asserts it, `effect` makes the `induce`, and `send` writes the
-/// fact. A receive is a fact of the invocation, kept as written.
+/// A send on its own, `(:grocery/toggle! {:item item:1})`, is a core form
+/// as it stands, the `assert` of it, and no rule of the prelude takes it;
+/// the entity of its invocation is the resolver's to give. A receive is a
+/// fact of the invocation, kept as written.
 #[dialog_common::test]
-fn it_expands_a_send_to_the_fact_of_its_invocation() -> Result<()> {
+fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
     let mark = phase::read(TODO)?
         .into_iter()
         .find(|form| {
@@ -212,16 +208,14 @@ fn it_expands_a_send_to_the_fact_of_its_invocation() -> Result<()> {
         .iter()
         .map(|step| step.rule.clone())
         .collect();
-    assert_eq!(rules, ["send", "assert", "send"]);
-    // A variable the rule makes is named apart, `?invocation[0]`.
+    assert_eq!(rules, Vec::<String>::new());
     assert_eq!(
         phase::expand(&send)
             .map_err(|(_, e)| e)?
             .expect("a core form")
             .form()
             .to_string(),
-        "(induce {:when #{({:relation :grocery/toggle! :payload {:item item:1}} entity/from \
-         ?invocation[0])} :assert #{(?invocation[0] :grocery/toggle! {:item item:1})}})"
+        "(assert (:grocery/toggle! {:item item:1}))"
     );
     Ok(())
 }
@@ -279,10 +273,11 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
     Ok(())
 }
 
-/// A send, as data or in a rule's head, resolves to the write and the
-/// derivation of its entity: the `entity/from` formula in `:when`, the
-/// variable it derives as `:of`. The primitive form prints, reads back
-/// as itself, and compiles to what the written form compiles to.
+/// A send in a rule's head resolves to the write and the derivation of
+/// its entity: the `entity/from` formula in `:when`, the variable it
+/// derives as `:of`. One sent as data resolves to the write alone, of the
+/// entity that derivation gives. The primitive form prints, reads back as
+/// itself, and compiles to what the written form compiles to.
 #[dialog_common::test]
 fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<()> {
     let todo = relations(TODO)?;
@@ -295,15 +290,18 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
                       {:the :app.todo/create :of ?invocation
                        :is {:list list:home :position "a" :title "Buy milk"}})}})"#;
     let sent = resolved(data, &todo).map_err(|(_, e)| e)?;
-    // The rule's variable is named apart, `?invocation[0]`; the primitive
-    // form written with `?invocation` is the same form.
-    assert_eq!(apart(&sent), core_form(primitive).to_string());
     assert_eq!(
         sent.to_string(),
-        "(induce {:when #{({:relation :app.todo/create :payload {:list list:home :position \"a\" \
-         :title \"Buy milk\"}} entity/from ?invocation[0])} :assert #{(:channel claim/one {:the \
-         :app.todo/create :of ?invocation[0] :is {:list list:home :position \"a\" :title \"Buy \
-         milk\"}})}})"
+        "(assert (:channel claim/one {:the :app.todo/create :of \
+         id:AGWeNjqzicrq7JNQvBwL3vpFYrFyQWbtEohbByGZbR65 :is {:list list:home :position \"a\" \
+         :title \"Buy milk\"}}))"
+    );
+    // It reads back as itself, and as the assert it is.
+    let back = Definition::read(&sent).map_err(|(_, e)| e)?;
+    assert_eq!(back.form(), sent);
+    assert_eq!(
+        resolved(&format!("(assert {data})"), &todo).map_err(|(_, e)| e)?,
+        sent
     );
     // The primitive form, written, reads back as itself.
     let back = Definition::read(&one(primitive)).map_err(|(_, e)| e)?;
@@ -312,7 +310,9 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     let written = steps(&claims, data)?;
     assert_eq!(written.len(), 1, "{written:?}");
     assert!(written[0].starts_with("issue "), "{written:?}");
+    // The premise that derives the entity, written out, sends the same.
     assert_eq!(steps(&claims, primitive)?, written);
+    assert_eq!(steps(&claims, &sent.to_string())?, written);
 
     // In a head: the rule that sends it derives its entity when it runs.
     let head = "(induce {:when   #{(?todo :todo/tag* \"done\")}
@@ -323,8 +323,8 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
           :assert #{(:channel claim/one
                       {:the :app.todo/complete :of ?invocation :is {:todo ?todo}})}})"#;
     assert_eq!(
-        apart(&resolved(head, &todo).map_err(|(_, e)| e)?),
-        core_form(primitive).to_string()
+        resolved(head, &todo).map_err(|(_, e)| e)?,
+        core_form(primitive)
     );
     let written = steps(&claims, head)?;
     assert_eq!(written.len(), 1, "{written:?}");
@@ -341,8 +341,8 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
         .to_string(),
         "(induce {:when #{(:memory claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
          ({:relation :app.todo/complete :payload {:todo ?invocation}} entity/from \
-         ?invocation[0])} :assert #{(:channel claim/one {:the :app.todo/complete :of \
-         ?invocation[0] :is {:todo ?invocation}})}})"
+         ?invocation-2)} :assert #{(:channel claim/one {:the :app.todo/complete :of \
+         ?invocation-2 :is {:todo ?invocation}})}})"
     );
     Ok(())
 }
@@ -420,19 +420,21 @@ async fn it_reads_a_send_where_a_rule_reads_as_any_invocation() -> Result<()> {
 async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
     let claims = claims(TODO)?;
     for text in [
-        r#"(:todo/archive {:todo todo:1})"#,
+        r#"(:todo/archive! {:todo todo:1})"#,
+        r#"(assert (:todo/archive {:todo todo:1}))"#,
         r#"(induce {:when   #{(?todo :todo/status :done)}
                     :assert #{(:todo/archive {:todo ?todo})}})"#,
     ] {
         let refused = refusals(&claims, text)?;
         assert!(
-            matches!(refused.as_slice(), [(_, Error::Undeclared(name))] if name == ":todo/archive"),
+            matches!(refused.as_slice(), [(_, Error::Undeclared(name))]
+                if name.trim_end_matches('!') == ":todo/archive"),
             "{text}: {refused:?}"
         );
     }
     let mut notebook = Notebook::open().await?;
     notebook.submit(&accepted(true)?).await?;
-    let refused = notebook.submit("(:todo/archive {:todo todo:1})").await;
+    let refused = notebook.submit("(:todo/archive! {:todo todo:1})").await;
     assert!(
         matches!(
             refused.as_ref().map_err(|e| e.downcast_ref::<Error>()),
@@ -587,7 +589,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
 {
     let claims = claims(TODO)?;
     for text in [
-        r#"(:todo/title "x")"#,
+        r#"(assert (:todo/title "x"))"#,
         r#"(induce {:when   #{(?l :list/name "Home")}
                     :assert #{(:todo/title "x")}})"#,
     ] {
@@ -614,7 +616,9 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
     let mut notebook = Notebook::open().await?;
     notebook.submit(&accepted(true)?).await?;
     let before = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
-    notebook.submit(r#"(:todo/title "Derived")"#).await?;
+    notebook
+        .submit(r#"(assert (:todo/title "Derived"))"#)
+        .await?;
     let derived = rows(
         &mut notebook,
         r#"(select (?e :todo/title ?x)
@@ -981,19 +985,15 @@ const POST: &str = r#"(claim (:note/post {:the text :relation text :payload text
 #[dialog_common::test]
 async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named() -> Result<()> {
     let send = r#"(:note/post! {:the "a" :relation "b" :payload "c" :is "d" :of "e"})"#;
-    assert_eq!(
-        apart(&resolved(send, &relations(&claims(POST)?)?).map_err(|(_, e)| e)?),
-        core_form(
-            r#"(induce
-                 {:when   #{({:relation :demo.note/post
-                              :payload  {:is "d" :of "e" :payload "c" :relation "b" :the "a"}}
-                             entity/from ?invocation)}
-                  :assert #{(:channel claim/one
-                              {:the :demo.note/post :of ?invocation
-                               :is {:is "d" :of "e" :payload "c" :relation "b" :the "a"}})}})"#
-        )
-        .to_string()
-    );
+    let claims = claims(POST)?;
+    let derivation = r#"(induce
+         {:when   #{({:relation :demo.note/post
+                      :payload  {:is "d" :of "e" :payload "c" :relation "b" :the "a"}}
+                     entity/from ?invocation)}
+          :assert #{(:channel claim/one
+                      {:the :demo.note/post :of ?invocation
+                       :is {:is "d" :of "e" :payload "c" :relation "b" :the "a"}})}})"#;
+    assert_eq!(steps(&claims, send)?, steps(&claims, derivation)?);
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(POST).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -1307,7 +1307,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
 }
 
 /// A fact or a premise written with no subject is of any claim, not
-/// only a command's: written, `(:note/text "x")` is the fact of the
+/// only a command's: `(assert (:note/text "x"))` writes the fact of the
 /// entity its relation and its value derive, as a send's is, and read,
 /// `(:note/text ?t)` reads it of any subject, `(_ :note/text ?t)`.
 #[dialog_common::test]
@@ -1322,7 +1322,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let (_, said) = notebook.submit(claims).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook
-        .submit(r#"(:note/text "x") (:note/card {:title "a"})"#)
+        .submit(r#"(assert (:note/text "x")) (assert (:note/card {:title "a"}))"#)
         .await?;
     let derived = rows(&mut notebook, "(select (?e :note/derived ?d))").await?;
     let [row] = derived.as_slice() else {
@@ -1349,7 +1349,9 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
                             :assert #{(s:1 :note/seen* ?t)}})"#,
         )
         .await?;
-    notebook.submit(r#"(:note/card {:title "b"})"#).await?;
+    notebook
+        .submit(r#"(assert (:note/card {:title "b"}))"#)
+        .await?;
     let mut seen = rows(&mut notebook, "(select (s:1 :note/seen* ?t))").await?;
     seen.sort();
     assert_eq!(

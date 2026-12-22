@@ -1,0 +1,379 @@
+//! The core's own forms: `(unless …)` among a rule's premises, the writes
+//! made once, `(assert FACT)` and `(retract FACT)`, a command on its own,
+//! and the entity of a fact written with no subject (#1232).
+//!
+//! What no longer reads is refused with its own variant and writes
+//! nothing; what reads runs.
+
+#![allow(deprecated)]
+
+use anyhow::Result;
+use dialog_notation::{Analyzer, Error, Segment, Step, check};
+
+#[path = "support/session.rs"]
+mod session;
+
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CLAIMS: &str = "
+(claim (:n/a text) :xyz.n/a)
+(claim (:n/b text) :xyz.n/b)
+(claim (:n/tag* text) :xyz.n/tag)
+(claim (:n/note {:x text}) :xyz.n/note)
+(claim (:n/copy {:x text}) :xyz.n/copy)
+(claim (:n/go {:x text}) :xyz.n/go)
+(claim (:n/went* {:to entity}) :xyz.n/went)
+(effect (?task :n/go! {:x _}) :name :n/hear (assert (n:log :n/went* {:to ?task})))";
+
+/// What the check refuses `text` with, after [`CLAIMS`].
+fn refusals(text: &str) -> Result<Vec<Error>> {
+    Ok(check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"))
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect())
+}
+
+/// The identities of the rules `text` compiles to, after [`CLAIMS`].
+fn identities(text: &str) -> Result<Vec<String>> {
+    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let refused: Vec<_> = checked.refusals().collect();
+    anyhow::ensure!(refused.is_empty(), "{text}: {refused:?}");
+    let effects = 1;
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .skip(effects)
+        .collect())
+}
+
+/// A notebook that holds [`CLAIMS`].
+async fn notebook() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(CLAIMS).await?;
+    anyhow::ensure!(said.is_empty(), "{said:?}");
+    Ok(notebook)
+}
+
+/// The rows `select` answers, in order of their text.
+async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    let mut rows = notebook.submit(select).await?.0;
+    rows.sort();
+    Ok(rows)
+}
+
+/// What the notation no longer reads, or never read, as a form of its own
+/// is refused with the variant that says why, and the document it stands
+/// in writes nothing, the good write beside it among what is not written.
+#[dialog_common::test]
+async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
+    type Refused = fn(&Error) -> bool;
+    let cases: [(&str, Refused, &str); 12] = [
+        (
+            r#"(n:1 :n/a "x")"#,
+            |error| matches!(error, Error::Bare(_)),
+            r#"say `(assert (n:1 :n/a "x"))`"#,
+        ),
+        (
+            r#"(:n/note {:x "x"})"#,
+            |error| matches!(error, Error::Bare(_)),
+            r#"say `(assert (:n/note {:x "x"}))`"#,
+        ),
+        // A command on its own names no entity: one of an entity is
+        // written with its word.
+        (
+            r#"(n:1 :n/go! {:x "x"})"#,
+            |error| matches!(error, Error::Bare(_)),
+            "naming no entity",
+        ),
+        (
+            r#"(assert* [(n:1 :n/a "x") (n:1 :n/b "y")])"#,
+            |error| matches!(error, Error::Retired(..)),
+            "write each fact in its own `(assert …)`",
+        ),
+        (
+            r#"(retract* [(n:1 :n/a "x")])"#,
+            |error| matches!(error, Error::Retired(..)),
+            "write each fact in its own `(retract …)`",
+        ),
+        (
+            r#"(induce {:when #{(?n :n/a ?x)} :unless #{(?n :n/b _)} :assert #{(?n :n/tag* ?x)}})"#,
+            |error| matches!(error, Error::Retired(..)),
+            "among the premises of `:when`",
+        ),
+        (
+            r#"(assert (?n :n/a "x") (?n :n/b _))"#,
+            |error| matches!(error, Error::PremisedWrite(_)),
+            "as an effect",
+        ),
+        (
+            r#"(assert (n:1 :n/a "x") :when #{(n:1 :n/b _)})"#,
+            |error| matches!(error, Error::PremisedWrite(_)),
+            "as an effect",
+        ),
+        (
+            r#"(assert (n:1 :n/a "x") :assert #{(n:1 :n/b "x")})"#,
+            |error| matches!(error, Error::Refused(_)),
+            "write each fact in its own",
+        ),
+        (
+            "(assert (:n/note {:x ?x}))",
+            |error| matches!(error, Error::Refused(_)),
+            "(:n/note {:x ?x}) is written once",
+        ),
+        (
+            "(:n/go! {:x ?x})",
+            |error| matches!(error, Error::Refused(_)),
+            "(:n/go! {:x ?x}) is written once",
+        ),
+        (
+            r#"(retract (:n/a "x"))"#,
+            |error| matches!(error, Error::Subjectless(_)),
+            r#"(:n/a "x") names no entity"#,
+        ),
+    ];
+    let mut notebook = notebook().await?;
+    for (text, refused, says) in cases {
+        let found = refusals(text)?;
+        assert!(
+            matches!(found.as_slice(), [error] if refused(error) && error.to_string().contains(says)),
+            "{text}: {found:?}"
+        );
+        assert!(
+            !found[0].to_string().contains("?invocation"),
+            "{text}: said by a name its author did not write: {}",
+            found[0]
+        );
+        let submitted = notebook
+            .submit(&format!(r#"(assert (n:2 :n/a "beside")) {text}"#))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(&submitted, Err(Ok(error)) if refused(error)),
+            "{text}: {submitted:?}"
+        );
+        for select in [
+            "(select (?n :n/a ?x))",
+            "(select (?n :n/b ?x))",
+            "(select (?n :n/note {:x ?x}))",
+            "(select (?n :n/tag* ?x))",
+            "(select (?n :n/went* {:to ?x}))",
+        ] {
+            assert_eq!(
+                rows(&mut notebook, select).await?,
+                Vec::<String>::new(),
+                "{text}: {select}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A fact written with no subject is of the one entity its relation and
+/// value derive, whichever form writes it: a top-level `assert`, an
+/// inductive head, a deduced head, and for a command, it on its own, its
+/// `assert` and a rule that sends it. (A handler in markup is the same,
+/// `it_receives_one_invocation_from_data_a_rule_and_a_handler`,
+/// `tests/commands.rs`.)
+#[dialog_common::test]
+async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook.submit(r#"(assert (:n/note {:x "v"}))"#).await?;
+    let notes = "(select (?e :n/note {:x ?x}))";
+    // The entity is the one the engine's own formula derives.
+    let expected = rows(
+        &mut notebook,
+        "(select (?e :n/note {:x ?x})
+           ({:relation :xyz.n/note :payload {:x ?x}} entity/from ?e))",
+    )
+    .await?;
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert_eq!(rows(&mut notebook, notes).await?, expected, "assert");
+    for (rule, form) in [
+        (
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
+            "an inductive head",
+        ),
+        ("(deduce (:n/note {:x ?x}) (?n :n/a ?x))", "a deduced head"),
+    ] {
+        let mut notebook = self::notebook().await?;
+        notebook.submit(rule).await?;
+        notebook.submit(r#"(assert (n:1 :n/a "v"))"#).await?;
+        assert_eq!(rows(&mut notebook, notes).await?, expected, "{form}");
+    }
+
+    let mut heard = Vec::new();
+    for (rule, sent) in [
+        ("", r#"(:n/go! {:x "v"})"#),
+        ("", r#"(assert (:n/go! {:x "v"}))"#),
+        (
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/go! {:x ?x})}})",
+            r#"(assert (n:1 :n/a "v"))"#,
+        ),
+    ] {
+        let mut notebook = self::notebook().await?;
+        notebook.submit(rule).await?;
+        let (_, said) = notebook.submit(sent).await?;
+        assert!(said.is_empty(), "{sent}: {said:?}");
+        let went = rows(&mut notebook, "(select (?n :n/went* {:to ?e}))").await?;
+        assert_eq!(went.len(), 1, "{sent}: {went:?}");
+        heard.push(went);
+    }
+    assert_eq!(heard[0], heard[1]);
+    assert_eq!(heard[0], heard[2]);
+    Ok(())
+}
+
+/// One command written twice in a submission, on its own and as its
+/// `assert`, in either order, is one invocation and one step; a write of
+/// a stored fact written twice is two.
+#[dialog_common::test]
+fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
+    let steps = |text: &str| -> Result<usize> {
+        let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+        anyhow::ensure!(checked.refusals().next().is_none(), "{text}");
+        Ok(checked.steps().len())
+    };
+    let none = steps("")?;
+    let (bare, assert) = (r#"(:n/go! {:x "v"})"#, r#"(assert (:n/go! {:x "v"}))"#);
+    for text in [
+        bare.to_string(),
+        format!("{bare} {bare}"),
+        format!("{bare} {assert}"),
+        format!("{assert} {bare}"),
+        format!("{assert} {assert} {assert}"),
+    ] {
+        assert_eq!(steps(&text)? - none, 1, "{text}");
+    }
+    assert_eq!(steps(&format!(r#"{bare} (:n/go! {{:x "w"}})"#))? - none, 2);
+    assert_eq!(
+        steps(r#"(assert (n:1 :n/a "x")) (assert (n:1 :n/a "x"))"#)? - none,
+        2
+    );
+    Ok(())
+}
+
+/// Neither the order the facts and premises of a rule are written in, nor
+/// what its variables are called, `?invocation` among them, changes the
+/// rule it is.
+#[dialog_common::test]
+fn it_gives_one_rule_whatever_the_order_and_the_names() -> Result<()> {
+    for spellings in [
+        // Two facts with no subject.
+        &[
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:x ?x}) (:n/copy {:x ?x})}})",
+            "(induce {:when #{(?n :n/a ?x)} :assert #{(:n/copy {:x ?x}) (:n/note {:x ?x})}})",
+            "(induce {:when #{(?invocation :n/a ?invocation-2)}
+                      :assert #{(:n/copy {:x ?invocation-2}) (:n/note {:x ?invocation-2})}})",
+        ][..],
+        // What must not hold, before, between and after what must, one
+        // form each or together.
+        &[
+            r#"(induce {:when #{(?n :n/a ?x) (?n :n/b ?y) (unless (?n :n/tag* "s")) (unless (?n :n/tag* "t"))}
+                       :assert #{(?n :n/note {:x ?y})}})"#,
+            r#"(induce {:when #{(unless (?n :n/tag* "t")) (?n :n/b ?y) (unless (?n :n/tag* "s")) (?n :n/a ?x)}
+                       :assert #{(?n :n/note {:x ?y})}})"#,
+            r#"(induce {:when #{(unless (?m :n/tag* "s") (?m :n/tag* "t")) (?m :n/a ?q) (?m :n/b ?r)}
+                       :assert #{(?m :n/note {:x ?r})}})"#,
+        ],
+    ] {
+        let first = identities(spellings[0])?;
+        assert_eq!(first.len(), 1, "{}", spellings[0]);
+        for spelling in spellings {
+            assert_eq!(identities(spelling)?, first, "{spelling}");
+        }
+    }
+    // A refusal says what is wrong alike, whatever the order.
+    for text in [
+        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/note {:y ?x}) (:n/a "x")}})"#,
+        r#"(induce {:when #{(?n :n/a ?x)} :assert #{(:n/a "x") (:n/note {:y ?x})}})"#,
+    ] {
+        let found = refusals(text)?;
+        assert!(
+            matches!(found.as_slice(), [error]
+                if error.to_string().starts_with("(:n/note {:y ?x}) ")),
+            "{text}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `(unless …)` in a core form: a fact it names that holds stops the rule,
+/// one of two is enough, and a refusal inside it is said where it is
+/// written.
+#[dialog_common::test]
+async fn it_reads_what_must_not_hold_among_the_premises() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit(
+            r#"(deduce {:when   #{(?n :n/a ?x) (unless (?n :n/tag* "s") (?n :n/tag* "t"))}
+                       :assert #{(?n :n/b ?x)}})
+               (assert (n:1 :n/a "one"))
+               (assert (n:2 :n/a "two")) (assert (n:2 :n/tag* "s"))
+               (assert (n:3 :n/a "three")) (assert (n:3 :n/tag* "t"))"#,
+        )
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?n :n/b ?x))").await?,
+        [r#"(n:1 :n/b "one")"#]
+    );
+
+    let text = "(induce {:when #{(?n :n/a ?x) (unless (?n :n/none _))} :assert #{(?n :n/b ?x)}})";
+    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let refused: Vec<_> = checked
+        .refusals()
+        .map(|diagnostic| (diagnostic.path.clone(), diagnostic.refusal.clone()))
+        .collect();
+    let [(path, Some(Error::Undeclared(name)))] = refused.as_slice() else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(name, ":n/none");
+    // The negated premise's relation, inside the `(unless …)`.
+    assert_eq!(
+        path[1..],
+        [
+            Segment::Term("when".into()),
+            Segment::Value(1),
+            Segment::Item(0),
+            Segment::Item(0),
+        ]
+    );
+    Ok(())
+}
+
+/// A rule of many `(unless …)` is checked in a time linear in how many:
+/// eight times as many take nearer eight times as long than the sixty-four
+/// a pass over all of them for each of them takes.
+///
+/// Native only: it reads the clock, which a browser's worker answers
+/// coarsely. The web run of `it_reads_what_must_not_hold_among_the_premises`
+/// covers what such a rule means there.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
+    let checked = |count: usize| -> Result<std::time::Duration> {
+        let unless: String = (0..count)
+            .map(|at| format!("(unless (?n :n/tag* \"t{at}\")) "))
+            .collect();
+        let text = format!("{CLAIMS} (deduce (?n :n/b ?x) (?n :n/a ?x) {unless})");
+        let mut least = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let mut analyzer = Analyzer::new()?;
+            let start = std::time::Instant::now();
+            let checked = check(&mut analyzer, &text);
+            least = least.min(start.elapsed());
+            anyhow::ensure!(checked.refusals().next().is_none(), "{count} refused");
+        }
+        Ok(least)
+    };
+    let (few, many) = (checked(50)?, checked(400)?);
+    assert!(many < few * 24, "50 in {few:?}, 400 in {many:?}");
+    Ok(())
+}

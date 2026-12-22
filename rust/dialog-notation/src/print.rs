@@ -33,45 +33,6 @@ pub fn print(trees: &[Syntax], written: &Written) -> String {
     printer.text
 }
 
-/// The node `tree` at `path` of the trees `written` was parsed with, as
-/// its author wrote it, on its own: what a message says of a part of a
-/// form. `None` where nothing in the text is at `path`.
-pub(crate) fn print_at(tree: &Syntax, path: &[Segment], written: &Written) -> Option<String> {
-    let start = written.note(path)?.span.start;
-    let shift = |point: Point| Point {
-        line: point.line.saturating_sub(start.line),
-        column: if point.line == start.line {
-            point.column.saturating_sub(start.column)
-        } else {
-            point.column
-        },
-    };
-    let mut notes = std::collections::BTreeMap::new();
-    for (at, note) in &written.notes {
-        let Some(inside) = at.strip_prefix(path) else {
-            continue;
-        };
-        let mut note = note.clone();
-        note.span.start = shift(note.span.start);
-        note.span.end = shift(note.span.end);
-        // What is said of it is the form alone: its comments are not.
-        note.comments.clear();
-        note.after = None;
-        note.closing.clear();
-        let mut key = vec![Segment::Item(0)];
-        key.extend(inside.iter().cloned());
-        notes.insert(key, note);
-    }
-    let end = shift(written.note(path)?.span.end);
-    let alone = Written {
-        notes,
-        trailing: Vec::new(),
-        end,
-        refused: None,
-    };
-    Some(print(std::slice::from_ref(tree), &alone).trim().to_string())
-}
-
 struct Printer<'a> {
     written: &'a Written,
     text: String,

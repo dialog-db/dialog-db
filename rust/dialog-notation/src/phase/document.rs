@@ -911,14 +911,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     refused.extend(undefined);
     let (mut trees, held) = hold(&trees, |_| true);
     refused.extend(held);
-    // A top-level write with premises is retired (R58): refused as
-    // written, before a fold or a closure of its premises says anything
-    // of them ([`super::expand::premised_write`]).
+    // A form not written on its own, a write with premises (R58) or a
+    // bare fact, is refused as written, before a fold or a closure of its
+    // premises says anything of them ([`super::core::unwritten`]).
     for (at, tree) in written.iter().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        if let Some(error) = super::expand::premised_write(tree) {
+        if let Some(error) = super::core::unwritten(tree) {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         }

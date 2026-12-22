@@ -594,8 +594,8 @@ async fn it_refuses_a_layer_of_no_scheme() -> Result<()> {
             "active:",
         ),
         (
-            r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
-                        :unless #{(:active claim/one {:the :xyz.note/echo :of ?n :is (text _)})}
+            r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})
+                                  (unless (:active claim/one {:the :xyz.note/echo :of ?n :is (text _)}))}
                         :assert #{(?n :note/draft ?t)}})"#,
             "active:",
         ),
