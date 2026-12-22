@@ -39,13 +39,16 @@ What this changes for you:
   named before a premise of another form a head fold does not take,
   that before a premise that folds, and that before a premise that
   reads what nothing binds.
-- Two blocking premises nothing but their variables' names tells
-  apart, `(?a < ?b) (?b < ?a)`, are both named: `(?a < ?b) and (?b <
-  ?a) read variables no other premise binds`.
+- Blocking premises nothing but their variables' names tells apart,
+  `(?a < ?b) (?b < ?a)`, are all named: `(?a < ?b) and (?b < ?a) read
+  variables no other premise binds`. They are listed by what tells
+  them apart beside the other premises, and by their written forms only
+  where nothing else does.
 - A head fold with a fold in a premise as well names the head and that
-  premise, `(?t :out/m (max ?v)) folds in its head and in a premise,
-  (?t :c/v* (count ?n))`, where it named the whole select as written.
-- `Error::Mistyped` for such a head fold says the same kind, `bound`,
+  premise, `(?t :out/m (max ?v)) folds the select's rows, and the
+  premise (?t :c/v* (count ?n)) folds as well`, where it named the whole
+  select as written.
+- `Error::Mistyped` for such a head fold names the same kind, `bound`,
   whatever order the premises that read it are in: the kinds several
   reads give one variable are held in the order of their written forms.
   What `=` ties bind a variable to is not yet alike in every order

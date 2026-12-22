@@ -725,25 +725,36 @@ fn lift_head(
     // one of them alike under it: premises are a set, which a planner
     // orders as it pleases, and a variable's name is the author's, so
     // which premises are refused, and why, is the same whatever order
-    // they are written in and whatever their variables are named.
-    let forms = unnamed(head, rest);
+    // they are written in and whatever their variables are named. Those
+    // named are listed by what tells them apart beside the rest, and
+    // last, where nothing but their names does, by their written forms.
     let least = |blocks: &dyn Fn(&Syntax) -> bool| -> Vec<&Syntax> {
-        let found: Vec<(&(String, String), &Syntax)> = forms
-            .iter()
-            .zip(rest)
-            .filter(|(_, premise)| blocks(premise))
-            .collect();
-        let Some(least) = found.iter().map(|(form, _)| *form).min() else {
+        let found: Vec<usize> = (0..rest.len()).filter(|at| blocks(&rest[*at])).collect();
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let unnamed = Unnamed::new(head, rest);
+        let forms: Vec<(usize, (String, String))> =
+            found.into_iter().map(|at| (at, unnamed.form(at))).collect();
+        let Some(least) = forms.iter().map(|(_, form)| form).min() else {
             return Vec::new();
         };
-        let mut named: Vec<&Syntax> = found
-            .into_iter()
-            .filter(|(form, _)| *form == least)
-            .map(|(_, premise)| premise)
+        let mut named: Vec<(Vec<String>, String, &Syntax)> = Vec::new();
+        let alike: Vec<usize> = forms
+            .iter()
+            .filter(|(_, form)| form == least)
+            .map(|(at, _)| *at)
             .collect();
-        named.sort_by_cached_key(|premise| premise.to_string());
-        named.dedup();
-        named
+        for at in &alike {
+            let beside = match alike.len() {
+                1 => Vec::new(),
+                _ => unnamed.beside(*at),
+            };
+            named.push((beside, rest[*at].to_string(), &rest[*at]));
+        }
+        named.sort_by(|one, other| (&one.0, &one.1).cmp(&(&other.0, &other.1)));
+        named.dedup_by(|one, other| one.1 == other.1);
+        named.into_iter().map(|(_, _, premise)| premise).collect()
     };
     let supplied = |premise: &Syntax| {
         super::formula_parts(premise)
@@ -765,13 +776,13 @@ fn lift_head(
     }
     let blockers = least(&|premise: &Syntax| folds(premise));
     if !blockers.is_empty() {
-        let premises = match blockers.len() {
-            1 => "a premise",
-            _ => "premises",
+        let (premises, fold, read) = match blockers.len() {
+            1 => ("the premise", "folds", "the premise's read"),
+            _ => ("the premises", "fold", "each premise's read"),
         };
         return Err(refuse(Error::Unsupported(format!(
-            "{head} folds in its head and in {premises}, {}: fold the premise's read in a \
-             concept, and select the fold over the concept",
+            "{head} folds the select's rows, and {premises} {} {fold} as well: fold {read} \
+             in a concept, and select the fold over the concept",
             listed(&blockers)
         ))));
     }
@@ -1364,112 +1375,222 @@ fn listed(premises: &[&Syntax]) -> String {
     }
 }
 
-/// What each of `premises` is, whatever its variables are named and
-/// whatever order the premises, and a struct's fields, are written in:
-/// its written form with each variable named by where it occurs among
-/// the premises and in `head`, as a rule's identity names its variables
-/// (`dialog_query::rule::canonical`), after its form with no variable
-/// named, which it is ordered by first. Every variable starts alike, and
-/// each round tells variables apart by the forms they occur in, where in
-/// those forms, and the names of the variables beside them, until a
-/// round tells no more apart. Premises this cannot tell apart have one
-/// form here.
-fn unnamed(head: &Syntax, premises: &[Syntax]) -> Vec<(String, String)> {
-    let trees: Vec<Syntax> = std::iter::once(head)
-        .chain(premises)
-        .map(|tree| fields_ordered(tree.clone()))
-        .collect();
-    let shapes: Vec<String> = trees
-        .iter()
-        .map(|tree| named_by(tree.clone(), &|_| String::new()).to_string())
-        .collect();
-    let variables: Vec<Vec<String>> = trees
-        .iter()
-        .map(|tree| {
-            let mut named = Vec::new();
-            tree.variables(&mut named);
-            named
-        })
-        .collect();
-    let mut names: BTreeMap<&str, usize> = variables
-        .iter()
-        .flatten()
-        .map(|variable| (variable.as_str(), 0))
-        .collect();
-    let mut kinds = 1;
-    loop {
-        // Where a variable occurs: in the head or a premise, of which
-        // form, at which place among its variables, beside which names.
-        type Place<'a> = (bool, &'a str, usize, Vec<usize>);
-        let signatures: BTreeMap<&str, (usize, Vec<Place>)> = names
-            .iter()
-            .map(|(&variable, &name)| {
-                let mut places: Vec<Place> = Vec::new();
-                for (at, found) in variables.iter().enumerate() {
-                    let beside: Vec<usize> =
-                        found.iter().map(|other| names[other.as_str()]).collect();
-                    for (place, _) in found.iter().enumerate().filter(|(_, v)| *v == variable) {
-                        places.push((at == 0, &shapes[at], place, beside.clone()));
-                    }
-                }
-                places.sort();
-                (variable, (name, places))
-            })
-            .collect();
-        let distinct: BTreeSet<&(usize, Vec<Place>)> = signatures.values().collect();
-        let ranks: BTreeMap<&(usize, Vec<Place>), usize> = distinct
-            .iter()
-            .enumerate()
-            .map(|(rank, signature)| (*signature, rank))
-            .collect();
-        let told = distinct.len();
-        let next: BTreeMap<&str, usize> = signatures
-            .iter()
-            .map(|(&variable, signature)| (variable, ranks[signature]))
-            .collect();
-        names = next;
-        if told <= kinds {
-            break;
-        }
-        kinds = told;
-    }
-    trees[1..]
-        .iter()
-        .zip(&shapes[1..])
-        .map(|(tree, shape)| {
-            let named = named_by(tree.clone(), &|variable| names[variable].to_string());
-            (shape.clone(), named.to_string())
-        })
-        .collect()
+/// The premises of a select, and its head, spelled whatever their
+/// variables are named and whatever order the premises, and a struct's
+/// fields, are written in: each variable is named by where it occurs, as
+/// a rule's identity names its variables (`dialog_query::rule::canonical`).
+/// Every variable starts alike, and each round tells variables apart by
+/// the forms they occur in, where in those forms, and the names of the
+/// variables beside them, until a round tells no more apart.
+struct Unnamed<'a> {
+    /// The head, then the premises.
+    trees: Vec<&'a Syntax>,
+    /// Each tree's form with no variable named.
+    shapes: Vec<String>,
+    /// Each tree's variables, each with where it occurs in the tree.
+    occurrences: Vec<Vec<(Vec<String>, String)>>,
+    /// Each variable's name here.
+    names: BTreeMap<String, usize>,
 }
 
-/// `tree` with a struct's fields in the order of their forms unnamed,
-/// not as written.
-fn fields_ordered(tree: Syntax) -> Syntax {
+impl<'a> Unnamed<'a> {
+    fn new(head: &'a Syntax, premises: &'a [Syntax]) -> Self {
+        let trees: Vec<&Syntax> = std::iter::once(head).chain(premises).collect();
+        let shapes = trees
+            .iter()
+            .map(|tree| spelled(tree, &|_| String::new()))
+            .collect();
+        let occurrences: Vec<Vec<(Vec<String>, String)>> = trees
+            .iter()
+            .map(|tree| {
+                let mut found = Vec::new();
+                occurrences(tree, &mut Vec::new(), &mut found);
+                found
+            })
+            .collect();
+        let names = occurrences
+            .iter()
+            .flatten()
+            .map(|(_, variable)| (variable.clone(), 0))
+            .collect();
+        let mut unnamed = Unnamed {
+            trees,
+            shapes,
+            occurrences,
+            names,
+        };
+        unnamed.names = unnamed.refined(unnamed.names.clone());
+        unnamed
+    }
+
+    /// `names` told apart round by round until a round tells no more
+    /// apart, each name the rank of what told it apart.
+    fn refined(&self, mut names: BTreeMap<String, usize>) -> BTreeMap<String, usize> {
+        let mut kinds = names.values().collect::<BTreeSet<_>>().len();
+        loop {
+            // What a tree holds: where each variable occurs, by name.
+            let beside: Vec<Vec<(&[String], usize)>> = self
+                .occurrences
+                .iter()
+                .map(|found| {
+                    let mut held: Vec<(&[String], usize)> = found
+                        .iter()
+                        .map(|(path, variable)| (path.as_slice(), names[variable]))
+                        .collect();
+                    held.sort();
+                    held
+                })
+                .collect();
+            // Where a variable occurs: in the head or a premise, of
+            // which form, where in it, beside what.
+            type Place<'p> = (bool, &'p str, &'p [String], &'p [(&'p [String], usize)]);
+            let mut places: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
+            for (at, found) in self.occurrences.iter().enumerate() {
+                for (path, variable) in found {
+                    places.entry(variable).or_default().push((
+                        at == 0,
+                        &self.shapes[at],
+                        path,
+                        &beside[at],
+                    ));
+                }
+            }
+            let signatures: BTreeMap<&str, (usize, Vec<Place>)> = places
+                .into_iter()
+                .map(|(variable, mut places)| {
+                    places.sort();
+                    (variable, (names[variable], places))
+                })
+                .collect();
+            let distinct: BTreeSet<&(usize, Vec<Place>)> = signatures.values().collect();
+            let told = distinct.len();
+            let ranks: BTreeMap<&(usize, Vec<Place>), usize> = distinct
+                .into_iter()
+                .enumerate()
+                .map(|(rank, signature)| (signature, rank))
+                .collect();
+            let next: BTreeMap<String, usize> = signatures
+                .iter()
+                .map(|(variable, signature)| (variable.to_string(), ranks[signature]))
+                .collect();
+            names = next;
+            if told <= kinds {
+                return names;
+            }
+            kinds = told;
+        }
+    }
+
+    /// The `at`th premise's form with no variable named, then with each
+    /// variable named here.
+    fn form(&self, at: usize) -> (String, String) {
+        let tree = self.trees[at + 1];
+        (
+            self.shapes[at + 1].clone(),
+            spelled(tree, &|variable| self.names[variable].to_string()),
+        )
+    }
+
+    /// What tells apart premises of one [`Unnamed::form`]: the forms of
+    /// every premise once the `at`th premise's variables are each told
+    /// apart from every other, in the order of where they occur in it,
+    /// and that is told round by round to the rest. Premises alike in
+    /// this too are each the other's under a renaming of the select, as
+    /// far as this can tell.
+    fn beside(&self, at: usize) -> Vec<String> {
+        let mut names = self.names.clone();
+        let fresh = names.values().max().map_or(0, |most| most + 1);
+        let mut found: Vec<(&Vec<String>, &String)> = self.occurrences[at + 1]
+            .iter()
+            .map(|(path, variable)| (path, variable))
+            .collect();
+        found.sort_by_key(|(path, variable)| (*path, self.names[variable.as_str()]));
+        let mut told = 0;
+        for (_, variable) in found {
+            if names[variable.as_str()] < fresh {
+                names.insert(variable.clone(), fresh + told);
+                told += 1;
+            }
+        }
+        let names = self.refined(names);
+        let mut forms: Vec<String> = self.trees[1..]
+            .iter()
+            .map(|tree| spelled(tree, &|variable| names[variable].to_string()))
+            .collect();
+        forms.sort();
+        forms
+    }
+}
+
+/// Where each variable in `tree` occurs, under `path`: by the place of
+/// an item, the label of a term, and for a struct's field the field's
+/// form with no variable named, so fields alike but for their variables
+/// share a place whatever order they are written in.
+fn occurrences(tree: &Syntax, path: &mut Vec<String>, into: &mut Vec<(Vec<String>, String)>) {
+    let mut under = |part: &Syntax, segment: String, into: &mut Vec<_>| {
+        path.push(segment);
+        occurrences(part, path, into);
+        path.pop();
+    };
+    match tree {
+        Syntax::Variable(name) => into.push((path.clone(), name.clone())),
+        Syntax::Application(operator, operand) => {
+            under(operator, "f".to_string(), into);
+            for (at, item) in operand.items.iter().enumerate() {
+                under(item, format!("i{at}"), into);
+            }
+            for (label, term) in &operand.terms {
+                under(term, format!("t{label}"), into);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                let field = format!(
+                    "{} {}",
+                    spelled(key, &|_| String::new()),
+                    spelled(value, &|_| String::new())
+                );
+                under(key, format!("k{field}"), into);
+                under(value, format!("v{field}"), into);
+            }
+        }
+        Syntax::Tuple(items) => {
+            for (at, item) in items.iter().enumerate() {
+                under(item, format!("u{at}"), into);
+            }
+        }
+        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+    }
+}
+
+/// `tree` written out with each variable named by `name` of its name,
+/// and a struct's fields in the order of their forms so written, not as
+/// written: fields alike in that form are written alike.
+fn spelled(tree: &Syntax, name: &dyn Fn(&str) -> String) -> String {
+    fields_sorted(named_by(tree.clone(), name)).to_string()
+}
+
+/// `tree` with a struct's fields in the order of their written forms.
+fn fields_sorted(tree: Syntax) -> Syntax {
     match tree {
         Syntax::Application(operator, mut operand) => {
-            operand.items = operand.items.into_iter().map(fields_ordered).collect();
+            operand.items = operand.items.into_iter().map(fields_sorted).collect();
             operand.terms = operand
                 .terms
                 .into_iter()
-                .map(|(label, term)| (label, fields_ordered(term)))
+                .map(|(label, term)| (label, fields_sorted(term)))
                 .collect();
-            Syntax::Application(Box::new(fields_ordered(*operator)), operand)
+            Syntax::Application(Box::new(fields_sorted(*operator)), operand)
         }
         Syntax::Map(entries) => {
             let mut entries: Vec<(Syntax, Syntax)> = entries
                 .into_iter()
-                .map(|(key, value)| (fields_ordered(key), fields_ordered(value)))
+                .map(|(key, value)| (fields_sorted(key), fields_sorted(value)))
                 .collect();
-            entries.sort_by_cached_key(|(key, value)| {
-                (
-                    named_by(key.clone(), &|_| String::new()).to_string(),
-                    named_by(value.clone(), &|_| String::new()).to_string(),
-                )
-            });
+            entries.sort_by_cached_key(|(key, value)| format!("{key} {value}"));
             Syntax::Map(entries)
         }
-        Syntax::Tuple(items) => Syntax::Tuple(items.into_iter().map(fields_ordered).collect()),
+        Syntax::Tuple(items) => Syntax::Tuple(items.into_iter().map(fields_sorted).collect()),
         other => other,
     }
 }
