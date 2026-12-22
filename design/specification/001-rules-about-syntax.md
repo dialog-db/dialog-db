@@ -157,12 +157,13 @@ A rule about syntax can narrow its match with more premises:
 - A test of a value type that a claim can declare, such as `(keyword ?r)`,
   `(text ?t)` or `(entity ?e)`. A constant part binds its value, so the test
   checks the value.
-- A test of a claim in force, such as `(relation ?r)`.
-- A negated premise, such as `(unless (relation ?r))`. A negated premise over
+- A test of a claim in force.
+- A negated premise, such as `(unless (text ?t))`. A negated premise over
   `:syntax/expansion` of the same form is allowed, and it is evaluated once
   every expansion of the form is known.
 
-This rule turns a `concept` whose relation has a short name into a `deduce`:
+This rule turns a `concept` whose relation is written as a keyword into a
+`deduce`:
 
 ```clj
 (deduce
@@ -173,9 +174,12 @@ This rule turns a `concept` whose relation has a short name into a `deduce`:
   (?f :syntax/form
       `(concept (?s ?r ?v)
          ... ?premises))
-  (keyword ?r)
-  (unless (relation ?r)))
+  (keyword ?r))
 ```
+
+Open: how a test of a claim in force is written. An earlier draft wrote
+`(relation ?r)`, after a test of today's prelude that asks whether a relation
+is written with its full name. No decision stands behind that test.
 
 Open: the tests for kinds of node, such as a variable or an application, and
 their spelling.
@@ -440,8 +444,7 @@ they were written or arrived:
 
 ```
 (concept :grocery/item …) matches no known form of concept. Known forms:
-  (concept (?subject :relation ?value) … premises)
-  (concept (?subject :domain.name/relation ?value) … premises)
+  (concept (?subject ?relation ?value) … premises)
 ```
 
 A rule can give its own reason in place of that list. It concludes an error
@@ -590,7 +593,7 @@ unchanged. Compiling the form again refuses it as ambiguous.
 Setup: two rules for `app/greet` whose expansions differ only in the names of
 their variables. Pass: the form compiles to one record.
 
-### A concept of a full relation gives a claim and a rule
+### A concept gives a claim and a rule
 
 Setup: a rule for `concept` that expands to a `claim`, a second that expands
 the same form to a `deduce`, and the form
