@@ -342,7 +342,10 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
 async fn from_a_peer<E: Writer>(notebook: &Notebook<E>, text: &str) -> Result<()> {
     let mut theirs = Analyzer::new()?;
     check(&mut theirs, CLAIMS);
+    check(&mut theirs, LISTINGS);
+    check(&mut theirs, "(claim (:c/any any) :xyz.c/any)");
     let checked = check(&mut theirs, text);
+    assert_eq!(checked.refusals().count(), 0, "{text}");
     let mut changes = Changes::new();
     for step in checked.steps() {
         if let Step::Deduce(rule) = step {
@@ -1324,6 +1327,365 @@ async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
         assert!(written(":out/t* ?v")?.starts_with(told_as));
         assert!(written(":out/r* {:a ?v}")?.starts_with(told_as));
         assert_eq!(written(":out/s* ?v")?, "unlisted");
+    }
+    Ok(())
+}
+
+/// Whether a value printed is of a type.
+type OfType = fn(&str) -> bool;
+
+/// The types a target is claimed as, one it holds many of and one it
+/// holds one of, and whether a value printed is of the type. A listing's
+/// cases are entities, and one it does not list is stored still, once a
+/// definition that comes later reads it (#1257).
+const STORED: [(&str, &str, OfType); 5] = [
+    ("t", "text", |value| value.starts_with('"')),
+    ("n", "natural", |value| value.parse::<u64>().is_ok()),
+    ("i", "integer", |value| value.parse::<i64>().is_ok()),
+    ("s", "[:done :todo]", entity),
+    ("e", "entity", entity),
+];
+
+fn entity(value: &str) -> bool {
+    value.contains(':') && !value.starts_with('"')
+}
+
+/// How a rule reads what the concepts bind as `?v`.
+const READS: [(&str, &str); 8] = [
+    ("whole", "(?y :k/w* ?v)"),
+    ("member", "(?y :k/r* {:a ?v})"),
+    ("direct", "(?y :k/d* {:a ?v})"),
+    ("chain", "(?y :k/q* {:b ?v})"),
+    ("tied", "(?y :k/w* ?w) (?v = ?w)"),
+    ("unless", "(?y :k/w* ?v) (unless (?y :c/f ?v))"),
+    ("open", "(?y :k/x* ?v)"),
+    ("beside", "(?y :k/w* ?v) (?y :c/any ?v)"),
+];
+
+/// `text` with each concept it names the one of one value, where `star`
+/// is not there to say it holds many.
+fn one_valued(text: &str, star: &str) -> String {
+    match star {
+        "" => text.replace("* ", "-one "),
+        _ => text.to_string(),
+    }
+}
+
+/// Every write a check takes, of what a concept two definitions give
+/// values binds, is stored only where the value is of the target's type,
+/// told by reading the target through a claim of `any`: the second
+/// definition before the write, after it, or from a peer, for a `deduce`
+/// and an effect, into a relation of one value and of many. Answers how
+/// many writes were taken and how many values they stored.
+async fn stores_values_of_the_type_written<E: Writer>(
+    mut notebook: Notebook<E>,
+    [first, second]: [&str; 2],
+    arrival: &str,
+) -> Result<(usize, usize)> {
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(LISTINGS).await?;
+    let mut claims = "(claim (:c/any any) :xyz.c/any) (claim (:c/go entity) :xyz.c/go)".to_string();
+    let mut writes = Vec::new();
+    for (target, kind, _) in STORED {
+        for (read, premises) in READS {
+            for star in ["*", ""] {
+                for word in ["deduce", "effect"] {
+                    let many = if star.is_empty() { "one" } else { "many" };
+                    let name = format!("{target}-{read}-{many}-{word}");
+                    claims.push_str(&format!(
+                        "(claim (:out/{name}{star} {kind}) :xyz.out/{name})
+                         (claim (:raw/{name}{star} any) :xyz.out/{name})"
+                    ));
+                    let fact = format!("(?y :out/{name}{star} ?v)");
+                    let premises = one_valued(premises, star);
+                    writes.push((
+                        format!(":raw/{name}{star}"),
+                        match word {
+                            "deduce" => format!("(deduce {fact} {premises})"),
+                            _ => format!(
+                                "(effect (_ :c/go ?y) :name :app.write/{name}
+                                   {premises} (assert {fact}))"
+                            ),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    notebook.submit(&claims).await?;
+    let define = |read: &str| {
+        let greatest = if read.ends_with('*') {
+            "(max ?v)"
+        } else {
+            "?v"
+        };
+        format!(
+            "(concept (?x :k/w* ?v) (?x :c/{read} ?v))
+             (concept (?x :k/w-one ?v) (?x :c/{read} {greatest}))"
+        )
+    };
+    // A record of the value itself, whose claim types the member: a second
+    // definition of another type is refused here, and comes from a peer.
+    let direct = |read: &str| {
+        let greatest = if read.ends_with('*') {
+            "(max ?v)"
+        } else {
+            "?v"
+        };
+        format!(
+            "(concept (?x :k/d* {{:a ?v}}) (?x :c/{read} ?v))
+             (concept (?x :k/d-one {{:a ?v}}) (?x :c/{read} {greatest}))"
+        )
+    };
+    let readers = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))
+                   (concept (?x :k/q* {:b ?v}) (?x :k/r* {:a ?v}))
+                   (concept (?x :k/x* ?v) (?x :c/any ?v))";
+    notebook
+        .submit(&format!(
+            r#"{} {} {readers} {}
+               (assert (c:2 :c/s :done)) (assert (c:2 :c/t "u")) (assert (c:2 :c/n 7))
+               (assert (c:3 :c/any "a")) (assert (c:4 :c/any 9)) (assert (c:5 :c/any -9))
+               (assert (c:6 :c/any :done)) (assert (c:7 :c/any c:1))"#,
+            define(first),
+            direct(first),
+            one_valued(readers, "")
+        ))
+        .await?;
+    if arrival == "before" {
+        notebook.submit(&define(second)).await?;
+        let _ = notebook.submit(&direct(second)).await;
+    }
+    let mut taken = Vec::new();
+    for (raw, write) in &writes {
+        match notebook.submit(write).await {
+            Ok(_) => taken.push(raw),
+            Err(error) => assert!(
+                matches!(
+                    error.downcast_ref::<Error>(),
+                    Some(Error::Mistyped(_) | Error::Unlisted(_))
+                ),
+                "{write}: {error:?}"
+            ),
+        }
+    }
+    match arrival {
+        "after" => {
+            notebook.submit(&define(second)).await?;
+            let _ = notebook.submit(&direct(second)).await;
+        }
+        "peer" => {
+            from_a_peer(&notebook, &define(second)).await?;
+            from_a_peer(&notebook, &direct(second)).await?;
+        }
+        _ => {}
+    }
+    for subject in 1..=7 {
+        notebook
+            .submit(&format!("(assert (go:{subject} :c/go c:{subject}))"))
+            .await?;
+    }
+    let mut stored = 0;
+    for raw in &taken {
+        let target = raw.trim_start_matches(":raw/").split('-').next();
+        let of_type = STORED
+            .iter()
+            .find(|(name, _, _)| target == Some(name))
+            .map(|(_, _, of_type)| of_type)
+            .ok_or_else(|| anyhow::anyhow!("{raw}"))?;
+        let mark = format!(" {raw} ");
+        for row in notebook.submit(&format!("(select (?t {raw} ?v))")).await?.0 {
+            let value = row
+                .split_once(&mark)
+                .map(|(_, value)| value.trim_end_matches(')'))
+                .ok_or_else(|| anyhow::anyhow!("{row}"))?;
+            assert!(of_type(value), "{first}, {second} {arrival}: {row}");
+            stored += 1;
+        }
+    }
+    Ok((taken.len(), stored))
+}
+
+/// Pairs of definitions, each type before another and after one, and when
+/// the second comes. The whole grid of five by five was run once.
+const PAIRS: [([&str; 2], &str); 8] = [
+    (["s", "t"], "before"),
+    (["s", "t"], "after"),
+    (["t", "n"], "peer"),
+    (["n", "v*"], "after"),
+    (["v*", "n"], "peer"),
+    (["t", "any"], "after"),
+    (["any", "s"], "before"),
+    (["any", "t"], "peer"),
+];
+
+#[dialog_common::test]
+async fn it_stores_no_value_of_another_type_on_a_volatile_branch() -> Result<()> {
+    for (pair, arrival) in PAIRS {
+        let notebook = Notebook::open().await?;
+        let (taken, stored) = stores_values_of_the_type_written(notebook, pair, arrival).await?;
+        assert!(
+            taken >= 40 && stored >= 50,
+            "{pair:?} {arrival}: {taken}, {stored}"
+        );
+    }
+    Ok(())
+}
+
+/// On the filesystem provider, which is native; the volatile test covers
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_no_value_of_another_type_on_a_filesystem_branch() -> Result<()> {
+    for (pair, arrival) in [PAIRS[1], PAIRS[2]] {
+        let root = tempfile::tempdir()?;
+        let (operator, branch) = filesystem::branch(root.path()).await?;
+        let notebook = Notebook::on(operator, branch)?;
+        let (taken, stored) = stores_values_of_the_type_written(notebook, pair, arrival).await?;
+        assert!(
+            taken >= 40 && stored >= 50,
+            "{pair:?} {arrival}: {taken}, {stored}"
+        );
+    }
+    Ok(())
+}
+
+/// A value of another type does not take the place of the one a relation
+/// of one value holds.
+#[dialog_common::test]
+async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(LISTINGS).await?;
+    for document in [
+        r#"(claim (:out/t text) :xyz.out/t) (claim (:raw/t any) :xyz.out/t)
+           (claim (:c/go entity) :xyz.c/go) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
+        "(concept (?x :k/w* ?v) (?x :c/s ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/t ?v))",
+        "(effect (?x :c/go ?y) :name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
+        "(assert (c:7 :c/go c:2))",
+    ] {
+        notebook.submit(document).await?;
+    }
+    assert_eq!(
+        notebook.submit("(select (?t :raw/t ?v))").await?.0,
+        vec![r#"(c:2 :raw/t "kept")"#]
+    );
+    Ok(())
+}
+
+/// A document that retracts a definition of a concept, and does not give
+/// it again, writes nothing that concept binds, in whatever order its
+/// forms are (#1267): it is refused, `Error::Mistyped`, through a chain
+/// too, and nothing of it is kept. One that gives the definition again is
+/// taken.
+#[dialog_common::test]
+async fn it_refuses_a_write_of_a_concept_its_document_retracts_of() -> Result<()> {
+    let text = "(concept (?x :k/w* ?v) (?x :c/t ?v))";
+    let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let mut analyzer = claimed()?;
+    for document in ["(concept (?x :k/w* ?v) (?x :c/s ?v))", record] {
+        assert!(taken(&mut analyzer, document));
+    }
+    let retract = retraction(&mut analyzer, text);
+    for write in [
+        "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
+        "(deduce (?t :out/s* ?v) (?t :k/w* ?v))",
+        "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
+        "(effect (?t :c/t _) :name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+    ] {
+        for document in orders(&[&retract, write]) {
+            let mut trial = analyzer.clone();
+            let checked = check(&mut trial, &document);
+            let refused = checked.refusals().next();
+            assert!(
+                matches!(
+                    refused.and_then(|refused| refused.refusal.as_ref()),
+                    Some(Error::Mistyped(_) | Error::Unlisted(_))
+                ),
+                "{document}: {refused:?}"
+            );
+            let read = "(?t :k/w* ?v)";
+            assert_eq!(
+                verdicts(&trial, read),
+                verdicts(&analyzer, read),
+                "{document}"
+            );
+
+            // Form by form, the write is refused and the retraction kept.
+            let mut forms = analyzer.clone();
+            let checked = check_forms(&mut forms, &document);
+            assert_eq!(checked.refusals().count(), 1, "{document}");
+            let mut after = analyzer.clone();
+            assert!(taken(&mut after, &retract));
+            assert_eq!(verdicts(&forms, read), verdicts(&after, read), "{document}");
+        }
+        if write.contains(":out/text*") {
+            let again = format!("{retract} {text} {write}");
+            assert!(taken(&mut analyzer.clone(), &again), "{again}");
+            let forms = check_forms(&mut analyzer.clone(), &again);
+            assert_eq!(forms.refusals().count(), 0, "{again}");
+        }
+    }
+    // A document that defines the concept and retracts that of itself.
+    let mut fresh = claimed()?;
+    let within = format!("{text} {retract} (deduce (?t :out/text* ?v) (?t :k/w* ?v))");
+    assert!(!taken(&mut fresh, &within));
+    Ok(())
+}
+
+/// A value computed from a concept's, `coalesce`, is written into no type:
+/// no read of the rule can be held to it, so the write is refused as it
+/// was before #1165 was fixed, `Error::Mistyped`, and one into `any` is
+/// taken.
+#[dialog_common::test]
+async fn it_refuses_a_value_computed_from_a_concepts() -> Result<()> {
+    let concept = "(claim (:out/any* any) :xyz.out/any) (concept (?x :k/w ?v) (?x :c/t ?v))";
+    let write = |target| {
+        format!(
+            r#"{concept} (deduce (?t {target} ?v) (?t :k/w ?u)
+                 ({{:source ?u :fallback "none"}} coalesce ?v))"#
+        )
+    };
+    let error = refused(&write(":out/text*"))?;
+    assert!(matches!(&error, Some(Error::Mistyped(_))), "{error:?}");
+    assert!(refused(&write(":out/any*"))?.is_none());
+    Ok(())
+}
+
+/// Two definitions whose member is one record, left out of the type of one
+/// for its size, are a record between them, which no text is: a write of
+/// it into one is refused in every order, as beside either alone.
+#[dialog_common::test]
+async fn it_joins_a_record_left_out_with_the_record_it_is() -> Result<()> {
+    let members = |name: &str, value: &str| -> String {
+        let member = |at| format!(":{name}{at} {value} ");
+        (0..33).map(member).collect()
+    };
+    let concepts = format!(
+        "(concept (?x :k/a* {{{}}}) (?x :c/s ?v)) (concept (?x :k/qa* ?v) (?x :k/a* ?v))
+         (concept (?x :k/z* {{:z ?v}}) (?x :c/t ?v)) (concept (?x :k/qz* ?v) (?x :k/z* ?v))
+         (concept (?x :k/qs* ?v) (?x :c/s ?v))",
+        members("m", "?v")
+    );
+    let head = format!("(?x :k/h* {{:m ?v {}}})", members("n", "?u"));
+    let big = format!("(concept {head} (?x :k/qz* ?v) (?x :k/qa* ?u))");
+    let small = format!("(concept {head} (?x :k/qz* ?v) (?x :c/n ?w) (?x :k/qs* ?u))");
+    let write = "(deduce (?t :out/t* ?v) (?t :k/h* {:m ?v}))";
+    for documents in [
+        vec![&concepts, &big],
+        vec![&concepts, &small],
+        vec![&concepts, &big, &small],
+        vec![&concepts, &small, &big],
+    ] {
+        let documents: Vec<&str> = documents.into_iter().map(String::as_str).collect();
+        for documents in [documents.clone(), vec![&documents.join(" ")]] {
+            let said = told(&documents, write)?;
+            assert!(
+                said.starts_with('{'),
+                "{} documents: {said}",
+                documents.len()
+            );
+        }
     }
     Ok(())
 }

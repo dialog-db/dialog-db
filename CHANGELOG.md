@@ -977,19 +977,28 @@ What this changes for you:
   binds, whole or as a record's member, whatever binds it in the
   concept's body: a claim, a fold, a formula or another concept. A value
   the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type.
+  now names the value's type. So is a value computed from a concept's,
+  `({:source ?u :fallback "none"} coalesce ?v)`.
+- Such a rule matches only the values of the type it writes, as one that
+  reads a claim of `any` does, whichever definition gave them and whether
+  it came before the rule, after it or from a peer: no value of another
+  type is concluded or stored.
 - Such a write is checked by the concept's definitions held when it is
-  checked, whatever order they came in; one retracted has no part. Where
-  they give the value several types it is not refused, and each value is
-  concluded where it fits. Where they read it as cases of listings it is
+  checked, whatever order they came in; one retracted has no part. A
+  document that retracts a definition, does not give it again, and holds
+  such a write is refused, as before. Where the definitions give the
+  value several types it is not refused, and each value is concluded
+  where it fits. Where they read it as cases of listings it is
   a case of any of them, and is refused, `Error::Unlisted`, by a listing
   without one of those cases. A definition that comes later, from a
   document or a peer, is not checked against the writes already
-  installed (#1257).
+  installed, so a listing can come to hold a case it does not list, or
+  another entity (#1257).
 - Such a check knows a type of up to 1,000 members, those of records
   within records counted. Of a larger one it knows the outer levels that
   come to no more, and always the outermost: a record below them is
-  told as `{}`, which is refused where a record is.
+  told as `{}`. A claim of text or a listing refuses it, as it would the
+  record, and a claim of a record takes it.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
@@ -1002,7 +1011,8 @@ revoke that matches nothing is.
   this one writes. There is nothing to run. A document of the refused
   kind that an earlier release accepted is refused when it is checked
   again; the facts it wrote stay.
-- No stored rule's identity changes.
+- No stored rule's identity changes: only a rule that every earlier
+  release refuses is compiled in the new way.
 
 ### A deduced relation read `:in` a layer is evaluated within that layer
 

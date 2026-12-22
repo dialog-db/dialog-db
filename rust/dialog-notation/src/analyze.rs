@@ -352,6 +352,9 @@ pub struct Analyzer {
     /// Whether a definition was let go since what reads bind was last
     /// found ([`settle_derived`](Self::settle_derived)).
     undefined: bool,
+    /// The concepts a rule the document being applied retracted defined,
+    /// of a definition no rule kept gives ([`left`](Self::left)).
+    left: BTreeSet<Concept>,
     /// The attributes a rule the document being applied retracted derived
     /// into, settled once its rules are all kept
     /// ([`settle_derived`](Self::settle_derived)).
@@ -391,6 +394,7 @@ impl Analyzer {
             clauses: Vec::new(),
             definitions: Vec::new(),
             undefined: false,
+            left: BTreeSet::new(),
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
         })
@@ -574,8 +578,25 @@ impl Analyzer {
             .partition(|(rules, _, _)| rules.contains(rule));
         self.definitions = kept;
         for (_, concept, definition) in gone {
-            self.undefine(&concept, &definition);
+            if self.undefine(&concept, &definition) {
+                self.left.insert(concept);
+            }
         }
+    }
+
+    /// The concepts the document being checked retracts a definition of,
+    /// and does not give it again.
+    pub(crate) fn left(&self) -> &BTreeSet<Concept> {
+        &self.left
+    }
+
+    /// Read a document that lets go definitions of the concepts `leaving`
+    /// with each of them reading as its claim says: a write of what one
+    /// binds is refused, wherever in the document it is.
+    pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
+        self.state.relations.leave(leaving);
+        crate::phase::document::settle_reads(&mut self.state.relations);
+        self.undefined = true;
     }
 
     /// Hold no more the definitions the trees `refused` of the document
@@ -589,8 +610,8 @@ impl Analyzer {
     }
 
     /// Hold `definition` of `concept` no more, unless a rule kept was
-    /// installed of it.
-    fn undefine(&mut self, concept: &Concept, definition: &Arc<Defined>) {
+    /// installed of it, and say whether it was let go.
+    fn undefine(&mut self, concept: &Concept, definition: &Arc<Defined>) -> bool {
         let still = self
             .definitions
             .iter()
@@ -599,6 +620,7 @@ impl Analyzer {
             self.state.relations.undefine(concept, definition);
             self.undefined = true;
         }
+        !still
     }
 
     /// Once a document's rules are all kept and retracted, in its order:
@@ -606,7 +628,9 @@ impl Analyzer {
     /// derives into now, is no concept's any more, and a write of it is
     /// a plain claim's again.
     pub(crate) fn settle_derived(&mut self) {
+        self.left.clear();
         if std::mem::take(&mut self.undefined) {
+            self.state.relations.leave(BTreeSet::new());
             crate::phase::document::settle_reads(&mut self.state.relations);
         }
         for attribute in std::mem::take(&mut self.unrooted) {

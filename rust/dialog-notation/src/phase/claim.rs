@@ -117,7 +117,8 @@ const MEMBERS: usize = 1000;
 impl Type {
     /// The type, where it has more than [`MEMBERS`] members, without the
     /// levels of records past those that come to as many: a record there
-    /// is one of no members, so it is told from any other type still. A
+    /// is one of no members, so it is told from any other type still, and
+    /// beside the record it was, it is a record ([`either`]). A
     /// record of members each of the record before doubles its type at
     /// every step, in a document as long as the steps are many. The
     /// outermost level, which a head writes out, is always kept, and a
@@ -1127,8 +1128,10 @@ pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
 }
 
 /// The type of a value that is of `one` or of `other`: of two records of
-/// the same members, member by member; of two listings, the cases they
-/// list between them ([`listed`]); and `any` of two other types.
+/// the same members, member by member, and of two of other members, a
+/// record of none, which is what one of them may have been left as
+/// ([`Type::bounded`]); of two listings, the cases they list between them
+/// ([`listed`]); and `any` of two other types.
 pub(crate) fn either(one: &Type, other: &Type) -> Type {
     match (one, other) {
         (one, other) if one == other => one.clone(),
@@ -1151,6 +1154,7 @@ pub(crate) fn either(one: &Type, other: &Type) -> Type {
                     .collect(),
             )
         }
+        (Type::Record(_), Type::Record(_)) => Type::Record(Vec::new()),
         (one, other) => listed(&[one.clone(), other.clone()]).unwrap_or(Type::Any),
     }
 }
@@ -1244,6 +1248,10 @@ pub struct Relations {
     /// The definitions the document last read gave, each by the tree that
     /// gave it, as [`fresh`](Self::fresh) is of the clauses it kept.
     fresh_definitions: Uncompared<Vec<(usize, Concept, Arc<Defined>)>>,
+    /// The concepts the document being read lets go a definition of: each
+    /// reads as its claim says while it is read, whatever is held of it
+    /// ([`leave`](Self::leave)).
+    leaving: Uncompared<BTreeSet<Concept>>,
 }
 
 /// A concept, by its name and the attribute it derives into.
@@ -1426,8 +1434,18 @@ impl Relations {
         &self.fresh_definitions
     }
 
+    /// Have the concepts `leaving`, and no other, read as their claims say
+    /// once what reads bind is next found.
+    pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
+        self.leaving.0 = leaving;
+    }
+
     /// Have what a read of `concept` binds be `read`.
-    pub(crate) fn read_as_found(&mut self, (name, the): &Concept, read: &Type) {
+    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Type) {
+        if self.leaving.contains(concept) {
+            return;
+        }
+        let (name, the) = concept;
         for claim in self.claims.get_mut(name).into_iter().flatten() {
             if claim.concept && claim.the == *the {
                 claim.read = (*read != claim.value).then(|| Box::new(read.clone()));

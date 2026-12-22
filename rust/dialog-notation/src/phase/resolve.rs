@@ -212,7 +212,8 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         retract: Vec::new(),
         keys: core.keys.clone(),
     };
-    let demanded = demands(core, relations);
+    let mut demanded = demands(core, relations);
+    let unheld = unheld(core, &mut demanded, relations);
     let unmarked = Unmarked::of(core.kind);
     // A number written out that a comparison sets against a variable read
     // as a float is spelled as that float type's nearest value, which is
@@ -359,6 +360,9 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         if let Some(refused) = mistyped(written, &core.when, relations) {
             return Err(refused);
         }
+    }
+    if let Some(refused) = unnarrowed(core, unheld, &primitive.when) {
+        return Err(refused);
     }
     // Arithmetic not of one number type is refused once what the rule
     // writes is checked, so a write refused before is refused as it was.
@@ -681,9 +685,127 @@ fn typed_parts<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a Synta
 /// What a variable is demanded to be, and by which write: each type a
 /// write of `core` gives a variable it writes, a fact its head asserts,
 /// retracts or concludes, or a handler the markup of a premise or of its
-/// head holds sends,
-/// with the write as written.
-type Demands = std::collections::BTreeMap<String, Vec<(Type, String)>>;
+/// head holds sends, with the write as written.
+#[derive(Default)]
+struct Demands {
+    /// Each variable's, those of the variables `=` ties it to among them.
+    asked: std::collections::BTreeMap<String, Vec<(Type, String)>>,
+    /// Whether a read of a concept is narrowed as one of `any` is
+    /// ([`unheld`]).
+    concepts: bool,
+}
+
+/// The types the writes of `core`, and the handlers of its head, demand of
+/// a variable that the claims it is read through do not say it holds,
+/// each with what the claims say. A concept's claim types a plain value as
+/// the record of no members, whatever its definitions bind, so a rule
+/// that writes one into a type is among these. An earlier release refused
+/// each of them, so such a rule is stored nowhere, and only such a rule
+/// has its reads of concepts narrowed: every other keeps its identity.
+type Unheld = Vec<(String, Type, String, String)>;
+
+/// The [`Unheld`] of `core`, marked in `demanded` where there are any. A
+/// definition of a concept may come after the rule is checked, from a
+/// document or a peer, so what its definitions bind now is no reason to
+/// take what it answers for a value of the type written: the rule itself
+/// must match no other.
+fn unheld(core: &Core, demanded: &mut Demands, relations: &Relations) -> Unheld {
+    let read = core.when.iter().any(|member| {
+        fact_parts(&member.form)
+            .and_then(|(_, relation, _)| relation.as_label())
+            .is_some_and(|name| relations.claims(name).iter().any(|claim| claim.concept))
+    });
+    if demanded.asked.is_empty() || !read {
+        return Vec::new();
+    }
+    let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
+    let types = super::view::bound_types(&premises, relations);
+    let mut found = Vec::new();
+    for (name, asks) in &written_types(core, &[], relations).asked {
+        for (kind, write) in asks {
+            if let Some(bound) = types.get(name)
+                && let Some(said) = super::view::unfit(kind, bound)
+            {
+                found.push((name.clone(), kind.clone(), write.clone(), said));
+            }
+        }
+    }
+    // In the order of the writes, whatever their variables are called.
+    let writes: Vec<String> = (core.assert.iter())
+        .chain(&core.retract)
+        .map(|member| member.form.to_string())
+        .collect();
+    found.sort_by_key(|(_, _, write, _)| writes.iter().position(|known| known == write));
+    demanded.concepts = !found.is_empty();
+    found
+}
+
+/// The first of `unheld` that no fact of `when`, the premises resolved,
+/// reads as a value of its type, itself or through a variable `=` ties to
+/// it: one computed from a concept's value, `({:source ?u :fallback
+/// "none"} coalesce ?v)`, which no read of the rule types. It is refused, as an earlier
+/// release did, [`Error::Mistyped`].
+fn unnarrowed(core: &Core, unheld: Unheld, when: &[Premise]) -> Option<Refusal> {
+    fn reads<'a>(value: &'a Syntax, found: &mut Vec<(&'a Syntax, &'a Syntax)>) {
+        if let Some((_, inner)) = typed(value) {
+            found.push((inner, value));
+            return;
+        }
+        match value {
+            Syntax::Application(_, operand) => {
+                operand.items.iter().for_each(|item| reads(item, found));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(_, entry)| reads(entry, found)),
+            _ => {}
+        }
+    }
+    let mut held = Vec::new();
+    for premise in when {
+        if let Premise::Fact(fact) = premise {
+            reads(&fact.is, &mut held);
+        }
+    }
+    let ties: Vec<(&str, &str)> = core
+        .when
+        .iter()
+        .filter_map(|member| tied_variables(&member.form))
+        .collect();
+    let (name, kind, write, said) = unheld.into_iter().find(|(name, kind, _, _)| {
+        let mut class: std::collections::BTreeSet<&str> = [name.as_str()].into();
+        loop {
+            let before = class.len();
+            for (this, is) in &ties {
+                if class.contains(this) || class.contains(is) {
+                    class.extend([this, is]);
+                }
+            }
+            if class.len() == before {
+                break;
+            }
+        }
+        !held.iter().any(|(variable, read)| {
+            matches!(variable, Syntax::Variable(name) if class.contains(name.as_str()))
+                && kind.misfit(read).is_none()
+        })
+    })?;
+    let at = core
+        .assert
+        .iter()
+        .chain(&core.retract)
+        .find(|member| member.form.to_string() == write)
+        .map(|member| member.written(&[]))
+        .unwrap_or_default();
+    Some((
+        at,
+        Error::Mistyped(Box::new(crate::Mistyped {
+            write,
+            variable: format!("?{name}"),
+            declared: kind.form().to_string(),
+            bound: said,
+            folds: false,
+        })),
+    ))
+}
 
 /// The types `core`'s writes demand of the variables they write
 /// ([`Demands`]): what a read of a relation typed `any` is narrowed to
@@ -717,20 +839,27 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
             handlers(right, &mut writes);
         }
     }
-    writes.extend(
-        core.assert
-            .iter()
-            .chain(&core.retract)
-            .map(|member| &member.form),
-    );
-    let mut demanded = Demands::new();
+    let mut demanded = written_types(core, &writes, relations);
+    aliased(&core.when, &mut demanded);
+    demanded
+}
+
+/// What `core`'s own writes, its head's handlers and `sent`, handlers its
+/// premises hold, demand of the variables they name.
+fn written_types(core: &Core, sent: &[&Syntax], relations: &Relations) -> Demands {
+    let mut demanded = Demands::default();
     // A view's head holds its markup, each handler in it lowered to the
     // event of a template: a variable it sends is demanded to be of the
     // type of the field of the command it fills.
     for member in core.assert.iter().chain(&core.retract) {
         sent_types(&member.form, relations, &mut demanded);
     }
-    for write in writes {
+    let written = core.assert.iter().chain(&core.retract);
+    for write in sent
+        .iter()
+        .copied()
+        .chain(written.map(|member| &member.form))
+    {
         let Some((subject, relation, value)) = fact_parts(write) else {
             continue;
         };
@@ -746,13 +875,13 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
         for (part, kind) in found {
             if let Syntax::Variable(name) = option(part).unwrap_or(part) {
                 demanded
+                    .asked
                     .entry(name.clone())
                     .or_default()
                     .push((kind, write.to_string()));
             }
         }
     }
-    aliased(&core.when, &mut demanded);
     demanded
 }
 
@@ -773,10 +902,10 @@ fn aliased(when: &[Member], demanded: &mut Demands) {
         let mut changed = false;
         for &(a, b) in &renamings {
             for (from, to) in [(a, b), (b, a)] {
-                let Some(asked) = demanded.get(from).cloned() else {
+                let Some(asked) = demanded.asked.get(from).cloned() else {
                     continue;
                 };
-                let into = demanded.entry(to.clone()).or_default();
+                let into = demanded.asked.entry(to.clone()).or_default();
                 for ask in asked {
                     if !into.contains(&ask) {
                         into.push(ask);
@@ -855,7 +984,7 @@ fn sent_types(head: &Syntax, relations: &Relations, demanded: &mut Demands) {
                     continue;
                 };
                 if field.kind.word().is_some() {
-                    demanded.entry(name.clone()).or_default().push((
+                    demanded.asked.entry(name.clone()).or_default().push((
                         field.kind.clone(),
                         format!("(:{command} {{:{label} ?{name}}})"),
                     ));
@@ -873,7 +1002,7 @@ fn sent_types(head: &Syntax, relations: &Relations, demanded: &mut Demands) {
 /// type of, or asks a record or a collection of, which no type word
 /// says, is not narrowed.
 fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
-    let Some(asked) = demanded.get(name) else {
+    let Some(asked) = demanded.asked.get(name) else {
         return Ok(None);
     };
     let mut narrowest: Option<(&str, &str)> = None;
@@ -908,25 +1037,30 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
 /// with each variable read where `kind` is `any` typed as what the
 /// writes ask of it ([`narrowing`]): the engine reads a typed variable
 /// only where the value stored is of its type, so a row whose value is
-/// of another type is no match.
-fn narrowed(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Error> {
-    if let Some(inner) = option(is) {
-        return Ok(super::apply(
-            "option",
-            vec![narrowed(inner, kind, demanded)?],
-        ));
+/// of another type is no match. With `concept`, a read of a concept in a
+/// rule that has [`Unheld`] writes, each variable is, whatever type the
+/// concept's claim gives it: the claim is of one definition, and another
+/// may bind the type written.
+fn narrowed(is: &Syntax, kind: &Type, concept: bool, demanded: &Demands) -> Result<Syntax, Error> {
+    for word in ["option", "distinct"] {
+        if let Some(inner) = super::wrapped(is, word) {
+            return Ok(super::apply(
+                word,
+                vec![narrowed(inner, kind, concept, demanded)?],
+            ));
+        }
     }
-    if let Some(inner) = super::wrapped(is, "distinct") {
-        return Ok(super::apply(
-            "distinct",
-            vec![narrowed(inner, kind, demanded)?],
-        ));
-    }
-    Ok(match (is, kind) {
-        (Syntax::Variable(name), Type::Any) => match narrowing(name, demanded)? {
-            Some(word) => super::apply(&word, vec![is.clone()]),
-            None => is.clone(),
-        },
+    let read = match typed(is) {
+        Some((_, inner)) if concept => inner,
+        _ => is,
+    };
+    Ok(match (read, kind) {
+        (Syntax::Variable(name), kind) if concept || matches!(kind, Type::Any) => {
+            match narrowing(name, demanded)? {
+                Some(word) => super::apply(&word, vec![read.clone()]),
+                None => is.clone(),
+            }
+        }
         (Syntax::Map(entries), Type::Record(members)) => Syntax::Map(
             entries
                 .iter()
@@ -935,7 +1069,9 @@ fn narrowed(is: &Syntax, kind: &Type, demanded: &Demands) -> Result<Syntax, Erro
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone());
                     match field {
-                        Some(field) => Ok((key.clone(), narrowed(value, &field, demanded)?)),
+                        Some(field) => {
+                            Ok((key.clone(), narrowed(value, &field, concept, demanded)?))
+                        }
                         None => Ok((key.clone(), value.clone())),
                     }
                 })
@@ -953,7 +1089,7 @@ fn narrowed_premise(
     demanded: &Demands,
     unmarked: Unmarked,
 ) -> Result<(Premise, Option<Use>), Refusal> {
-    if demanded.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
+    if demanded.asked.is_empty() || primitive_fact(member)?.is_some() || !is_fact(&member.form) {
         return premise(member, relations, unmarked);
     }
     let (mut fact, used, claim) = resolved(member, relations, Role::Read, unmarked)?;
@@ -962,7 +1098,9 @@ fn narrowed_premise(
         Type::Keyed { value, .. } => value.as_ref(),
         kind => kind,
     };
-    fact.is = narrowed(&fact.is, kind, demanded).map_err(|error| (member.written(&[]), error))?;
+    let concept = demanded.concepts && claim.concept;
+    fact.is = narrowed(&fact.is, kind, concept, demanded)
+        .map_err(|error| (member.written(&[]), error))?;
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 

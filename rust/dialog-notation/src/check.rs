@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::phase::claim::Concept;
 use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
@@ -216,11 +217,28 @@ pub fn check_trees(analyzer: &mut Analyzer, trees: Vec<Syntax>) -> Checked {
 }
 
 fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    checked_leaving(analyzer, parsed, BTreeSet::new())
+}
+
+/// [`checked`], of a document that lets go definitions of the concepts
+/// `leaving`. Which it lets go is known once its rules are compiled, so
+/// it is checked again where there are any: a write of what one of them
+/// binds is refused, not judged by the definition it retracts.
+fn checked_leaving(
+    analyzer: &mut Analyzer,
+    parsed: crate::parse::Parsed,
+    leaving: BTreeSet<Concept>,
+) -> Checked {
+    let again = parsed.clone();
     let (mut checked, trees) = Checked::of(parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }
     let mut trial = analyzer.clone();
+    let left = !leaving.is_empty();
+    if left {
+        trial.leave(leaving);
+    }
     let analysis = trial.analyze(&trees);
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
@@ -316,6 +334,9 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
+        }
+        if !left && !trial.left().is_empty() {
+            return checked_leaving(analyzer, again, trial.left().clone());
         }
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
@@ -706,6 +727,32 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
 pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
+    let before = analyzer.clone();
+    let mut leaving = BTreeSet::new();
+    // Once more at most: a document read as leaving some is given back.
+    loop {
+        match check_forms_leaving(analyzer, text, leaving) {
+            Ok(checked) => return checked,
+            Err(left) => {
+                *analyzer = before.clone();
+                leaving = left;
+            }
+        }
+    }
+}
+
+/// [`check_forms`], of a document that lets go definitions of the concepts
+/// `leaving` ([`checked_leaving`]). Where it lets go some and `leaving`
+/// names none, they are given back in place of the document.
+fn check_forms_leaving(
+    analyzer: &mut Analyzer,
+    text: &str,
+    leaving: BTreeSet<Concept>,
+) -> Result<Checked, BTreeSet<Concept>> {
+    let left = !leaving.is_empty();
+    if left {
+        analyzer.leave(leaving);
+    }
     let (mut checked, trees) = Checked::of(parse_document(text));
     checked.whole = false;
     let analysis = analyzer.analyze_forms(&trees);
@@ -825,6 +872,9 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         }
     }
     analyzer.undefine_refused(&refused);
+    if !left && !analyzer.left().is_empty() {
+        return Err(analyzer.left().clone());
+    }
     analyzer.settle_derived();
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -887,7 +937,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         as_written(diagnostic, &trees, &checked.written);
     }
     unread(&mut checked, &trees, analyzer, &refused);
-    checked
+    Ok(checked)
 }
 
 /// `diagnostic` as a person reads it: a derived attribute it names is
