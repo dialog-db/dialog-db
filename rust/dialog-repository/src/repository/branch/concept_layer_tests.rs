@@ -65,7 +65,7 @@ fn every_layer_rule() -> Result<DeductiveRule> {
     Ok(serde_json::from_value(json!({
         "deduce": { "with": { "shown": { "the": SHOWN, "as": "text:" } } },
         "when": [{
-            "assert": { "the": TITLE, "cardinality": "one" },
+            "assert": { "the": { "symbol:": TITLE }, "cardinality": "one" },
             "where": { "of": variable("this"), "is": variable("shown"), "in": { "?": {} } }
         }]
     }))?)
