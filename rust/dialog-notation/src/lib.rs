@@ -383,6 +383,7 @@ impl Error {
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -483,6 +484,24 @@ impl Mistyped {
                 self.a_declared()
             ),
         }
+    }
+}
+
+/// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
+/// claim as written, or the relation a concept inferred its claim of.
+fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
+    match concept {
+        true => format!(
+            "{claim} would take the place of the claim a concept of {earlier} gave it: what \
+             reads {earlier} would stop reading what that concept derived or what was written \
+             under its claim; give the claim another name, or, for a concept written anew, \
+             declare the claim first and write the concept over it"
+        ),
+        false => format!(
+            "{claim} would take the place of {earlier}, which names another attribute: what \
+             was written under it would stop answering; give the claim another name, or \
+             declare it as before"
+        ),
     }
 }
 
@@ -906,6 +925,15 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
+    /// A claim that would take the place of a claim of its name and value
+    /// naming another attribute, declared by an earlier document or
+    /// earlier in this one, or inferred by a concept: the claim as
+    /// written, the claim it would replace (as written, or the
+    /// concept's relation where a concept inferred it), and whether a
+    /// concept did. Replacing it would cut what was read by the name off
+    /// from what was written or derived under the other attribute.
+    #[error("{}", supplants(.0, .1, *.2))]
+    Supplants(String, String, bool),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

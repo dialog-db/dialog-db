@@ -1125,6 +1125,33 @@ impl Relations {
         Relations::default()
     }
 
+    /// The claim `claim` would take the place of were it declared: one
+    /// of its name and value naming another attribute, a concept's claim
+    /// among them ([`crate::Error::Supplants`]); a claim of another value
+    /// is kept beside it. Declaring a claim
+    /// as it was declared before replaces nothing.
+    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        self.claims.get(&claim.name)?.iter().find(|known| {
+            (known.same_signature(claim) || (claim.concept && known.concept))
+                && known.the != claim.the
+        })
+    }
+
+    /// The refusal of `claim`, written as `form`, where it would take the
+    /// place of a claim ([`Self::supplanted`]).
+    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
+        let known = self.supplanted(claim)?;
+        let earlier = match known.concept {
+            true => format!(":{}", known.name),
+            false => known.form.to_string(),
+        };
+        Some(crate::Error::Supplants(
+            claim.form.to_string(),
+            earlier,
+            known.concept,
+        ))
+    }
+
     /// Declare `claim`: kept beside the claims of its name with another
     /// signature, in place of the one with its own. The claim a concept
     /// infers is identified by its name alone, not by the type inferred

@@ -45,6 +45,87 @@ Why: a number is one value whatever type holds it (R78). Comparing a written num
   - A cell that a cardinality-one assertion left in place, because the lens read it as the asserted number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
 
+### Breaking: a claim that would take another claim's place is refused
+
+[#1201](https://github.com/dialog-db/dialog-db/pull/1201) (fixes #1180).
+
+A claim names a relation by its short name, `(claim (:k/n natural)
+:xyz.k/n)`. Before, a later claim of the same name and value under
+another attribute, `(claim (:k/n natural) :abc.k/n)`, silently took
+its place. Everything that read `:k/n` then read `abc.k/n`, and what
+was written under `xyz.k/n` stopped answering. The same happened to a
+concept that infers its claim: a later claim of its name cut the
+concept's rows off from its readers, and its select answered nothing.
+Such a claim is now refused at the check, `Error::Supplants`.
+
+What this changes for you:
+
+- Refused, each where it was accepted before, with nothing written,
+  while what read the name answers as before:
+  - a claim of another attribute over a claim of an earlier document,
+    or over one declared earlier in the same document;
+  - a claim of the same value over the relation a concept infers its
+    claim of, in a later document, whether written or held by a rule
+    about syntax. A claim of another value is kept beside the
+    concept's, as claims of one name and two values always are, and a
+    read of the name that fits both is refused as before,
+    `Error::Several`: "fits more than one definition";
+  - a second claim a rule about syntax holds, of a name and value
+    another use already holds under another attribute, in one
+    document, with or without a concept between them.
+- A claim declared again under the attribute it named before is
+  accepted, as before, however its attribute is spelled
+  (`:xyz.k/n`, `{:the :xyz.k/n}`).
+- A concept's claim stays once its rule is retracted, so a claim of
+  its name and value is refused after that too: facts written through
+  the name since are kept under the concept's attribute.
+- The error says what to do instead: give the claim another name, or
+  declare it as before; for a concept's relation, give the claim
+  another name, or, for a concept written anew, declare the claim
+  first and write the concept over it.
+- New: `Error::Supplants(claim, earlier, by_concept)`, with the word
+  `supplants` where refusals are named.
+
+Why: what a check accepts must run. A claim that re-points a name
+changes what earlier documents answer without a word, and a peer's
+data cannot do it: the name a claim gives a relation is the checking
+session's, and a peer's facts stay under the attribute they name.
+Re-pointing a name on purpose may later become an operation of its
+own; until then it is refused.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. Claims
+  are the checking session's; a stored rule keeps deriving into the
+  attribute it names. A document of the refused kind that an earlier
+  release accepted is refused when it is checked again.
+
+### A rule with many alike premise groups compiles in quadratic time
+
+[#1186](https://github.com/dialog-db/dialog-db/issues/1186)
+
+Naming a rule's variables canonically, which gives the rule its
+identity, kept the symmetries it found between alike premise groups as
+every pairwise swap, and took the orbits under them afresh for each
+variable it tried. A rule or select of `n` premise groups alike up to
+renaming, such as `n` reads of one concept, took about `n^5.5` to
+compile: 31.6 s at 160 groups. The search now keeps each set of alike
+groups as one, takes each level's orbits once with a union-find, and
+joins later symmetries into them, so the same rule takes 305 ms at 160
+groups and 1.4 s at 320.
+
+What this changes for you:
+
+- Rules and selects with many alike premise groups compile in time about
+  quadratic in their size. Before, they took minutes or hours. So does a
+  stored rule a replica hydrates, which a peer could otherwise use to
+  stall it.
+- No rule's identity or canonical spelling changes: the search visits
+  the same branches in the same order.
+
+Why: the identity search is run for every rule compiled, including every
+stored rule hydrated, so its cost has to stay in proportion to the rule.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
@@ -69,8 +150,8 @@ What this changes for you:
   through a claim it inferred of its own beside the declared one. With
   the use first it was refused already, with that same error.
 - A concept written in an earlier document and a later document that
-  declares a claim of the same name is a separate defect (#1180),
-  pinned as it is.
+  declares a claim of the same name and value is refused, `Error::Supplants`
+  (#1180, above).
 
 Why: what a document means does not depend on the order its forms are
 written in, and a refusal that names two identical definitions cannot
@@ -1387,6 +1468,79 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### A window over a keyed collection read by its entries reads a window's worth too
+
+[#1116](https://github.com/dialog-db/dialog-db/pull/1116) (branch `wip/m3-attribute-bound`).
+
+A rule that reads a keyed collection by an attribute premise of its
+entries, as the notation writes `(?c :channel/log {?k ?m})`, and
+compares the key with variables an earlier premise binds, now reads the
+entries in that range alone, as a concept premise reading the
+collection as a field already did. Before, such a premise read every
+entry of the collection: the chat's page, whose window of 50 is facts
+on the page, read 666 rows to open over a log of 512 messages and
+10,154 over one of 10,000, and every move 2 more. It now reads 203 to
+open and 205 to move, at both lengths.
+
+What this changes for you:
+
+- The rows a select or subscription reads for such a rule are fewer.
+  Its answers are the same: the comparisons still filter each row, a
+  bound that is not a text gives no range, and the range excludes whole
+  entries, so a pick elects as before.
+- The planner costs such an attribute premise as it costs the concept
+  premise: one below its estimate once the compared variable is bound,
+  and after the premise that binds it while one can. A rule with such a
+  premise may order its premises differently than before.
+- Each row of the premises before it is read by a scan of its own,
+  ranged by that row's bounds, so two windows read in one rule each
+  answer their own rows.
+- No API changes. `Header::relative` also holds each such bound restated
+  over the attribute variable the premise binds its entries to.
+
+Why: the notation writes a chat's log as an attribute premise, so the
+page still read its channel's whole log at every scroll, which milestone
+3 rules out.
+
+### A window whose bounds are facts reads a window's worth of its keyed list
+
+[#1102](https://github.com/dialog-db/dialog-db/pull/1102) (branch `wip/m3-key-bound`); the measurement is
+`design/notation-handoff/2026-12-19-m3/bounded-read.md` on
+`docs/notation-requirements`.
+
+A rule that reads a keyed collection's entries between two keys, where
+an earlier premise binds those keys (a window kept as facts, moved by a
+commit), now reads the entries in that range alone. Before, only a
+comparison with a constant narrowed the scan: a window of 50 held as
+facts read every entry of its list, 20,106 rows over 10,000 entries
+when it opened and 40,719 when it moved by one row. It now reads 206
+when it opens and 919 when it moves by one row, over 512 entries and
+over 10,000 alike.
+
+What this changes for you:
+
+- The rows a select or subscription reads for such a rule are fewer.
+  Its answers are the same: the comparisons still filter each row.
+- The planner costs a collection read whose key a comparison bounds by a
+  variable bound before it one below the same read unbounded; it puts
+  such a read after the premise that binds that variable, and costs that
+  premise no more than a ranged scan. A rule with such a comparison may
+  order its premises differently than before.
+- No API is removed. `RelativeBound` is new in `dialog_query`'s
+  planner, carried on each plan step's `Header` (`Header::relative`).
+- A rule that reads several windows at once, every page's window with
+  the window's entity free, reads each window's range: two windows of 50
+  over 10,000 entries read 416 rows with the list named and 412 with
+  nothing named, where they read 200,000. The planner reads the windows
+  before the list they range, and the list once per window, by that
+  window's bounds.
+
+Why: milestone 3 keeps a chat's window as facts in `session:`, and a
+scroll is a commit that moves them. It must read a fraction of a long
+log, never the whole log (maintainer, 2026-11-26: "the whole point of
+what chris does is to be able to load fraction of huge list on demand
+not scan the whole state").
 
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
