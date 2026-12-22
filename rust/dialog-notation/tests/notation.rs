@@ -5493,12 +5493,12 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (mc ?n ?f ?a))}
+         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
                   :assert #{(syntax (claim (?n {:x natural}) ?f))
                             (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :mc})";
+                  :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
-    const USE: &str = "(mc :k/a :xyz.k/a :k/b)";
+    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     let one = vec!["(c:1 :k/a {:x 1})"];
     for (order, documents, answered) in [
@@ -5536,12 +5536,12 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
 async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (mc ?n ?f ?a))}
+         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
                   :assert #{(syntax (claim (?n {:x natural}) ?f))
                             (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :mc})";
+                  :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
-    const USE: &str = "(mc :k/a :xyz.k/a :k/b)";
+    const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     for (order, document) in [
         ("concept first", format!("{CONCEPT} {USE}")),
         ("use first", format!("{USE} {CONCEPT}")),
@@ -5574,10 +5574,10 @@ async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() 
 async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (mc ?n ?f ?a))}
+         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
                   :assert #{(syntax (claim (?n {:x natural}) ?f))
                             (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
-                  :name :mc})";
+                  :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";
@@ -5593,7 +5593,7 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "a claim a rule about syntax holds over a concept's relation",
             CONCEPT.to_string(),
             SELECT,
-            "(mc :k/a :xyz.k/a :k/b)".to_string(),
+            "(app/mc :k/a :xyz.k/a :k/b)".to_string(),
             true,
         ),
         (
@@ -5614,14 +5614,14 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             "two claims rules about syntax hold, in one document",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            "(mc :k/a :xyz.k/a :k/b) (mc :k/a :abc.k/a :k/c)".to_string(),
+            "(app/mc :k/a :xyz.k/a :k/b) (app/mc :k/a :abc.k/a :k/c)".to_string(),
             false,
         ),
         (
             "a concept between two claims rules about syntax hold",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            format!("(mc :k/a :xyz.k/a :k/b) {CONCEPT} (mc :k/a :abc.k/a :k/c)"),
+            format!("(app/mc :k/a :xyz.k/a :k/b) {CONCEPT} (app/mc :k/a :abc.k/a :k/c)"),
             false,
         ),
     ];
