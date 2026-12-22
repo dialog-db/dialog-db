@@ -1404,7 +1404,7 @@ async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
         for warning in &warned {
             assert!(
                 warning.contains("may answer differently")
-                    && warning.contains("in memory:a and in memory:b, which have no order"),
+                    && warning.contains("that read memory:a and memory:b, which have no order"),
                 "{warning}"
             );
         }
@@ -1604,7 +1604,7 @@ async fn a_member_of_every_layer_reads_a_heads_fold_across_every_layer() -> Resu
 }
 
 /// A concept whose head folds by `min` or `max` and whose every member
-/// reads every layer, read `:in ?l`: one row a subject, the one a read
+/// reads every layer, or one it names, read `:in ?l`: one row a subject, the one a read
 /// naming a layer answers, in the layer it lies in. A value the fold does
 /// not keep is no answer in its own layer. Kept current as each value is
 /// written, in either order, and as the winner is taken back.
@@ -1621,11 +1621,17 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
 (claim (:n/v* integer) :app.n/v)
 (concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
         );
-        for (won, lost) in [(":session", ":memory"), (":memory", ":session")] {
+        let named = program.replace("?x :in _", "?x :in :memory");
+        for (program, won, lost) in [
+            (&program, ":session", ":memory"),
+            (&program, ":memory", ":session"),
+            (&named, ":session", ":memory"),
+            (&named, ":memory", ":session"),
+        ] {
             let winning = format!("(n:1 :n/v* {winner} :in {won})");
             let losing = format!("(n:1 :n/v* {loser} :in {lost})");
             for writes in [[&winning, &losing], [&losing, &winning]] {
-                let mut replica = Replica::open(&program).await?;
+                let mut replica = Replica::open(program).await?;
                 let mut kept = Kept::open(&replica, ask).await?;
                 replica.write(r#"(assert (n:1 :n/name "a"))"#).await?;
                 for write in writes {
@@ -1666,7 +1672,7 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
         assert!(!warned.is_empty(), "{fold}: what is left out is reported");
         for warning in &warned {
             assert!(
-                warning.contains("in memory:a and in session:, which have no order"),
+                warning.contains("that read memory:a and session:, which have no order"),
                 "{warning}"
             );
         }
@@ -1680,6 +1686,150 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
             let answered = replica.warned(&select).await?;
             assert_eq!(answered, (vec![row(winner)], vec![]), "{fold}: {select}");
         }
+    }
+    Ok(())
+}
+
+/// A relation of one value that two rules derive answers one and the same
+/// value a subject in every read, where every premise reads every layer.
+/// One commit writes both values, so they stand level, and one rule cites
+/// a second fact of another layer: the tie is broken by the value alone,
+/// as where every fact lies in the primary, and not by which came first or
+/// by what else a rule cited. So the order of the rules and the names of
+/// their variables change nothing, asked once and kept current.
+#[dialog_common::test]
+async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:n/name text) :app.n/name)
+(claim (:n/alt text) :app.n/alt)
+(claim (:n/v integer) :app.n/v)
+(claim (:h/o text) :demo.h/o)"#;
+    let rules = |name: &str| {
+        [
+            format!("(deduce (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
+            "(deduce (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
+        ]
+    };
+    let mut answers: Vec<Vec<String>> = Vec::new();
+    for name in ["x", "zz", "a1"] {
+        for swapped in [false, true] {
+            for layer in [":memory", ":session", "memory:a"] {
+                let mut rules = rules(name);
+                if swapped {
+                    rules.reverse();
+                }
+                let mut replica = Replica::open(&format!("{CLAIMS}\n{}", rules.join("\n"))).await?;
+                let mut kept = Vec::new();
+                for read in [
+                    "",
+                    ":in :memory",
+                    ":in :session",
+                    ":in memory:a",
+                    ":in _",
+                    ":in ?l",
+                ] {
+                    let select = format!("(select (?a :h/o ?x {read}))");
+                    kept.push(Kept::open(&replica, &select).await?);
+                }
+                let written: Vec<String> = (1..=8)
+                    .map(|n| {
+                        format!(
+                            r#"(assert (n:{n} :n/name "N{n}")) (assert (n:{n} :n/alt "A{n}"))
+(assert (n:{n} :n/v {n} :in {layer}))"#
+                        )
+                    })
+                    .collect();
+                replica.write(&written.join("\n")).await?;
+                for kept in &mut kept {
+                    let said = format!("{}, ?{name}, {swapped}, {layer}", kept.select);
+                    let rows = replica.rows(&kept.select).await?;
+                    assert_eq!(kept.poll(&replica).await?, rows, "{said}, kept");
+                    assert_eq!(rows.len(), 8, "{said}");
+                    answers.push(rows);
+                }
+            }
+        }
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
+    let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
+    assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    Ok(())
+}
+
+/// A relation of one value two rules derive, each reading every layer or
+/// one it names, read `:in ?l`: one value a subject, the newest, which is
+/// what a read naming a layer answers. Where the newest lies in no one
+/// layer it is left out and reported, and the other does not answer.
+#[dialog_common::test]
+async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()> {
+    for memory in ["_", ":memory"] {
+        let mut replica = Replica::open(&format!(
+            r#"(claim (:n/name text) :app.n/name)
+(claim (:n/alt text) :app.n/alt)
+(claim (:n/flag text) :app.n/flag)
+(claim (:h/o text) :demo.h/o)
+(deduce (?a :h/o ?x) (?a :n/name ?x :in {memory}))
+(deduce (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
+        ))
+        .await?;
+        let ask = "(select (?a :h/o ?x :in ?l))";
+        let mut kept = Kept::open(&replica, ask).await?;
+        for (write, expected) in [
+            (r#"(n:1 :n/name "old")"#, vec![r#"(n:1 :h/o "old")"#]),
+            (r#"(n:1 :n/flag "yes")"#, vec![r#"(n:1 :h/o "old")"#]),
+            (
+                r#"(n:1 :n/alt "new" :in :session)"#,
+                vec![r#"(n:1 :h/o "new")"#],
+            ),
+            (r#"(n:1 :n/flag "yes" :in memory:a)"#, vec![]),
+        ] {
+            if expected.is_empty() {
+                replica.write(r#"(retract (n:1 :n/flag "yes"))"#).await?;
+            }
+            replica.write(&format!("(assert {write})")).await?;
+            let (rows, warned) = replica.warned(ask).await?;
+            assert_eq!(rows, expected, "{memory}: {write}");
+            assert_eq!(warned.len(), usize::from(expected.is_empty()), "{warned:?}");
+            assert_eq!(
+                kept.poll(&replica).await?,
+                expected,
+                "{memory}: {write}, kept"
+            );
+        }
+        for read in ["", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (?a :h/o ?x {read}))");
+            assert_eq!(
+                replica.rows(&select).await?,
+                [r#"(n:1 :h/o "new")"#],
+                "{select}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What a read left out names the layers its rule read, one it names
+/// among them though it held no fact: a member `:in :session` of what
+/// holds in `memory:a` alone read the session.
+#[dialog_common::test]
+async fn a_report_names_the_layers_read_and_claims_no_fact_in_them() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:n/name text) :app.n/name)
+(concept (?t :h/f {:x ?x}) (?t :n/name ?x :in _))
+(concept (?t :h/g {:x ?x}) (?t :h/f {:x ?x} :in :session))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (n:1 :n/name "a" :in memory:a))"#)
+        .await?;
+    let (rows, warned) = replica.warned("(select (?t :h/g {:x ?x} :in ?l))").await?;
+    assert_eq!(rows, Vec::<String>::new());
+    assert!(!warned.is_empty(), "what is left out is reported");
+    for warning in &warned {
+        assert!(
+            warning.contains("that read memory:a and session:, which have no order"),
+            "{warning}"
+        );
     }
     Ok(())
 }

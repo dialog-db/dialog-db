@@ -705,6 +705,26 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### Breaking: a tie between two values read from different layers is broken by the values alone
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
+
+Where one value is kept of a subject and two candidates stand level, two
+values one commit wrote, the hash of the value decides. Two candidates
+read from different layers were not compared so: neither won, and the one
+read first was answered. A relation two rules derive could so answer one
+value in a read `:in _` and another in a read naming no layer.
+
+What this changes for you:
+
+- Every read of such a relation answers the same value, the one it
+  answers where all the facts lie in one layer. A read `:in _` or
+  `:in ?layer` can answer another value of the two than before.
+- `Cardinality::newer` and `Cardinality::elect` never consider
+  `Standing::layer`, as the order of `Standing` does not.
+
+Why: an answer that depends on which rule was read first is no answer.
+
 ### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139; taken
@@ -720,11 +740,14 @@ such entity failed the whole read with
 deduction now gives no row to such a read, every other row answers, and
 the read reports what it left out.
 
-A row is placed by the facts it was read from, not by every way it could
-be derived. With a title in `memory:draft` and one tag in both
-`memory:draft` and `session:`, a body reading both `:in _` may read the
-tag from the session: the row is left out, though it could be derived
-wholly in `memory:draft`.
+A row is placed by the layers it was read from, not by every way it could
+be derived. A layer a member names counts whether or not it held a fact:
+a member `(?t :h/f {:x ?x} :in :session)` of a concept that holds in
+`memory:draft` alone reads both, so the row is left out, and one of the
+primary alone lies in the session. With a title in `memory:draft` and one
+tag in both `memory:draft` and `session:`, a body reading both `:in _`
+may read the tag from the session: the row is left out, though it could
+be derived wholly in `memory:draft`.
 
 A member beside it reading a relation derived on a cycle of rules reads
 every layer too, so such a body is placed in the same way. A name in the

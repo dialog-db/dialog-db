@@ -111,8 +111,8 @@ impl Command for LeaveOut {
 }
 
 /// Deductions a read asking for their layer left out, because each lies
-/// in no one layer: it cites facts of two or more layers with no order
-/// between them (two session layers, a session layer and a memory layer),
+/// in no one layer: its rule read two or more layers with no order
+/// between them, those it names whether or not they held a fact it used (two session layers, a session layer and a memory layer),
 /// so it holds only where all of them are visible, and no one of them
 /// says where. A read naming no layer, or every one, answers them.
 ///
@@ -125,8 +125,8 @@ pub struct Unplaced {
     pub rule: Option<crate::Entity>,
     /// The relation deduced.
     pub relation: String,
-    /// The layers each cites but the primary, in the order of their
-    /// names.
+    /// The layers each was read from but the primary, in the order of
+    /// their names.
     pub layers: Vec<crate::Entity>,
 }
 
@@ -134,14 +134,14 @@ impl Display for Unplaced {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "deductions of {} citing facts in {}, which have no order, lie in no one layer, and \
+            "deductions of {} that read {}, which have no order, lie in no one layer, and \
              a read asking for their layer leaves them out",
             self.relation,
             self.layers
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
-                .join(" and in ")
+                .join(" and ")
         )
     }
 }

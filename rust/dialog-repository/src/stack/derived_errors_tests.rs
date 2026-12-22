@@ -1282,7 +1282,7 @@ async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].contains("probe/joined")
-                && said[0].contains("session:a and in session:b, which have no order"),
+                && said[0].contains("session:a and session:b, which have no order"),
             "{said:?}"
         );
         for rule in [&full, &seeded, &mark] {
