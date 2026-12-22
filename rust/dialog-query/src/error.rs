@@ -441,20 +441,22 @@ pub enum TypeError {
         reason: String,
     },
 
-    /// A premise of a rule reads an attribute directly through a constant
-    /// that names nothing it could read: a `the` that is no relation, or
-    /// an `of` or an `in` that is no entity. Every read of what the rule
-    /// concludes would fail on it.
-    #[error(
-        "A premise that reads an attribute directly has {value} as its \"{slot}\", which is no \
-         {expected}"
-    )]
+    /// A premise of a rule holds a constant that names nothing it could
+    /// read: a relation that is no symbol, an entity or a layer that is no
+    /// entity, or a cause that is no byte string. Reading by it fails,
+    /// which would fail every read of what the rule concludes and every
+    /// commit that wakes the rule.
+    #[error("A premise has {value} as its \"{slot}\", which is no {expected}")]
     UnreadableConstant {
-        /// The slot of the read: `the`, `of` or `in`.
+        /// The slot, as the premise spells it: `the`, `of`, `in` or
+        /// `cause` of a direct read, `this` of a concept, or `in` for the
+        /// layer of one of its fields, whether the field names it or a
+        /// parameter of the premise does.
         slot: String,
-        /// The constant, as it prints.
+        /// The constant, as a rule spells it.
         value: String,
-        /// What the slot names: a relation or an entity.
+        /// What the slot takes: a symbol, an entity, a byte string or a
+        /// boolean.
         expected: String,
     },
 

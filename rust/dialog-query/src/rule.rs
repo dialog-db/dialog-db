@@ -17,7 +17,7 @@
 
 use crate::Constraint;
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::{Entity, Value};
+use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
 use crate::negation::Negation;
 use crate::pattern;
@@ -30,8 +30,8 @@ use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
+use crate::types::Any;
 use crate::{Environment, Type};
-use dialog_corpus::Relation as CorpusRelation;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
@@ -1081,37 +1081,26 @@ fn encodable_constants(
     Ok(())
 }
 
-/// Refuse a direct read of an attribute through a constant that names
-/// nothing to read: a `the` that is no relation, an `of` or an `in` that
-/// is no entity. The read converts each as this does, and fails where it
-/// cannot, which would fail every read of what the rule concludes. Of
-/// several, the one named is the least, so the order the premises are
+/// Refuse a premise holding a constant that names nothing to read
+/// ([`Proposition::slots`]): evaluating it fails, which would fail every
+/// read of what the rule concludes, and every commit that wakes the rule.
+/// Of several, the one named is the least, so the order the premises are
 /// written in does not choose it.
 fn readable_constants(premises: &[Premise]) -> Result<(), TypeError> {
-    let mut unreadable: BTreeSet<(&str, String, &str)> = BTreeSet::new();
+    let mut unreadable: BTreeSet<(String, String, &str)> = BTreeSet::new();
     for premise in premises {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
-        let query = match proposition {
-            Proposition::Attribute(query) => query,
-            Proposition::OptionalAttribute(query) => query.query(),
-            _ => continue,
-        };
-        if let Some(value) = query.the().as_constant()
-            && CorpusRelation::try_from(value.clone()).is_err()
-        {
-            unreadable.insert(("the", format!("{value:?}"), "relation"));
-        }
-        for (slot, term) in [("of", query.of()), ("in", query.layer())] {
-            if let Some(value) = term.as_constant()
-                && Entity::try_from(value.clone()).is_err()
-            {
-                unreadable.insert((slot, format!("{value:?}"), "entity"));
+        for slot in proposition.slots() {
+            if let Some(value) = slot.misread() {
+                let spelled = Term::<Any>::Constant(value.clone());
+                let value = serde_json::to_string(&spelled).unwrap_or_else(|_| spelled.to_string());
+                unreadable.insert((slot.name.to_string(), value, slot.expected()));
             }
         }
     }
     match unreadable.pop_first() {
         Some((slot, value, expected)) => Err(TypeError::UnreadableConstant {
-            slot: slot.to_string(),
+            slot,
             value,
             expected: expected.to_string(),
         }),

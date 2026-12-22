@@ -450,10 +450,10 @@ async fn kept<S: PeerSpace>(
 }
 
 /// Each numeric member, the whole bound its rule is written with, and a
-/// value above it. The integer's bound is below zero: a type of integers
-/// alone with a lower bound that is not negative admits nothing (a known
-/// fault, pinned by
-/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`).
+/// value above it. The integer's bound is below zero, under which an
+/// integer is derived as the integer it is stored as; above one that is not
+/// negative it is derived as a natural
+/// (`it_reads_an_integer_type_whose_lower_bound_is_not_negative`).
 const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
     ("int", -5, Value::SignedInt(-3)),
     ("float", 5, Value::Float(7.5)),
@@ -1522,7 +1522,7 @@ async fn it_keeps_an_unmapped_body_beside_one_that_moves_on_a_filesystem_branch(
 }
 
 /// What a rule demanding its value be an integer at least `bound`
-/// derives from the values 7, -1 and -7 as integers and 7 as a natural,
+/// derives from the values 7, -1 and -7 as integers and 7 and 0 as naturals,
 /// each of its own thing, in the order of their spelling.
 async fn kept_by_an_integer_bound<S: PeerSpace>(
     session: &Peer<S, Session>,
@@ -1538,6 +1538,7 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
         Value::SignedInt(-1),
         Value::SignedInt(-7),
         Value::UnsignedInt(7),
+        Value::UnsignedInt(0),
     ] {
         transaction = transaction.assert(AttributeStatement {
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
@@ -1556,21 +1557,25 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
     Ok(kept)
 }
 
-/// An integer type with a lower bound reads every integer above the bound,
-/// one stored as a natural among them, whether the bound is negative or
-/// not (dialog-db/dialog-db#1005). A bound that is not negative proves
-/// what it reads non-negative, and a non-negative integer is read as a
-/// natural, as it is where a comparison proves it; -7 and -1 are then
-/// read by nothing. A type's interval is advisory, so a negative bound
-/// holds nothing back.
+/// An integer type with a lower bound reads the integers, one stored as a
+/// natural among them, whether the bound is negative or not
+/// (dialog-db/dialog-db#1005). The bound itself holds no value back, a
+/// type's interval being advisory: 0 is derived under `>= 5`, and -7 under
+/// `>= -5`. A bound that is not negative does make what it reads a natural,
+/// as a comparison that proves it so does, and -7 and -1 are read by
+/// nothing for that.
 #[dialog_common::test]
-async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {
+async fn it_reads_an_integer_type_whose_lower_bound_is_not_negative() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     for bound in [0, 5] {
         assert_eq!(
             kept_by_an_integer_bound(&session, &peer, bound).await?,
-            vec![Value::UnsignedInt(7), Value::UnsignedInt(7)],
-            "at least {bound}: the integer 7 and the natural 7"
+            vec![
+                Value::UnsignedInt(0),
+                Value::UnsignedInt(7),
+                Value::UnsignedInt(7),
+            ],
+            "at least {bound}: the natural 0, below it or not, and either 7"
         );
     }
     assert_eq!(
@@ -1578,10 +1583,11 @@ async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Resul
         vec![
             Value::SignedInt(-1),
             Value::SignedInt(-7),
+            Value::SignedInt(0),
             Value::SignedInt(7),
             Value::SignedInt(7),
         ],
-        "at least -5: every value, the natural read as the integer"
+        "at least -5: every value, a natural read as the integer"
     );
     Ok(())
 }
@@ -1641,9 +1647,13 @@ async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() ->
 
 /// A stored integer is an integer whichever number type it was stored
 /// under: a rule demanding one derives every integer, and a rule denied
-/// one, by the same constraint under `unless`, only the text. No value is
-/// in both. The bound a type states does not narrow what it is denied, a
-/// type's interval being advisory.
+/// one, by the same constraint under `unless`, none of them. The bound a
+/// type states does not narrow what it is denied, a type's interval being
+/// advisory.
+///
+/// A text is on the denied side alone, and 7.5 is on both: a rule demanding
+/// an integer reads its field as one, 7.5 as 7, before it asks, while a rule
+/// denied one asks of the 7.5 itself.
 #[dialog_common::test]
 async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -1651,6 +1661,7 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
         Value::SignedInt(7),
         Value::SignedInt(-7),
         Value::UnsignedInt(8),
+        Value::Float(7.5),
         Value::String("7".into()),
     ];
     for kind in [
@@ -1673,7 +1684,7 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
         }))?;
         assert_eq!(
             derived_from(&session, &peer, &rule.compile()?, &values).await?,
-            vec![Value::String("7".into())],
+            vec![Value::Float(7.5), Value::String("7".into())],
             "{kind}"
         );
     }
@@ -1683,9 +1694,63 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
         vec![
             Value::SignedInt(-7),
             Value::SignedInt(7),
+            Value::SignedInt(7),
             Value::SignedInt(8),
         ]
     );
+    Ok(())
+}
+
+/// Over a field declared `natural:` an integer type admits what the field
+/// reads, bounded or not and beside a natural type, and denied it leaves
+/// nothing: every natural is an integer.
+#[dialog_common::test]
+async fn it_counts_what_a_natural_field_reads_among_the_integers() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let int = || serde_json::json!({ "type": { "int": {} } });
+    let uint = || serde_json::json!({ "type": { "uint": {} } });
+    let of = |kind: serde_json::Value| {
+        serde_json::json!({
+            "assert": "type",
+            "where": { "of": { "?": { "name": "value" } }, "is": kind }
+        })
+    };
+    let values = [Value::UnsignedInt(7)];
+    for (when, unless, admits) in [
+        (vec![int()], vec![], true),
+        (
+            vec![serde_json::json!({ "type": { "int": {} }, ">=": -5 })],
+            vec![],
+            true,
+        ),
+        (
+            vec![serde_json::json!({ "type": { "int": {} }, "<=": 9 })],
+            vec![],
+            true,
+        ),
+        (vec![int(), uint()], vec![], true),
+        (vec![uint()], vec![int()], false),
+    ] {
+        let mut premises = vec![serde_json::json!({
+            "assert": { "with": { "value": { "the": "demo.t/value", "as": "natural:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "value" } }
+            }
+        })];
+        premises.extend(when.iter().cloned().map(of));
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": premises,
+            "unless": unless.iter().cloned().map(of).collect::<Vec<_>>()
+        }))?;
+        let expected = if admits { values.to_vec() } else { vec![] };
+        assert_eq!(
+            derived_from(&session, &peer, &rule.compile()?, &values).await?,
+            expected,
+            "{when:?} unless {unless:?}"
+        );
+    }
     Ok(())
 }
 
