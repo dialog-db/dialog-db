@@ -1046,7 +1046,10 @@ const CASES: &str = "
     (claim (:out/three* [:done :huge :todo]) :xyz.out/three)
     (claim (:out/n* natural) :xyz.out/n)
     (claim (:out/t* text) :xyz.out/t)
-    (claim (:do/it {:v text}) :xyz.do/it)";
+    (claim (:do/it {:v text}) :xyz.do/it)
+    (claim (:c/t text) :xyz.c/t)
+    (claim (:c/any any) :xyz.c/any)
+    (claim (:c/e* entity) :xyz.c/e)";
 
 /// What `write` is told in a document of its own after `documents`: the
 /// type a refusal, `Error::Mistyped`, names, `unlisted` for
@@ -1152,6 +1155,175 @@ async fn it_refuses_the_value_of_a_concept_defined_only_through_itself() -> Resu
             let write = format!("(deduce (?t {target} ?v) (?t :k/w* ?v))");
             assert_eq!(told(&[documents], &write)?, "{}", "{documents}");
         }
+    }
+    Ok(())
+}
+
+/// Recursive definitions, and ones of `any`, give a write one verdict in
+/// one document and in any order apart, the step of a recursion before its
+/// base among them.
+#[dialog_common::test]
+async fn it_judges_a_write_of_a_recursive_concept_in_any_document_order() -> Result<()> {
+    let steps = [
+        "(concept (?x :k/a* {:m ?v}) (?x :c/e* ?y) (?y :k/a* {:m ?v}))",
+        "(concept (?x :k/a* {:m ?v}) (?x :k/b* {:n ?v}))",
+        "(concept (?x :k/a* {:m ?v}) (?x :k/p* ?v))",
+        "(concept (?x :k/a* {:m ?v}) (?x :c/any ?v))",
+    ];
+    let back = [
+        "(concept (?x :k/b* {:n ?v}) (?x :k/a* {:m ?v}))",
+        "(concept (?x :k/p* ?v) (?x :k/a* {:m ?v}))",
+    ];
+    // Each from its claim, and through a concept of a plain value: records
+    // whose members two claims type unlike are not one concept's.
+    let bases: Vec<String> = ["s", "done", "wide", "t", "n"]
+        .iter()
+        .flat_map(|read| {
+            [
+                format!("(concept (?x :k/a* {{:m ?v}}) (?x :c/{read} ?v))"),
+                format!(
+                    "(concept (?x :k/w-{read}* ?v) (?x :c/{read} ?v))
+                     (concept (?x :k/a* {{:m ?v}}) (?x :k/w-{read}* ?v))"
+                ),
+            ]
+        })
+        .collect();
+    let writes = [":out/s*", ":out/three*", ":out/t*", ":out/n*"]
+        .map(|target| format!("(deduce (?t {target} ?v) (?t :k/a* {{:m ?v}}))"));
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    for (at, base) in bases.iter().enumerate() {
+        for step in steps {
+            let mut group = vec![step, base.as_str()];
+            group.extend(back.iter().filter(|back| {
+                (step.contains(":k/b*") && back.contains(":k/b* {:n ?v}) (?x"))
+                    || (step.contains(":k/p*") && back.contains(":k/p* ?v) (?x"))
+            }));
+            groups.push(group.clone());
+            for other in &bases[at + 1..] {
+                groups.push(group.iter().copied().chain([other.as_str()]).collect());
+            }
+        }
+    }
+    let verdicts = |documents: &[&str]| -> Result<Option<Vec<String>>> {
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, CASES);
+        if !documents
+            .iter()
+            .all(|document| taken(&mut analyzer, document))
+        {
+            return Ok(None);
+        }
+        let told = writes.iter().map(|write| told(documents, write));
+        told.collect::<Result<_>>().map(Some)
+    };
+    let (mut compared, mut apart) = (0, 0);
+    for group in &groups {
+        let Some(expected) = verdicts(&[&group.join(" ")])? else {
+            continue;
+        };
+        compared += 1;
+        for order in permutations(group) {
+            if let Some(found) = verdicts(&order)? {
+                apart += 1;
+                assert_eq!(found, expected, "{order:?}");
+            }
+        }
+    }
+    assert!(
+        compared >= 60 && apart >= 200,
+        "{compared} groups, {apart} orders"
+    );
+    Ok(())
+}
+
+/// The program that told it: a recursion's step, then its base, each a
+/// document, and the other way round.
+#[dialog_common::test]
+async fn it_judges_a_write_alike_with_a_recursion_before_its_base() -> Result<()> {
+    let step = "(concept (?x :k/a* {:m ?v}) (?x :c/e* ?y) (?y :k/a* {:m ?v}))";
+    let base = "(concept (?x :k/a* {:m ?v}) (?x :c/s ?v))";
+    for documents in [vec![step, base], vec![base, step]] {
+        let write = |target| format!("(deduce (?t {target} ?v) (?t :k/a* {{:m ?v}}))");
+        assert_eq!(told(&documents, &write(":out/s*"))?, "taken");
+        assert_eq!(told(&documents, &write(":out/t*"))?, "[:done :todo]");
+    }
+    Ok(())
+}
+
+/// A chain of `levels` concepts, each of a record holding the one before
+/// twice, in a member of its own, through a plain value.
+fn doubling(levels: usize) -> String {
+    let mut text = "(concept (?x :k/p0* ?v) (?x :c/s ?v))
+         (concept (?x :k/a0* {:m ?v :n ?v}) (?x :k/p0* ?v))"
+        .to_string();
+    for at in 1..=levels {
+        text.push_str(&format!(
+            "(concept (?x :k/p{at}* ?v) (?x :k/a{}* ?v))
+             (concept (?x :k/a{at}* {{:m ?v :n ?v}}) (?x :k/p{at}* ?v))",
+            at - 1
+        ));
+    }
+    text
+}
+
+/// A type that doubles at every step is held to a size, so a document of
+/// two hundred steps is checked, and so is a ring of them: 2 to the 200th
+/// members would not be.
+#[dialog_common::test]
+async fn it_checks_a_document_whose_types_double() -> Result<()> {
+    let write = |at| format!("(deduce (?t :out/t* ?v) (?t :k/a{at}* {{:m ?v}}))");
+    let chain = doubling(200);
+    let ring = format!("{chain} (concept (?x :k/a0* {{:m ?v :n ?v}}) (?x :k/p200* ?v))");
+    // Near its start the type is whole, and at its end a record still.
+    assert_eq!(told(&[&chain], &write(0))?, "[:done :todo]");
+    let once = "{:m [:done :todo] :n [:done :todo]}";
+    assert_eq!(told(&[&chain], &write(1))?, once);
+    assert!(told(&[&chain], &write(200))?.starts_with("{:m {:m"));
+    // Around the ring a case is held beside a record: any of them fits.
+    assert_eq!(told(&[&ring], &write(0))?, "taken");
+    Ok(())
+}
+
+/// A type of a thousand members is kept whole, and one of more loses the
+/// levels past it: eight levels of two members each hold 510 members, and
+/// nine 1,022. A record in a record two hundred deep holds two hundred, so
+/// a value at its end is still told. A record left out is a record still:
+/// it is no text and no case, in a claim's value or a member of it.
+#[dialog_common::test]
+async fn it_keeps_a_type_of_a_thousand_members_whole() -> Result<()> {
+    let chain = doubling(8);
+    let bound = |at| {
+        told(
+            &[&chain],
+            &format!("(deduce (?t :out/t* ?v) (?t :k/a{at}* ?v))"),
+        )
+    };
+    assert_eq!(bound(7)?.matches("[:done :todo]").count(), 256);
+    assert_eq!(bound(8)?.matches("{}").count(), 256);
+    assert_eq!(bound(8)?.matches("[:done :todo]").count(), 0);
+
+    let deep = doubling(199).replace(" :n ?v", "");
+    let end = told(&[&deep], "(deduce (?t :out/t* ?v) (?t :k/a199* ?v))")?;
+    assert_eq!(end.matches("{:m").count(), 200);
+    assert!(end.contains("{:m [:done :todo]}"));
+
+    // Thirty members of thirty each are 930, and of thirty-two 1,056.
+    for (wide, told_as) in [(30, "{:m0 [:done :todo] "), (32, "{}")] {
+        let members: String = (0..wide).map(|at| format!(":m{at} ?v ")).collect();
+        let document = format!(
+            "(concept (?x :k/p* ?v) (?x :c/s ?v))
+             (concept (?x :k/a* {{{members}}}) (?x :k/p* ?v))
+             (concept (?x :k/q* ?v) (?x :k/a* ?v))
+             (concept (?x :k/b* {{{members}}}) (?x :k/q* ?v))
+             (claim (:out/r* {{:a text}}) :xyz.out/r)"
+        );
+        let written = |head| {
+            let write = format!("(deduce (?t {head}) (?t :k/b* {{:m0 ?v}}))");
+            told(&[&document], &write)
+        };
+        assert!(written(":out/t* ?v")?.starts_with(told_as));
+        assert!(written(":out/r* {:a ?v}")?.starts_with(told_as));
+        assert_eq!(written(":out/s* ?v")?, "unlisted");
     }
     Ok(())
 }

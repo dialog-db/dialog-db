@@ -69,11 +69,6 @@ pub(crate) fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTr
         .collect()
 }
 
-/// `head` and `body` closed over the body's equalities: each class of
-/// variables tied to a constant replaced by it, each other class by one
-/// of its variables, and the equalities that tied them left out. A
-/// class tied to two constants is refused, naming both. `optional` are
-/// the variables only optional fields bind, which nothing ties.
 /// The nodes of a graph, `edges` the nodes each reads, in groups that read
 /// each other, each group after the groups it reads: Tarjan's strongly
 /// connected components, on a stack of its own, so a chain may be of any
@@ -133,6 +128,11 @@ pub(crate) fn groups(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
+/// `head` and `body` closed over the body's equalities: each class of
+/// variables tied to a constant replaced by it, each other class by one
+/// of its variables, and the equalities that tied them left out. A
+/// class tied to two constants is refused, naming both. `optional` are
+/// the variables only optional fields bind, which nothing ties.
 #[cfg(test)]
 pub(crate) fn closed(
     head: &Syntax,

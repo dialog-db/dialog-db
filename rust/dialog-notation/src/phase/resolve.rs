@@ -1902,61 +1902,63 @@ fn unelected(member: &Member) -> Option<Member> {
 }
 
 /// What a read of a concept binds through `definition`, one of its
-/// definitions, for the check of a write.
+/// definitions, for the check of a write ([`Claim::read`]): the claim it
+/// infers, each variable its head concludes typed by what the body binds
+/// it to with the concepts it reads as they are known now. What the claim
+/// says of a variable was found when its document was read, so it is not
+/// asked: a definition after it may have changed it.
 pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relations) -> Type {
     let super::claim::Defined { head, when, value } = definition;
-    read_type(head, when, value, relations).unwrap_or_else(|| value.clone())
+    let Some((_, _, concluded)) = fact_parts(head) else {
+        return value.clone();
+    };
+    let types = super::view::types_read(when, relations);
+    concluded_type(&concluded, value, &|name| bound_to(name, when, &types))
 }
 
-/// What a read of the concept that concludes `head` from the body
-/// `premises` binds, for the check of a write ([`Claim::read`]): `value`,
-/// the claim it infers, with the type the body binds a variable to where
-/// the claim types it as the record of no members. That is a plain value,
-/// `(?x :k/w ?v)`, and a record's member read from one. `None` where the
-/// claim says it all.
-fn read_type(
-    head: &Syntax,
-    premises: &[Syntax],
-    value: &Type,
-    relations: &Relations,
-) -> Option<Type> {
-    let unsaid = |kind: &Type| matches!(kind, Type::Record(members) if members.is_empty());
-    let (_, _, concluded) = fact_parts(head)?;
-    match (&concluded, value) {
-        (Syntax::Variable(name), _) => Some(bound_to(name, premises, relations)),
-        (Syntax::Map(entries), Type::Record(members)) => {
-            let mut read = members.clone();
-            for (key, entry) in entries {
-                let name = member(key);
-                let field = read
-                    .iter_mut()
-                    .find(|(known, field)| name == Some(known) && unsaid(&field.kind));
-                if let (Some((_, field)), Syntax::Variable(variable)) =
-                    (field, option(entry).unwrap_or(entry))
-                {
-                    field.kind = bound_to(variable, premises, relations);
-                }
-            }
-            (read != *members).then_some(Type::Record(read))
-        }
-        _ => None,
+/// The type of `concluded`, a head's value or a member of it, where the
+/// claim says `value`, each variable typed by `bound`.
+fn concluded_type(concluded: &Syntax, value: &Type, bound: &dyn Fn(&str) -> Type) -> Type {
+    match (option(concluded).unwrap_or(concluded), value) {
+        (Syntax::Variable(name), _) => bound(name),
+        (Syntax::Map(entries), Type::Record(members)) => Type::Record(
+            members
+                .iter()
+                .map(|(name, field)| {
+                    let entry = entries
+                        .iter()
+                        .find(|(key, _)| member(key) == Some(name.as_str()));
+                    let kind = match entry {
+                        Some((_, entry)) => concluded_type(entry, &field.kind, bound),
+                        None => field.kind.clone(),
+                    };
+                    let optional = field.optional;
+                    (name.clone(), Field { kind, optional })
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
     }
 }
 
 /// The type `premises` bind the variable `name` to, as a rule holding them
-/// would check a write of it ([`super::view::types_read`]): of several
+/// would check a write of it, `types` ([`super::view::types_read`]): of several
 /// types, the one that holds the rest, of several listings the cases they
 /// list, and `any` where there is no such type or none is known. A list or
 /// a record written out is the record of no members.
-fn bound_to(name: &str, premises: &[Syntax], relations: &Relations) -> Type {
+fn bound_to(
+    name: &str,
+    premises: &[Syntax],
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Type {
     use super::view::Bound;
-    if let Some(bound) = super::view::types_read(premises, relations).remove(name) {
+    if let Some(bound) = types.get(name) {
         return match bound {
-            Bound::Typed(kind) => kind,
-            Bound::All(kinds) => super::view::holding(&kinds)
-                .or_else(|| super::claim::listed(&kinds))
+            Bound::Typed(kind) => kind.clone(),
+            Bound::All(kinds) => super::view::holding(kinds)
+                .or_else(|| super::claim::listed(kinds))
                 .unwrap_or(Type::Any),
-            Bound::Written(Syntax::Constant(constant)) => constant_type(&constant),
+            Bound::Written(Syntax::Constant(constant)) => constant_type(constant),
             Bound::Written(Syntax::Tuple(_) | Syntax::Map(_)) => Type::Record(Vec::new()),
             Bound::Written(_) | Bound::Set | Bound::Number | Bound::Float => Type::Any,
         };

@@ -512,7 +512,10 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 let (concept, definition) = definitions[index];
                 let known = |need: &usize| !within.contains(need) || found.contains_key(need);
                 if needs[index].iter().all(known) {
-                    typed.insert(index, resolve::defined_type(definition, relations));
+                    typed.insert(
+                        index,
+                        resolve::defined_type(definition, relations).bounded(),
+                    );
                     told.insert(concept);
                 }
             }
@@ -521,7 +524,8 @@ pub(crate) fn settle_reads(relations: &mut Relations) {
                 let between = defining[concept]
                     .iter()
                     .filter_map(|index| typed.get(index).cloned())
-                    .reduce(|one, other| super::claim::either(&one, &other));
+                    .reduce(|one, other| super::claim::either(&one, &other))
+                    .map(Type::bounded);
                 if let Some(read) = between
                     && !restless.contains(&concept)
                     && found.get(&concept) != Some(&read)

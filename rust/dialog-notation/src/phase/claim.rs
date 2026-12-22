@@ -110,7 +110,64 @@ pub struct Field {
     pub optional: bool,
 }
 
+/// How many members, those of its records within records counted, the type
+/// a concept's value reads as may have ([`Type::bounded`]).
+const MEMBERS: usize = 1000;
+
 impl Type {
+    /// The type, where it has more than [`MEMBERS`] members, without the
+    /// levels of records past those that come to as many: a record there
+    /// is one of no members, so it is told from any other type still. A
+    /// record of members each of the record before doubles its type at
+    /// every step, in a document as long as the steps are many. The
+    /// outermost level, which a head writes out, is always kept, and a
+    /// claim declares no record within a record, so no write is told
+    /// otherwise for what is left out.
+    pub(crate) fn bounded(self) -> Type {
+        /// The records of `kinds`, those that key a collection among them.
+        fn members<'a>(kinds: impl Iterator<Item = &'a Type>) -> Vec<&'a Type> {
+            kinds
+                .filter_map(|mut kind| {
+                    while let Type::Keyed { value, .. } = kind {
+                        kind = value;
+                    }
+                    match kind {
+                        Type::Record(members) => Some(members),
+                        _ => None,
+                    }
+                })
+                .flatten()
+                .map(|(_, field)| &field.kind)
+                .collect()
+        }
+        fn cut(kind: &mut Type, levels: usize) {
+            match kind {
+                Type::Keyed { value, .. } => cut(value, levels),
+                Type::Record(members) if levels == 0 => members.clear(),
+                Type::Record(members) => {
+                    for (_, field) in members {
+                        cut(&mut field.kind, levels - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut level = members(std::iter::once(&self));
+        let mut count = level.len();
+        let mut levels = 1;
+        while !level.is_empty() {
+            level = members(level.into_iter());
+            count += level.len();
+            if count > MEMBERS && !level.is_empty() {
+                let mut bounded = self;
+                cut(&mut bounded, levels);
+                return bounded;
+            }
+            levels += 1;
+        }
+        self
+    }
+
     /// The type as a claim writes it.
     pub fn form(&self) -> Syntax {
         match self {

@@ -986,6 +986,10 @@ What this changes for you:
   without one of those cases. A definition that comes later, from a
   document or a peer, is not checked against the writes already
   installed (#1257).
+- Such a check knows a type of up to 1,000 members, those of records
+  within records counted. Of a larger one it knows the outer levels that
+  come to no more, and always the outermost: a record below them is
+  told as `{}`, which is refused where a record is.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
