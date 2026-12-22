@@ -73,6 +73,7 @@ use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use std::future::ready;
+use std::mem::take;
 use std::str::from_utf8;
 
 /// A composable query over one or more lines (branches, snapshots)
@@ -196,6 +197,19 @@ impl Composite {
     pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
         for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
             *source = durable.source();
+        }
+    }
+
+    /// Read none of `layers`, durable layers of a stack's composite: as the
+    /// stack does once it holds them no more.
+    pub(crate) fn drop_durables(&mut self, layers: &[Entity]) {
+        let named = take(&mut self.names);
+        let sources = take(&mut self.sources);
+        for (source, name) in sources.into_iter().zip(named) {
+            if !name.as_ref().is_some_and(|name| layers.contains(name)) {
+                self.sources.push(source);
+                self.names.push(name);
+            }
         }
     }
 
@@ -487,7 +501,7 @@ pub(crate) fn shared_metadata(views: &[View<'_>], operator: &Capability<Operator
     // branch keeps it: deriving it hashes and base58-renders entities
     // and re-parses both DIDs each time.
     if let [view] = views
-        && let Some(branch) = view.branch()
+        && let Some(branch) = view.named()
     {
         return branch.layer_metadata(
             operator,

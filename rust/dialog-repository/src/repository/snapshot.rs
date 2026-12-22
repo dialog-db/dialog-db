@@ -54,6 +54,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _, WriteBlobExt as _};
 use dialog_search_tree::nodes;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use async_stream::try_stream;
 use dialog_capability::{Did, Fork, Provider, Subject};
@@ -195,6 +196,13 @@ pub struct Snapshot {
     head: RwLock<Head>,
     caches: Caches,
     overlay: Ephemeral,
+    /// The branch this view is a staged revision of, when it is the
+    /// inside of a [`TransactionBatch`](crate::TransactionBatch): what is
+    /// read of the branch beside its tree, its schema metadata, is read of
+    /// this one at this view's revision, as it is of the branch once the
+    /// chain publishes. `None` for every other snapshot, which is no
+    /// branch.
+    staged_on: Option<Arc<Branch>>,
 }
 
 /// What a snapshot's commits move: the revision, and the line they are
@@ -259,6 +267,7 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay: Ephemeral::default(),
+            staged_on: None,
         })
     }
 
@@ -277,6 +286,7 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay,
+            staged_on: None,
         }
     }
 }
@@ -292,6 +302,7 @@ impl Snapshot {
             }),
             caches: Caches::sized(CacheBudget::default()),
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -306,6 +317,7 @@ impl Snapshot {
                 lineage: None,
             }),
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -316,21 +328,28 @@ impl Snapshot {
     /// from — instead of allocating a random lineage of their own. That
     /// is what lets [`BatchPublish`](crate::BatchPublish) move the branch
     /// head to the staged tip with the versions exactly as minted.
+    /// Its schema metadata is the branch's, too, at the staged revision.
     pub(crate) fn staged(
-        subject: Subject,
+        branch: &Branch,
         revision: Revision,
         caches: Caches,
         line: Entity,
     ) -> Self {
         Snapshot {
-            subject,
+            subject: branch.subject(),
             head: RwLock::new(Head {
                 revision,
                 lineage: Some(line),
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: Some(Arc::new(branch.clone())),
         }
+    }
+
+    /// The branch this view is a staged revision of, if one.
+    pub(crate) fn staged_on(&self) -> Option<&Branch> {
+        self.staged_on.as_deref()
     }
 
     /// This view under `overlay` as its session overlay, sharing its
@@ -362,6 +381,7 @@ impl Snapshot {
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -544,6 +564,7 @@ impl Clone for Snapshot {
             }),
             caches: self.caches.clone(),
             overlay: self.overlay.clone(),
+            staged_on: self.staged_on.clone(),
         }
     }
 }

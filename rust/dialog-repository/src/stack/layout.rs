@@ -56,7 +56,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dialog_capability::Did;
-use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
+use dialog_corpus::{Change, Changes, Entity, Fact, Relation, Selector, Value};
 use parking_lot::RwLock;
 
 use super::durable::{Durables, Pinned, Pointed, claims, standing};
@@ -149,15 +149,49 @@ pub(crate) type Written = (Entity, bool, Value);
 /// The `dialog.layer/type` writes among `changes`, a commit's writes
 /// into the primary.
 pub(crate) fn declared_in(changes: &Changes) -> Vec<Written> {
+    declared_by(changes.iter())
+}
+
+/// [`declared_in`], of the writes themselves.
+pub(crate) fn declared_by<'a>(
+    writes: impl Iterator<Item = (&'a Entity, &'a Relation, &'a Change)>,
+) -> Vec<Written> {
     let the = layer_type_attr();
-    changes
-        .iter()
+    writes
         .filter(|(_, attribute, _)| **attribute == the)
         .map(|(of, _, change)| match change {
             Change::Assert(value, _) => (of.clone(), true, value.clone()),
             Change::Retract(value) => (of.clone(), false, value.clone()),
         })
         .collect()
+}
+
+/// Lay `writes`, declarations a commit wrote into the primary, over
+/// `committed`, those its tree held before.
+fn lay(committed: &mut Declarations, writes: &[Written]) {
+    for (layer, asserted, value) in writes {
+        committed.aside.retain(|aside| aside.layer != *layer);
+        match declared(layer, value) {
+            Declared::Layer(kind) if *asserted => {
+                committed.built.insert(layer.clone(), kind);
+            }
+            Declared::Layer(kind) => {
+                if committed.built.get(layer) == Some(&kind) {
+                    committed.built.remove(layer);
+                }
+            }
+            Declared::Aside(aside) if *asserted => {
+                committed.built.remove(layer);
+                committed.aside.push(aside);
+            }
+            Declared::Legacy(Some(legacy)) if *asserted => {
+                if !committed.legacy.contains(&legacy) {
+                    committed.legacy.push(legacy);
+                }
+            }
+            Declared::Aside(_) | Declared::Legacy(_) => {}
+        }
+    }
 }
 
 /// The layers of a stack, what each name stands for, and where that was
@@ -328,33 +362,45 @@ impl Layout {
         if writes.is_empty() {
             return Ok(());
         }
-        for (layer, asserted, value) in writes {
-            let committed = &mut state.committed;
-            committed.aside.retain(|aside| aside.layer != *layer);
-            match declared(layer, value) {
-                Declared::Layer(kind) if *asserted => {
-                    committed.built.insert(layer.clone(), kind);
-                }
-                Declared::Layer(kind) => {
-                    if committed.built.get(layer) == Some(&kind) {
-                        committed.built.remove(layer);
-                    }
-                }
-                Declared::Aside(aside) if *asserted => {
-                    committed.built.remove(layer);
-                    committed.aside.push(aside);
-                }
-                Declared::Legacy(Some(legacy)) if *asserted => {
-                    if !committed.legacy.contains(&legacy) {
-                        committed.legacy.push(legacy);
-                    }
-                }
-                Declared::Aside(_) | Declared::Legacy(_) => {}
-            }
-        }
+        lay(&mut state.committed, writes);
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, false)?;
         Ok(())
+    }
+
+    /// Which of `layers`, the durable layers a transaction reads, the
+    /// stack holds no more once `writes`, the declarations the transaction
+    /// or its chain wrote into the primary, are published, with `session`
+    /// as the primary's session store: what [`published`](Self::published)
+    /// drops. A layer withdrawn and declared again is held. None is
+    /// withdrawn while the stack holds a declaration of its own that says
+    /// no layer, since it then resolves nothing.
+    pub(crate) fn withdrawn(
+        &self,
+        layers: impl IntoIterator<Item = Entity>,
+        session: &Ephemeral,
+        writes: &[Written],
+    ) -> Vec<Entity> {
+        if writes.is_empty() {
+            return Vec::new();
+        }
+        let mut layers: Vec<Entity> = layers.into_iter().collect();
+        let mut committed = Declarations::default();
+        for layer in &layers {
+            committed.built.insert(layer.clone(), LayerType::Branch);
+        }
+        lay(&mut committed, writes);
+        let state = State {
+            committed,
+            overlaid: declarations(session.scan(&Selector::new().the(layer_type_attr()))),
+            held: self.declared(),
+            ..State::default()
+        };
+        match state.resolved() {
+            Ok(resolved) => layers.retain(|layer| !resolved.contains(layer)),
+            Err(_) => layers.clear(),
+        }
+        layers
     }
 
     /// Hold `declaration`, the stack's own, and build what it changes.

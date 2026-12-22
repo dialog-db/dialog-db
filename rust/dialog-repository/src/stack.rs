@@ -961,6 +961,9 @@ mod later_links_tests;
 mod layout_race_tests;
 
 #[cfg(test)]
+mod withdrawn_layers_tests;
+
+#[cfg(test)]
 mod layer_change_tests;
 
 #[cfg(test)]

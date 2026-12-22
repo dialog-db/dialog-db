@@ -25,9 +25,10 @@ use super::withdraw;
 use super::{
     Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
 };
+use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
+    Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
     take_dispatched, writes_pointer,
 };
@@ -44,8 +45,8 @@ use crate::stack::durable::{
     Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
     point, read_failure,
 };
-use crate::stack::layout::{Written, declared_in};
-use crate::stack::registry::Registry;
+use crate::stack::layout::{Written, declared_by, declared_in};
+use crate::stack::registry::{Registry, record as discovery};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, TreeEnv, TreeReference,
@@ -162,6 +163,11 @@ pub struct TransactionBatch {
     /// How many ticks of [`shares`](Self::shares) the memory layers of
     /// [`stack`](Self::stack) hold.
     absorbed: usize,
+    /// What the last link dispatched and its rules wrote into the
+    /// channels, which the publish of the chain that far would land on
+    /// them: read by [`transaction`](Self::transaction) alone, and empty
+    /// for a chain committed on the branch alone.
+    landing: Changes,
     /// Where this chain left the stack's durable layers it moved, by
     /// layer: the revision each layer's writes left it at, or the one a
     /// pointer the chain wrote itself names (`None`: pointed nowhere),
@@ -315,9 +321,13 @@ impl TransactionBatch {
     /// batch by one more staged revision.
     ///
     /// On a chain committed through a stack it reads and writes every
-    /// layer the first link did, each as the chain leaves it. A durable
-    /// layer an earlier link declares is not among them: the stack builds
-    /// it once the chain publishes.
+    /// layer the first link did, each as the chain leaves it, but the
+    /// durable ones the chain has withdrawn the declaration of: a write
+    /// into one of those is refused with
+    /// [`CommitError::UnboundLayer`], as it is once the withdrawal has
+    /// published, until a link declares the layer again. A durable layer an
+    /// earlier link declares that the stack did not hold is not among them:
+    /// the stack builds it once the chain publishes.
     pub fn transaction(mut self) -> Transaction<TransactionBatch> {
         match self.carried() {
             Some(stack) => Transaction::on(self).with_stack(stack),
@@ -325,24 +335,29 @@ impl TransactionBatch {
         }
     }
 
-    /// The stack the chain was committed through, taken out of the batch,
-    /// with each layer where the chain leaves it: the primary at the
+    /// The stack the chain was committed through, for its next link, with
+    /// each layer where the chain leaves it: the primary at the
     /// chain's tip, under the branch's session overlay, each durable layer
     /// at the tree the chain minted for it, and each memory layer with the
     /// chain's writes into it applied, a session layer the publish would
-    /// create among them.
+    /// create among them. Its own layer records where they stand, as the
+    /// publish of what the chain holds would, and the durable layers the
+    /// chain withdrew are left out.
+    ///
+    /// The batch keeps the stack with every layer, for a later link that
+    /// declares one again and for the publish.
     ///
     /// What the outside ends of the channels sent, and the pointers a
     /// sync's merge names, were the first link's, and are not read again.
     fn carried(&mut self) -> Option<StackContext> {
-        let mut stack = self.stack.take()?;
+        let stack = self.stack.as_mut()?;
         let overlay = if self.overlay_retractions.is_empty() {
             self.overlay.clone()
         } else {
             self.overlay
                 .extending(retractions(self.overlay_retractions.iter().cloned()))
         };
-        let primary = self.snapshot.under(overlay);
+        let primary = self.snapshot.under(overlay.clone());
         if let Some(source) = stack.composite.sources.first_mut() {
             *source = Live::Snapshot(&primary).pin().into_source();
         }
@@ -351,18 +366,66 @@ impl TransactionBatch {
             stack.state.settle(&mut stands, self.durables.clone());
             stack.composite.read_durables(&stack.state.lines(&stands));
         }
+        // As the publish lands them: a session layer or a channel written
+        // into for the first time is created, which records it in the
+        // stack's own layer.
+        let own = session_layer();
         for (layer, share) in self.shares.iter().skip(self.absorbed).flatten() {
+            let held = |(held, _): &(Entity, Ephemeral)| held == layer;
+            if is_session(layer) && !stack.composite.memories.iter().any(held) {
+                stack.composite.absorb(&own, &discovery(layer, own.clone()));
+            }
             stack.composite.absorb(layer, share);
         }
+        stack.channels = stack.channels.iter().map(Channel::apart).collect();
+        let mut landing = take(&mut self.landing);
+        let channelled = landing.take_shares();
+        for (layer, _) in &channelled {
+            if is_channel(layer) && !stack.composite.channels.contains(layer) {
+                stack
+                    .composite
+                    .absorb(&own, &discovery(layer, channel_layer()));
+                stack.composite.channels.push(layer.clone());
+                stack.channels.push(Channel::new(layer.clone()));
+            }
+        }
+        land_on(&stack.channels, landing, channelled);
         self.absorbed = self.shares.len();
         stack.composite.unshared.clear();
-        stack.memories = stack.composite.memories.clone();
-        if let Some((_, own)) = stack.memories.first() {
-            stack.own = own.clone();
-        }
         stack.received = Changes::new();
         stack.pointers = Changes::new();
-        Some(stack)
+        // A copy of the stack's own layer: the stack's holds nothing of the
+        // chain until it publishes.
+        if let Some((_, own)) = stack.composite.memories.first_mut() {
+            *own = own.extending(Changes::new());
+            stack.own = own.clone();
+        }
+        stack.memories = stack.composite.memories.clone();
+        let mut carried = stack.clone();
+        carried.observed = Observed::default();
+        let tip = self.snapshot.revision();
+        let recorded = Recorded {
+            branch: &carried.branch,
+            primary: Some(&tip),
+            observed: &carried.observed,
+            memories: &carried.memories,
+            channels: &carried.channels,
+            own: &carried.own,
+        };
+        // Only a batch holding an asset is refused, and these are revisions.
+        let _ = recorded.record();
+        let withdrawn = carried.layout.withdrawn(
+            carried.durables.iter().map(|durable| durable.layer.clone()),
+            &overlay,
+            &self.declared,
+        );
+        if !withdrawn.is_empty() {
+            carried
+                .durables
+                .retain(|durable| !withdrawn.contains(&durable.layer));
+            carried.composite.drop_durables(&withdrawn);
+        }
+        Some(carried)
     }
 
     /// Assert a claim into the next transaction on this chain.
@@ -448,6 +511,7 @@ impl BatchPublish {
             stack,
             base: root,
             absorbed: _,
+            landing: _,
             durables,
             dispatched,
             ticks: _,
@@ -566,13 +630,19 @@ impl BatchPublish {
 /// landed in, so every reader waiting is woken, whether or not anything
 /// landed for it.
 fn land_in(registry: &Registry, mut written: Changes) {
-    let mut shares = written.take_shares();
+    let shares = written.take_shares();
     for (layer, _) in &shares {
         if is_channel(layer) {
             registry.bind_channel(layer);
         }
     }
-    for (at, channel) in registry.channels().iter().enumerate() {
+    land_on(&registry.channels(), written, shares);
+}
+
+/// Land `written` on the loopback, the first of `channels`, and on each
+/// other its share of `shares`, as [`land_in`] does.
+fn land_on(channels: &[Channel], written: Changes, mut shares: Vec<(Entity, Changes)>) {
+    for (at, channel) in channels.iter().enumerate() {
         if at == 0 {
             channel.land(&written);
             continue;
@@ -925,6 +995,11 @@ impl TransactionCommit<&Branch> {
             }
         };
 
+        let landed = match &stack {
+            Some(_) => landing(&dispatched, &induced),
+            None => Changes::new(),
+        };
+
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
         // shared with the branch. The batch-local ones are sized by the
@@ -939,7 +1014,7 @@ impl TransactionCommit<&Branch> {
 
         Ok(match outcome {
             Outcome::Unchanged(tip) => TransactionBatch {
-                snapshot: Snapshot::staged(branch.subject(), tip, caches, line),
+                snapshot: Snapshot::staged(branch, tip, caches, line),
                 head,
                 cell,
                 base_version,
@@ -956,6 +1031,7 @@ impl TransactionCommit<&Branch> {
                 stack,
                 base: root,
                 absorbed: 0,
+                landing: landed,
                 durables,
                 dispatched,
                 ticks,
@@ -967,7 +1043,7 @@ impl TransactionCommit<&Branch> {
                     record,
                     context,
                 } = *minted;
-                let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
+                let snapshot = Snapshot::staged(branch, revision.clone(), caches, line);
                 let version = revision.version();
                 snapshot.caches().records.insert(version, record.clone());
                 if let Some(context) = &context {
@@ -991,6 +1067,7 @@ impl TransactionCommit<&Branch> {
                     stack,
                     base: root,
                     absorbed: 0,
+                    landing: landed,
                     durables,
                     dispatched,
                     ticks,
@@ -1076,8 +1153,10 @@ impl TransactionCommit<TransactionBatch> {
                 return Err(Box::pin(refused.judge(error, erased(env))).await);
             }
         };
-        batch.stack = self.stack;
         batch.durables = durables;
+        if batch.stack.is_some() {
+            batch.landing = landing(&dispatched, &induced);
+        }
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
@@ -1115,6 +1194,14 @@ impl TransactionCommit<TransactionBatch> {
         }
         Ok(batch)
     }
+}
+
+/// What a link that dispatched `dispatched`, whose rules wrote `induced`,
+/// lands on the channels of its stack.
+fn landing(dispatched: &Changes, induced: &Changes) -> Changes {
+    let mut landing = dispatched.clone();
+    landing.merge(induced.clone());
+    landing
 }
 
 /// Fold `more` shares into `shares`, layer by layer.
@@ -1551,7 +1638,7 @@ where
     // primary's. A durable layer whose newest claim this replica cannot
     // read is held too: a write into it is refused there with
     // `CommitError::LayerUnread`, and its claims are left as they are.
-    let held: Vec<Entity> = stack
+    let mut held: Vec<Entity> = stack
         .iter()
         .flat_map(|stack| {
             stack
@@ -1579,6 +1666,30 @@ where
     // A declaration is read from the primary alone: one written into a
     // layer is refused before anything is settled.
     refuse_layered_declarations(&shares, through_stack)?;
+    // A durable layer the link itself withdraws is none it can write into,
+    // nor its rules: the stack drops the layer as the link publishes, and
+    // what it wrote there no read would answer.
+    if let Some(stack) = stack {
+        let memory = memory_layer();
+        let mut declares = declared_by(
+            written
+                .log()
+                .iter()
+                .map(|(the, of, change)| (of, the, change)),
+        );
+        for (_, share) in shares.iter().filter(|(layer, _)| *layer == memory) {
+            declares.extend(declared_in(share));
+        }
+        if !declares.is_empty() {
+            let source = view.to_source();
+            let session = source.overlay().extending(retractions(
+                overlay_retractions(&written, source.overlay()).into_iter(),
+            ));
+            let durables = stack.durables.iter().map(|durable| durable.layer.clone());
+            let withdrawn = stack.layout.withdrawn(durables, &session, &declares);
+            held.retain(|layer| !withdrawn.contains(layer));
+        }
+    }
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the
     // loopback, `channel:`, is bound for no layer, as a dispatched
