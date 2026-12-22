@@ -83,7 +83,7 @@ fn value_token<'a>(draft: &'a Draft<'_>, key: &[u8], row: &Row) -> &'a [u8] {
 #[dialog_common::test]
 fn a_composite_in_a_key_is_split_into_shared_tokens() {
     let composite = hello();
-    let mut value = vec![ValueDataType::Composite as u8];
+    let mut value = vec![ValueDataType::Composite.byte()];
     encode_key_value(&Value::Composite(composite), 1, &mut value);
     let mut draft = Draft::detached();
     let id = intern_value(&mut draft, &value, false);
@@ -156,7 +156,7 @@ fn no_composite_value_starts_as_a_packed_token_does() -> anyhow::Result<()> {
         ..Manifest::default()
     };
     for composite in composites {
-        let mut value = vec![ValueDataType::Composite as u8];
+        let mut value = vec![ValueDataType::Composite.byte()];
         encode_key_value(&Value::Composite(composite.clone()), 1, &mut value);
         assert_ne!(value[1], 0xFF, "{composite:?} whole");
         for manifest in [Manifest::default(), narrow.clone(), no_prefix.clone()] {
@@ -235,7 +235,7 @@ fn it_interns_whole_a_composite_that_would_not_come_back() -> anyhow::Result<()>
     odd.extend_from_slice(&canonical[3 + size..]);
     let (atoms, _) = Composite::split_atoms(&odd).expect("the odd bytes split");
     assert_eq!(atoms.len(), 3);
-    let mut value = vec![ValueDataType::Composite as u8];
+    let mut value = vec![ValueDataType::Composite.byte()];
     dialog_corpus::encode_bytes(&odd, &mut value);
 
     let before = kept_whole();
@@ -253,7 +253,7 @@ fn it_interns_whole_a_composite_that_would_not_come_back() -> anyhow::Result<()>
 /// draft dropped.
 #[dialog_common::test]
 fn it_packs_a_composite_once_and_forgets_it_on_roll_back() {
-    let mut value = vec![ValueDataType::Composite as u8];
+    let mut value = vec![ValueDataType::Composite.byte()];
     encode_key_value(&Value::Composite(hello()), 1, &mut value);
     let mut draft = Draft::detached();
     let before = PACKS.load(Ordering::Relaxed);
@@ -281,7 +281,7 @@ fn kind_of(draft: &Draft<'_>, token: &[u8]) -> Option<PackedError> {
 /// a panic: a count past its ids, an id the file lacks, bytes cut short.
 #[dialog_common::test]
 fn it_refuses_a_corrupted_packed_token() -> anyhow::Result<()> {
-    let mut value = vec![ValueDataType::Composite as u8];
+    let mut value = vec![ValueDataType::Composite.byte()];
     encode_key_value(&Value::Composite(hello()), 1, &mut value);
     let mut draft = Draft::detached();
     let id = intern_value(&mut draft, &value, false);
@@ -332,7 +332,7 @@ fn it_refuses_a_corrupted_packed_token() -> anyhow::Result<()> {
     // Atoms named over and over, past what any key holds.
     let atom = draft.intern(&vec![3u8; 1 << 20]);
     let count = 5_000u64;
-    let mut repeated = vec![ValueDataType::Composite as u8];
+    let mut repeated = vec![ValueDataType::Composite.byte()];
     repeated.extend_from_slice(MAGIC);
     crate::rows::put_varint(&mut repeated, count);
     for _ in 0..count {
@@ -529,7 +529,7 @@ fn it_shares_a_composite_atom_with_every_value_that_holds_it() -> anyhow::Result
     assert_eq!(kept_whole(), before);
 
     let held = archive.held_tokens()?;
-    let mut atom = vec![ValueDataType::String as u8];
+    let mut atom = vec![ValueDataType::String.byte()];
     encode_key_value(&text("hello world"), 1, &mut atom);
     let atoms: Vec<u32> = held
         .iter()
@@ -622,7 +622,7 @@ fn it_reads_back_composites_after_reopening() -> anyhow::Result<()> {
     let held = archive.held_tokens()?;
     assert!(
         held.iter().any(
-            |(_, token)| token.first() == Some(&(ValueDataType::Composite as u8))
+            |(_, token)| token.first() == Some(&(ValueDataType::Composite.byte()))
                 && !is_packed(token)
         ),
         "the spilled composite is held whole"
@@ -807,7 +807,7 @@ fn measure_packing_a_composite() {
 
     let mut random = Random(0x5ca1ab1e);
     let mut values: Vec<(String, Vec<u8>)> = vec![("{x, y} of one text".into(), {
-        let mut value = vec![ValueDataType::Composite as u8];
+        let mut value = vec![ValueDataType::Composite.byte()];
         encode_key_value(&Value::Composite(hello()), 1, &mut value);
         value
     })];
@@ -815,7 +815,7 @@ fn measure_packing_a_composite() {
         let Value::Composite(tree) = syntax_form(&mut random, depth) else {
             unreachable!("a map")
         };
-        let mut value = vec![ValueDataType::Composite as u8];
+        let mut value = vec![ValueDataType::Composite.byte()];
         encode_key_value(&Value::Composite(tree), 1, &mut value);
         values.push((format!("a syntax tree {depth} deep"), value));
     }
@@ -914,8 +914,8 @@ fn it_appends_a_key_holding_a_broken_composite() -> anyhow::Result<()> {
     let manifest = Manifest::default();
     let mut key = vec![dialog_corpus::ENTITY_KEY_TAG];
     key.extend_from_slice(b"test:broken\0test/v\0");
-    key.push(ValueDataType::Composite as u8);
-    dialog_corpus::encode_bytes(&[0x00, 0x01, 0x01, ValueDataType::Boolean as u8], &mut key);
+    key.push(ValueDataType::Composite.byte());
+    dialog_corpus::encode_bytes(&[0x00, 0x01, 0x01, ValueDataType::Boolean.byte()], &mut key);
     let block = Buffer::from(segment_block(vec![Key::from(key.clone())], &manifest)?);
     let directory = tempfile::tempdir()?;
     let archive = Chronicle::open(directory.path().join("archive"))?;
@@ -944,7 +944,7 @@ fn it_keeps_a_composite_of_a_later_layout_whole() -> anyhow::Result<()> {
     later[0] |= 1 << 4;
     let mut key = vec![dialog_corpus::ENTITY_KEY_TAG];
     key.extend_from_slice(b"test:later\0test/v\0");
-    key.push(ValueDataType::Composite as u8);
+    key.push(ValueDataType::Composite.byte());
     dialog_corpus::encode_bytes(&later, &mut key);
     let mut draft = Draft::detached();
     let row = entry_row(&mut draft, &key, None)?;

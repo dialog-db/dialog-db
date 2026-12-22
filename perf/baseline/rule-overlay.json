@@ -21,7 +21,7 @@
     "span.write_instructions": 0
   },
   "instructions": 240599169,
-  "instructions_outside_allocator": 164742875,
+  "instructions_outside_allocator": 166985313,
   "allocations": {
     "alloc.bytes": 57280110,
     "alloc.calls": 281014,

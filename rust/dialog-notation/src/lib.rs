@@ -313,6 +313,8 @@ impl Error {
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            // The code is the author's, as written.
+            Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
             Error::Sent(a) => Error::Sent(say(&a)),
             Error::UnknownLayer(a, layer) => Error::UnknownLayer(say(&a), layer),
@@ -381,6 +383,7 @@ impl Error {
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -408,6 +411,10 @@ pub struct Mistyped {
     pub declared: String,
     /// The type the premises read the variable as, `integer`.
     pub bound: String,
+    /// Whether the write is a select's head that folds the value,
+    /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
+    /// than a rule's write.
+    pub folds: bool,
 }
 
 impl Mistyped {
@@ -419,6 +426,48 @@ impl Mistyped {
             .next()
             .is_some_and(|first| "aeiou".contains(first));
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
+    }
+
+    /// What is said of the misfit, in the words of what was written: a
+    /// write, or a select's head that folds.
+    fn said(&self) -> String {
+        match self.folds {
+            false => format!(
+                "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \
+                 {} from {}, or declare the claim's type",
+                self.write,
+                self.variable,
+                self.bound,
+                self.declared,
+                self.why(),
+                self.variable,
+                self.a_declared()
+            ),
+            true => format!(
+                "{} folds {}, which the select's premises bind as {}, into a claim of {}: {}; \
+                 bind {} as {}, or declare the claim's type",
+                self.write,
+                self.variable,
+                self.bound,
+                self.declared,
+                self.fold_why(),
+                self.variable,
+                self.a_declared()
+            ),
+        }
+    }
+
+    /// [`why`](Self::why), said of a fold: what the select would answer.
+    fn fold_why(&self) -> String {
+        let number = |word: &str| crate::phase::claim::number(word);
+        match number(&self.bound) && number(&self.declared) {
+            true => format!("a value bound so is not {}", self.a_declared()),
+            false => format!(
+                "no {} is {}, so the select would answer nothing",
+                self.bound,
+                self.a_declared()
+            ),
+        }
     }
 
     /// Why the value does not fit: of two kinds, no value of one is of
@@ -435,6 +484,24 @@ impl Mistyped {
                 self.a_declared()
             ),
         }
+    }
+}
+
+/// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
+/// claim as written, or the relation a concept inferred its claim of.
+fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
+    match concept {
+        true => format!(
+            "{claim} would take the place of the claim a concept of {earlier} gave it: what \
+             reads {earlier} would stop reading what that concept derived or what was written \
+             under its claim; give the claim another name, or, for a concept written anew, \
+             declare the claim first and write the concept over it"
+        ),
+        false => format!(
+            "{claim} would take the place of {earlier}, which names another attribute: what \
+             was written under it would stop answering; give the claim another name, or \
+             declare it as before"
+        ),
     }
 }
 
@@ -586,6 +653,12 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A rule about syntax refused a form with the code its author chose,
+    /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
+    /// colon, `svg/unknown-element`, and what was said. A caller matches
+    /// the code to tell one refusal of a macro from another.
+    #[error("{1}")]
+    Coded(String, String),
     /// A fact an `induce` asserts or retracts in the layer `_`, the fact
     /// given as written: `_` is any layer, which a read may take and a
     /// write cannot land in. A write lands in one exact layer.
@@ -740,11 +813,7 @@ pub enum Error {
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's
     /// type and the type the premises read.
-    #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind {} from \
-         {}, or declare the claim's type",
-        .0.write, .0.variable, .0.bound, .0.declared, .0.why(), .0.variable, .0.a_declared()
-    )]
+    #[error("{}", .0.said())]
     Mistyped(Box<Mistyped>),
     /// A handler that fills a command's field with what the page reads
     /// off the event, where the field's type holds no such value: the
@@ -856,6 +925,15 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
+    /// A claim that would take the place of a claim of its name and value
+    /// naming another attribute, declared by an earlier document or
+    /// earlier in this one, or inferred by a concept: the claim as
+    /// written, the claim it would replace (as written, or the
+    /// concept's relation where a concept inferred it), and whether a
+    /// concept did. Replacing it would cut what was read by the name off
+    /// from what was written or derived under the other attribute.
+    #[error("{}", supplants(.0, .1, *.2))]
+    Supplants(String, String, bool),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

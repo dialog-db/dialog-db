@@ -31,7 +31,7 @@ mod asset;
 pub use asset::*;
 
 pub(crate) mod attributes;
-pub use attributes::{BranchAttributes, Declared, SetAsideDeclaration};
+pub use attributes::{BranchAttributes, Declared, Revoked, SetAsideDeclaration};
 
 mod blob;
 pub use blob::*;
@@ -135,6 +135,8 @@ mod derived_optional_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
+mod dormancy_tests;
+#[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
 mod entity_column_tests;
@@ -162,6 +164,8 @@ mod optional_field_tests;
 mod paging_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod place_limit_tests;
 #[cfg(test)]
 mod premise_maintenance_tests;
 #[cfg(all(

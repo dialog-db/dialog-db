@@ -17,6 +17,7 @@ use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
+use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
@@ -46,20 +47,10 @@ pub struct Header {
     pub binds: Environment,
     /// Variables already bound in the environment when this step runs.
     pub env: Environment,
-    /// Variables that a comparison with a constant, among the premises of the
-    /// same rule, filters. A concept can narrow its scans by the interval of
-    /// such a variable, since the comparison keeps the answer exact. `None`
-    /// when no comparison of the rule proved one, which is most rules.
-    pub proved: Option<Arc<Environment>>,
-    /// The comparisons of two variables among the premises of the same
-    /// rule, each read from the side of either variable ([`RelativeBound`]). A
-    /// read of a keyed collection whose key one of them compares with a
-    /// variable bound by an earlier step takes its key range from each
-    /// incoming row: a concept read by its key operand, an attribute read
-    /// of a collection's entries by its attribute variable, over which
-    /// the bound is restated. `None` when the rule compares no two
-    /// variables.
-    pub relative: Option<Arc<[RelativeBound]>>,
+    /// The ranges the comparisons among the premises of the same rule give
+    /// its reads ([`Ranges`]), shared by every step of the rule. `None` when
+    /// the rule compares nothing that gives a range, which is most rules.
+    pub ranges: Option<Arc<Ranges>>,
     /// Of a formula under `unless`, each output variable the rule reads
     /// through a sized number type ([`Kind::sized_view`]), with its type: the
     /// formula reads the value it makes through the type before it
@@ -74,6 +65,42 @@ pub struct Header {
     pub narrowing: Option<Arc<ConceptNarrowing>>,
 }
 
+/// The ranges a rule's comparisons give the reads among its premises. One
+/// value behind one pointer in each step's [`Header`], so a step of a rule
+/// that compares nothing carries a single empty pointer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ranges {
+    /// Variables that a comparison with a constant filters. A concept can
+    /// narrow its scans by the interval of such a variable, since the
+    /// comparison keeps the answer exact. `None` when no comparison of the
+    /// rule proved one.
+    pub proved: Option<Environment>,
+    /// The comparisons of two variables, each read from the side of either
+    /// variable ([`RelativeBound`]). A read of a keyed collection whose key
+    /// one of them compares with a variable bound by an earlier step takes
+    /// its key range from each incoming row: a concept read by its key
+    /// operand, an attribute read of a collection's entries by its
+    /// attribute variable, over which the bound is restated. `None` when
+    /// the rule compares no two variables.
+    pub relative: Option<Arc<[RelativeBound]>>,
+}
+
+impl Ranges {
+    /// The ranges of `proved` and `relative`, or `None` when neither holds
+    /// any.
+    pub fn of(
+        proved: Option<Environment>,
+        relative: Option<Arc<[RelativeBound]>>,
+    ) -> Option<Arc<Self>> {
+        (proved.is_some() || relative.is_some()).then(|| Arc::new(Ranges { proved, relative }))
+    }
+
+    /// The comparisons of two variables, if any.
+    pub fn relative(ranges: Option<&Self>) -> Option<&Arc<[RelativeBound]>> {
+        ranges.and_then(|ranges| ranges.relative.as_ref())
+    }
+}
+
 /// A comparison of two variables, read as a bound of one of them: `key`
 /// is at least (`lower`) or at most the value of `other`, inclusive or
 /// not. A rule's comparison `(< ?k ?hi)` gives two: `?k` is below `?hi`,
@@ -83,7 +110,7 @@ pub struct Header {
 /// This one gives a range only at evaluation, from the value an earlier
 /// step bound `other` to, which is how a window whose bounds are facts
 /// narrows the scan of its list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RelativeBound {
     /// The variable the comparison bounds.
     pub key: String,
@@ -274,14 +301,9 @@ impl Plan {
         match self {
             Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
             Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
-            Plan::Concept(header, query) => query.evaluate_proved(
-                selection,
-                env,
-                header.proved,
-                header.relative,
-                header.narrowing,
-                descent,
-            ),
+            Plan::Concept(header, query) => {
+                query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
+            }
             Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -344,8 +366,7 @@ impl Plan {
             Plan::Concept(header, query) => Box::pin(query.evaluate_proved(
                 selection,
                 env,
-                header.proved,
-                header.relative,
+                header.ranges,
                 header.narrowing,
                 descent,
             )),
@@ -376,9 +397,9 @@ fn scan<'a, Env, M: Selection + 'a>(
 where
     Env: crate::Scope<'a>,
 {
-    match header.relative {
-        Some(relative) if query.takes_relative_bound(&header.env, &relative) => {
-            query.evaluate_each_row(env, selection, relative, descent)
+    match Ranges::relative(header.ranges.as_deref()) {
+        Some(relative) if query.takes_relative_bound(&header.env, relative) => {
+            query.evaluate_each_row(env, selection, relative.clone(), descent)
         }
         _ => query.evaluate_within(env, selection, descent),
     }
@@ -783,7 +804,31 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     let Some(kind) = types.get(name) else {
         return query;
     };
+    // A read of one number type keeps it where the rule meets it with
+    // another ([`meet_values`](Primitive::meet_values)): the read takes its own type's
+    // values, through its own lens, and the join keeps those that are a
+    // number of the other read, by value. Typed through the meet, a
+    // `float:` read joined with an `integer:` read would read a stored
+    // 3.5 as the integer 3.
+    if query
+        .is()
+        .kind()
+        .is_some_and(|own| crosses_number_types(&own, kind))
+    {
+        return query.exact_numbers();
+    }
     query.with_type(kind.clone())
+}
+
+/// Whether `inferred` holds numbers of none of the number types `own`
+/// holds, so it is the meet of `own` with another number type
+/// ([`Primitive::meet_values`]) and not a narrowing of it.
+fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
+    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
+    match (numbers(own), numbers(inferred)) {
+        (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

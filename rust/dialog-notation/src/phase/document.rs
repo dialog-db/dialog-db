@@ -35,6 +35,10 @@ pub(crate) struct Phased {
     /// by ([`super::fold`]): compiled before the tree's own, and laid
     /// over a select's read alone.
     pub folds: BTreeMap<usize, Vec<Syntax>>,
+    /// The trees whose [`folds`](Self::folds) are a select's head fold's,
+    /// laid over that select alone and never stored: a repeat of the
+    /// select is a repeat of them.
+    pub laid: BTreeSet<usize>,
 }
 
 impl Phased {
@@ -209,6 +213,44 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused
 }
 
+/// What the concepts `trees` define come to, before they are declared
+/// ([`infer`], [`declare_concept`]): the relations each a rule of a
+/// tree's expansion is named for, `(concept …)` written, a rule about
+/// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
+/// infers its claim or its expansion holds one; and each claim such a
+/// tree's expansion holds beside its rules, no rule of it owns, declared
+/// as written (`Relations::own`), as `infer` declares it: only a tree
+/// that derives, as `infer` reads only those. A claim beside an `assert`
+/// or a `deduce` with no `:name` is declared by no phase.
+fn concepts_of(trees: &[Syntax], rules: &Rules) -> (BTreeSet<String>, Vec<Claim>) {
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut held: Vec<Claim> = Vec::new();
+    for tree in trees {
+        if !derives(tree, rules) {
+            continue;
+        }
+        let Ok(Some(Expanded { cores, claims })) = rules.expanded_all(tree) else {
+            continue;
+        };
+        for claim in claims.iter().filter(|claim| {
+            !cores
+                .iter()
+                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+        }) {
+            if let Ok(claim) = Relations::own(claim) {
+                held.push(claim);
+            }
+        }
+        named.extend(
+            cores
+                .iter()
+                .filter_map(|core| core.key("name").and_then(Syntax::as_label))
+                .map(str::to_string),
+        );
+    }
+    (named, held)
+}
+
 /// Whether `tree` expands, by `rules`, through the rule of a concept:
 /// what declares the claim it derives into, or is refused for having
 /// none. A display macro's view is one, once it is expanded.
@@ -367,10 +409,13 @@ fn declare_with(
                             Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
                         ),
                     )),
-                    None => {
-                        declared.push((at, claim.clone()));
-                        relations.declare(claim);
-                    }
+                    None => match relations.supplants(&claim) {
+                        Some(error) => refused.push((at, (Vec::new(), error))),
+                        None => {
+                            declared.push((at, claim.clone()));
+                            relations.declare(claim);
+                        }
+                    },
                 },
                 Err(refusal) => refused.push((at, refusal)),
             }
@@ -421,30 +466,39 @@ fn infer(
     // The head of the first definition of each concept that infers its
     // claim, and the record it gave.
     let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
+    let mut expanded: Vec<(usize, Expanded)> = Vec::new();
     for &at in deriving {
-        let tree = &trees[at];
-        let Expanded { cores, claims } = match rules.expanded_all(tree) {
-            Ok(Some(expanded)) => expanded,
-            Ok(None) => continue,
-            Err(refusal) => {
-                refused.push((at, refusal));
-                continue;
-            }
-        };
-        // A claim no rule of the form is named for is one of a
-        // relation of the expansion's own, declared as written.
+        match rules.expanded_all(&trees[at]) {
+            Ok(Some(found)) => expanded.push((at, found)),
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
+    }
+    // A claim no rule of the form is named for is one of a relation of
+    // the expansion's own, declared as written. Each is declared before
+    // any concept infers a claim, so a concept over it reads as it says
+    // wherever in the document it is written: a concept written before
+    // the form that declares its claim does not infer a second claim of
+    // that name.
+    for (at, Expanded { cores, claims }) in &expanded {
         for claim in claims.iter().filter(|claim| {
             !cores
                 .iter()
-                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+                .any(|core| owned(claims, core).as_ref() == Some(claim))
         }) {
             match Relations::own(claim) {
-                Ok(declared) => relations.declare(declared),
-                Err((_, error)) => refused.push((at, (vec![Segment::Item(0)], error))),
+                Ok(declared) => match relations.supplants(&declared) {
+                    Some(error) => refused.push((*at, (vec![Segment::Item(0)], error))),
+                    None => relations.declare(declared),
+                },
+                Err((_, error)) => refused.push((*at, (vec![Segment::Item(0)], error))),
             }
         }
-        for core in &cores {
-            let declared = owned(&claims, core);
+    }
+    for (at, Expanded { cores, claims }) in &expanded {
+        let (at, tree) = (*at, &trees[*at]);
+        for core in cores {
+            let declared = owned(claims, core);
             let own = declared.is_none();
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
@@ -744,6 +798,33 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The refusal of `premises` that hold a list holding itself, read as
+/// they are and through the bindings of each concept a premise reads
+/// (`concepts`, [`inlined_bindings`]), each refusal saying the premise
+/// it came through; `None` where nothing holds itself.
+fn self_holding(premises: &[Syntax], concepts: &BTreeMap<String, Vec<Bindings>>) -> Option<Error> {
+    if let Err(error) = super::closure::self_held(premises) {
+        return Some(error);
+    }
+    for premise in premises {
+        for inlined in inlined_bindings(premise, concepts) {
+            let read = [premises.to_vec(), inlined].concat();
+            if let Err(error) = super::closure::self_held(&read) {
+                return Some(match error {
+                    Error::Circular(name, path) => {
+                        Error::Circular(name, [vec![premise.to_string()], path].concat())
+                    }
+                    Error::BoundTwice(name, first, second) => {
+                        Error::BoundTwice(name, format!("{premise}, through {first}"), second)
+                    }
+                    other => other,
+                });
+            }
+        }
+    }
+    None
+}
+
 /// Whether `tree` equates a list written out to a variable with the
 /// list on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
 /// [`equated_right`] rewrites, asked first so a tree with none, nearly
@@ -865,22 +946,47 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
         }
     }
+    // The relations the concepts this document defines give a claim: a
+    // head fold over one is refused before the concept's claim is
+    // declared. A claim an expansion holds beside its rules is declared
+    // for the fold as it will be, and a concept over a claim declared
+    // apart, so held, reads as the claim says.
+    let concepts_defined: BTreeSet<String> = match folding {
+        true => {
+            let (named, held) = concepts_of(&trees, rules);
+            for claim in held {
+                declared.declare(claim);
+            }
+            named
+                .into_iter()
+                .filter(|name| declared.declared(name).iter().all(|claim| claim.concept))
+                .collect()
+        }
+        false => BTreeSet::new(),
+    };
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        match super::fold::lift(tree, &declared, &display) {
+        match super::fold::lift(tree, &declared, &display, &concepts_defined) {
             Ok(Some(lifted)) => {
+                let fold = lifted.answers.first().map(|(fold, _, _)| fold.clone());
                 for (fold, domain, name) in lifted.answers {
                     relations.answer_fold(fold, domain, name);
                 }
                 for claim in &lifted.claims {
-                    match Claim::read(claim) {
-                        Ok(claim) => relations.declare(claim),
-                        Err(refusal) => refused.push((at, refusal)),
+                    match (Claim::read(claim), &fold) {
+                        (Ok(claim), Some(fold)) if lifted.transient => {
+                            relations.declare_transient(claim, fold.clone())
+                        }
+                        (Ok(claim), _) => relations.declare(claim),
+                        (Err(refusal), _) => refused.push((at, refusal)),
                     }
                 }
                 *tree = lifted.tree;
+                if lifted.transient {
+                    phased.laid.insert(at);
+                }
                 folds.insert(at, lifted.rules);
             }
             Ok(None) => {}
@@ -954,30 +1060,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(error) = super::closure::self_held(&premises) {
+        if let Some(error) = self_holding(&premises, &concepts) {
             refused.push((at, (Vec::new(), error)));
-            continue;
-        }
-        let through = premises.iter().flat_map(|premise| {
-            inlined_bindings(premise, &concepts)
-                .into_iter()
-                .map(move |inlined| (premise, inlined))
-        });
-        for (premise, inlined) in through {
-            let read = [premises.clone(), inlined].concat();
-            if let Err(error) = super::closure::self_held(&read) {
-                let error = match error {
-                    Error::Circular(name, path) => {
-                        Error::Circular(name, [vec![premise.to_string()], path].concat())
-                    }
-                    Error::BoundTwice(name, first, second) => {
-                        Error::BoundTwice(name, format!("{premise}, through {first}"), second)
-                    }
-                    other => other,
-                };
-                refused.push((at, (Vec::new(), error)));
-                break;
-            }
         }
     }
     // What the concepts it defines bind is kept for the documents after
@@ -995,6 +1079,15 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     for (at, tree) in trees.iter_mut().enumerate() {
         if !Rule::is(tree) && !refused.iter().any(|(held, _)| *held == at) && equates_left(tree) {
             *tree = equated_right(tree);
+        }
+    }
+    // And so is one among the premises a select's head fold laid, which
+    // holds them as the select's author wrote them.
+    for laid in folds.values_mut() {
+        for rule in laid.iter_mut() {
+            if equates_left(rule) {
+                *rule = equated_right(rule);
+            }
         }
     }
     // Each spread of rows a definition's value holds is read as the
@@ -1018,7 +1111,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             .operand()
             .and_then(|operand| operand.items.first())
             .is_some_and(is_fact);
-        if agreed_head && tree.applies() == Some("concept") {
+        if agreed_head && matches!(tree.applies(), Some("concept" | "deduce")) {
             // A number written out tied to a variable read as two number
             // types is refused before the closure makes it the constant
             // of every read (`super::resolve::tied_across_number_types`).
@@ -1046,6 +1139,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 refused.push((at, (path, error)));
                 continue;
             }
+            // A read of no declared type whose variable a number is tied
+            // to is read through the type the other reads give it, before
+            // the closure makes the number its value (#1071).
+            let lensed = super::resolve::hole_lenses(&body, known);
+            if lensed != body
+                && let Syntax::Application(_, operand) = tree
+            {
+                operand.items.truncate(1);
+                operand.items.extend(lensed);
+            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {
@@ -1055,7 +1158,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .any(|premise| premise.applies() != Some("unless"))
                 })
             };
-            match super::closure::closed_definition(tree) {
+            let closing = match tree.applies() {
+                Some("deduce") => super::closure::closed_deduce,
+                _ => super::closure::closed_definition,
+            };
+            match closing(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(error) => refused.push((at, (Vec::new(), error))),
@@ -1189,6 +1296,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             }
             continue;
         }
+        // A select is lowered first, so a fault in its premises is refused
+        // as the select's, in its words, before the rule a fold of it lays
+        // over the same premises is resolved.
+        let asked = match ask::lower(tree, relations) {
+            Ok(asked) => asked,
+            Err(refusal) => {
+                phased.refuse(at, tree, refusal);
+                continue;
+            }
+        };
         // The rules its folding reads derive by, each its primitive form.
         if let Some(lifted) = folds.get(&at) {
             let resolved = lifted
@@ -1217,16 +1334,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 }
             }
         }
-        match ask::lower(tree, relations) {
-            Ok(Some(lowered)) => {
-                phased.primitive.insert(at, vec![lowered]);
-                continue;
-            }
-            Ok(None) => {}
-            Err(refusal) => {
-                phased.refuse(at, tree, refusal);
-                continue;
-            }
+        if let Some(lowered) = asked {
+            phased.primitive.insert(at, vec![lowered]);
+            continue;
         }
         // A form may stand for several rules, each its primitive form,
         // and each said to be the form's.

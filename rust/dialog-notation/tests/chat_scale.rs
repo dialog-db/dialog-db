@@ -62,18 +62,18 @@ async fn scaled() -> Result<Notebook> {
     let (_, said) = notebook.submit(CHAT).await?;
     ensure!(said.is_empty(), "{said:?}");
     let mut setup = String::from(
-        r#"(person:ada :person/name "ada")
-           (person:bob :person/name "bob")
-           (person:cy :person/name "cy")
-           (:chat/create {:channel channel:empty :name "empty" :position "a"})
-           (:chat/open {:page page:empty :channel channel:empty})"#,
+        r#"(assert (person:ada :person/name "ada"))
+           (assert (person:bob :person/name "bob"))
+           (assert (person:cy :person/name "cy"))
+           (:chat/create! {:channel channel:empty :name "empty" :position "a"})
+           (:chat/open! {:page page:empty :channel channel:empty})"#,
     );
     for (channel, page, _) in CHANNELS {
         let name = channel.trim_start_matches("channel:");
         setup.push_str(&format!(
             r#"
-           (:chat/create {{:channel {channel} :name "{name}" :position "a"}})
-           (:chat/open {{:page {page} :channel {channel}}})"#
+           (:chat/create! {{:channel {channel} :name "{name}" :position "a"}})
+           (:chat/open! {{:page {page} :channel {channel}}})"#
         ));
     }
     let (_, said) = notebook.submit(&setup).await?;
@@ -86,8 +86,8 @@ async fn scaled() -> Result<Notebook> {
             for &n in batch {
                 let message = format!("message:{name}-{n:05}");
                 document.push_str(&format!(
-                    "({message} :message/channel {channel} :message/author person:{} \
-                     :message/text \"message {n}\")\n({channel} :channel/log {{\"{}\" {message}}})\n",
+                    "(assert ({message} :message/channel {channel} :message/author person:{} \
+                     :message/text \"message {n}\"))\n(assert ({channel} :channel/log {{\"{}\" {message}}}))\n",
                     author(n),
                     key(n),
                 ));
@@ -103,7 +103,7 @@ async fn scaled() -> Result<Notebook> {
 async fn scroll(notebook: &mut Notebook, page: &str, from: usize, to: usize) -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
-            r#"(:chat/scroll {{:page {page} :from "{}" :to "{}"}})"#,
+            r#"(:chat/scroll! {{:page {page} :from "{}" :to "{}"}})"#,
             key(from),
             key(to)
         ))
@@ -176,7 +176,7 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
     );
     let (_, said) = notebook
         .submit(
-            r#"(:chat/post {:channel channel:empty :text "first" :page page:empty :nonce "1"
+            r#"(:chat/post! {:channel channel:empty :text "first" :page page:empty :nonce "1"
                             :author person:ada :time 10 :position "n00000"})"#,
         )
         .await?;

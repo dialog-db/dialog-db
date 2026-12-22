@@ -1043,7 +1043,16 @@ pub(crate) fn arithmetic_mixed(
     known.extend(holds.iter().map(|(formula, _)| formula.clone()));
     let types = bound_types(&known, relations);
     let formulas: Vec<Spelled<'_>> = holds.iter().chain(&fails).cloned().collect();
-    mixed(&formulas, &known, &types, writes, sent, relations)
+    // A hole read both where it must hold and under `unless` is not
+    // narrowed under `unless` (#1073), so it is no one type (#1071).
+    let positive: Vec<super::core::Member> = known
+        .iter()
+        .map(|premise| super::core::Member::at(premise.clone(), Vec::new()))
+        .collect();
+    let mut both = super::resolve::any_reads(&positive, relations);
+    let negated = super::resolve::unless_holes(premises, unless, relations);
+    both.retain(|name| negated.contains(name));
+    mixed(&formulas, &known, &types, writes, sent, relations, &both)
 }
 
 /// What one term of arithmetic, an operand or its result, is read as
@@ -1091,12 +1100,53 @@ fn mixed(
     writes: &[Syntax],
     sent: &[(String, Type, String)],
     relations: &Relations,
+    unnarrowed: &BTreeSet<String>,
 ) -> Option<(Syntax, Error)> {
     let members: Vec<super::core::Member> = premises
         .iter()
         .map(|premise| super::core::Member::at(unelected(premise), Vec::new()))
         .collect();
     let mut reads = super::resolve::number_reads(&members, relations);
+    // A hole read as a fact's own value takes the type the variable's other
+    // reads give it (#1071), as Dialog-DB reads it. One read as a record's
+    // member or a concept's field, or that `unless` reads too, which
+    // Dialog-DB does not narrow, keeps `any` beside its other types.
+    let plain = super::resolve::plain_holes(premises, relations);
+    // Only a sized float, `float32` or `float64`, narrows a hole for
+    // arithmetic, as only one narrows a number tied to it
+    // (`super::resolve::tied_across_number_types`): through `integer`,
+    // `natural` or an unsized `float` a stored fraction is not read as the
+    // number the arithmetic compares, so `0` would equal `0.1`. Beside
+    // one such type the hole keeps `any` and is refused; beside two
+    // declared types `any` adds nothing, and the two are refused as such.
+    let narrowed = |kinds: Vec<Type>| -> Option<Vec<Type>> {
+        let held = super::resolve::held(kinds);
+        match held.as_slice() {
+            [Type::Word(word)] if !super::resolve::sized_float(word) => None,
+            _ => Some(held),
+        }
+    };
+    let mut unnarrowed = unnarrowed.clone();
+    for premise in premises {
+        let read = [super::core::Member::at(premise.clone(), Vec::new())];
+        let as_plain = super::resolve::plain_holes(std::slice::from_ref(premise), relations);
+        unnarrowed.extend(
+            super::resolve::any_reads(&read, relations)
+                .into_iter()
+                .filter(|name| !as_plain.contains(name)),
+        );
+    }
+    for (name, kinds) in reads.iter_mut() {
+        if !kinds.contains(&Type::Any) {
+            continue;
+        }
+        match narrowed(kinds.clone()) {
+            Some(held) if plain.contains(name) && !unnarrowed.contains(name) => *kinds = held,
+            _ => {
+                unnarrowed.insert(name.clone());
+            }
+        }
+    }
     // Variables a positive `=` ties, directly or along a chain, are one
     // value, read by every read of each: `(?p :r/f ?a) (?p :r/f32 ?b)
     // (?a = ?b)` reads `?a` as `float` and `float32`, as `(?p :r/f ?a)
@@ -1120,6 +1170,23 @@ fn mixed(
             if kinds.is_empty() {
                 continue;
             }
+            // A hole tied to a typed read takes that type (#1071), unless
+            // `unless` reads it too.
+            let mut kinds = match unnarrowed.contains(*a) || unnarrowed.contains(*b) {
+                true => {
+                    unnarrowed.insert((*a).clone());
+                    unnarrowed.insert((*b).clone());
+                    kinds
+                }
+                false => match narrowed(kinds.clone()) {
+                    Some(held) => held,
+                    None => {
+                        unnarrowed.insert((*a).clone());
+                        unnarrowed.insert((*b).clone());
+                        kinds
+                    }
+                },
+            };
             // In one order whatever order the reads came in, so the
             // merge settles.
             kinds.sort_by_key(|kind| kind.form().to_string());
@@ -1511,6 +1578,7 @@ fn misfit(
             variable,
             declared: declared.to_string(),
             bound,
+            folds: false,
         })))
     };
     // An operand that holds no number is refused, whatever kind of
@@ -1783,6 +1851,7 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
             types.insert(name, made);
         }
     }
+    filled_holes(premises, &mut types);
     // Once nothing more is learned, arithmetic whose operands are still
     // not typed is typed a number of no kind told, and what that types
     // learned in turn.
@@ -1844,6 +1913,62 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
             }
             settled = true;
         }
+    }
+}
+
+/// Each variable of `types` bound only as `any`, a hole, filled with the
+/// types the other variables positive `=` ties it to are read as, directly
+/// or along a chain (#1071): one type where they are read as one, each of
+/// them where as several. Worked out for each class of tied variables at
+/// once, so the order the ties are written in changes nothing.
+fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
+    fn find(root: &BTreeMap<String, String>, name: &str) -> String {
+        let mut at = name.to_string();
+        while let Some(up) = root.get(&at).filter(|up| **up != at) {
+            at = up.clone();
+        }
+        at
+    }
+    let mut root: BTreeMap<String, String> = BTreeMap::new();
+    for premise in premises {
+        if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
+            let (a, b) = (find(&root, a), find(&root, b));
+            if a != b {
+                root.insert(a, b);
+            }
+        }
+    }
+    if root.is_empty() {
+        return;
+    }
+    let mut kinds: BTreeMap<String, Vec<Type>> = BTreeMap::new();
+    for (name, bound) in types.iter() {
+        let read: Vec<Type> = match bound {
+            Bound::Typed(Type::Any) => continue,
+            Bound::Typed(kind) => vec![kind.clone()],
+            Bound::All(several) => several.clone(),
+            _ => continue,
+        };
+        let held = kinds.entry(find(&root, name)).or_default();
+        for kind in read {
+            if !held.contains(&kind) {
+                held.push(kind);
+            }
+        }
+    }
+    for (name, bound) in types.iter_mut() {
+        if *bound != Bound::Typed(Type::Any) {
+            continue;
+        }
+        let Some(read) = kinds.get(&find(&root, name)) else {
+            continue;
+        };
+        let mut read = read.clone();
+        read.sort_by_key(|kind| kind.form().to_string());
+        *bound = match read.len() {
+            1 => Bound::Typed(read.remove(0)),
+            _ => Bound::All(read),
+        };
     }
 }
 
@@ -2182,6 +2307,7 @@ fn posted(
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
+                                folds: false,
                             }))));
                         }
                         continue;

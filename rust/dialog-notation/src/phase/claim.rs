@@ -1111,12 +1111,45 @@ pub struct Relations {
     /// defined it: what [`crate::Analyzer`] ties to the rule each tree is
     /// installed as, so that retracting the rule forgets the clause.
     fresh: Vec<(usize, String, Clause)>,
+    /// The claims of a select's head fold the document last read
+    /// declared, by name, with the fold's domain they are answered by:
+    /// forgotten when the next document begins, so a session declares
+    /// no more of them than one document asks, however many selects it
+    /// runs ([`crate::phase::fold`]).
+    transient: Vec<(String, String)>,
 }
 
 impl Relations {
     /// No relation declared.
     pub fn new() -> Self {
         Relations::default()
+    }
+
+    /// The claim `claim` would take the place of were it declared: one
+    /// of its name and value naming another attribute, a concept's claim
+    /// among them ([`crate::Error::Supplants`]); a claim of another value
+    /// is kept beside it. Declaring a claim
+    /// as it was declared before replaces nothing.
+    pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
+        self.claims.get(&claim.name)?.iter().find(|known| {
+            (known.same_signature(claim) || (claim.concept && known.concept))
+                && known.the != claim.the
+        })
+    }
+
+    /// The refusal of `claim`, written as `form`, where it would take the
+    /// place of a claim ([`Self::supplanted`]).
+    pub(crate) fn supplants(&self, claim: &Claim) -> Option<crate::Error> {
+        let known = self.supplanted(claim)?;
+        let earlier = match known.concept {
+            true => format!(":{}", known.name),
+            false => known.form.to_string(),
+        };
+        Some(crate::Error::Supplants(
+            claim.form.to_string(),
+            earlier,
+            known.concept,
+        ))
     }
 
     /// Declare `claim`: kept beside the claims of its name with another
@@ -1296,6 +1329,24 @@ impl Relations {
         })))
     }
 
+    /// Declare `claim`, a claim of a select's head fold answered by the
+    /// fold's domain `fold`, for the document being read alone
+    /// ([`transient`](Self::transient)).
+    pub(crate) fn declare_transient(&mut self, claim: Claim, fold: String) {
+        self.transient.push((claim.name.clone(), fold));
+        self.declare(claim);
+    }
+
+    /// Forget the claims and the answers [`declare_transient`]
+    /// (Self::declare_transient) declared.
+    fn forget_transient(&mut self) {
+        for (name, fold) in std::mem::take(&mut self.transient) {
+            self.claims.remove(&name);
+            self.rechannel_name(&name);
+            self.folded.remove(&fold);
+        }
+    }
+
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
@@ -1319,6 +1370,7 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
+        self.forget_transient();
         self.begin_declaration();
     }
 

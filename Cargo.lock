@@ -1720,7 +1720,11 @@ name = "dialog-number"
 version = "0.5.0"
 dependencies = [
  "dialog-common",
+ "num-bigint",
+ "num-integer",
  "ryu",
+ "serde",
+ "thiserror 2.0.18",
  "wasm-bindgen-test",
  "zmij",
 ]

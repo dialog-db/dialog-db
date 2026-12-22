@@ -297,13 +297,15 @@ fn way(path: &[Segment]) -> Value {
 
 /// The kind of what `diagnostic` says, as a word: its refusal's kind,
 /// or `warning` for what is said without refusing.
-fn code(diagnostic: &Diagnostic) -> &'static str {
+fn code(diagnostic: &Diagnostic) -> &str {
     diagnostic.refusal.as_ref().map_or("warning", word)
 }
 
-/// The kind of a refusal, as a word.
-fn word(error: &Error) -> &'static str {
+/// The kind of a refusal, as a word: for a macro's refusal with a code
+/// ([`Error::Coded`]), the code its author chose, `app/keyword-greeted`.
+fn word(error: &Error) -> &str {
     match error {
+        Error::Coded(code, _) => code,
         Error::Read(_) => "read",
         Error::Unknown(_) => "unknown",
         Error::Undeclared(_) => "undeclared",
@@ -340,6 +342,7 @@ fn word(error: &Error) -> &'static str {
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
+        Error::Supplants(..) => "supplants",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",

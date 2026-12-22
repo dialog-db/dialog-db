@@ -80,6 +80,35 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
     }
 }
 
+/// `value` read as a value of `kind`, the type of the variable an
+/// equality carries it into: through its lens where `kind` holds
+/// `value`'s own type (a `float:32` reads a peer's `0.1` as its own
+/// `0.1`), and only as the number it is where `kind` holds another
+/// number type, as a join of a read of one number type with a read of
+/// another matches by exact value (#1078): the float `3.0` is the
+/// integer `3`, the float `3.5` is no integer. `None` for a value
+/// `kind` does not read.
+fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
+    let read = meet.view(value.clone())?;
+    let foreign =
+        value.data_type().is_number() && !meet.primitive_part().contains(value.data_type());
+    (!foreign || read.same_number(value)).then_some(read)
+}
+
+/// `value`, which the variable `from` holds, as the equality carries it
+/// into the unbound `into`: as it is, unless `into` is of a type that
+/// holds another number type than `value`'s, a join of two number types
+/// the rule meets by value (#1078); then the number `into`'s type holds
+/// exactly (the float `3.0` into an integer is `3`), or none (the float
+/// `3.5` is no integer), as `Equality::holds` compares the two when both
+/// are bound. A constant `from` is read at planning (`read_literals`).
+fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
+    match (from, into.kind()) {
+        (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        _ => Some(value),
+    }
+}
+
 impl Equality {
     /// This equality with each variable that declares no type, a side
     /// or a part of a map or a list, typed as `types` infers it: what the
@@ -259,16 +288,22 @@ impl Equality {
                             // One side Present, other unbound: propagate the value.
                             // A value the unbound term's type does not
                             // read makes no row, as a scan into the same
-                            // term passes it over.
+                            // term passes it over, and a variable's
+                            // number of another number type is carried
+                            // only as the number it is ([`propagated`]).
                             (Err(_), Ok(Binding::Present(is_val))) => {
                                 let mut extension = base.clone();
-                                if read(extension.bind(this, is_val))? {
+                                if let Some(is_val) = propagated(is, this, is_val)
+                                    && read(extension.bind(this, is_val))?
+                                {
                                     yield extension;
                                 }
                             }
                             (Ok(Binding::Present(this_val)), Err(_)) => {
                                 let mut extension = base.clone();
-                                if read(extension.bind(is, this_val))? {
+                                if let Some(this_val) = propagated(this, is, this_val)
+                                    && read(extension.bind(is, this_val))?
+                                {
                                     yield extension;
                                 }
                             }
@@ -371,6 +406,39 @@ mod tests {
     use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
+
+    /// Two integer variables, one bound to a float a read of another
+    /// number type gave it (#1078): the float is carried into the
+    /// unbound side only where it is that integer exactly.
+    #[dialog_common::test]
+    async fn it_equates_a_float_with_an_integer_variable_by_exact_value()
+    -> Result<(), EvaluationError> {
+        let integer = Kind::from(ValueType::SignedInt);
+        let x = Term::typed_var("x", integer.clone());
+        let y = Term::typed_var("y", integer);
+        for (float, carried) in [
+            (3.0, Some(Value::SignedInt(3))),
+            (-0.0, Some(Value::SignedInt(0))),
+            (3.5, None),
+        ] {
+            let mut candidate = Match::new();
+            candidate.bind(&Term::var("x"), Value::Float(float))?;
+            let results: Vec<Match> = Equality::new(x.clone(), y.clone())
+                .evaluate(candidate.seed())
+                .try_collect()
+                .await?;
+            let found = results
+                .iter()
+                .map(|row| row.lookup(&y).and_then(|binding| binding.content()))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(
+                found,
+                carried.into_iter().collect::<Vec<_>>(),
+                "{float} into y"
+            );
+        }
+        Ok(())
+    }
 
     #[dialog_common::test]
     async fn it_passes_when_both_terms_equal() -> Result<(), EvaluationError> {
