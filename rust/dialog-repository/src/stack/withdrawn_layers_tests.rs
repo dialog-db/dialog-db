@@ -382,7 +382,7 @@ async fn by_hand<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()>
                 [None, notes.clone()],
                 "{link:?}"
             );
-            assert_eq!(alike(&peers, from_ref(&link)).await?, [notes.clone()]);
+            assert_eq!(alike(&peers, from_ref(&link)).await?, from_ref(&notes));
         }
     }
     // Withdrawn, declared again, and written into; and in one commit.

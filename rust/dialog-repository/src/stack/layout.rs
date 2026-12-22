@@ -302,6 +302,11 @@ impl Layout {
         Ok(())
     }
 
+    /// The branch the stack is over.
+    pub(crate) fn primary(&self) -> &Branch {
+        &self.primary
+    }
+
     /// The declarations the primary's tree at `head` holds.
     async fn committed(
         &self,

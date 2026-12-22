@@ -197,11 +197,11 @@ pub struct Snapshot {
     caches: Caches,
     overlay: Ephemeral,
     /// The branch this view is a staged revision of, when it is the
-    /// inside of a [`TransactionBatch`](crate::TransactionBatch): what is
-    /// read of the branch beside its tree, its schema metadata, is read of
-    /// this one at this view's revision, as it is of the branch once the
-    /// chain publishes. `None` for every other snapshot, which is no
-    /// branch.
+    /// inside of a [`TransactionBatch`](crate::TransactionBatch) a later
+    /// link through a stack reads: what is read of the branch beside its
+    /// tree, its schema metadata, is read of this one at this view's
+    /// revision, as it is of the branch once the chain publishes. `None`
+    /// for every other snapshot (see [`stage_on`](Self::stage_on)).
     staged_on: Option<Arc<Branch>>,
 }
 
@@ -328,26 +328,35 @@ impl Snapshot {
     /// from — instead of allocating a random lineage of their own. That
     /// is what lets [`BatchPublish`](crate::BatchPublish) move the branch
     /// head to the staged tip with the versions exactly as minted.
-    /// Its schema metadata is the branch's, too, at the staged revision.
     pub(crate) fn staged(
-        branch: &Branch,
+        subject: Subject,
         revision: Revision,
         caches: Caches,
         line: Entity,
     ) -> Self {
         Snapshot {
-            subject: branch.subject(),
+            subject,
             head: RwLock::new(Head {
                 revision,
                 lineage: Some(line),
             }),
             caches,
             overlay: Ephemeral::default(),
-            staged_on: Some(Arc::new(branch.clone())),
+            staged_on: None,
         }
     }
 
-    /// The branch this view is a staged revision of, if one.
+    /// Read `branch`'s schema metadata, at this view's revision, as its
+    /// own: this view is a revision staged on it. Said only once a later
+    /// link of a chain through a stack is opened, which is what reads it:
+    /// a commit of one link pays nothing for it.
+    pub(crate) fn stage_on(&mut self, branch: &Branch) {
+        if self.staged_on.is_none() {
+            self.staged_on = Some(Arc::new(branch.clone()));
+        }
+    }
+
+    /// The branch this view is a staged revision of, if one was said.
     pub(crate) fn staged_on(&self) -> Option<&Branch> {
         self.staged_on.as_deref()
     }

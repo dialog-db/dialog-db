@@ -351,6 +351,7 @@ impl TransactionBatch {
     /// sync's merge names, were the first link's, and are not read again.
     fn carried(&mut self) -> Option<StackContext> {
         let stack = self.stack.as_mut()?;
+        self.snapshot.stage_on(stack.layout.primary());
         let overlay = if self.overlay_retractions.is_empty() {
             self.overlay.clone()
         } else {
@@ -1014,7 +1015,7 @@ impl TransactionCommit<&Branch> {
 
         Ok(match outcome {
             Outcome::Unchanged(tip) => TransactionBatch {
-                snapshot: Snapshot::staged(branch, tip, caches, line),
+                snapshot: Snapshot::staged(branch.subject(), tip, caches, line),
                 head,
                 cell,
                 base_version,
@@ -1043,7 +1044,7 @@ impl TransactionCommit<&Branch> {
                     record,
                     context,
                 } = *minted;
-                let snapshot = Snapshot::staged(branch, revision.clone(), caches, line);
+                let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
                 snapshot.caches().records.insert(version, record.clone());
                 if let Some(context) = &context {
