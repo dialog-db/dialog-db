@@ -29,7 +29,7 @@ use dialog_corpus::{Entity, Value};
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 
-use super::core::{Core, Member};
+use super::core::{Core, Kind, Member};
 use super::primitive::{Definition, Fact, Premise, The};
 use super::{Refusal, subjectless_value};
 
@@ -126,11 +126,12 @@ fn held(value: &Syntax, give: &mut dyn FnMut(&Syntax) -> Option<Syntax>) -> Synt
 
 /// `definition`, a write made once, with the entity of each fact worked
 /// out: its premises are what derives them ([`given`]), from constants
-/// alone. `written` are its facts as written. A variable in one is
-/// refused: a write made once has no premise to bind it.
-pub(crate) fn settle(definition: &mut Definition, written: &[Member]) -> Result<(), Refusal> {
+/// alone. `written` is the write as written. A variable that leaves an
+/// entity open is refused, in what is asserted and what is retracted: a
+/// write made once has no premise to bind it.
+pub(crate) fn settle(definition: &mut Definition, written: &Core) -> Result<(), Refusal> {
     let derivations = std::mem::take(&mut definition.when);
-    for (fact, member) in definition.assert.iter_mut().zip(written) {
+    for (fact, member) in definition.assert.iter_mut().zip(&written.assert) {
         let Syntax::Variable(_) = &fact.of else {
             continue;
         };
@@ -149,6 +150,23 @@ pub(crate) fn settle(definition: &mut Definition, written: &[Member]) -> Result<
                     member.form
                 ))));
             }
+        }
+    }
+    let asserted = definition.assert.iter().zip(&written.assert);
+    let retracted = definition.retract.iter().zip(&written.retract);
+    for (fact, member) in asserted.chain(retracted) {
+        // `_` in a retract is every entity, a pattern and not left open.
+        let every = written.kind == Kind::Retract && fact.of == Syntax::Blank;
+        if !every && matches!(fact.of, Syntax::Variable(_) | Syntax::Blank) {
+            return Err((
+                member.at.clone(),
+                Error::Refused(format!(
+                    "{} is written once and leaves its entity open: a top-level `{}` has no \
+                     premise to bind a variable, so write the entity out",
+                    member.form,
+                    written.kind.word()
+                )),
+            ));
         }
     }
     Ok(())

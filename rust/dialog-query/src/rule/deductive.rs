@@ -515,10 +515,9 @@ impl DeductiveRule {
     pub fn canonical_descriptor(&self) -> Option<DeduceDescriptor> {
         let identity = self.canonical_spelling();
         let writes = identity.writes.as_ref()?;
-        Some(DeduceDescriptor::new(
-            writes.assert.clone(),
-            &identity.premises,
-        ))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), &identity.premises);
+        descriptor.deduce.needs = identity.needs.clone();
+        Some(descriptor)
     }
 
     /// A folding rule in its canonical spelling, in the descriptor of one
@@ -546,7 +545,9 @@ impl DeductiveRule {
             ),
             None => (&self.analysis.premises, writes),
         };
-        Some(DeduceDescriptor::new(writes.assert.clone(), premises))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), premises);
+        descriptor.deduce.needs = self.analysis.needs().to_vec();
+        Some(descriptor)
     }
 
     /// The head's spelling: what the identity leaves out. Two rules of
@@ -923,11 +924,14 @@ impl DeductiveRule {
 }
 
 /// A rule written against a concept is serialized as that concept's
-/// descriptor, as it always was; any other as its set of writes.
+/// descriptor, as it always was; any other, and one needing a relation
+/// derived, which that descriptor has no place for, as its set of writes.
 impl Serialize for DeductiveRule {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.definition() {
-            Some(definition) if !self.is_shaped() => definition.serialize(serializer),
+            Some(definition) if !self.is_shaped() || !self.analysis.needs().is_empty() => {
+                definition.serialize(serializer)
+            }
             _ => self.descriptor().serialize(serializer),
         }
     }

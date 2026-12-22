@@ -1291,7 +1291,8 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
             .map_err(|error| error.downcast::<Error>());
         assert!(
             matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why == "a write with no premise needs its entity: xyz.todo"),
+                if why.starts_with("(?t :todo/")
+                    && why.contains("is written once and leaves its entity open")),
             "{text}: {refused:?}"
         );
         assert_eq!(droppable(&mut notebook).await?, before, "{text}");
