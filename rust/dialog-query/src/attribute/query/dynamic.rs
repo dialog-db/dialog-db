@@ -3,6 +3,7 @@ use crate::Claim;
 use crate::attribute::Relation;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
+use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
@@ -12,7 +13,7 @@ use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
-use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
+use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
 use futures_util::stream;
 use serde::Serialize;
 use std::fmt::Display;
@@ -27,7 +28,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -150,21 +151,11 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::joined_across_numbers`].
-    pub(crate) fn joined_across_numbers(self) -> Self {
+    /// See [`AttributeQueryAll::untyped`].
+    pub(crate) fn untyped(self) -> Self {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.joined_across_numbers()),
-            DynamicAttributeQuery::Only(q) => {
-                DynamicAttributeQuery::Only(q.joined_across_numbers())
-            }
-        }
-    }
-
-    /// See [`AttributeQueryAll::joins_across_numbers`].
-    pub(crate) fn joins_across_numbers(&self) -> bool {
-        match self {
-            DynamicAttributeQuery::All(query) => query.joins_across_numbers(),
-            DynamicAttributeQuery::Only(query) => query.joins_across_numbers(),
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.untyped()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.untyped()),
         }
     }
 
@@ -266,38 +257,31 @@ impl DynamicAttributeQuery {
     ) -> Result<Selector<Constrained>, EvaluationError> {
         let the = self.the().resolve(source);
         let of = self.of().resolve(source);
-        let is = match source.lookup(self.is()).and_then(|b| b.content()) {
-            Ok(value) => super::all::resolved_value(self.is(), value, source),
-            Err(_) => self.is().clone(),
-        };
+        let is = super::all::resolved_is(self.is(), source);
         let cause = self.cause().resolve(source);
         let layer = self.layer().resolve(source);
         let resolved = AttributeQueryAll::lookup(the, of, is, cause).with_layer(layer);
-        Selector::try_from(&resolved)
+        self.every().selecting(&resolved, source)
     }
 
-    /// Whether `source` binds this scan's value where the scan reads its
-    /// numbers through a sized float, so the scan reads the interval of
-    /// stored numbers that read as the bound one ([`super::all::pinned_value`]):
-    /// several stored values in value order, not sorted on the entity.
+    /// Whether `source` binds this scan's value to a number the scan's type
+    /// reads several stored numbers as ([`reads_several`]): the scan reads
+    /// the range of them, in value order, not sorted on the entity.
     pub(crate) fn pinned_by(&self, source: &Match) -> bool {
-        // Most scans read through no sized float: asked without a lookup.
-        if !self
-            .is()
-            .kind()
-            .is_some_and(|kind| kind.reads_numbers_apart() || kind.literal_reading().is_some())
-        {
+        // Most scans read a type of no number: asked without a lookup.
+        let Term::Variable {
+            name: Some(name),
+            descriptor: Any(Some(kind)),
+        } = self.is()
+        else {
             return false;
-        }
-        source
-            .lookup(self.is())
-            .and_then(|binding| binding.content())
-            .is_ok_and(|value| {
-                matches!(
-                    super::all::resolved_value(self.is(), value, source),
-                    Term::Variable { .. }
-                )
-            })
+        };
+        reads_several(kind)
+            && source
+                .get(name)
+                .and_then(Binding::as_value)
+                .is_some_and(|value| value.data_type().is_number())
+            && (kind.float_view().is_some() || !source.written(name))
     }
 
     /// Get the source term (internal claim handle).
@@ -487,24 +471,10 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        // A read the rule joins with a read of another number type
-        // ([`AttributeQueryAll::joined_across_numbers`]) reads the relation through
-        // its own type, and keeps the values that are the number the row
-        // already holds, as its scan does.
-        let exact = self
-            .joins_across_numbers()
-            .then(ConceptNarrowing::exact_value);
         if let Some((read, ranking)) = self.relation_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                return Ok(read.read_relation(
-                    rules,
-                    ranking,
-                    selection,
-                    env,
-                    exact.clone(),
-                    descent,
-                ));
+                return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
         }
         // An entry of a keyed collection some rule concludes entries of:
@@ -514,7 +484,7 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
+                let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,

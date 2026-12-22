@@ -108,6 +108,19 @@ impl Conjunction {
         bounded
     }
 
+    /// This plan of a concept's own rule, which copies its stored facts, with
+    /// each value read as it is stored, for a read that meets a number
+    /// written out: the reader reads it through the type the field declares.
+    pub(crate) fn reading_stored(&self) -> Self {
+        let mut plan = self.clone();
+        for step in &mut plan.steps {
+            if let Plan::Scan(_, query) = step {
+                **query = (**query).clone().untyped();
+            }
+        }
+        plan
+    }
+
     /// This plan with each named variable narrowed on its scans and nested
     /// concept reads: `narrowed` names a field whose caller narrowed it to a
     /// type (a primitive, sized number view, prefix, or other refinement)

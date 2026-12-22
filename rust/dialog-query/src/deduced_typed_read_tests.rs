@@ -480,12 +480,7 @@ async fn differences(
                 .map(Kind::from);
             for (how, this, value) in &terms {
                 let unread = match (value, &kind) {
-                    // A number the type does not read as that number,
-                    // `2.5` under `natural:`, is no value of the field
-                    // (#1145).
-                    (Term::Constant(constant), Some(kind)) => !kind
-                        .view(constant.clone())
-                        .is_some_and(|read| read.same_number(constant)),
+                    (Term::Constant(constant), Some(kind)) => !kind.reads(constant),
                     _ => false,
                 };
                 let expected =

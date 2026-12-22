@@ -325,10 +325,10 @@ async fn a_constant_matches_by_its_value_in_both_scans() -> anyhow::Result<()> {
 /// (see [`lens_cases`]), whether the field is declared `natural:`,
 /// `number:` or left untyped: a constant is the number it is, never read
 /// through the field's type (#1145), so under `natural:` the natural `4`
-/// finds `4` and `4.0` and not the `4.3` the type reads as `4`. A
-/// constant the field's type does not read as that number is no value of
-/// the field, so under `natural:` the integer `-3`, the float `-3.0` and
-/// the float `4.3` find nothing.
+/// finds `4` and `4.0` and not the `4.3` the type reads as `4`, which the
+/// float `4.3` finds. The field reads no negative number under
+/// `natural:`, so there the integer `-3` and the float `-3.0` find
+/// nothing.
 #[dialog_common::test]
 async fn a_constant_matches_by_its_value_in_a_concept_field() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -341,10 +341,7 @@ async fn a_constant_matches_by_its_value_in_a_concept_field() -> anyhow::Result<
         let concept = field_concept("score/value", declared, Some("many"));
         for (constant, found) in lens_cases() {
             let found = if declared == Some("natural:")
-                && !constant
-                    .clone()
-                    .viewed_as(Type::UnsignedInt)
-                    .is_some_and(|read| read.same_number(&constant))
+                && constant.clone().viewed_as(Type::UnsignedInt).is_none()
             {
                 0
             } else {

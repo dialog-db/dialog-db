@@ -39,8 +39,9 @@ const CLAIMS: [(&str, Option<Type>); 4] = [
 
 /// How a relation is read: `g` elects one value of a cell, `m` keeps each,
 /// and `d` is a relation some rule concludes into, so its reads gather
-/// what rules conclude beside what is stored.
-const SOURCES: [&str; 3] = ["g", "m", "d"];
+/// what rules conclude beside what is stored, as those of `c` do, a
+/// relation on a cycle of rules, answered by its fixpoint.
+const SOURCES: [&str; 4] = ["g", "m", "d", "c"];
 
 const EXACT: i128 = 1 << 53;
 
@@ -181,12 +182,12 @@ struct Grid<E> {
 }
 
 /// The claims of the grid: `:g/any` and `:m/any*` hold each number at
-/// `v:<place>`, `:d/any` is one a rule concludes into, and `:l/any` and
+/// `v:<place>`, `:d/any` is one a rule concludes into, `:c/any` one on a cycle, and `:l/any` and
 /// `:r/any` hold, at `w:<place>` of a pair, its left and right number.
 fn claims() -> String {
     let mut text = String::new();
     for (word, _) in CLAIMS {
-        for source in ["g", "d", "l", "r", "none"] {
+        for source in ["g", "d", "c", "l", "r", "none"] {
             text.push_str(&format!(
                 "(claim (:{source}/{word} {word}) :xyz.{source}/{word})\n"
             ));
@@ -195,8 +196,13 @@ fn claims() -> String {
         text.push_str(&format!(
             "(deduce (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
         ));
+        text.push_str(&format!(
+            "(deduce (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
+        ));
     }
-    text.push_str("(claim (:k/at natural) :xyz.k/at)\n");
+    text.push_str(
+        "(claim (:k/at natural) :xyz.k/at)\n(claim (:none/next entity) :xyz.none/next)\n",
+    );
     text
 }
 
@@ -239,6 +245,7 @@ impl<E: Writer> Grid<E> {
                 for (source, cardinality) in [
                     ("g", Cardinality::One),
                     ("d", Cardinality::One),
+                    ("c", Cardinality::One),
                     ("m", Cardinality::Many),
                 ] {
                     state(
@@ -626,7 +633,16 @@ async fn it_matches_a_written_number_by_what_is_stored() -> Result<()> {
                         subject: Subject::Number,
                     });
                 }
-                for at in 0..grid.numbers.len() {
+                // The numbers some claim reads as the one written: those a
+                // rule that reads either side would take for it.
+                let near: Vec<_> = (0..grid.numbers.len())
+                    .filter(|at| {
+                        CLAIMS
+                            .iter()
+                            .any(|(_, by)| meets(&grid.numbers[*at], *by, constant, *by))
+                    })
+                    .collect();
+                for at in near {
                     grid.select(&Question {
                         body: format!("(v:{at} {relation} {spelled})"),
                         pairs: held.get(&at).map(|at| (*at, *at)).into_iter().collect(),
@@ -697,7 +713,9 @@ async fn it_leaves_out_under_unless_what_the_read_gives() -> Result<()> {
 }
 
 /// A number a concept's optional member holds matches as one a required
-/// read holds, in either order.
+/// read holds, in either order. A member of `any` is read as it is stored:
+/// what the caller's other reads give the variable does not reach into the
+/// concept.
 #[dialog_common::test]
 async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
@@ -714,7 +732,11 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut questions = Vec::new();
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
-            let pairs = joined(&grid.numbers, one, other);
+            let one = one.or(other);
+            let pairs = (0..grid.numbers.len())
+                .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
+                .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
+                .collect::<BTreeSet<_>>();
             let first = format!("(?p :g/{left} ?v)");
             let second = format!("(?q :o/{right} {{:n ?n :v ?v}})");
             for (body, subject) in [

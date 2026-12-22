@@ -6,6 +6,7 @@ use std::{iter, mem};
 use crate::Claim;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
+use crate::matching::Asked;
 use crate::term::{Term, VariableName};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -565,6 +566,15 @@ impl Match {
             }));
         }
         self.bindings.reserve(other.bindings.len());
+        // A number written out where `other` was seeded is still one here.
+        if other.writes() {
+            let written: Vec<_> = other
+                .all_bindings()
+                .filter(|(name, _)| other.written(name) && self.find_slot(name).is_none())
+                .filter_map(|(name, slot)| Some((name.clone(), slot.binding().as_value()?.clone())))
+                .collect();
+            self.bind_written(written);
+        }
         for (name, slot) in other.all_bindings() {
             let narrower = match self.find_slot(name) {
                 None => {
@@ -580,7 +590,9 @@ impl Match {
                 }
                 Some(existing) => one_number(existing.binding(), slot.binding())?,
             };
-            if let Some(value) = narrower {
+            if let Some(value) = narrower
+                && !self.written(name)
+            {
                 self.rebind_narrower(name.clone(), value);
             }
         }
@@ -703,6 +715,17 @@ impl Match {
         value: Value,
     ) -> Result<(), EvaluationError> {
         let key = name.as_ref();
+        // A number written out is met by the number stored, whatever type
+        // the variable reads through, and stays as it was written.
+        if self.written(key)
+            && let Some(Binding::Present(written)) = self.find(key)
+        {
+            return if Asked::Written(written).met_by(&value) {
+                Ok(())
+            } else {
+                Err(already(key, &value, written))
+            };
+        }
         // A typed variable reads the value through its kind, as a scan
         // reads a stored fact (`Type::view`): a natural 40 binds an
         // integer variable as the integer 40, whatever path brought it
@@ -730,30 +753,20 @@ impl Match {
         };
         if let Some(existing) = self.find(key) {
             match existing {
-                // Two numbers agree when they are one number, in whatever
-                // types: a variable bound to the integer 4 takes the stored
-                // 4 and 4.0, not 4.3, as a scan for the constant 4 admits
-                // them (#1145). The first binding is kept, unless the
-                // second is the same number in a narrower type: then the
-                // variable holds the narrowest, whichever premise bound it
-                // first.
-                Binding::Present(existing_value) => {
-                    if *existing_value != value
-                        && !value.reads_as(existing_value)
-                        && !existing_value.reads_as(&value)
-                    {
-                        Err(EvaluationError::Assignment {
-                            reason: format!(
-                                "Can not set {:?} to {:?} because it is already set to {:?}.",
-                                key, value, existing_value
-                            ),
-                        })
-                    } else {
-                        if value.narrower(existing_value) && value.same_number(existing_value) {
-                            self.rebind_narrower(name.into_name(), value);
-                        }
-                        Ok(())
+                // `value` is the number the variable's type reads, met by
+                // the one another read bound where they are one number, in
+                // whatever types (#1145). The first binding is kept, unless
+                // the second is the same number in a narrower type: then
+                // the variable holds the narrowest, whichever premise bound
+                // it first.
+                Binding::Present(existing) => {
+                    if !Asked::Bound(existing, None).met_by(&value) {
+                        return Err(already(key, &value, existing));
                     }
+                    if value.narrower(existing) {
+                        self.rebind_narrower(name.into_name(), value);
+                    }
+                    Ok(())
                 }
                 Binding::Absent => Err(EvaluationError::Assignment {
                     reason: format!(
@@ -1010,6 +1023,17 @@ impl Match {
             }),
             Term::Constant(value) => Ok(Binding::Present(value.clone())),
         }
+    }
+}
+
+/// The error of binding `value` to the variable `name`, which holds
+/// `existing`, another value.
+#[cold]
+fn already(name: &str, value: &Value, existing: &Value) -> EvaluationError {
+    EvaluationError::Assignment {
+        reason: format!(
+            "Can not set {name:?} to {value:?} because it is already set to {existing:?}."
+        ),
     }
 }
 

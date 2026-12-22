@@ -40,6 +40,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 use crate::error::EvaluationError;
+use crate::matching::reads_several;
 use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
@@ -380,7 +381,7 @@ impl Pattern {
     /// makes no value.
     ///
     /// A variable of a refined type that reads some numbers as others
-    /// ([`Kind::reads_numbers_apart`]), a member of a `float32` or a
+    /// ([`reads_several`]), a member of a `float32` or a
     /// `natural:8` field, is built as its value read through the type:
     /// the nearest `float32`, the whole number below. The record holds
     /// what the member's type reads, however the variable was bound.
@@ -598,7 +599,7 @@ impl Pattern {
 }
 
 /// The type of `term` where it is refined and reads some numbers as
-/// others ([`Kind::reads_numbers_apart`]), a member of a `float32` or a
+/// others ([`reads_several`]), a member of a `float32` or a
 /// `natural:8` field: `None` for every other term, which a pattern builds
 /// and matches as the value it is. Borrowed from the term, so a leaf of
 /// no type, or of a type with no refinement, costs one match and no
@@ -609,7 +610,7 @@ fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
         Term::Variable {
             descriptor: Any(Some(kind @ Kind::Refined(..))),
             ..
-        } if kind.reads_numbers_apart() => Some(kind),
+        } if reads_several(kind) => Some(kind),
         _ => None,
     }
 }
@@ -621,9 +622,9 @@ fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
 /// it has one, reads, as a variable of that type does. Inside a map or a
 /// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
-    // A pin, a number another read bound read where such a type stands,
-    // takes only the values that read as it: its type's interval is the
-    // scan's bound, which no type's view checks.
+    // A pin, a number written out read where a sized float stands, takes
+    // only the values that read as it: its type's interval is the scan's
+    // bound, which no type's view checks.
     if let Some(kind) = reading_apart(term)
         && let Some(pinned) = kind.pinned()
         && !kind

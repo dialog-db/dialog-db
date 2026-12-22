@@ -7,6 +7,7 @@ use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::matching::Asked;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
@@ -289,8 +290,8 @@ fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
 }
 
 /// `base` extended by `winner`, a cell's elected row read from `layer`
-/// (`None` is the primary), when `selector` admits it and its value
-/// reads as `constraint`, the scan's constant value, if any. Only the
+/// (`None` is the primary), when `selector` admits it and it is met by
+/// `asked`, the number the scan asks for, if any. Only the
 /// winner pays for materialization. A winner whose stored bytes fail
 /// validation (`CorruptEntry`) is a corrupt tree entry: its cell yields
 /// nothing rather than failing the query. Inlined, as it was before it
@@ -302,7 +303,7 @@ fn admitted(
     placement: &mut Option<Placement>,
     base: &Match,
     winner: FactView,
-    constraint: Option<&Value>,
+    asked: Option<Asked<'_>>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
     // The layer the winner lies in, as `AttributeQueryAll::extend` takes
@@ -321,10 +322,10 @@ fn admitted(
     // sized float reads apart from what is stored and not another, so
     // only the unpinned placement is decided once and kept.
     if selector.pins_value() {
-        return admitted_pinned(selector, base, winner, constraint, layer);
+        return admitted_pinned(selector, base, winner, asked, layer);
     }
     let placement = placement.get_or_insert_with(|| selector.placement());
-    admitted_placed(selector, placement, base, winner, constraint, layer)
+    admitted_placed(selector, placement, base, winner, asked, layer)
 }
 
 /// [`admitted`] of a winner whose value is pinned, by the placement
@@ -335,17 +336,10 @@ fn admitted_pinned(
     selector: &AttributeQueryAll,
     base: &Match,
     winner: FactView,
-    constraint: Option<&Value>,
+    asked: Option<Asked<'_>>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
-    admitted_placed(
-        selector,
-        &selector.placement(),
-        base,
-        winner,
-        constraint,
-        layer,
-    )
+    admitted_placed(selector, &selector.placement(), base, winner, asked, layer)
 }
 
 /// [`admitted`] by `placement`.
@@ -355,38 +349,30 @@ fn admitted_placed(
     placement: &Placement,
     base: &Match,
     winner: FactView,
-    constraint: Option<&Value>,
+    asked: Option<Asked<'_>>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
+    // The winner meets the number asked for by what is stored, before it is
+    // read through the scan's type to be bound.
+    if let Some(asked) = asked
+        && let Ok(stored) = winner.value()
+        && !asked.met_by(&stored)
+    {
+        return Ok(None);
+    }
     // A winner the scan's kinds admit as stored is bound in place (see
-    // `AttributeQueryAll::place`); one checked against a constant value
-    // is materialized to compare it.
-    let winner = match constraint {
-        None => {
-            // Decided on the first winner, not per scan: a scan probed
-            // once per row of the step before it often elects nothing.
-            match selector.place(placement, base, winner)? {
-                Placed::InPlace(row, standing, viewed) => {
-                    let mut extension = base.clone();
-                    selector.merge_scanned(
-                        placement,
-                        &mut extension,
-                        row,
-                        standing,
-                        viewed,
-                        layer,
-                    )?;
-                    return Ok(Some(extension));
-                }
-                Placed::Corrupt => return Ok(None),
-                Placed::Eager(winner) => winner,
-            }
+    // `AttributeQueryAll::place`). Decided on the first winner, not per
+    // scan: a scan probed once per row of the step before it often elects
+    // nothing.
+    let winner = match selector.place(placement, base, winner)? {
+        Placed::InPlace(row, standing, viewed) => {
+            let mut extension = base.clone();
+            let merged =
+                selector.merge_scanned(placement, &mut extension, row, standing, viewed, layer);
+            return Ok(super::all::agreed(merged)?.then_some(extension));
         }
-        Some(_) => {
-            #[cfg(feature = "trace-hydration")]
-            hydration::here("eager: value pinned to a constant");
-            winner
-        }
+        Placed::Corrupt => return Ok(None),
+        Placed::Eager(winner) => winner,
     };
     let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
         selector
@@ -395,11 +381,6 @@ fn admitted_placed(
     }) else {
         return Ok(None);
     };
-    // A constant value admits the winner that is its number, in whatever
-    // type, as the scan's own exact bound does (#1145).
-    if !constraint.is_none_or(|constraint| winner.is.reads_as(constraint)) {
-        return Ok(None);
-    }
     let mut extension = base.clone();
     let merged = selector.merge(&mut extension, winner, standing, layer);
     Ok(super::all::agreed(merged)?.then_some(extension))
@@ -408,7 +389,7 @@ fn admitted_placed(
 /// `base` extended by the winner of each cell of `input`, each row read
 /// with its layer and the cell bounded by it: the sliding window of a
 /// read binding each row's layer, `in` a variable, which elects within
-/// the layer. `constraint` is the scan's constant value, if any.
+/// the layer. `asked` is the number the scan asks for, if any.
 ///
 /// A stream of its own, boxed by the caller, so that the layers, the
 /// window and the row with its index are this stream's state and not
@@ -422,7 +403,7 @@ fn elect_layered<'a, 'b, Env>(
     selector: &'b AttributeQueryAll,
     base: &'b Match,
     input: Selector<Constrained>,
-    constraint: Option<&'b Value>,
+    asked: Option<Asked<'b>>,
     ranking: Option<&'b Ranking>,
 ) -> impl Selection + 'b
 where
@@ -440,14 +421,14 @@ where
             };
             let (winner, at) = closed.into_parts();
             let layer = at.map(|at| &layers[usize::from(at)]);
-            if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
+            if let Some(extension) = admitted(selector, &mut placement, base, winner, asked, layer)? {
                 yield extension;
             }
         }
         if let Some(closed) = window.take() {
             let (winner, at) = closed.into_parts();
             let layer = at.map(|at| &layers[usize::from(at)]);
-            if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
+            if let Some(extension) = admitted(selector, &mut placement, base, winner, asked, layer)? {
                 yield extension;
             }
         }
@@ -513,11 +494,10 @@ where
 
         // Only the surviving winner decodes its value; the losing
         // challengers never materialized anything. The candidate's value
-        // may be the query's constant, which the winner matches when it is
-        // that number, in whatever type, as the scan that found the
-        // candidate did (#1145).
+        // was met by the number asked for as it is stored, so the winner is
+        // too when it is that number, in whatever type.
         if let Some(winner) = winner
-            && winner.value()?.reads_as(&value)
+            && winner.value()?.same_number(&value)
             && cause
         {
             yield candidate;
@@ -650,11 +630,6 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
-    /// See [`AttributeQueryAll::joins_across_numbers`].
-    pub(crate) fn joins_across_numbers(&self) -> bool {
-        self.query.joins_across_numbers()
-    }
-
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
@@ -664,10 +639,10 @@ impl AttributeQueryOnly {
         }
     }
 
-    /// See [`AttributeQueryAll::joined_across_numbers`].
-    pub(crate) fn joined_across_numbers(self) -> Self {
+    /// See [`AttributeQueryAll::untyped`].
+    pub(crate) fn untyped(self) -> Self {
         Self {
-            query: self.query.joined_across_numbers(),
+            query: self.query.untyped(),
             ranking: self.ranking,
         }
     }
@@ -841,7 +816,7 @@ impl AttributeQueryOnly {
 
                 // An Absent-bound parameter matches nothing at the
                 // scalar layer: filter the row without scanning.
-                if selector.absent_blocked(&base) {
+                if selector.absent_blocked(&base) || selector.refuses_written(&base) {
                     continue;
                 }
 
@@ -863,10 +838,9 @@ impl AttributeQueryOnly {
 
                 if entity_known || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
-                    let value_constraint = resolved.is().as_constant().cloned();
-                    // A value pinned under a sized float is no constant: the
-                    // resolved scan's own `admit` checks each winner reads as it.
-                    let electing = if resolved.pins_value() { &resolved } else { &selector };
+                    let electing = selector.reading(&resolved, &base);
+                    let kind = selector.is().kind();
+                    let asked = super::all::asked(selector.is(), resolved.is(), kind.as_ref(), &base);
 
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
@@ -891,7 +865,7 @@ impl AttributeQueryOnly {
                             electing,
                             &base,
                             input,
-                            value_constraint.as_ref(),
+                            asked,
                             ranking.as_ref(),
                         ));
                         for await extension in layered {
@@ -905,13 +879,13 @@ impl AttributeQueryOnly {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
-                            if let Some(extension) = admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                            if let Some(extension) = admitted(electing, &mut placement, &base, winner, asked, pinned)? {
                                 yield extension;
                             }
                         }
                         let last = window
                             .take()
-                            .map(|winner| admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .map(|winner| admitted(electing, &mut placement, &base, winner, asked, pinned))
                             .transpose()?
                             .flatten();
                         if let Some(extension) = last {
@@ -926,8 +900,13 @@ impl AttributeQueryOnly {
                     // no third query inline across its awaits.
                     let pinned: Option<Box<AttributeQueryAll>> =
                         resolved.pins_value().then(|| Box::new(resolved.clone()));
+                    // A value the scan's type reads several numbers as is
+                    // found by the range of them, each read and met as this
+                    // scan binds it, and the cell's winner is checked the same.
+                    let ranged = ranged || selector.reads_range(&resolved, &base);
                     // Secondary lookup path (Box::pin to avoid stack overflow).
-                    let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
+                    let finding = selector.reading(&resolved, &base).clone();
+                    let candidates = Box::pin(finding.evaluate(env, base.clone().seed()));
                     // Pipeline the challenges as the probes are: each
                     // candidate's `(attribute, entity)` lookup is offered
                     // as a hint while an earlier candidate's is awaited.
@@ -943,12 +922,17 @@ impl AttributeQueryOnly {
                         challenged(&source, candidate, bound_layer.as_ref()).ok()
                     }));
                     // Each cell gives one row, and a range can find a cell twice.
-                    let mut answered: HashSet<(Relation, Entity)> = HashSet::new();
+                    let mut answered: HashSet<(Relation, Entity, Option<Value>)> = HashSet::new();
                     for await candidate in candidates {
                         let candidate = candidate?;
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
-                            let cell = (claim.the().clone(), claim.of().clone());
+                            // A read binding each row's layer has a cell in each.
+                            let layer = selector
+                                .bound_layer()
+                                .and_then(Term::name)
+                                .and_then(|name| candidate.value_of(name).cloned());
+                            let cell = (claim.the().clone(), claim.of().clone(), layer);
                             if answered.contains(&cell) {
                                 continue;
                             }

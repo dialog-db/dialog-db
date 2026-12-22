@@ -14,38 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a number written in a read is compared by its value, whatever type holds it
+### Breaking: a number matches by its exact value, however a read spells or types it
 
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145. The rule was decided by the coordinator on 2026-12-21, to confirm with the maintainer.
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145 and #1226.
 
-A number written in a read was compared with the stored number through the lens of the written number's type. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5` and reported it as `1`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body (`premise_key`). One rule therefore answered either way, depending on which spelling a process read first, and a peer's rule could change what another branch answered.
+A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
 
-Now a number written in a read is compared with what is stored by its value (`Value::same_number`), never through its own whole-number or float type. The natural `1`, the integer `1` and the float `1.0` are one number, and `1.5` is none of them. A variable is still read through each read's type, and a type's view still rounds down (R69): a value one read binds is found among the stored numbers another read's type reads as it, in either premise order.
+There is one definition now, and every read asks it:
+
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type.
+- **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
 
-- **A number written in a read** answers only the stored values that are that number. `(?p :a/f 1)` finds the `1` and the `1.0`, not the `1.5`, in a select, a `deduce` and a concept alike. This holds even where the read's field took a whole-number type from the literal, and for a rule an earlier release stored.
-- **A number under a sized float claim, for now.** `(?p :x/f32 0.1)` still finds every stored number that `float32` reads as its nearest `0.1`. This exception goes away with the sized float types `float32` and `float64` themselves (#1211, R78.6).
-- **A constant its field cannot hold as itself.** A field read with a constant that the field's type does not read as that number, `2.5` under `natural:`, answers nothing, stored, derived or picked. Before, a stored read answered the stored `2.5`.
-- **A variable bound by one read and read by another** is found through the second read's type, whichever read binds it first. `(?p :a/any ?v) (?q :r/i ?v)` over a stored `2.5` and an integer `2`, with `?v` narrowed to `integer`, joins in both orders. Before, it joined only through the written number's lens.
-- **A float read of a whole number of 2^53 or more** finds every stored number the float reads as it, whichever read binds the variable first. `(select (?p :a/any ?v) (?q :a/f ?v))` over an `any` natural `9007199254740993` and a float `9007199254740992.0` joins them in both orders, as `deduce` did. Before, the select joined them only with the float read first.
-- **Joins across number types are by value.** A variable bound to the integer `4` no longer takes a stored `4.3` through the integer lens.
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type (`1` over `1.0`) it is still a no-op.
-- **A peer's fraction under a whole-number claim**, a `4.3` under `integer`, is not found by the constant `(?p :a/i 4)`. A variable read of the claim still reads it as `4`. Before, both found it.
-- **Rust API changes:**
-  - `dialog_corpus::Value::reads_as` compares two numbers by value (`Value::same_number`), whatever their types, except through the places of a decimal written with them (`decimal:2`, which still reads a stored `4.369` as `4.36`).
-  - `Selector::is` with a number scans that one number across number types, not the numbers its type's lens reads as it.
-  - `dialog_corpus::Value::lens`, the view through which a constant or a write observes stored numbers, is public.
+- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select, a `deduce`, a rule and a concept alike.
+- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
+- **A constant under `float`** is no longer rounded to the nearest float before it is compared: the constant `0.1` finds the decimal `0.1`.
+- **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
+- **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op.
+- **A live query** follows a number stored under a claim that reads it as another.
+- **Sized floats, for now.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest. This goes away with those types (#1211).
+- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
 
-Why: a number is one value whatever type holds it (R78). Comparing a written number through its own type made two spellings of one rule, which share an identity, answer differently. That breaks what every content-addressed cache and rule equality assumes (#1145).
+Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
 
 #### Compatibility and migration
 
-- **A number written in a read compared by value (#1120).** Nothing stored is rewritten, and no identity moves.
-  - A rule an earlier release stored with a number written in a read keeps its identity and now answers by value. A rule written `(?p :a/f 1)` no longer concludes for a stored `1.5`, whichever spelling stored it, with nothing to retract or resubmit.
-  - A cell that a cardinality-one assertion left in place, because the lens read it as the asserted number (a `4.3` under an asserted `4`), stays as it is until it is written again.
+- **A number matched by its exact value (#1120).** Nothing stored is rewritten, and no identity moves.
+  - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
+  - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
 [#1179](https://github.com/dialog-db/dialog-db/pull/1179). The milestone

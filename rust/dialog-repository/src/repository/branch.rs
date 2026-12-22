@@ -222,6 +222,8 @@ mod stray_entry_tests;
 #[cfg(test)]
 mod subscribe_deduced_tests;
 #[cfg(test)]
+mod subscribe_number_tests;
+#[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
