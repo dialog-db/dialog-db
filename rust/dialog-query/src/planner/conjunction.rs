@@ -115,7 +115,7 @@ impl Conjunction {
         let mut plan = self.clone();
         for step in &mut plan.steps {
             if let Plan::Scan(_, query) = step {
-                **query = (**query).clone().untyped();
+                **query = (**query).clone().as_stored();
             }
         }
         plan

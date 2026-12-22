@@ -716,10 +716,15 @@ impl AttributeQueryOnly {
         }
     }
 
-    /// See [`AttributeQueryAll::untyped`].
-    pub(crate) fn untyped(self) -> Self {
+    /// See [`AttributeQueryAll::bound_is`].
+    pub(crate) fn bound_is(&self) -> Term<Any> {
+        self.query.bound_is()
+    }
+
+    /// See [`AttributeQueryAll::as_stored`].
+    pub(crate) fn as_stored(self) -> Self {
         Self {
-            query: self.query.untyped(),
+            query: self.query.as_stored(),
             ranking: self.ranking,
         }
     }

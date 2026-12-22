@@ -151,11 +151,20 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// See [`AttributeQueryAll::untyped`].
-    pub(crate) fn untyped(self) -> Self {
+    /// The value term as a row binds it: with no type where a number is
+    /// bound as it is stored.
+    pub(crate) fn bound_is(&self) -> Term<Any> {
         match self {
-            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.untyped()),
-            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.untyped()),
+            DynamicAttributeQuery::All(query) => query.bound_is(),
+            DynamicAttributeQuery::Only(query) => query.bound_is(),
+        }
+    }
+
+    /// See [`AttributeQueryAll::as_stored`].
+    pub(crate) fn as_stored(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.as_stored()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.as_stored()),
         }
     }
 

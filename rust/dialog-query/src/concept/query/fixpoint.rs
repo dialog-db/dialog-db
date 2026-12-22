@@ -515,6 +515,20 @@ fn reading_declared(mut occurrence: ConceptQuery) -> ConceptQuery {
     occurrence
 }
 
+/// `occurrence`, a field's read of its relation in the concept's own rule,
+/// with a number read as the table holds it: the row it makes holds the
+/// number stored or concluded, and is read through the field's type where it
+/// is read.
+fn reading_held(mut occurrence: ConceptQuery) -> ConceptQuery {
+    for (name, _) in number_fields(&occurrence.predicate) {
+        let held = occurrence.terms.get(&name).and_then(Term::name);
+        if let Some(held) = held.map(str::to_string) {
+            occurrence.terms.insert(name, Term::var(held));
+        }
+    }
+    occurrence
+}
+
 /// The rows of a component as the types `descriptor` declares read them,
 /// each keeping what it was read from where that is another number
 /// ([`Answer::held`]). A row holding a number its field's type does not
@@ -874,7 +888,10 @@ where
                         // An occurrence names the concept under the
                         // premise's spelling; the table holds the
                         // concept's rows under its canonical one.
-                        let query = reading_declared(query.canonical());
+                        let query = match stored {
+                            true => reading_held(query.canonical()),
+                            false => reading_declared(query.canonical()),
+                        };
                         let target = ProgramAnalysis::node(&query.predicate);
                         own.push(
                             target == entity
@@ -884,7 +901,7 @@ where
                         queue.push(query.predicate.clone());
                         occurrences.push(query);
                     }
-                    None if stored => base.push(untyped(premise)),
+                    None if stored => base.push(as_stored(premise)),
                     None => base.push(premise.clone()),
                 }
             }
@@ -913,10 +930,10 @@ where
 }
 
 /// `premise`, a scan of stored facts, with its value read as it is stored.
-fn untyped(premise: &Premise) -> Premise {
+fn as_stored(premise: &Premise) -> Premise {
     match premise {
         Premise::Assert(Proposition::Attribute(query)) => Premise::Assert(Proposition::Attribute(
-            Box::new((**query).clone().untyped()),
+            Box::new((**query).clone().as_stored()),
         )),
         premise => premise.clone(),
     }
@@ -1361,7 +1378,7 @@ where
     Env: crate::Scope<'a>,
 {
     fn slots(query: &crate::AttributeQuery) -> (Term<Relation>, Term<Entity>, Term<Any>) {
-        (query.the().clone(), query.of().clone(), query.is().clone())
+        (query.the().clone(), query.of().clone(), query.bound_is())
     }
     fn any_match(the: &Term<Relation>, of: &Term<Entity>, is: &Term<Any>, facts: &[Fact]) -> bool {
         facts.iter().any(|fact| {
@@ -1481,7 +1498,7 @@ fn pattern_slot<T: Typed>(
         && operands.contains(name)
     {
         // The row holds what the premise read of the value: a concept's own
-        // rule reads it untyped ([`untyped`]), as it is stored.
+        // rule holds it as it is stored ([`as_stored`]).
         let value = match term.kind() {
             Some(kind) => match kind.view(value) {
                 Some(read) => read,

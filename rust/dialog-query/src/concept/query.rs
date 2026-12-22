@@ -1067,7 +1067,9 @@ impl ConceptQuery {
                         }
                     }
                     if widen && !matched {
-                        yield widened(&input, &app.terms)?;
+                        if let Some(row) = widened(&input, &app.terms)? {
+                            yield row;
+                        }
                     }
                 }
                 return;
@@ -1191,7 +1193,9 @@ impl ConceptQuery {
                         yield merged?;
                     }
                     if !matched {
-                        yield widened(&input, &app.terms)?;
+                        if let Some(row) = widened(&input, &app.terms)? {
+                            yield row;
+                        }
                     }
                 }
             } else {
@@ -1491,7 +1495,9 @@ impl ConceptQuery {
                 let callers = mem::take(&mut *callers.lock().expect("callers lock"));
                 for caller in callers {
                     if !matched.contains(&(Arc::as_ptr(&caller) as usize)) {
-                        yield widened(&caller, &back)?;
+                        if let Some(row) = widened(&caller, &back)? {
+                            yield row;
+                        }
                     }
                 }
             }
@@ -1583,7 +1589,9 @@ impl ConceptQuery {
                     .all(|(_, term)| term.name().is_none() || !input.contains(term));
                 if independent && let Some(survivors) = &unconditional {
                     if survivors.is_empty() && widen {
-                        yield widened(&input, &app.terms)?;
+                        if let Some(row) = widened(&input, &app.terms)? {
+                            yield row;
+                        }
                         continue;
                     }
                     for candidate in survivors.clone() {
@@ -1863,7 +1871,9 @@ impl ConceptQuery {
                     unconditional = Some(survivors.clone());
                 }
                 if survivors.is_empty() && widen {
-                    yield widened(&input, &app.terms)?;
+                    if let Some(row) = widened(&input, &app.terms)? {
+                        yield row;
+                    }
                     continue;
                 }
                 for candidate in survivors {
@@ -3293,13 +3303,17 @@ fn cell(entity: &[u8], key: &[u8]) -> Vec<u8> {
 }
 
 /// `input` extended with the query's value bound `Absent`: the row a
-/// set-widened read yields where nothing matched.
-fn widened(input: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
+/// set-widened read yields where nothing matched. `None` where `input` holds
+/// a value for it already: what holds no value does not hold that one.
+fn widened(input: &Match, terms: &Parameters) -> Result<Option<Match>, EvaluationError> {
     let mut widened = input.clone();
     if let Some(term) = terms.get(ConceptDescriptor::VALUE) {
+        if term.is_constant() || matches!(input.lookup(term), Ok(Binding::Present(_))) {
+            return Ok(None);
+        }
         widened.bind_absent(term)?;
     }
-    Ok(widened)
+    Ok(Some(widened))
 }
 
 /// The bytes an election tells values apart by: one key per value, the

@@ -122,6 +122,11 @@ pub struct AttributeQueryAll {
     /// that saw the comparison sets it, with [`ranged`](Self::ranged). An
     /// interval without it keeps the meaning it has with no comparison.
     ranged: bool,
+    /// Whether a number is bound as it is stored rather than as the type of
+    /// `is` reads it, set with [`as_stored`](Self::as_stored). The type
+    /// decides which rows are read, and which one an election picks, either
+    /// way.
+    stored: bool,
 }
 
 /// A scan as it is read and written: its terms, `in` always, `deduced`
@@ -182,6 +187,7 @@ impl<'de> Deserialize<'de> for AttributeQueryAll {
             deduced,
             source: read.source,
             ranged: false,
+            stored: false,
         })
     }
 }
@@ -247,6 +253,7 @@ impl AttributeQueryAll {
             deduced: boxed_layer::Deduced::Blank,
             source,
             ranged: false,
+            stored: false,
         }
     }
 
@@ -373,13 +380,23 @@ impl AttributeQueryAll {
         Self { is, ..self }
     }
 
-    /// Return a copy whose value is read as it is stored, through no type.
-    pub(crate) fn untyped(self) -> Self {
-        let is = match self.is.name() {
-            Some(name) => Term::<Any>::var(name),
-            None => self.is,
-        };
-        Self { is, ..self }
+    /// The value term as a row binds it: with no type where a number is
+    /// bound [as it is stored](Self::as_stored).
+    pub(crate) fn bound_is(&self) -> Term<Any> {
+        match self.is.name() {
+            Some(name) if self.stored => Term::<Any>::var(name),
+            _ => self.is.clone(),
+        }
+    }
+
+    /// Return a copy that binds a number as it is stored, for a reader that
+    /// reads it through the type itself. It reads and elects among the rows
+    /// this scan does: a claim its type does not read takes no part.
+    pub(crate) fn as_stored(self) -> Self {
+        Self {
+            stored: true,
+            ..self
+        }
     }
 
     /// This scan, marked as one whose interval a comparison of the same rule
@@ -520,7 +537,11 @@ impl AttributeQueryAll {
             )?;
         }
         if let Some(name) = self.is.shared_name() {
-            candidate.bind_variable(name, self.is.kind(), claim.is().clone())?;
+            let kind = match self.stored {
+                true => None,
+                false => self.is.kind(),
+            };
+            candidate.bind_variable(name, kind, claim.is().clone())?;
         }
         if let Some(name) = self.cause.shared_name() {
             candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
@@ -631,6 +652,7 @@ impl AttributeQueryAll {
                     #[cfg(feature = "trace-hydration")]
                     hydration::here("is (read through the kind's view)");
                     match kind.view(value) {
+                        Some(_) if self.stored => {}
                         Some(value) => viewed = Some(value),
                         None => return Ok(Placed::Corrupt),
                     }
@@ -718,6 +740,9 @@ impl AttributeQueryAll {
     /// for the scan rather than for each row.
     pub(crate) fn admit_placed(&self, placement: &Placement, mut fact: Fact) -> Option<Fact> {
         if let Some(kind) = &placement.is {
+            if self.stored {
+                return kind.reads(&fact.is).then_some(fact);
+            }
             fact.is = kind.view(fact.is)?;
             // A value pinned under a sized float is checked here: the
             // range the scan read holds every number that reads as it,
@@ -780,6 +805,7 @@ impl AttributeQueryAll {
             deduced,
             source: self.source.clone(),
             ranged: self.ranged,
+            stored: self.stored,
         }
     }
 

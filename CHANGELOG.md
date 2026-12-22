@@ -14,39 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a number matches by its exact value, however a read spells or types it
-
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145 and #1226.
-
-A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
-
-There is one definition now, and every read asks it:
-
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type.
-- **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
-
-What this changes for you:
-
-- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select, a `deduce`, a rule and a concept alike.
-- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
-- **A constant under `float`** is no longer rounded to the nearest float before it is compared: the constant `0.1` finds the decimal `0.1`.
-- **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
-- **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op.
-- **A live query** follows a number stored under a claim that reads it as another.
-- **Sized floats, for now.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest. This goes away with those types (#1211).
-- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
-- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
-
-Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
-
-#### Compatibility and migration
-
-- **A number matched by its exact value (#1120).** Nothing stored is rewritten, and no identity moves.
-  - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
-  - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
-  - An older release reads what this one writes.
-
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -261,6 +228,39 @@ What this changes for you:
 
 Why: the identity search is run for every rule compiled, including every
 stored rule hydrated, so its cost has to stay in proportion to the rule.
+
+### Breaking: a number matches by its exact value, however a read spells or types it
+
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145 and #1226.
+
+A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
+
+There is one definition now, and every read asks it:
+
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type.
+- **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
+
+What this changes for you:
+
+- **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select, a `deduce`, a rule and a concept alike.
+- **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
+- **A constant under `float`** is no longer rounded to the nearest float before it is compared: the constant `0.1` finds the decimal `0.1`.
+- **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
+- **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op.
+- **A live query** follows a number stored under a claim that reads it as another.
+- **Sized floats, for now.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest. This goes away with those types (#1211).
+- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+
+Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
+
+#### Compatibility and migration
+
+- **A number matched by its exact value (#1120).** Nothing stored is rewritten, and no identity moves.
+  - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
+  - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
+  - An older release reads what this one writes.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
