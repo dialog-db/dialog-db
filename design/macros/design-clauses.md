@@ -56,12 +56,14 @@ How a macro is written. Irakli: "I think I'd do B as expanded version and have m
 2. the rule about syntax as written today, `(deduce {:when #{(expand P)} :assert #{(syntax T)}})`, the form a macro definition expands to ("B as expanded version");
 3. a word of the prelude that defines a macro, as `concept` defines a relation over `claim` and `deduce`, in the manner of Lisp's macro definitions. Its spelling is not decided ("not sure").
 
-Irakli, next: "overall it seems like perhaps sugar could be deferred". Taken: the first build writes a macro as the relations, layer 1; `expand`/`syntax` and a defining word are spellings added later. Syntax in a value position is written with the quotes decided 2026-11-26 (`design-quote.md`): a backtick is the form as data with `~?x` the variable's value, and `'form` the form as data with `?x` literal. The backtick is decided and not built.
+Irakli, next: "overall it seems like perhaps sugar could be deferred". Taken: the first build writes a macro as the relations, layer 1; `expand`/`syntax` and a defining word are spellings added later. Irakli, on writing syntax in a value position: the unquoted relations were "most obvious, just desugared version is base and we can define prelude macros so simple case stays simple":
 
 ```clj
-(deduce (?f :syntax/expansion `(assert (~?who :app/greeting ~?text)))
-  (?f :syntax/form `(app/greet ~?who ~?text)))
+(deduce (?f :syntax/expansion (assert (?who :app/greeting ?text)))
+  (?f :syntax/form (app/greet ?who ?text)))
 ```
+
+Taken: no quote. What is written where `:syntax/form` or `:syntax/expansion` holds its value is read as a form, because the relation holds forms. A variable a premise binds is filled in; any other variable in an expansion is the expansion's own and is named apart at each use, as a template's are today (`primitive.md`). A form written there is syntax all the way down: `(max ?r)` or `(option ?n)` inside it is the form, not an election or an optional read. Prelude macros keep simple cases short.
 
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
