@@ -150,6 +150,11 @@ For example, `` `(app/greet ?who ?text) `` matches
 bound to `"Hello"`. It does not match `(app/greet person:ada "Hello" :loud)`,
 because the pattern does not account for `:loud`.
 
+A backtick must not stand inside a backtick. A form that holds one is refused,
+with an error at the inner backtick. A rule about syntax holds a backtick, so
+no expansion gives a rule about syntax, and a rule about syntax is always
+written out.
+
 ### Premises beside the pattern
 
 A rule about syntax can narrow its match with more premises:
@@ -266,16 +271,15 @@ specification 000 states.
 
 ### The rules and claims in force for a source text
 
-A source text can define a rule about syntax and use it, with the two in either
+A source text can write a rule about syntax and use it, with the two in either
 order. It can declare a claim and hold a form whose expansion depends on that
-claim, in either order as well. A rule or a claim that an expansion gives
-counts like one that is written. For example, a stored
-rule expands `(app/define P E)` to a rule about syntax with the pattern `P` and
-the expansion `E`. One source text can then hold both of these forms:
+claim, in either order as well. A claim that an expansion gives counts like one
+that is written. For example, one source text can hold both of these forms:
 
 ```clj
-(app/define (app/greet ?who ?text)
-  (assert (?who :app/greeting ?text)))
+(deduce
+  (?f :syntax/expansion `(assert (?who :app/greeting ?text)))
+  (?f :syntax/form `(app/greet ?who ?text)))
 
 (app/greet person:ada "Hello")
 ```
@@ -302,12 +306,16 @@ every order of the forms.
 
 Open: the value of the bound on passes.
 
-Open: whether a form that a pass refuses, for an error or as ambiguous, gives
-its rules and claims to the next pass. If it does not, a rule that refuses the
-form which gave it makes the passes alternate, and the source text is refused
-at the bound, as the case "A source text whose rules do not settle is refused"
-states. If it does, and errors and ambiguity are judged on the last pass only,
-that source text is refused with the rule's own error.
+Open: what a form that a pass refuses gives to the next pass. Proposed: errors,
+warnings and ambiguity are judged on the last pass only, and in every pass a
+form gives the claims of each of its expansions. For example, one rule expands
+`(app/kind ?r)` to a claim for `?r`, and another concludes an error of
+`(app/kind ?r)` when `?r` is claimed. With the proposal, `(app/kind :bug/open)`
+is refused with that error. Without it, the claim comes and goes from pass to
+pass, and the source text is refused at the bound.
+
+Open: whether a source text can fail to settle once that is answered. No
+example is known, and none is proved impossible. The bound stays as a guard.
 
 ## Expansion
 
@@ -713,19 +721,18 @@ Setup: compile `(:bug/close! {:ident "BUG-15"})` with any rules about syntax in
 force. Pass: no expansion is derived for that form, and it is not reported as
 unmatched.
 
-### A source text uses a rule that one of its own forms expands to
+### A source text uses a rule that it writes
 
-Setup: a stored rule expands `(app/define P E)` to a rule about syntax with the
-pattern `P` and the expansion `E`. A source text holds
-`(app/define (app/greet ?who ?text) (assert (?who :app/greeting ?text)))` and
-`(app/greet person:ada "Hello")`. Pass: the source text compiles to that rule
-about syntax and to one assertion, in both orders of its two forms.
+Setup: a source text holds a rule about syntax for `(app/greet ?who ?text)`,
+written out, and the form `(app/greet person:ada "Hello")`. Pass: the source
+text compiles to that rule and to one assertion, in both orders of its two
+forms.
 
-### A source text whose rules do not settle is refused
+### A backtick inside a backtick is refused
 
-Setup: a stored rule expands `(app/flip)` to a rule about syntax that concludes
-an error of `(app/flip)`. Compile a source text that holds `(app/flip)`. Pass:
-it is refused at the bound on passes, with the same error on every run.
+Setup: assert a rule about syntax whose expansion holds a rule about syntax,
+with its own backticks. Pass: the rule is refused, with an error at the inner
+backtick. Nothing is stored.
 
 ### A rule sees a claim written after its form
 
