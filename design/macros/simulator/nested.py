@@ -63,10 +63,10 @@ def fill(t, env):
 
 uses = 0
 def apply(rule, form):
-    """One rule about syntax, written as (deduce (?f :syntax/expansion `E) (?f :syntax/form `P) premise...)."""
+    """One rule about syntax, written as (deduce (?f :syntax/expansion* `E) (?f :syntax/form `P) premise...)."""
     global uses
     assert rule[0] == "deduce"
-    exp = next(c for c in rule[1:] if c[1] == ":syntax/expansion")[2][1]
+    exp = next(c for c in rule[1:] if c[1] == ":syntax/expansion*")[2][1]
     pat = next(c for c in rule[1:] if c[1] == ":syntax/form")[2][1]
     env = {}
     if not match(pat, form, env): return None
@@ -77,8 +77,8 @@ def apply(rule, form):
 
 SUGAR = read("""
 (deduce
-  (?f :syntax/expansion
-      `(deduce (?g :syntax/expansion `?output)
+  (?f :syntax/expansion*
+      `(deduce (?g :syntax/expansion* `?output)
                (?g :syntax/form `?pattern)
                ... ?premises))
   (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises))
@@ -90,7 +90,7 @@ def check(name, got, want):
 
 r1 = apply(SUGAR, read("(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))"))
 check("1 the sugar gives a rule", show(r1),
-      "(deduce (?g#1 :syntax/expansion `(assert (?who :app/greeting ?text))) (?g#1 :syntax/form `(app/greet ?who ?text)))")
+      "(deduce (?g#1 :syntax/expansion* `(assert (?who :app/greeting ?text))) (?g#1 :syntax/form `(app/greet ?who ?text)))")
 check("2 that rule expands a use", show(apply(r1, read('(app/greet person:ada "Hello")'))),
       '(assert (person:ada :app/greeting "Hello"))')
 
@@ -106,7 +106,7 @@ check("4 without syntax/fresh the rule's own ?g is unbound", got, "refused at ?g
 # pass to pass. No backtick stands inside a backtick in the library's rule.
 GEN = read("""
 (deduce
-  (?f :syntax/expansion `(syntax (app/gen (s ?n)) (source (app/tick))))
+  (?f :syntax/expansion* `(syntax (app/gen (s ?n)) (source (app/tick))))
   (?f :syntax/form `(app/gen ?n)))""")
 
 def ends(form, rules, depth=0):

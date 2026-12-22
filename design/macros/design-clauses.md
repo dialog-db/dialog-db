@@ -310,6 +310,8 @@ Decided, Irakli (2026-12-22): "ok we can allow it in core rules that is unnamesp
 
 On the star, asked the turn before: the session had asked him to check whether election reaches what a `deduce` concludes. It could check that itself. R14 says several definitions of one unstarred name are alternatives, "one elected whole", and its state names a test on `feat/layered-todo-m1` (`an_unstarred_concept_of_two_definitions_elects_one_whole_record`). So it does, and the question of the star stands.
 
+Decided, Irakli (2026-12-22): "Starred", asked whether `dialog.syntax/expansion` carries a star so that every expansion of a form is kept. The other option was an unstarred name exempt from election. So the relations a rule about syntax concludes are `:syntax/expansion*`, `:syntax/error*` and `:syntax/warning*`, by his own rule that "alternatives that must all be visible are starred" (R14). `:syntax/form` stays unstarred, the session's call: a form has one tree. Specification 001 and `simulator/nested.py` are respelled. The other simulators (`expand.py`, `more.py`) and the text of this file above keep the spelling they were written with.
+
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
