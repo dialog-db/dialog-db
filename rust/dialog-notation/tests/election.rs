@@ -1403,7 +1403,7 @@ async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
         assert!(!warned.is_empty(), "what is left out is reported");
         for warning in &warned {
             assert!(
-                warning.contains("may answer fewer rows")
+                warning.contains("may answer differently")
                     && warning.contains("in memory:a and in memory:b, which have no order"),
                 "{warning}"
             );
@@ -1426,6 +1426,261 @@ async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
         assert_eq!(warned, Vec::<String>::new());
     }
     assert_eq!(said[0], said[1], "whichever fact was written first");
+    Ok(())
+}
+
+/// A select of facts or of a concept kept current, and the rows it holds.
+struct Kept {
+    select: String,
+    standing: dialog_notation::live::Standing,
+    held: Vec<String>,
+}
+
+impl Kept {
+    /// `select` kept on `replica`, polled once.
+    async fn open(replica: &Replica, select: &str) -> Result<Self> {
+        let query = check(&mut replica.analyzer.clone(), select)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{select} is kept"))?;
+        let mut kept = Kept {
+            select: select.to_string(),
+            standing: Live::over(replica.stack.clone()).standing(query)?,
+            held: Vec::new(),
+        };
+        kept.poll(replica).await?;
+        Ok(kept)
+    }
+
+    /// The rows held after a poll, sorted: a poll that moved nothing
+    /// answers as the one before it.
+    async fn poll(&mut self, replica: &Replica) -> Result<&[String]> {
+        if let Some(rows) = self.standing.poll(&replica.operator).await? {
+            self.held = rows.iter().map(ToString::to_string).collect();
+            self.held.sort();
+        }
+        Ok(&self.held)
+    }
+}
+
+/// A member said to read every layer, `:in _`, beside one reading what a
+/// cycle of rules derives, which reads every layer too: the definition
+/// holds within whichever layer it is read in. `n:1` is named in one
+/// layer and has its edge in another, and `:n/far*` answers what it
+/// reaches wherever a read names a layer or none, asked once and kept
+/// current from before either fact was written. So the `unless` of
+/// `:n/alone*` finds it, and that answers nothing. A member said so under
+/// `unless` leaves the definition as it is where it holds nothing, and the
+/// recursive member said so itself is no different.
+///
+/// Read `:in ?l` the row is answered in the layer it lies in, and is left
+/// out and reported where the two layers have no order.
+#[dialog_common::test]
+async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer() -> Result<()> {
+    const REACH: &str = r#"(claim (:n/name text) :app.n/name)
+(claim (:n/gone text) :app.n/gone)
+(claim (:n/next* entity) :app.n/next)
+(claim (:n/reach* entity) :demo.n/reach)
+(claim (:n/far* entity) :demo.n/far)
+(claim (:n/kept* entity) :demo.n/kept)
+(claim (:n/all* entity) :demo.n/all)
+(claim (:n/alone* text) :demo.n/alone)
+(deduce (?a :n/reach* ?b) (?a :n/next* ?b))
+(deduce (?a :n/reach* ?c) (?a :n/next* ?b) (?b :n/reach* ?c))
+(deduce (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
+(deduce (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
+(deduce (?a :n/all* ?c) (?a :n/reach* ?c :in _))
+(deduce (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
+    let layers = [":memory", ":session", "memory:a"];
+    for (named, edged) in layers
+        .iter()
+        .flat_map(|named| layers.iter().map(move |edged| (*named, *edged)))
+    {
+        let mut replica = Replica::open(REACH).await?;
+        let mut kept = Vec::new();
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            for relation in ["far*", "kept*", "all*", "alone*"] {
+                let select = format!("(select (?a :n/{relation} ?c {read}))");
+                kept.push((relation, Kept::open(&replica, &select).await?));
+            }
+        }
+        for write in [
+            format!(r#"(assert (n:1 :n/name "one" :in {named}))"#),
+            format!("(assert (n:1 :n/next* n:2 :in {edged}))"),
+        ] {
+            replica.write(&write).await?;
+        }
+        for (relation, kept) in &mut kept {
+            let expected = match *relation {
+                "alone*" => Vec::new(),
+                relation => vec![format!("(n:1 :n/{relation} n:2)")],
+            };
+            let said = format!("{}, named {named}, edge {edged}", kept.select);
+            let (rows, warned) = replica.warned(&kept.select).await?;
+            assert_eq!(rows, expected, "{said}");
+            assert_eq!(warned, Vec::<String>::new(), "{said}");
+            assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+        }
+        let (rows, warned) = replica.warned("(select (?a :n/far* ?c :in ?l))").await?;
+        let unordered = named != edged && named != ":memory" && edged != ":memory";
+        assert_eq!(rows.is_empty(), unordered, "named {named}, edge {edged}");
+        assert_eq!(warned.len(), usize::from(unordered), "{warned:?}");
+    }
+    Ok(())
+}
+
+/// A concept whose head folds by `count` or `distinct`, read by another's
+/// member `:in _`, folds across every layer whatever layer the other is
+/// read in, at one remove and at two, asked once and kept current. Read
+/// by a member naming no layer it folds the layer read.
+#[dialog_common::test]
+async fn a_member_of_every_layer_reads_a_heads_fold_across_every_layer() -> Result<()> {
+    for (fold, across, primary) in [
+        ("count", ["1", "2"], "1"),
+        (
+            "distinct",
+            [r##"#{"a"}"##, r##"#{"b" "c"}"##],
+            r##"#{"b"}"##,
+        ),
+    ] {
+        let mut replica = Replica::open(&format!(
+            r#"(claim (:p/name text) :app.p/name)
+(claim (:p/tag* text) :app.p/tag)
+(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :p/name ?x) (?t :p/tag* ?n))
+(concept (?t :h/across {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}} :in _))
+(concept (?t :h/twice {{:x ?x :n ?n}}) (?t :h/across {{:x ?x :n ?n}}))
+(concept (?t :h/within {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}}))"#
+        ))
+        .await?;
+        let row = |concept: &str, of: &str, name: &str, folded: &str| {
+            format!(r#"({of} :h/{concept} {{:x "{name}" :n {folded}}})"#)
+        };
+        let mut watched = Vec::new();
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (t:2 :h/twice {{:x ?x :n ?n}} {read}))");
+            watched.push((read, replica.watch(&select)?));
+        }
+        for (_, watched) in &mut watched {
+            watched.poll(&replica).await?;
+        }
+        replica
+            .write(
+                r#"(assert (t:1 :p/name "s" :in :session)) (assert (t:1 :p/tag* "a" :in :session))
+(assert (t:2 :p/name "m")) (assert (t:2 :p/tag* "b")) (assert (t:2 :p/tag* "c" :in memory:a))"#,
+            )
+            .await?;
+        for (read, watched) in &mut watched {
+            for concept in ["across", "twice"] {
+                let select = format!("(select (?t :h/{concept} {{:x ?x :n ?n}} {read}))");
+                assert_eq!(
+                    replica.rows(&select).await?,
+                    [
+                        row(concept, "t:1", "s", across[0]),
+                        row(concept, "t:2", "m", across[1])
+                    ],
+                    "{fold}: {select}"
+                );
+            }
+            watched.poll(&replica).await?;
+            assert_eq!(
+                watched.value(),
+                format!(r#"{{:x "m" :n {}}}"#, across[1]),
+                "{fold}: kept, read {read}"
+            );
+        }
+        assert_eq!(
+            replica
+                .rows("(select (?t :h/within {:x ?x :n ?n}))")
+                .await?,
+            [row("within", "t:2", "m", primary)],
+            "{fold}"
+        );
+    }
+    Ok(())
+}
+
+/// A concept whose head folds by `min` or `max` and whose every member
+/// reads every layer, read `:in ?l`: one row a subject, the one a read
+/// naming a layer answers, in the layer it lies in. A value the fold does
+/// not keep is no answer in its own layer. Kept current as each value is
+/// written, in either order, and as the winner is taken back.
+///
+/// Where the winner lies in no one layer it is left out and reported, and
+/// no other value answers in its place.
+#[dialog_common::test]
+async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_layer() -> Result<()> {
+    let ask = "(select (?t :h/f {:x ?x :n ?n} :in ?l))";
+    let row = |n: i32| format!(r#"(n:1 :h/f {{:n {n} :x "a"}})"#);
+    for (fold, winner, loser) in [("min", 1, 3), ("max", 3, 1)] {
+        let program = format!(
+            r#"(claim (:n/name text) :app.n/name)
+(claim (:n/v* integer) :app.n/v)
+(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
+        );
+        for (won, lost) in [(":session", ":memory"), (":memory", ":session")] {
+            let winning = format!("(n:1 :n/v* {winner} :in {won})");
+            let losing = format!("(n:1 :n/v* {loser} :in {lost})");
+            for writes in [[&winning, &losing], [&losing, &winning]] {
+                let mut replica = Replica::open(&program).await?;
+                let mut kept = Kept::open(&replica, ask).await?;
+                replica.write(r#"(assert (n:1 :n/name "a"))"#).await?;
+                for write in writes {
+                    replica.write(&format!("(assert {write})")).await?;
+                    kept.poll(&replica).await?;
+                }
+                let said = format!("{fold}, {winning} and {losing}, first {}", writes[0]);
+                assert_eq!(
+                    replica.warned(ask).await?,
+                    (vec![row(winner)], vec![]),
+                    "{said}"
+                );
+                assert_eq!(kept.poll(&replica).await?, [row(winner)], "{said}, kept");
+                replica.write(&format!("(retract {winning})")).await?;
+                assert_eq!(replica.rows(ask).await?, [row(loser)], "{said}, taken back");
+                assert_eq!(
+                    kept.poll(&replica).await?,
+                    [row(loser)],
+                    "{said}, taken back"
+                );
+            }
+        }
+        let mut replica = Replica::open(&program).await?;
+        let mut kept = Kept::open(&replica, ask).await?;
+        for write in [
+            r#"(n:1 :n/name "a" :in memory:a)"#.to_string(),
+            format!("(n:1 :n/v* {loser})"),
+            format!("(n:1 :n/v* {winner} :in :session)"),
+        ] {
+            replica.write(&format!("(assert {write})")).await?;
+        }
+        let (rows, warned) = replica.warned(ask).await?;
+        assert_eq!(
+            rows,
+            Vec::<String>::new(),
+            "{fold}: {loser} is not the {fold}"
+        );
+        assert!(!warned.is_empty(), "{fold}: what is left out is reported");
+        for warning in &warned {
+            assert!(
+                warning.contains("in memory:a and in session:, which have no order"),
+                "{warning}"
+            );
+        }
+        assert_eq!(
+            kept.poll(&replica).await?,
+            Vec::<String>::new(),
+            "{fold}, kept"
+        );
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (?t :h/f {{:x ?x :n ?n}} {read}))");
+            let answered = replica.warned(&select).await?;
+            assert_eq!(answered, (vec![row(winner)], vec![]), "{fold}: {select}");
+        }
+    }
     Ok(())
 }
 

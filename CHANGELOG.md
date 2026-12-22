@@ -720,6 +720,20 @@ such entity failed the whole read with
 deduction now gives no row to such a read, every other row answers, and
 the read reports what it left out.
 
+A row is placed by the facts it was read from, not by every way it could
+be derived. With a title in `memory:draft` and one tag in both
+`memory:draft` and `session:`, a body reading both `:in _` may read the
+tag from the session: the row is left out, though it could be derived
+wholly in `memory:draft`.
+
+A member beside it reading a relation derived on a cycle of rules reads
+every layer too, so such a body is placed in the same way. A name in the
+primary, `:in _`, beside an edge in the session lies in the session, and
+a name in `memory:draft` beside that edge is left out and reported. Both
+were answered in the name's layer. A row the recursion gives after more
+than one hop is placed by its last hop alone: the layers of the earlier
+hops are neither counted nor reported (#1148).
+
 What this changes for you:
 
 - A read `:in ?layer` answers the rows that lie in a layer. What it left
@@ -728,6 +742,15 @@ What this changes for you:
   read says it as a warning. Rows are not listed one by one.
 - A read naming no layer, naming one, or `:in _` is not affected: it
   answers such a deduction and reports nothing.
+- Such a definition holds within every layer, so where one value is kept
+  of a subject, a head folding by `min` or `max` or an unstarred
+  relation, `:in ?layer` keeps the one a read naming a layer keeps, and
+  answers it once, in the layer it lies in. Where that one lies in no
+  layer it is left out and reported, and no other value answers in its
+  place.
+- The warning says that the read "may answer differently": a row left out
+  under `unless` gives more rows, and one left out of a fold another
+  value.
 - An inductive rule whose premise is such a read fires for the rows that
   lie in a layer. It was set aside. What was left out is under
   `dialog.rule/set-aside` in `session:`, of the rule that deduced it.
@@ -754,12 +777,18 @@ is computed into was read in the layer the definition was read in, where
 it holds nothing. It is now read across every layer, since the member's
 own layer has already said what is folded.
 
+So too a member `:in _` reading a concept whose head folds by `count` or
+`distinct`, `(?t :h/f {:x ?x :n ?n} :in _)` of `(concept (?t :h/f {:x ?x
+:n (count ?n)}) …)`: the concept's members were read in the layer the
+other definition was read in, and are now read across every layer.
+
 What this changes for you:
 
-- Such a member answers the same count, sum or set whatever layer its
+- Such a member answers the same count or set whatever layer its
   definition is read in, under `unless` too.
-- A definition holding one has another identity (see compatibility
-  below).
+- A definition holding a member that folds has another identity (see
+  compatibility below). One reading a concept whose head folds is kept as
+  a shape, which no branch stores, so nothing stored changes with it.
 - A folding member that names no layer still answers `0` in a definition
   read in a layer other than the primary (#1261).
 
@@ -784,8 +813,10 @@ What this changes for you:
   view or a `deduce` reads every layer whatever layer the definition is
   read in. One naming no layer is filled by the layer read, as before.
   The exception is a relation derived on a cycle of rules: it is not
-  evaluated within a layer, so a member reading one answers what it did
-  before, whichever way it is written (#1148).
+  evaluated within a layer, so a member reading one reads every layer,
+  whichever way it is written, as it did before (#1148). Where a member
+  is written `:in _`, that one or another, the definition answers the
+  same rows in every read that names a layer or none.
 - A deductive rule holding such a member has another identity than the
   same rule naming no layer. So has one whose many-valued or negated
   member names a layer variable nothing else reads, `:in ?layer`: that

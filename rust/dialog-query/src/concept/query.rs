@@ -1712,6 +1712,10 @@ impl ConceptQuery {
                 // The deductions of this input that lie in no one layer,
                 // which a read asking for the layer leaves out.
                 let mut left_out: BTreeSet<Unplaced> = BTreeSet::new();
+                // Those of them that hold within every layer all the same
+                // (a body reading each layer), which are elected among
+                // before they are left out.
+                let mut nowhere: Vec<(Candidate, Unplaced)> = Vec::new();
                 for (index, conjunction) in conjunctions.into_iter().enumerate() {
                     // The installed head this conjunction evaluates, if it
                     // is not the stored scan's.
@@ -1720,6 +1724,7 @@ impl ConceptQuery {
                         (true, at) => Some(at - 1),
                         (false, at) => Some(at),
                     };
+                    let unbound = head.is_some_and(|at| planned.unbound(at));
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
                             if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
@@ -1762,19 +1767,14 @@ impl ConceptQuery {
                                     .and_then(|name| row.standing_of(name))
                                     .or_else(|| row.standing());
                                 let spelled = spelled_layer(recall.layer.as_deref(), row);
-                                let layer = match within_layer(in_layer, &spelled, row) {
-                                    Some(layer) => primary_as_none(Some(layer)),
-                                    None => match candidate_layer(spelled, row.cited_layers(), asks_layer) {
-                                        Ok(layer) => layer,
-                                        Err(NoOneLayer) => {
-                                            let rule = head.and_then(|at| planned.planned().nth(at));
-                                            left_out.insert(unplaced(rule, relation_name(), row));
-                                            continue;
-                                        }
-                                    },
+                                let unbound = unbound && spelled.is_none();
+                                let placed = match within_layer(in_layer, &spelled, row) {
+                                    Some(layer) => Ok(primary_as_none(Some(layer))),
+                                    None => candidate_layer(spelled, row.cited_layers(), asks_layer),
                                 };
+                                let layer = placed.as_ref().ok().copied().flatten();
                                 lie_in(&mut standing, layer);
-                                candidates.push(Candidate {
+                                let candidate = Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
                                     value,
@@ -1782,8 +1782,21 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced: true,
+                                    unbound,
                                     source: Source::Shared(shared.clone(), index),
-                                });
+                                };
+                                if placed.is_ok() {
+                                    candidates.push(candidate);
+                                    continue;
+                                }
+                                let rule = head.and_then(|at| planned.planned().nth(at));
+                                let unplaced = unplaced(rule, relation_name(), row);
+                                match unbound {
+                                    true => nowhere.push((candidate, unplaced)),
+                                    false => {
+                                        left_out.insert(unplaced);
+                                    }
+                                }
                             }
                         }
                         _ => {
@@ -1815,40 +1828,44 @@ impl ConceptQuery {
                                 // The stored scan's row lies where its claim
                                 // was read from; a head's, where its write
                                 // says, or where what it cites lies.
-                                let (standing, layer, deduced) = match head {
-                                    None => {
-                                        let layer = standing
-                                            .as_ref()
-                                            .and_then(|standing| primary_as_none(standing.layer));
-                                        (standing, layer, false)
-                                    }
+                                let mut unbound = unbound;
+                                let placed = match head {
+                                    None => Ok(standing
+                                        .as_ref()
+                                        .and_then(|standing| primary_as_none(standing.layer))),
                                     Some(_) => {
                                         let spelled = spelled_layer(write_layer, &row);
-                                        let layer = match within_layer(in_layer, &spelled, &row) {
-                                            Some(layer) => primary_as_none(Some(layer)),
-                                            None => match candidate_layer(spelled, row.cited_layers(), asks_layer) {
-                                                Ok(layer) => layer,
-                                                Err(NoOneLayer) => {
-                                                    let rule = head.and_then(|at| planned.planned().nth(at));
-                                                    left_out.insert(unplaced(rule, relation_name(), &row));
-                                                    continue;
-                                                }
-                                            },
+                                        unbound &= spelled.is_none();
+                                        let placed = match within_layer(in_layer, &spelled, &row) {
+                                            Some(layer) => Ok(primary_as_none(Some(layer))),
+                                            None => candidate_layer(spelled, row.cited_layers(), asks_layer),
                                         };
-                                        lie_in(&mut standing, layer);
-                                        (standing, layer, true)
+                                        lie_in(&mut standing, placed.as_ref().ok().copied().flatten());
+                                        placed
                                     }
                                 };
-                                candidates.push(Candidate {
+                                let unplaced = placed.is_err().then(|| {
+                                    let rule = head.and_then(|at| planned.planned().nth(at));
+                                    unplaced(rule, relation_name(), &row)
+                                });
+                                let candidate = Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
                                     value,
                                     key,
                                     standing,
-                                    layer,
-                                    deduced,
+                                    layer: placed.ok().flatten(),
+                                    deduced: head.is_some(),
+                                    unbound,
                                     source: Source::Owned(row),
-                                });
+                                };
+                                match unplaced {
+                                    None => candidates.push(candidate),
+                                    Some(unplaced) if unbound => nowhere.push((candidate, unplaced)),
+                                    Some(unplaced) => {
+                                        left_out.insert(unplaced);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1880,17 +1897,17 @@ impl ConceptQuery {
                         standing: folded.standing.clone(),
                         layer,
                         deduced: true,
+                        unbound: false,
                         source: Source::Folded,
                     });
                 }
-                if !left_out.is_empty() {
-                    Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
-                }
                 if let Some(kind) = &declared {
                     candidates.retain_mut(|candidate| read_as(kind, &mut candidate.value));
+                    nowhere.retain_mut(|(candidate, _)| read_as(kind, &mut candidate.value));
                 }
                 if let Some(kind) = &lens {
                     candidates.retain(|candidate| kind.reads(&candidate.value));
+                    nowhere.retain(|(candidate, _)| kind.reads(&candidate.value));
                 }
                 // A read narrowed to a layer, or to written or deduced
                 // facts, keeps the candidates it asks for before any is
@@ -1898,6 +1915,7 @@ impl ConceptQuery {
                 let asked = match asked {
                     Some(asked) => {
                         candidates.retain(|candidate| asked.admits(candidate));
+                        nowhere.retain(|(candidate, _)| asked.admits(candidate));
                         asked
                     }
                     None => Asked::NOTHING,
@@ -1907,16 +1925,29 @@ impl ConceptQuery {
                 // among all of them; a plain read keeps what the
                 // cardinality keeps. A read binding the layer, or whether
                 // a fact was deduced, elects within each.
-                if asked.elects_apart() {
-                    for candidate in &mut candidates {
-                        let apart = asked.apart(candidate);
-                        candidate.entity = cell(&candidate.entity, &apart);
-                    }
-                }
-                let survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking),
-                    None => elect(candidates, &election)?,
+                let chosen = |candidates: Vec<Candidate>| match &ranking {
+                    Some(ranking) => Ok(pick(candidates, ranking)),
+                    None => elect(candidates, &election),
                 };
+                // A deduction that holds within every layer competes in
+                // each, wherever it is answered.
+                let survivors = if !nowhere.is_empty() || candidates.iter().any(|each| each.unbound) {
+                    let among = Among { asked: &asked, chosen: &chosen };
+                    let (survivors, unanswered) = among.elect(candidates, nowhere)?;
+                    left_out.extend(unanswered);
+                    survivors
+                } else {
+                    if asked.elects_apart() {
+                        for candidate in &mut candidates {
+                            let apart = asked.apart(candidate);
+                            candidate.entity = cell(&candidate.entity, &apart);
+                        }
+                    }
+                    chosen(candidates)?
+                };
+                if !left_out.is_empty() {
+                    Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
+                }
                 if independent {
                     unconditional = Some(survivors.clone());
                 }
@@ -2811,6 +2842,11 @@ struct Candidate {
     layer: Option<LayerId>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
+    /// Whether it holds within every layer, for a read binding each: a
+    /// deduction of a body that reads each layer
+    /// ([`ConceptRules::unbound`]), which its layer only says where to
+    /// answer.
+    unbound: bool,
     source: Source,
 }
 
@@ -3120,6 +3156,109 @@ impl Asked {
         }
         apart
     }
+}
+
+/// An election within each layer among candidates some of which hold
+/// within every one: how a read binding the layer elects where a body
+/// reads every layer (`:in _`).
+struct Among<'a, F> {
+    asked: &'a Asked,
+    /// What one election keeps of its candidates.
+    chosen: &'a F,
+}
+
+impl<F> Among<'_, F>
+where
+    F: Fn(Vec<Candidate>) -> Result<Vec<Candidate>, EvaluationError>,
+{
+    /// The candidates answered, each in the layer it lies in, and what is
+    /// said of those that lie in none (`nowhere`).
+    ///
+    /// What holds within every layer competes in each, so a layer's
+    /// answer is the one a read naming the layer elects. It is answered
+    /// once, in the layer it lies in: a layer another layer's deduction
+    /// wins answers nothing for the cell. One that wins and lies in no
+    /// layer is left out, and nothing it beat answers in its place.
+    fn elect(
+        &self,
+        candidates: Vec<Candidate>,
+        nowhere: Vec<(Candidate, Unplaced)>,
+    ) -> Result<(Vec<Candidate>, BTreeSet<Unplaced>), EvaluationError> {
+        #[derive(Default)]
+        struct Cell {
+            placed: Vec<Candidate>,
+            nowhere: Vec<(Candidate, Unplaced)>,
+        }
+        let keyed = |mut candidate: Candidate| {
+            if self.asked.by_deduced {
+                candidate.entity = cell(&candidate.entity, &[u8::from(candidate.deduced)]);
+            }
+            candidate
+        };
+        let mut cells: BTreeMap<Vec<u8>, Cell> = BTreeMap::new();
+        for candidate in candidates {
+            let candidate = keyed(candidate);
+            let cell = cells.entry(candidate.entity.clone()).or_default();
+            cell.placed.push(candidate);
+        }
+        for (candidate, unplaced) in nowhere {
+            let candidate = keyed(candidate);
+            let cell = cells.entry(candidate.entity.clone()).or_default();
+            cell.nowhere.push((candidate, unplaced));
+        }
+        let mut survivors = Vec::new();
+        let mut unanswered = BTreeSet::new();
+        for Cell { placed, nowhere } in cells.into_values() {
+            let everywhere: Vec<Candidate> = placed
+                .iter()
+                .filter(|candidate| candidate.unbound)
+                .chain(nowhere.iter().map(|(candidate, _)| candidate))
+                .cloned()
+                .collect();
+            if !nowhere.is_empty() {
+                let won = self.won(everywhere.clone())?;
+                for (candidate, unplaced) in nowhere {
+                    if won.contains(&distinct(&candidate)?) {
+                        unanswered.insert(unplaced);
+                    }
+                }
+            }
+            let mut layers: Vec<Option<LayerId>> = Vec::new();
+            for candidate in &placed {
+                if !layers.contains(&candidate.layer) {
+                    layers.push(candidate.layer);
+                }
+            }
+            for layer in layers {
+                let within = |candidate: &&Candidate| candidate.layer == layer;
+                let bound = placed.iter().filter(within).filter(|each| !each.unbound);
+                let won = self.won(bound.cloned().chain(everywhere.iter().cloned()).collect())?;
+                let mut answered = Vec::new();
+                for candidate in placed.iter().filter(within) {
+                    if won.contains(&distinct(candidate)?) {
+                        answered.push(candidate.clone());
+                    }
+                }
+                survivors.extend((self.chosen)(answered)?);
+            }
+        }
+        Ok((survivors, unanswered))
+    }
+
+    /// The values an election among `candidates` keeps, each with its key.
+    fn won(&self, candidates: Vec<Candidate>) -> Result<HashSet<Vec<u8>>, EvaluationError> {
+        (self.chosen)(candidates)?.iter().map(distinct).collect()
+    }
+}
+
+/// What tells `candidate`'s fact apart within its cell: its value, and a
+/// keyed collection's key.
+fn distinct(candidate: &Candidate) -> Result<Vec<u8>, EvaluationError> {
+    let key = match &candidate.key {
+        Some(key) => encode_value(key)?,
+        None => Vec::new(),
+    };
+    Ok(cell(&encode_value(&candidate.value)?, &key))
 }
 
 /// Where a candidate's citations live.

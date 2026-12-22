@@ -43,7 +43,7 @@
 //! layer is not decided: a rule that folds is not rewritten.
 
 use super::DeductiveRule;
-use crate::attribute::layer::unsaid;
+use crate::attribute::layer::{every_layer, unsaid};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
@@ -94,7 +94,8 @@ impl DeductiveRule {
     /// `cyclic`, which read what a cycle of rules derives and are kept as
     /// they are (see the module). `None` where nothing would bind the
     /// layer, where the rule folds, or, for a read binding each layer or
-    /// a body reading a cycle, where no member changes. A read naming one
+    /// a body reading a cycle and no member said to read every layer,
+    /// where no member changes. A read naming one
     /// layer of a body whose every member names its own is the body with
     /// [`LAYER`] bound to it, so its deduction lies in that layer.
     ///
@@ -117,6 +118,7 @@ impl DeductiveRule {
         }
         let mut binds = false;
         let mut changed = false;
+        let mut everywhere = false;
         let mut premises = Vec::with_capacity(self.analysis.premises.len() + 1);
         for (index, premise) in self.analysis.premises.iter().enumerate() {
             let rewritten = if cyclic.contains(&index) {
@@ -133,6 +135,7 @@ impl DeductiveRule {
                 }
             };
             changed |= rewritten.is_some();
+            everywhere |= reads_every_layer(premise);
             premises.push(rewritten.unwrap_or_else(|| premise.clone()));
         }
         match within {
@@ -141,8 +144,12 @@ impl DeductiveRule {
             // `GRAPH <g> { GRAPH <h> { … } }` answers the inner pattern:
             // the deduction lies in the layer read (decision A', taken by
             // agents 2026-12-20, to confirm). A body reading a cycle of
-            // rules keeps the placement it had.
-            Within::Layer(_) if !changed && !cyclic.is_empty() => return Ok(None),
+            // rules keeps the placement it had, unless a member is said to
+            // read every layer: beside one the cycle, which reads every
+            // layer too, holds within whichever layer is read.
+            Within::Layer(_) if !changed && !everywhere && !cyclic.is_empty() => {
+                return Ok(None);
+            }
             Within::Each if !changed => return Ok(None),
             Within::Each if !binds => return Ok(None),
             Within::Each => {}
@@ -176,6 +183,29 @@ impl DeductiveRule {
         }
         Ok(Some(rule))
     }
+
+    /// Whether this rule, which a read binding each layer evaluates as it
+    /// is, would be evaluated within any one layer a read names, its body
+    /// reading the same in each: its deductions then hold within every
+    /// layer, and where one lies only says where it is answered. `cyclic`
+    /// is as [`within_layer`](Self::within_layer) takes it.
+    pub(crate) fn holds_in_every_layer(&self, cyclic: &[usize]) -> Result<bool, TypeError> {
+        if !self.reduce().is_empty() {
+            return Ok(false);
+        }
+        if cyclic.is_empty() {
+            return Ok(true);
+        }
+        for (index, premise) in self.analysis.premises.iter().enumerate() {
+            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+            if reads_every_layer(premise)
+                || (!cyclic.contains(&index) && layered(proposition)?.is_some())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +223,28 @@ pub(crate) async fn with_failing_rewrite<R>(read: impl AsyncFnOnce() -> R) -> R 
     let result = read().await;
     FAIL_WITHIN.with(|flag| flag.set(false));
     result
+}
+
+/// Whether `premise` says that it reads every layer, `:in _`.
+fn reads_every_layer(premise: &Premise) -> bool {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let layer = match proposition {
+        Proposition::Attribute(query) => query.layer(),
+        Proposition::OptionalAttribute(query) => query.query().layer(),
+        Proposition::Shaped(shaped) => match &**shaped {
+            Shaped::Read(read) => &read.layer,
+            _ => return false,
+        },
+        Proposition::Concept(query) => {
+            return query
+                .predicate
+                .with()
+                .iter()
+                .any(|(_, field)| field.descriptor().layer() == Some(&every_layer()));
+        }
+        _ => return false,
+    };
+    *layer == every_layer()
 }
 
 /// Whether a positive member reading `proposition` binds the layer it

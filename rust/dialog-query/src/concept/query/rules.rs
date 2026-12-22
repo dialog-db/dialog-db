@@ -18,7 +18,7 @@ use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
-use crate::error::EvaluationError;
+use crate::error::{EvaluationError, TypeError};
 use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::planner::Header;
@@ -64,6 +64,10 @@ pub struct ConceptRules {
     /// When each installed rule was installed, beside it: the newest
     /// install of the rule wherever it was found.
     installs: Vec<Installed>,
+    /// Beside each of [`planned`](Self::planned), whether its deductions
+    /// hold within every layer: said of the rules of a bundle rewritten
+    /// for a read binding each layer, empty for any other.
+    unbound: Vec<bool>,
     plans: Arc<RwLock<HashMap<Adornment, Arc<Disjunction>>>>,
     /// Cross-query cache of planned per-rule [`Conjunction`]s, keyed by
     /// content-addressed `(rule, adornment)`. Shared from the owning
@@ -142,6 +146,7 @@ impl ConceptRules {
             selecting,
             installed: Vec::new(),
             installs: Vec::new(),
+            unbound: Vec::new(),
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache,
             recursion: None,
@@ -282,6 +287,14 @@ impl ConceptRules {
             .filter(|rule| rule.reduce().is_empty())
     }
 
+    /// Whether the deductions of the `at`th of [`planned`](Self::planned)
+    /// hold within every layer
+    /// ([`DeductiveRule::holds_in_every_layer`]), as a bundle rewritten
+    /// for a read binding each layer says.
+    pub(crate) fn unbound(&self, at: usize) -> bool {
+        self.unbound.get(at).copied().unwrap_or(false)
+    }
+
     /// The explicitly installed rules (does not include the implicit rule).
     pub fn installed(&self) -> &[DeductiveRule] {
         &self.installed
@@ -330,43 +343,63 @@ impl ConceptRules {
     /// Fails where a rule cannot be rewritten, rather than answer the
     /// read with the rule as it is, which elects across every layer.
     pub(crate) fn within_layer(&self, within: &Within) -> Result<Self, EvaluationError> {
-        let rewrite = |rule: &DeductiveRule| -> Result<Option<DeductiveRule>, EvaluationError> {
-            let cyclic: Vec<usize> = match &self.program {
-                Some(program) => rule
-                    .analysis()
-                    .premises
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, premise)| match premise {
-                        Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
-                            program.reads_cycle(proposition)
-                        }
-                    })
-                    .map(|(index, _)| index)
-                    .collect(),
-                None => Vec::new(),
-            };
-            self.plan_cache
-                .within_layer(rule, within, &cyclic)
-                .map_err(|error| EvaluationError::UnlayeredRule {
-                    rule: rule
-                        .compiled_identity()
-                        .map(|identity| identity.to_string())
-                        .unwrap_or_else(|| rule.conclusion().this().to_string()),
-                    reason: error.to_string(),
-                })
+        let unlayered = |rule: &DeductiveRule, error: TypeError| EvaluationError::UnlayeredRule {
+            rule: rule
+                .compiled_identity()
+                .map(|identity| identity.to_string())
+                .unwrap_or_else(|| rule.conclusion().this().to_string()),
+            reason: error.to_string(),
         };
+        // The rule rewritten, and whether one kept as it is holds within
+        // every layer.
+        let rewrite =
+            |rule: &DeductiveRule| -> Result<(Option<DeductiveRule>, bool), EvaluationError> {
+                let cyclic: Vec<usize> = match &self.program {
+                    Some(program) => rule
+                        .analysis()
+                        .premises
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, premise)| match premise {
+                            Premise::Assert(proposition)
+                            | Premise::Unless(Negation(proposition)) => {
+                                program.reads_cycle(proposition)
+                            }
+                        })
+                        .map(|(index, _)| index)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let rewritten = self
+                    .plan_cache
+                    .within_layer(rule, within, &cyclic)
+                    .map_err(|error| unlayered(rule, error))?;
+                let unbound = rewritten.is_none()
+                    && *within == Within::Each
+                    && rule
+                        .holds_in_every_layer(&cyclic)
+                        .map_err(|error| unlayered(rule, error))?;
+                Ok((rewritten, unbound))
+            };
         let mut installed = Vec::with_capacity(self.installed.len());
+        let mut unbound = Vec::new();
         for rule in &self.installed {
-            let rewritten = match rule.origin() {
-                Some(origin) => rewrite(&origin.rule)?.map(|source| {
-                    rule.clone().with_origin(Origin {
-                        rule: source,
-                        ..origin.clone()
-                    })
-                }),
+            let (rewritten, holds) = match rule.origin() {
+                Some(origin) => {
+                    let (source, holds) = rewrite(&origin.rule)?;
+                    let head = source.map(|source| {
+                        rule.clone().with_origin(Origin {
+                            rule: source,
+                            ..origin.clone()
+                        })
+                    });
+                    (head, holds)
+                }
                 None => rewrite(rule)?,
             };
+            if rule.reduce().is_empty() {
+                unbound.push(holds);
+            }
             installed.push(rewritten.unwrap_or_else(|| rule.clone()));
         }
         Ok(Self {
@@ -374,6 +407,7 @@ impl ConceptRules {
             selecting: self.selecting,
             installed,
             installs: self.installs.clone(),
+            unbound,
             plans: Arc::new(RwLock::new(HashMap::new())),
             plan_cache: self.plan_cache.clone(),
             recursion: self.recursion.clone(),
