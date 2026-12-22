@@ -39,6 +39,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
+use dialog_query::rule::InduceDescriptor;
 use dialog_query::rule::source::{Name, SourceMap, SourceMapError, body_variables, names_attr};
 use dialog_query::rule::statement::{RuleFact, source_attr};
 use dialog_query::{DeductiveRule, EvaluationError, InductiveRule, Parameters, Term};
@@ -100,6 +101,34 @@ fn seen() -> Result<InductiveRule> {
             "where": { "this": var("this"), "title": var("seen") }
         }]
     }))?)
+}
+
+/// An effect writing about two entities at once: `doc/seen` of a document
+/// and of the one it links to, each the document's title. Its head is
+/// about no one entity, so its stored body names none `this`.
+fn shared_title() -> Result<InductiveRule> {
+    let seen = |of: &str| {
+        serde_json::json!({
+            "attribute": { "the": "doc/seen", "as": "text:", "cardinality": "many" },
+            "of": var(of),
+            "is": var("title")
+        })
+    };
+    let descriptor: InduceDescriptor = serde_json::from_value(serde_json::json!({
+        "induce": { "assert": [seen("document"), seen("linked")] },
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": "doc/title", "as": "text:" },
+                "link": { "the": "doc/link", "as": "entity:" }
+            } },
+            "where": {
+                "this": var("document"),
+                "title": var("title"),
+                "link": var("linked")
+            }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
 }
 
 /// `rule` as decoded from its stored body: the same rule and identity,
@@ -1026,49 +1055,83 @@ async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> 
     orphaned_scenario(&session, &peer).await
 }
 
-/// A map is read against each body its entity holds, not the first: a
-/// peer's entity holding a placed deduction's body beside an effect's
-/// body, and the deduction's map, which names a variable the effect's
-/// body does not hold. The map is not reported under
-/// `dialog.source/invalid`, and a refusal of the deduction laid over the
+/// Each map is read against every body its entity holds, not the first:
+/// a peer's entity holding a placed deduction's body beside a body
+/// writing about two entities, and two maps, each reading against one of
+/// the bodies alone. A head about one entity names it `this` in its
+/// stored body, and a head about two names every variable `~N`, so a map
+/// naming `this` reads against the first alone, and one naming `~2`
+/// against the second. Whichever body is held first, one of the maps
+/// does not read against it, and neither is reported under
+/// `dialog.source/invalid`. A refusal of the deduction laid over the
 /// branch is said by the laid map, `?place`, read against the body it
-/// describes. A stored body's variables are `this` and `~0` to `~N`, so
-/// one body's are among another's and no map reads against the smaller
-/// body alone; which body the branch holds first is not this test's to
-/// choose, and the reading is pinned in either order of the bodies by
-/// `rules::source::tests::it_reads_a_map_against_each_body`.
+/// describes.
 async fn two_bodies_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     let branch = seeded(operator, peer).await?;
     let rule = placed("layer", "text")?;
-    let map = rule.source_map().expect("a map");
-    let other = seen()?;
-    let other_body = other.encode();
+    let other_body = shared_title()?.encode();
+    let placed_variables = body_variables(&rule.encode()).expect("the placed body decodes");
     let other_variables = body_variables(&other_body).expect("the other body decodes");
-    assert!(
-        read_map(&map.encode(), Some(&other_variables)).is_err(),
-        "the map names a variable the other body does not hold: {other_variables:?}"
-    );
-    let mut changes = facts_of(&rule);
+
+    let mut names = rule.source_map().expect("a map").names().to_vec();
+    names.push(Name {
+        stored: "this".into(),
+        written: "document".into(),
+    });
+    let of_placed = SourceMap::new(names)?;
+    let of_other = SourceMap::new([Name {
+        stored: "~2".into(),
+        written: "title".into(),
+    }])?;
+    for (map, fits, not) in [
+        (&of_placed, &placed_variables, &other_variables),
+        (&of_other, &other_variables, &placed_variables),
+    ] {
+        assert_eq!(map.check(fits), Ok(()), "{map:?} against its own body");
+        assert!(
+            matches!(map.check(not), Err(SourceMapError::Unknown { .. })),
+            "{map:?} against the other body, {not:?}"
+        );
+    }
+
+    let mut changes = facts_of(&unmapped(&rule)?);
     changes.associate(
-        "dialog.rule/source".parse()?,
+        source_attr(),
         rule.this(),
         Value::Bytes(other_body),
         dialog_corpus::Cardinality::Many,
     );
+    for map in [&of_placed, &of_other] {
+        changes.associate(
+            names_attr(),
+            rule.this(),
+            map.encode(),
+            dialog_corpus::Cardinality::Many,
+        );
+    }
     arrive(&branch, operator, changes).await?;
     branch.refresh(operator).await?;
+    let bodies = stored(&branch, operator, "dialog.rule/source").await?;
+    assert_eq!(
+        bodies.iter().filter(|fact| fact.of == rule.this()).count(),
+        2,
+        "both bodies are held"
+    );
+    let mut expected = vec![of_placed.encode(), of_other.encode()];
+    expected.sort_by(order);
     assert_eq!(
         maps(&branch, operator, &rule.this()).await?,
-        vec![map.encode()],
-        "the peer's map is held"
+        expected,
+        "both of the peer's maps are held"
     );
     let invalid = reported(&branch, operator, "dialog.source/invalid").await?;
-    assert!(
-        invalid.iter().all(|(at, _)| *at != rule.this()),
-        "a map good for one of two bodies is not reported: {invalid:?}"
+    assert_eq!(
+        invalid,
+        vec![],
+        "a map good for one of two bodies is not reported"
     );
     // Laid under another spelling over the same entity, the refusal is
     // said by the laid map, read against the body it describes.

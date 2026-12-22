@@ -139,7 +139,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{map_values, pick, pick_against, read_against};
+    use super::{map_values, pick, pick_against, read_against, read_map};
     use dialog_corpus::{Fact, Value};
     use dialog_query::rule::source::{Name, SourceMap, SourceMapError, names_attr};
     use std::collections::BTreeSet;
@@ -181,46 +181,56 @@ mod tests {
         names.iter().map(|name| name.to_string()).collect()
     }
 
-    /// A map that names a variable only the second of an entity's two
-    /// bodies holds reads, in either order of the bodies; one naming a
-    /// variable neither holds is refused with why it does not read
-    /// against the first; with no body it is orphaned.
+    /// A map of each (stored, written) pair of `names`.
+    fn map_of(names: &[(&str, &str)]) -> Value {
+        SourceMap::new(names.iter().map(|(stored, written)| Name {
+            stored: (*stored).into(),
+            written: (*written).into(),
+        }))
+        .expect("a map")
+        .encode()
+    }
+
+    /// Of two maps each reading against one of an entity's two bodies
+    /// alone, both read, in either order of the bodies, and a rule held
+    /// beside one of them is said by it. A map naming a variable neither
+    /// body holds is refused with why it does not read against the first;
+    /// with no body it is orphaned.
     #[dialog_common::test]
     fn it_reads_a_map_against_each_body() {
-        let small = variables(&["this", "~0"]);
-        let large = variables(&["this", "~0", "~1"]);
-        let fits_large = SourceMap::new([Name {
-            stored: "~1".into(),
-            written: "layer".into(),
-        }])
-        .expect("a map")
-        .encode();
-        for bodies in [
-            vec![small.clone(), large.clone()],
-            vec![large.clone(), small.clone()],
-        ] {
-            assert!(read_against(&fits_large, &bodies).is_ok(), "{bodies:?}");
-            let options: Vec<_> = bodies.into_iter().map(Some).collect();
-            assert!(
-                pick_against(vec![fits_large.clone()], &options).is_some(),
-                "{options:?}"
-            );
+        // A head about one entity names it `this`; one about two names
+        // every variable `~N`.
+        let one = variables(&["this", "~0", "~1"]);
+        let two = variables(&["~0", "~1", "~2"]);
+        let of_one = map_of(&[("this", "document"), ("~1", "layer")]);
+        let of_two = map_of(&[("~2", "title")]);
+        assert!(matches!(
+            read_map(&of_one, Some(&two)),
+            Err(SourceMapError::Unknown { name }) if name == "this"
+        ));
+        assert!(matches!(
+            read_map(&of_two, Some(&one)),
+            Err(SourceMapError::Unknown { name }) if name == "~2"
+        ));
+        let of_neither = map_of(&[("~7", "far")]);
+        for bodies in [[one.clone(), two.clone()], [two, one]] {
+            let held = bodies.clone().map(Some);
+            for map in [&of_one, &of_two] {
+                let read = SourceMap::decode(map);
+                assert_eq!(read_against(map, &bodies), read, "{bodies:?}");
+                assert_eq!(
+                    pick_against(vec![map.clone()], &held),
+                    read.ok(),
+                    "{bodies:?}"
+                );
+            }
+            assert!(matches!(
+                read_against(&of_neither, &bodies),
+                Err(SourceMapError::Unknown { name }) if name == "~7"
+            ));
+            assert_eq!(pick_against(vec![of_neither.clone()], &held), None);
         }
-        let fits_none = SourceMap::new([Name {
-            stored: "~7".into(),
-            written: "far".into(),
-        }])
-        .expect("a map")
-        .encode();
-        assert!(matches!(
-            read_against(&fits_none, &[small.clone(), large.clone()]),
-            Err(SourceMapError::Unknown { .. })
-        ));
-        assert!(pick_against(vec![fits_none], &[Some(small), Some(large)]).is_none());
-        assert!(matches!(
-            read_against(&fits_large, &[]),
-            Err(SourceMapError::Orphaned)
-        ));
+        assert_eq!(read_against(&of_one, &[]), Err(SourceMapError::Orphaned));
     }
 
     trait Smallest {

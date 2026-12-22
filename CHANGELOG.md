@@ -22,11 +22,10 @@ A rule is stored in its canonical spelling, which renames every
 variable but `this` to `~N`, so a refusal read from a stored body said
 `?~1` where its author wrote `?layer`. A rule now carries a source map
 of the names a refusal of it prints, written beside its body: one fact
-on the rule's own
-entity, `dialog.source/names`, whose value is bytes (the dag-cbor a
-rule's body is stored in, of a list of maps, each a name as stored,
-`stored`, and as written, `written`). Maps carry the names refusals
-print, names only, for now: the layer variable of a deduction's head
+on the rule's own entity, `dialog.source/names`, whose value is bytes
+(the dag-cbor a rule's body is stored in, of a list of maps, each a name
+as stored, `stored`, and as written, `written`). Maps carry the names
+refusals print, names only, for now: the layer variable of a deduction's head
 (`:in ?layer`), which a placed refusal names. No other report about a
 stored rule prints a variable, so every other rule writes no map, and
 its install costs what it did. A commit refuses such a deduction, so no
@@ -34,12 +33,12 @@ rule installed through this release's API stores a map: a commit's
 refusal reads the map the commit would write, a rule laid over a query
 writes its map into the query's overlay as an ordinary fact, read as a
 stored map is, and a stored map is one a peer or another release
-wrote. The map is no part of the rule's identity:
-the rule's `rule:` entity and body are what they were, and two documents
-writing one rule under different names write one rule holding two values
-of the attribute. It is read only where a refusal reaches a person. A name
-is a map of its own, and a reader passes over keys it does not know, so
-a later release can add a name a new report prints, or a span, without
+wrote. The map is no part of the rule's identity: the rule's `rule:`
+entity and body are what they were, and two documents writing one rule
+under different names write one rule holding two values of the
+attribute. It is read only where a refusal reaches a person. A name is a
+map of its own, and a reader passes over keys it does not know, so a
+later release can add a name a new report prints, or a span, without
 this one refusing the map.
 
 What this changes for you:
@@ -68,8 +67,8 @@ What this changes for you:
   decode, it names a variable the rule's body does not hold, or it sits
   on an entity holding no body that reads, `orphaned`), of the
   entity holding it and valued with why. A map that reads against any
-  of the bodies its entity holds is not reported. Such a map is passed over; the
-  rule runs as before.
+  of the bodies its entity holds is not reported. Such a map is passed
+  over; the rule runs as before.
 - Retracting a rule withdraws its maps in the same commit, by its
   statement or by its body alone (as `(retract rule:…)` does): once no
   body is left under the rule's entity, the commit withdraws every
@@ -81,8 +80,8 @@ What this changes for you:
   durable layer, and beside a rule's body or not, since no rule a commit
   accepts there carries a map. A channel is not checked: a rule written
   into one is the channel's data for a tick, runs nowhere, and lands with
-  the map its statement writes. `RuleFact` asserts a map
-  as an application's write and withdraws one as the engine's own.
+  the map its statement writes. `RuleFact` asserts a map as an
+  application's write and withdraws one as the engine's own.
 - New in `dialog_query::rule::source`: `SourceMap`, `Name`,
   `SourceMapError`, `body_variables`, and the attributes `names_attr`
   and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's
@@ -94,8 +93,8 @@ What this changes for you:
 
 - Additive. No rule a commit installs on this release stores a map; one
   a peer or another release stores is one more fact on the rule's own
-  entity. Nothing
-  stored is rewritten, no key changes and no rule's identity moves.
+  entity. Nothing stored is rewritten, no key changes and no rule's
+  identity moves.
 - An older replica holds no maps and reads as before, its refusals in
   stored names. Nothing to run.
 - An older release syncing a stored `dialog.source/names` fact ignores
