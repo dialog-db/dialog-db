@@ -47,8 +47,13 @@ What this changes for you:
   select as written.
 - `Error::Mistyped` for such a head fold gives the same kind as what the
   value is bound to, whatever order the premises that read it are in.
-  What `=` ties bind a variable to is not yet alike in every order
-  (#1202).
+  So does one for a rule's write, and for what a page's handler sends:
+  of several kinds its premises read the variable as that the claim does
+  not hold, the least by its written form is named. A rule writing `?n`
+  into a `text` claim, with `?n` read as `integer` and then as
+  `float32`, was refused for `integer`, and for `float32` with the two
+  reads swapped; it is refused for `float32` in both orders. What `=`
+  ties bind a variable to is not yet alike in every order (#1202).
 - The variants, `Error::Unsupported` and `Error::Mistyped`, are as
   before, and so is what is refused.
 

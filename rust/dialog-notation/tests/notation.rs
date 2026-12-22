@@ -5875,6 +5875,30 @@ fn it_refuses_a_head_fold_alike_whatever_order_a_blocking_premise_is_written_in(
     ])
 }
 
+/// The order of a tuple's items and of a formula's positions carries
+/// meaning, so premises alike but for it are of two forms: the one of the
+/// least form is quoted, and the two are not counted as one.
+#[dialog_common::test]
+fn it_tells_the_order_of_a_tuple_and_a_formula_apart_in_a_head_fold_refusal() -> Result<()> {
+    let read = "(?h :c/v* ?n)";
+    let cases = [
+        (
+            "(unless (?h :c/name [1 ?a]))",
+            "(unless (?h :c/name [?b 1]))",
+            "rows, and (unless (?h :c/name [1 ?a])) is none of these: ",
+        ),
+        (
+            "(1 < ?a)",
+            "(?b < 1)",
+            "rows, and (1 < ?a) reads a variable no other premise binds, ",
+        ),
+    ];
+    for (one, other, said) in cases {
+        assert_head_fold_refused_alike(&[(&[read, one, other], said)])?;
+    }
+    Ok(())
+}
+
 /// Several hundred premises alike are refused in time that does not run
 /// away with their number, and alike as written, backwards and renamed:
 /// comparisons of variables of their own, a chain of them, and ties of
@@ -5911,7 +5935,9 @@ fn it_refuses_a_head_fold_of_hundreds_of_alike_premises_promptly() -> Result<()>
             written.replace(HEAD_FOLD, &renamed_variables(HEAD_FOLD, &reversed))
         );
         // Far more than it takes, and far less than a refusal that
-        // compares each premise with every other in rounds.
+        // compares each premise with every other in rounds. That each
+        // variable is asked for once is counted beside `lift_head`, in
+        // `it_asks_once_whether_each_variable_of_a_head_fold_is_bound`.
         let taken = started.elapsed();
         assert!(taken.as_secs() < 10, "{form}: {taken:?}");
     }
@@ -5950,6 +5976,34 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
                 "{select}: {found:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A rule that writes a value its premises read as several kinds, more
+/// than one of which the written claim does not hold, is refused naming
+/// the same kind whatever order the premises are written in: the least
+/// by its written form.
+#[dialog_common::test]
+fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -> Result<()> {
+    const CLAIMS: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:d/f* float32) :xyz.d/f)
+         (claim (:o/t text) :xyz.o/t)";
+    for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
+        let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?,
+            &format!("{CLAIMS} {rule}"),
+        );
+        let found = checked
+            .refusals()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not refused: {rule}"))?;
+        assert!(
+            matches!(&found.refusal, Some(Error::Mistyped(mistyped))
+                if mistyped.bound == "float32" && mistyped.declared == "text" && !mistyped.folds),
+            "{rule}: {found:?}"
+        );
     }
     Ok(())
 }

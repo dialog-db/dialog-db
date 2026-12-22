@@ -509,12 +509,22 @@ fn settled(premise: &Syntax, premises: &[Syntax], bound: &mut BTreeMap<String, b
     })
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many times [`head_binds`] has read a select's premises for a
+    /// variable on this thread, which a test reads: the work a refusal
+    /// does over many premises.
+    static BINDINGS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether a premise among `premises` binds `variable` for a head fold: a
 /// read that does not fold naming it as its subject or in its value (not
 /// its layer), a formula making it, or an equality tying it to a value
 /// written out or to a variable such a read binds. An equality that only
 /// tests two variables nothing else binds binds neither.
 fn head_binds(variable: &str, premises: &[Syntax]) -> bool {
+    #[cfg(test)]
+    BINDINGS_ASKED.with(|asked| asked.set(asked.get() + 1));
     let read = |variable: &str| read_binds(variable, premises);
     if read(variable) {
         return true;
@@ -1421,5 +1431,46 @@ fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
                 .collect(),
         ),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{BINDINGS_ASKED, lift_head};
+    use crate::{Analyzer, Error, check, parse};
+
+    /// A head fold's refusal asks once of each variable whether a premise
+    /// binds it, however many premises name it: `?a` below is named by
+    /// every tie. Each asking reads every premise, so one for each
+    /// mention would take time that grows with the cube of the premises.
+    /// The askings are counted, as a clock would say what else the
+    /// machine does.
+    #[dialog_common::test]
+    fn it_asks_once_whether_each_variable_of_a_head_fold_is_bound() {
+        const TIES: usize = 40;
+        let mut analyzer = Analyzer::new().unwrap();
+        let checked = check(
+            &mut analyzer,
+            "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
+        );
+        assert_eq!(checked.refusals().count(), 0);
+        let ties: String = (0..TIES).map(|at| format!(" (?a = ?b{at})")).collect();
+        let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");
+        let tree = parse(&select).unwrap().remove(0);
+        let before = BINDINGS_ASKED.with(std::cell::Cell::get);
+        let lifted = lift_head(&tree, analyzer.relations(), &BTreeSet::new());
+        let asked = BINDINGS_ASKED.with(std::cell::Cell::get) - before;
+        let Err((_, error)) = lifted else {
+            panic!("not refused: {select}");
+        };
+        assert!(
+            matches!(&error, Error::Unsupported(why)
+                if why.contains("40 premises of the form `(? = ?)`")),
+            "{error:?}"
+        );
+        // `?a`, which no premise binds, so no tie's other side is asked.
+        assert_eq!(asked, 1);
     }
 }
