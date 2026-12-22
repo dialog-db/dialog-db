@@ -510,6 +510,25 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
     Ok(())
 }
 
+/// An equality with a list is checked alike whichever side is first.
+#[dialog_common::test]
+fn it_checks_an_equality_with_a_list_alike_on_either_side() -> Result<()> {
+    let analyzer = analyzer()?;
+    for tie in ["(?x = [1 2])", "([1 2] = ?x)"] {
+        let tied = [tie, "(?c :c/n ?n)"];
+        assert_accepted(&analyzer, &fold("n"), &tied)?;
+        let summed = [tie, "({:of ?x :with 1} math/sum ?n)", "(?c :c/n ?m)"];
+        assert_mistyped(
+            &analyzer,
+            &fold("i"),
+            &summed,
+            "({:of ?x :with 1} math/sum ?n)",
+            "a list",
+        )?;
+    }
+    Ok(())
+}
+
 /// A variable tied to hundreds of values, and arithmetic of it, is
 /// checked promptly: what it holds is kept once of each type, and what is
 /// written out is taken once of each kind. The limit is coarse.

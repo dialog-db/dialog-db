@@ -1305,10 +1305,21 @@ What this changes for you:
   held first, so one document was refused with another message from one
   run to the next.
 
-Not covered: what Dialog-DB's own type inference refuses still follows
-the order for some programs this check accepts, such as arithmetic over
-a variable tied to an integer and to a `text/length`
-([#1251](https://github.com/dialog-db/dialog-db/issues/1251)).
+- An `=` with a list reads alike whichever side the list is on. A
+  select whose head folds took `(?x = [1 2])` and refused
+  `([1 2] = ?x)` as `Error::Unsupported`.
+
+Not covered, and as before
+([#1251](https://github.com/dialog-db/dialog-db/issues/1251)):
+
+- What Dialog-DB's own type inference refuses still follows the order for
+  some programs this check accepts, such as arithmetic over a variable
+  tied to an integer and to a `text/length`.
+- Some refusals still say what is written first, for a program refused in
+  every order. A variable tied to an integer read and to a text read is
+  refused for either read; one tied to `"a"` and to `:todo` lists the two
+  as written; and `Error::Unlisted`, for a variable tied to two number
+  types and written into a listing, says either.
 
 Why: premises are a set and variables' names are the author's, so
 neither may change a verdict or a refusal. A tie and a direct read say
@@ -1331,7 +1342,9 @@ What this changes for you:
   relation by one rule. They share its plan, and two of them watched on
   one branch hold one laid rule between them.
 - Selects that answer differently fold different relations, those that
-  differ only in `1` and `1.0` among them.
+  differ only in `1` and `1.0` among them. Inside a list, a set or a map
+  a number has no type of its own here, so selects that differ only in
+  `[1 2]` and `[1.0 2]` fold one relation, where they folded two.
 - Two selects of one document that name two claims of one attribute, in
   a fold's head or in a plain select, are each answered. The second of
   two plain selects was taken for the first written again, and answered
