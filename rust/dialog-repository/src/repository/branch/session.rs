@@ -73,6 +73,7 @@ use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use std::future::ready;
+use std::mem::take;
 use std::str::from_utf8;
 
 /// A composable query over one or more lines (branches, snapshots)
@@ -187,6 +188,28 @@ impl Composite {
         Self {
             sources: vec![source],
             ..Self::default()
+        }
+    }
+
+    /// Read each durable layer of a stack's composite as `durables` hold
+    /// it. The composite reads the primary first and each durable layer
+    /// after it, in the layers' order.
+    pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
+        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
+            *source = durable.source();
+        }
+    }
+
+    /// Read none of `layers`, durable layers of a stack's composite: as the
+    /// stack does once it holds them no more.
+    pub(crate) fn drop_durables(&mut self, layers: &[Entity]) {
+        let named = take(&mut self.names);
+        let sources = take(&mut self.sources);
+        for (source, name) in sources.into_iter().zip(named) {
+            if !name.as_ref().is_some_and(|name| layers.contains(name)) {
+                self.sources.push(source);
+                self.names.push(name);
+            }
         }
     }
 
@@ -322,8 +345,11 @@ impl<'a> QueryLayer<'a> {
                 let unread = |error: crate::CommitError| {
                     DialogCorpusError::Storage(format!("layer resolution: {error}"))
                 };
-                layout.resolve(primary, store).await.map_err(unread)?;
-                let durables = layout.durables();
+                let durables = layout
+                    .resolve(primary, store)
+                    .await
+                    .map_err(unread)?
+                    .durables;
                 let (pinned, _) = durables.at(primary, store).await.map_err(unread)?;
                 Some((durables, pinned))
             }
@@ -475,7 +501,7 @@ pub(crate) fn shared_metadata(views: &[View<'_>], operator: &Capability<Operator
     // branch keeps it: deriving it hashes and base58-renders entities
     // and re-parses both DIDs each time.
     if let [view] = views
-        && let Some(branch) = view.branch()
+        && let Some(branch) = view.named()
     {
         return branch.layer_metadata(
             operator,
@@ -1650,9 +1676,9 @@ impl<'a> Reads<'a> {
             keys,
             order,
         } = self;
-        // Each stream's layer, as the index of its first stream: the
-        // merge tells the streams apart, and a row carries the index
-        // of its layer.
+        // Each stream's layer, as the index of its first stream: what
+        // the merge tells a claim of one layer from another's by, and
+        // what a row carries.
         let mut named: Vec<Entity> = Vec::new();
         let stamps: Vec<LayerIndex> = layers
             .into_iter()
@@ -1667,10 +1693,9 @@ impl<'a> Reads<'a> {
             )
             .map(|at| LayerIndex::try_from(at).expect("a read has fewer layers than u16::MAX"))
             .collect();
-        let rows = merge_grouped_in(streams, manifest, keys, order);
         Layered {
             layers: named,
-            rows: Box::pin(rows.map(move |row| row.map(|(view, index)| (view, stamps[index])))),
+            rows: merge_grouped_in(streams, stamps, manifest, keys, order),
         }
     }
 }
@@ -1682,7 +1707,8 @@ impl<'a> QueryEnv<'a> {
     /// per-query changes, which stand at no version. One fact can reach
     /// the merge from more than one stream (a value the line holds that
     /// the session overlay or a staged write holds too), and the merge
-    /// keeps the first stream's row of such a fact.
+    /// keeps the first stream's row of such a fact. A read that binds
+    /// each row's layer keeps the first within each layer.
     ///
     /// A read naming one layer (`in:` bound, [`Selector::layer`]) takes
     /// that layer's streams alone. Answered [`Named`], each stream comes
