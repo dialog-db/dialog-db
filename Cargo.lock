@@ -1591,6 +1591,7 @@ dependencies = [
  "dialog-corpus",
  "dialog-notation",
  "dialog-peer",
+ "dialog-query",
  "dialog-repository",
  "dialog-storage",
  "js-sys",

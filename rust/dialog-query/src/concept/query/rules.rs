@@ -532,7 +532,7 @@ impl ConceptRules {
             cost,
             binds: binds.clone(),
             env: scope.clone(),
-            proved: None,
+            ranges: None,
             viewed: None,
             narrowing: None,
         };

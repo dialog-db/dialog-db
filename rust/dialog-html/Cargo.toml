@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
+# The notation's test support, which these tests share, names its types.
+dialog-query = { workspace = true }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 anyhow = { workspace = true }
