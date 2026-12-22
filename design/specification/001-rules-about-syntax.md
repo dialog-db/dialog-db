@@ -302,6 +302,13 @@ every order of the forms.
 
 Open: the value of the bound on passes.
 
+Open: whether a form that a pass refuses, for an error or as ambiguous, gives
+its rules and claims to the next pass. If it does not, a rule that refuses the
+form which gave it makes the passes alternate, and the source text is refused
+at the bound, as the case "A source text whose rules do not settle is refused"
+states. If it does, and errors and ambiguity are judged on the last pass only,
+that source text is refused with the rule's own error.
+
 ## Expansion
 
 Expansion takes a form and the rules about syntax in force, and gives the core

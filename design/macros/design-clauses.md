@@ -286,6 +286,8 @@ Decided, Irakli (2026-12-22), on the two answers that met. To the session he had
 
 Taken by the session with it, to confirm: a rule that concludes an expansion may not negate `:syntax/expansion` either. It is the same turn, a rule that gives an expansion when there is none, and the algorithm already gave that negation only to rules that conclude an error or a warning. This answers finding 1 below.
 
+10. A correction by the session of what it told Irakli with the proposal above: "so the passes settle" was too strong. Barring a test of absence removes one cause of passes that alternate, not every cause. A rule that a source text gives can still refuse one of that source's own forms, by an error or by a second reading that makes it ambiguous, and the specification does not say whether a refused form gives its rules and claims to the next pass. The bound on passes catches it either way. It is an "Open:" note in the specification.
+
 Withdrawn by the session: that the fresh variable of a form inside could join two places of one rule. That needs one form of the same content in two scopes, where one name does no harm if the variables of a negation are its own.
 
 ## Worked examples: the prelude's macros under what is decided (agent's, to examine, 2026-12-22)
