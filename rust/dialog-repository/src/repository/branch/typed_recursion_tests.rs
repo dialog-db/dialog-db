@@ -553,23 +553,6 @@ async fn refused_scenario<S: PeerSpace>(
         )
         .await?,
     );
-    // A rule of another type concluding into a cycle's relation is
-    // refused even though it reads nothing on the cycle: the limit counts
-    // every rule concluding into the relation, as the fixpoint's join
-    // binds rows without checking their type. Issue #1200, which
-    // type-checks that join, flips this case to accepted.
-    named.push(
-        refused(
-            &repo,
-            operator,
-            "beside",
-            &[&i1, &i2, &r],
-            &[&t],
-            Some(&t),
-            [integer, text],
-        )
-        .await?,
-    );
     // The one rule giving `x/v` both types on its own cycle.
     named.push(
         refused(
@@ -584,6 +567,85 @@ async fn refused_scenario<S: PeerSpace>(
         .await?,
     );
     Ok(named)
+}
+
+/// The limit #1200 lifts, pinned: an integer cycle on `x/v` (I1, I2, R)
+/// and T, `x/v` as text from `x/s`, which reads nothing on the cycle.
+/// Every rule concluding into a cycle's relation counts toward its types,
+/// as the fixpoint's join binds a member table's rows without checking
+/// their type, so T beside the cycle is the refused shape. A commit of T
+/// over the cycle is refused naming T, and a commit of the cycle over T
+/// is refused too; neither writes anything. Issue #1200, which
+/// type-checks that join, flips both to accepted.
+async fn refused_beside_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<Vec<(usize, Type, Type)>> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let types = [Type::SignedInt, Type::String];
+    Ok(vec![
+        refused(
+            &repo,
+            operator,
+            "text-after",
+            &[&i1, &i2, &r],
+            &[&t],
+            Some(&t),
+            types,
+        )
+        .await?,
+        refused(
+            &repo,
+            operator,
+            "text-before",
+            &[&t],
+            &[&i1, &i2, &r],
+            None,
+            types,
+        )
+        .await?,
+    ])
+}
+
+/// The limit #1200 lifts, from peers: one writes the integer cycle I1,
+/// I2 and R, another, at a later edition, T beside it. Both replicas,
+/// which received them in opposite orders, set aside the same rules, by
+/// canonical identity, report each naming `x/v`, answer what is left as
+/// it would alone, and answer an unrelated read as before. Returns what
+/// is set aside.
+async fn peer_beside_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<Vec<Entity>> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let all = [&i1, &i2, &r, &t];
+    let replicas = arrived(&repo, operator, &[&i1, &i2, &r], &[&t]).await?;
+    let mut seen = Vec::new();
+    for (name, replica) in &replicas {
+        let aside = quarantined(&repo, operator, name, replica, &all).await?;
+        answers_as_left(
+            &repo,
+            operator,
+            name,
+            replica,
+            &all,
+            &aside,
+            &[
+                ("x/v", Some("integer:")),
+                ("x/v", Some("text:")),
+                ("x/v", None),
+                ("y/w", None),
+            ],
+        )
+        .await?;
+        seen.push(aside);
+    }
+    assert_eq!(seen[0], seen[1], "both replicas set aside the same rules");
+    Ok(seen.swap_remove(0))
 }
 
 /// A read a subscription follows: the relation, the type it is read
@@ -1092,6 +1154,34 @@ macro_rules! cases {
                 for order in [Order::Reversed, Order::Renamed] {
                     let other = refused_scenario(&session, &peer, order).await?;
                     assert_eq!(written, other, "{order:?} changed a refusal");
+                }
+                Ok(())
+            }
+
+            // Pins the limit issue #1200 lifts: flip both tests to
+            // accepted there.
+            #[dialog_common::test]
+            async fn it_refuses_a_rule_of_another_type_concluding_into_a_cycles_relation()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                let written = refused_beside_scenario(&session, &peer, Order::Written).await?;
+                for order in [Order::Reversed, Order::Renamed] {
+                    let other = refused_beside_scenario(&session, &peer, order).await?;
+                    assert_eq!(written, other, "{order:?} changed a refusal");
+                }
+                Ok(())
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_aside_a_peers_rule_of_another_type_concluding_into_a_cycles_relation()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                let written = peer_beside_scenario(&session, &peer, Order::Written).await?;
+                for order in [Order::Reversed, Order::Renamed] {
+                    let other = peer_beside_scenario(&session, &peer, order).await?;
+                    assert_eq!(written, other, "{order:?} changed what is set aside");
                 }
                 Ok(())
             }

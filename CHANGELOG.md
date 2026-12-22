@@ -68,7 +68,8 @@ What this changes for you:
   puts a relation in the refused shape is refused,
   `CommitError::InvalidRule` with `RuleError::TypedRecursion`, and writes
   nothing. Only a commit writing a rule whose body reads a relation some
-  rule derives is analysed for it.
+  rule derives, or that concludes a relation some rule already derives,
+  is analysed for it.
 - A rule laid over a query (`QueryLayer::with`) that puts a relation in
   that shape fails the query, `EvaluationError::RefusedRule` with the
   `typed-recursion: …` reason, as a commit of it is refused.
@@ -119,6 +120,17 @@ apart (C5-2b), a cycle takes one.
   in the refused shape, which it sets aside and reports as
   `typed-recursion`. `Unlike` was added after the last release and never
   shipped.
+- A replica that already stores rules putting a relation on a cycle
+  under two types (an older release accepted them at the commit, or a
+  peer synced them) opens under this release as before. The analysis
+  sets aside the rule of least canonical identity among those typing the
+  relation on the cycle, again until the cycle types it once, and
+  reports each under `dialog.rule/quarantined` and `dialog.rule/error`
+  as `typed-recursion: …`; every other rule and fact answers as before.
+  The rules stay stored: nothing is retracted or rewritten, and a rule
+  set aside answers again once the rules beside it no longer put the
+  relation in the refused shape (or once C5-2b lifts the refusal).
+  Nothing has to be run.
 - An older release reading what this one writes finds rules by
   relation alone, as it always did: it mixes two typed rules of one
   relation in one read, a typed read dropping the values its type does

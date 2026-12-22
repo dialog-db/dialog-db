@@ -4235,10 +4235,16 @@ impl<'a> QueryEnv<'a> {
     /// ([`typed_recursions`](Self::typed_recursions)): the attribute each
     /// rule concludes, of each rule whose body reads a relation some rule
     /// derives, here ([`rules_derive`](Self::rules_derive)) or among
-    /// `rules`. A rule reading only what no rule derives is on no cycle,
-    /// and a commit writing only such rules asks for no analysis. Each
-    /// relation the rules read is asked once; the relations derived here
-    /// are gathered whole only where a rule reads a keyed collection.
+    /// `rules`, and of each rule concluding a relation some rule here
+    /// derives already. A rule reading only what no rule derives is on no
+    /// cycle, but it may conclude into a relation one is on, and every
+    /// rule concluding into a cycle's relation counts toward its types
+    /// (the fixpoint's join binds a member table's rows without checking
+    /// their type; issue #1200 lifts that). A commit writing only rules
+    /// that read nothing derived, into relations no rule here derives,
+    /// asks for no analysis. Each relation the rules read or conclude is
+    /// asked once; the relations derived here are gathered whole only
+    /// where a rule reads or concludes a keyed collection.
     pub(crate) async fn recursion_roots(
         &self,
         rules: &[DeductiveRule],
@@ -4267,11 +4273,29 @@ impl<'a> QueryEnv<'a> {
                 derived_here.insert(name);
             }
         }
-        // No rule reads what a rule derives: none is on a cycle.
-        if derived_here.is_empty() && !reads_written && !reads_collection {
+        // The relations the rules conclude that rules here derive
+        // already: a cycle of those may run through them.
+        let mut concluded_here: HashSet<&str> = HashSet::new();
+        for &name in &written {
+            if derived_here.contains(name) {
+                concluded_here.insert(name);
+            } else if let Ok(relation) = name.parse::<CorpusRelation>()
+                && self.rules_derive(&relation).await?
+            {
+                concluded_here.insert(name);
+            }
+        }
+        // No rule reads what a rule derives, nor concludes into it: none
+        // is on a cycle, nor on a cycle's relation.
+        if derived_here.is_empty()
+            && concluded_here.is_empty()
+            && !reads_written
+            && !reads_collection
+            && !collects
+        {
             return Ok(Vec::new());
         }
-        let derivations = match reads_collection {
+        let derivations = match reads_collection || collects {
             true => Some(self.derivations().await?),
             false => None,
         };
@@ -4287,8 +4311,20 @@ impl<'a> QueryEnv<'a> {
         };
         let mut seen: HashSet<Entity> = HashSet::new();
         let mut roots = Vec::new();
+        let concluded = |the: &The| match the {
+            The::Relation(named) => concluded_here.contains(named.as_str()),
+            The::Collection { .. } => derivations
+                .as_ref()
+                .is_some_and(|derivations| derives(derivations, the)),
+        };
         for rule in rules {
-            if !ProgramAnalysis::reads_derived(rule, &relation, &derived) {
+            if !ProgramAnalysis::reads_derived(rule, &relation, &derived)
+                && !rule
+                    .conclusion()
+                    .with()
+                    .iter()
+                    .any(|(_, field)| concluded(field.the()))
+            {
                 continue;
             }
             for (_, field) in rule.conclusion().with().iter() {

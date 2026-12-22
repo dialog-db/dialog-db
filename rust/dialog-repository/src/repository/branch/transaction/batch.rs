@@ -1547,7 +1547,9 @@ where
                 ))
             })
         };
-        drop(typed);
+        if let Some(typed) = typed {
+            typed.await?;
+        }
     }
     // The layers a write named for them (`in:`) can land in: the
     // stack's, its own `session:` among them, and any session layer it
@@ -1888,7 +1890,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// ([`QuarantineReason::TypedRecursion`])
 /// that it does not set aside without the commit. Nothing of the commit
 /// is written. Only a commit writing a rule that reads a relation some
-/// rule derives is analysed: a rule reading none is on no cycle.
+/// rule derives, or concludes one some rule already derives, is
+/// analysed: a rule doing neither is on no cycle, nor on a cycle's
+/// relation.
 async fn refuse_typed_recursion(
     composite: &Composite,
     metadata: Ephemeral,
