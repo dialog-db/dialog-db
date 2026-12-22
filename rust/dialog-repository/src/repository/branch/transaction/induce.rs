@@ -107,7 +107,7 @@ use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
-use crate::rules::error::{Held, set_aside_cell};
+use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -121,12 +121,14 @@ use std::sync::LazyLock;
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
 /// a rule derived that was set aside rather than written, each the rule
-/// and why ([`set_aside_derived`]).
+/// and why ([`set_aside_derived`]), and what the rules asserted into the
+/// durable layers ([`Held::durable`]).
 pub(crate) type Induced = (
     Changes,
     Vec<Vec<(Entity, Changes)>>,
     u32,
     Vec<(Entity, String)>,
+    Vec<Derived>,
 );
 
 /// Round bound for the induction loop: a cascade still emitting
@@ -227,8 +229,9 @@ where
     let mut aside: Vec<(Entity, String)> = Vec::new();
     // The deductions the rounds' reads left out for lying in no one layer.
     let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
+    let mut asserted: Vec<Derived> = Vec::new();
     if stimulus.is_empty() {
-        return Ok((induced, ticks, 0, aside));
+        return Ok((induced, ticks, 0, aside, asserted));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -328,6 +331,7 @@ where
             ticks = Vec::new();
             aside = Vec::new();
             unplaced.clear();
+            asserted = Vec::new();
             round = 0;
             continue;
         }
@@ -590,6 +594,23 @@ where
             if !derived.is_empty() || !emitted.is_empty() {
                 contributed.insert(entity.clone());
             }
+            if let Some(held) = layers
+                && !held.durable.is_empty()
+            {
+                asserted.extend(
+                    derived
+                        .iter_in()
+                        .filter(|(layer, _, _, change)| {
+                            matches!(change, Change::Assert(..)) && held.durable.contains(layer)
+                        })
+                        .map(|(layer, of, the, _)| Derived {
+                            rule: entity.clone(),
+                            the: the.clone(),
+                            of: of.clone(),
+                            layer: layer.clone(),
+                        }),
+                );
+            }
             absorb(&mut novelty, derived);
             absorb(&mut held_claims, held);
             absorb(&mut emitted_transients, emitted);
@@ -663,7 +684,7 @@ where
         let rule = unplaced.rule.clone()?;
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
-    Ok((induced, ticks, round, aside))
+    Ok((induced, ticks, round, aside, asserted))
 }
 
 /// Merge one firing's `firing` into the round's `round`. A round where
@@ -965,13 +986,7 @@ impl StackContext {
                 .repin(base.map(|head| &head.tree), crate::erased(env))
                 .await?;
             self.durables = self.state.lines(&pinned);
-            // The composite reads the primary first and each durable
-            // layer after it, in the layers' order.
-            for (at, durable) in self.durables.iter().enumerate() {
-                if let Some(source) = self.composite.sources.get_mut(at + 1) {
-                    *source = durable.source();
-                }
-            }
+            self.composite.read_durables(&self.durables);
             self.pinned = pinned;
         }
     }

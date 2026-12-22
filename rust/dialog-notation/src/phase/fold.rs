@@ -74,6 +74,114 @@ pub(crate) struct Lifted {
     pub transient: bool,
 }
 
+/// Give the relation a select's head fold is laid in its name, by what
+/// it folds. `fold` is the fold's domain as [`lift_head`] named it, by
+/// the select's place, `the` the relation the select answers it as,
+/// `claim` the fold's claim, `laid` its rules, resolved, and `select` the
+/// select, lowered: each is renamed in place, and the fold's domain is
+/// given back.
+///
+/// The name is a hash of `the`, the claim, which holds the head's type
+/// and its word, and the rule in its canonical spelling, each with the
+/// fold's own domain held out. The spelling is the one that tells apart
+/// whatever answers differently
+/// ([`exact_spelling`](dialog_query::DeductiveRule::exact_spelling)), and
+/// not the identity, which holds `1` and `1.0` as one though a read by
+/// each answers differently (#1145): two selects that answer differently
+/// fold two relations. A rule that does not compile has no spelling and
+/// the select is refused where it is compiled, so the name only has to
+/// follow no order.
+pub(crate) fn named(
+    fold: &str,
+    the: &str,
+    claim: &mut Syntax,
+    laid: &mut [Syntax],
+    select: Option<&mut Syntax>,
+    relations: &Relations,
+) -> Result<String, Error> {
+    let held_out = |tree: &Syntax| redomained(tree.clone(), fold, HEAD_FOLDED);
+    // The claim reads the relation by its short name as well.
+    let claimed = |claim: &Syntax, domain: &str| {
+        redomained(
+            redomained(claim.clone(), fold, domain),
+            &short(fold),
+            &short(domain),
+        )
+    };
+    let functional = relations.functional();
+    let mut bodies = Vec::new();
+    for rule in laid.iter() {
+        let steps =
+            super::compile::compiled_with(&held_out(rule), &Default::default(), &functional);
+        bodies.extend(steps.into_iter().flatten().filter_map(|step| match step {
+            crate::Step::Deduce(rule) => {
+                Some(rule.exact_spelling().unwrap_or_else(|| rule.encode()))
+            }
+            _ => None,
+        }));
+    }
+    bodies.sort();
+    let framed = data::list(
+        [
+            data::text("select"),
+            data::text(the),
+            data::text(claimed(claim, HEAD_FOLDED).to_string()),
+        ]
+        .into_iter()
+        .chain(bodies.into_iter().map(dialog_corpus::Value::Bytes)),
+    )?;
+    let domain = hashed_in(HEAD_FOLDED, &framed);
+    *claim = claimed(claim, &domain);
+    for tree in laid.iter_mut().chain(select) {
+        *tree = redomained(std::mem::replace(tree, Syntax::Blank), fold, &domain);
+    }
+    Ok(domain)
+}
+
+/// `tree` with `from` read as `to` in each name it holds: the domain of a
+/// fold, which no document can write, in a resolved form.
+fn redomained(tree: Syntax, from: &str, to: &str) -> Syntax {
+    let named = |name: &str| name.contains(from).then(|| name.replace(from, to));
+    match tree {
+        Syntax::Reference(name) => Syntax::Reference(named(&name).unwrap_or(name)),
+        Syntax::Constant(_) => tree
+            .as_label()
+            .and_then(named)
+            .and_then(|name| data::entity(&format!("{name}:")).ok())
+            .map_or(tree, Syntax::Constant),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(redomained(*operator, from, to)),
+            crate::syntax::Parameters {
+                items: operand
+                    .items
+                    .into_iter()
+                    .map(|item| redomained(item, from, to))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .into_iter()
+                    .map(|(label, term)| {
+                        (named(&label).unwrap_or(label), redomained(term, from, to))
+                    })
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (redomained(key, from, to), redomained(value, from, to)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .into_iter()
+                .map(|item| redomained(item, from, to))
+                .collect(),
+        ),
+        Syntax::Variable(_) | Syntax::Blank => tree,
+    }
+}
+
 /// The aggregator a read's term applies and the variable it binds:
 /// `(count ?n)` is `count` and `n`.
 fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
@@ -644,10 +752,14 @@ fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
 /// and reads `(?t :fold-<hash>/max* (max ?m))`, an election over the
 /// rows' values, beside the premises as written, reported as `:out/m`. The head's
 /// relation is not read: it names what the select answers, and its claim
-/// gives the fold its type. The relation is named by a hash of the whole
-/// select, so two selects fold two rules. `None` for any other form.
+/// gives the fold its type. Here the relation is named by `at`, the
+/// select's place in the document, which tells the document's folds
+/// apart until the premises are resolved; it is then named by what it
+/// folds ([`named`]), so two selects of one meaning fold one rule.
+/// `None` for any other form.
 fn lift_head(
     tree: &Syntax,
+    at: usize,
     relations: &Relations,
     defined: &BTreeSet<String>,
 ) -> Result<Option<Lifted>, Refusal> {
@@ -864,9 +976,8 @@ fn lift_head(
     }
     let framed = data::list([
         data::text("select"),
-        data::text(word),
-        data::text(&claim.the),
-        data::text(tree.to_string()),
+        data::text("at"),
+        data::text(at.to_string()),
     ])
     .map_err(refuse)?;
     let attribute = format!("{}/{word}", hashed_in(HEAD_FOLDED, &framed));
@@ -927,17 +1038,19 @@ fn lift_head(
 
 /// `tree` with each read folding in its term read from the fold's
 /// relation, and that relation's claim and rule; `None` where no read of
-/// it folds. `display` is as [`reads_a_fold`] takes it.
+/// it folds. `at` is the place of `tree` in its document, and `display`
+/// is as [`reads_a_fold`] takes it.
 pub(crate) fn lift(
     tree: &Syntax,
+    at: usize,
     relations: &Relations,
     display: &dyn Fn(&str) -> bool,
     defined: &BTreeSet<String>,
 ) -> Result<Option<Lifted>, Refusal> {
-    if let Some(lifted) = lift_head(tree, relations, defined)? {
+    if let Some(lifted) = lift_head(tree, at, relations, defined)? {
         return Ok(Some(lifted));
     }
-    let Some((at, written)) = written_premises(tree, display) else {
+    let Some((held, written)) = written_premises(tree, display) else {
         return Ok(None);
     };
     // A fold a read evaluated directly folds, a `select`'s or a rule's
@@ -952,13 +1065,13 @@ pub(crate) fn lift(
     );
     let operand = tree.operand().cloned().unwrap_or_default();
     let base = Path::new();
-    let from = match at {
+    let from = match held {
         Premises::Items(from) => from,
         Premises::When => 0,
     };
     let place = |index: usize| -> Path {
         let mut path = base.clone();
-        if let Premises::Items(_) = at {
+        if let Premises::Items(_) = held {
             path.push(Segment::Item(from + index));
         }
         path
@@ -1042,7 +1155,7 @@ pub(crate) fn lift(
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.
-        let reported = matches!(at, Premises::Items(0)) && index == 0;
+        let reported = matches!(held, Premises::Items(0)) && index == 0;
         if !folding.grouped || reported {
             premises.push(folding.read(&folding.out).map_err(refuse)?);
         }
@@ -1051,7 +1164,7 @@ pub(crate) fn lift(
         }
     }
     let mut operand = operand;
-    match at {
+    match held {
         Premises::Items(from) => {
             operand.items.truncate(from);
             operand.items.extend(premises);
@@ -1382,7 +1495,7 @@ fn blocked(premises: &[Syntax], mut blocks: impl FnMut(&Syntax) -> bool) -> Opti
 /// several ([`super::read::several`]), in the order of their own such
 /// forms, at every depth. The order of a tuple and of a formula's
 /// positions is kept.
-fn unnamed(tree: &Syntax) -> Syntax {
+pub(super) fn unnamed(tree: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(_) => Syntax::Variable(String::new()),
         Syntax::Application(operator, operand) => {
@@ -1481,7 +1594,7 @@ mod tests {
         let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");
         let tree = parse(&select).unwrap().remove(0);
         let before = BINDINGS_ASKED.with(std::cell::Cell::get);
-        let lifted = lift_head(&tree, analyzer.relations(), &BTreeSet::new());
+        let lifted = lift_head(&tree, 0, analyzer.relations(), &BTreeSet::new());
         let asked = BINDINGS_ASKED.with(std::cell::Cell::get) - before;
         let Err((_, error)) = lifted else {
             panic!("not refused: {select}");

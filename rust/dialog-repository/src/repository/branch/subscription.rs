@@ -1065,11 +1065,17 @@ where
             + ConditionalSync
             + 'static,
     {
-        let current = self.branch.revision();
         // What each layer name stands for, resolved where `current` and
         // the primary's session store stand: a resolution that changed
-        // re-evaluates, whatever else moved.
-        let generation = self.resolve(env, current.as_ref()).await?;
+        // re-evaluates, whatever else moved. When the head moved while it
+        // was read, and the stack holds what the new one declares, the
+        // poll begins again at that head.
+        let (current, generation) = loop {
+            let current = self.branch.revision();
+            if let Some(generation) = self.resolve(env, current.as_ref()).await? {
+                break (current, generation);
+            }
+        };
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
         // A session layer the stack created since the last poll, by the
@@ -1223,22 +1229,23 @@ where
     /// Resolve the stack's layer names again where `head`, the primary's
     /// head this poll reads, and the primary's session store stand, when
     /// the stack last resolved them elsewhere, and answer the generation
-    /// of its layers (see [`layout`](crate::stack::layout)). A comparison
-    /// of two trees and of two sequences when nothing moved; nothing
-    /// without a stack.
+    /// of its layers (see [`layout`](crate::stack::layout)); `None` when
+    /// the primary has left `head`, and the stack holds what a later one
+    /// declares. A comparison of two trees and of two sequences when
+    /// nothing moved; nothing without a stack.
     async fn resolve<Env: crate::OpenStackEnv>(
         &self,
         env: &Env,
         head: Option<&Revision>,
-    ) -> Result<u64, EvaluationError> {
+    ) -> Result<Option<u64>, EvaluationError> {
         let Some(stack) = &self.stack else {
-            return Ok(0);
+            return Ok(Some(0));
         };
-        stack
+        let resolved = stack
             .resolve_at(head, env)
             .await
             .map_err(|error| EvaluationError::Store(format!("layer resolution: {error}")))?;
-        Ok(stack.generation())
+        Ok(resolved.held.then(|| stack.generation()))
     }
 
     /// Read the stack's durable layers again where `head`, the primary's

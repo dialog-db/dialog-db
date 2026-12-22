@@ -31,7 +31,7 @@ pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
+use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes, exact_writes};
 use crate::rule::reference;
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
@@ -884,6 +884,23 @@ impl DeductiveRule {
         }
         let holds_pattern = pattern::held(self.analysis.premises()).is_some();
         body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
+    }
+
+    /// The rule's body in a canonical spelling that tells apart whatever
+    /// answers differently, encoded: what names something by what a rule
+    /// answers. The same bytes for every order of the premises, every
+    /// naming of the variables and either way of writing an equality.
+    ///
+    /// It is not what the identity hashes: an identity holds a number
+    /// constant of a premise as the value it is, so `1` and `1.0` spell
+    /// one rule, whose stored body ([`encode`](Self::encode)) keeps the
+    /// types it was written with, in the order they were written in where
+    /// nothing else tells two premises apart. A number a head writes is
+    /// the value it is here too. `None` for a folding rule, and for one
+    /// too symmetric to be labelled so.
+    pub fn exact_spelling(&self) -> Option<Vec<u8>> {
+        let spelling = self.canonical_spelling();
+        exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
     }
 
     /// This rule's content-addressed identity: `rule:` and the base58 of

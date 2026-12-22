@@ -2016,8 +2016,15 @@ pub(crate) fn variable_types(
     }
     claimed_kinds
         .into_iter()
-        .map(|(name, kinds)| (name, narrowest_numbers(held(kinds))))
+        .map(|(name, kinds)| (name, met_types(kinds)))
         .collect()
+}
+
+/// `kinds`, what the premises binding one value give it, as the value
+/// holds them: a value of each ([`held`]), the number types kept to the
+/// narrowest ([`narrowest_numbers`]).
+pub(crate) fn met_types(kinds: Vec<Type>) -> Vec<Type> {
+    narrowest_numbers(held(kinds))
 }
 
 /// `kinds`, the types of the reads of one value, with the number types

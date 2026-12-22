@@ -231,7 +231,9 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
 }
 
 /// The input, the name and the output of a formula or a constraint
-/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`.
+/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`. A
+/// list is the input of an equality alone, whose sides say one thing
+/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`.
 pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let Syntax::Application(input, operand) = tree else {
         return None;
@@ -246,6 +248,7 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
             Some((&**input, name.as_str(), output))
         }
+        Syntax::Tuple(_) if name == "=" => Some((&**input, name.as_str(), output)),
         _ => None,
     }
 }

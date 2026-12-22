@@ -878,6 +878,36 @@ pub(crate) struct Held<'a> {
     /// not hold yet creates it: through a stack it does, and on a branch
     /// alone nothing does.
     pub(crate) creates: bool,
+    /// The durable layers of `layers`. What a rule asserts into one is
+    /// noted ([`Derived`]), since the commit may turn out to withdraw it.
+    pub(crate) durable: &'a [Entity],
+}
+
+/// An assertion a rule derived into a durable layer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Derived {
+    pub(crate) rule: Entity,
+    pub(crate) the: Relation,
+    pub(crate) of: Entity,
+    pub(crate) layer: Entity,
+}
+
+impl Derived {
+    /// Why no read answers what the rule derived, where the commit leaves
+    /// the layer withdrawn. The assertion is in the layer, and is read once
+    /// the layer is declared again.
+    pub(crate) fn hidden(&self) -> String {
+        let Derived {
+            rule,
+            the,
+            of,
+            layer,
+        } = self;
+        format!(
+            "rule {rule} derived {the} of {of} into {layer}, whose declaration the commit \
+             withdraws: no read answers it until the layer is declared again"
+        )
+    }
 }
 
 /// The relation a rule body is stored under, built once.
