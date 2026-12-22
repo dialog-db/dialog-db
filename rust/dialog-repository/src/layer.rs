@@ -106,6 +106,12 @@ use futures_util::{Stream, StreamExt, stream};
 /// whatever the order of the inputs: an election over the rows weighs the
 /// claim at its newest version. Among copies that stand equal it is the one
 /// of the first input.
+///
+/// This holds where the inputs order a run alike, as inputs under one
+/// manifest do. Under [`MergeKeys::Fields`] an input may order the values of
+/// a run otherwise, and copies are compared only while each stands at the
+/// head of its input: a copy that comes to the head later is dropped,
+/// however high it stands.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,

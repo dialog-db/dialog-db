@@ -8,6 +8,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::history::HistorySelector;
 use dialog_corpus::{Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -16,9 +17,11 @@ use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Term,
+    AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Premise,
+    Proposition, Term,
 };
-use serde_json::json;
+use futures_util::TryStreamExt as _;
+use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -343,99 +346,355 @@ async fn it_elects_at_the_newest_copy_of_a_claim_on_the_filesystem() -> Result<(
     elects_at_the_newest_copy(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// `doc/tag` of an entity is its `doc/label`: a rule that derives the
-/// relation the test writes, so a write of it is settled against what every
-/// layer holds.
-fn labelling() -> Result<DeductiveRule> {
-    let var = |name: &str| json!({ "?": { "name": name } });
-    let rule: DeduceDescriptor = serde_json::from_value(json!({
-        "deduce": [{
-            "attribute": { "the": "doc/tag", "cardinality": "one" },
-            "of": var("this"),
-            "is": var("label")
-        }],
-        "when": [{
-            "assert": { "the": { "symbol:": "doc/label" }, "cardinality": "one" },
-            "where": { "of": var("this"), "is": var("label") }
-        }]
-    }))?;
-    Ok(rule.compile()?)
+/// The relation a program writes: an attribute, or an entry of a keyed
+/// collection.
+#[derive(Debug, Clone, Copy)]
+enum Cell {
+    Attribute,
+    Entry,
 }
 
-/// A single-valued write into the primary succeeds the claim a read
-/// returns, and so withdraws the primary's copy of it, when a durable layer
-/// holds a newer copy: with a rule deriving the relation and with none.
-async fn succeeds_the_claim_read<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
-    let env = &peers.0;
-    for deriving in [false, true] {
-        for between in [false, true] {
-            let stack = stack(&peers).await?;
-            if deriving {
-                stack.assert(labelling()?).perform(env).await?;
-            }
-            stack
-                .assert(tagged("x", "memory:", true))
-                .perform(env)
-                .await?;
-            // Past every edition of the primary.
-            for pad in 0..8 {
-                let pad = dialog_query::the!("doc/pad")
-                    .of(entity("doc:1"))
-                    .is(pad.to_string())
-                    .at(entity("memory:notes"));
-                stack.assert(pad).perform(env).await?;
-            }
-            if between {
-                stack
-                    .assert(tagged("y", "memory:notes", true))
-                    .perform(env)
-                    .await?;
-            }
-            stack
-                .assert(tagged("x", "memory:notes", true))
-                .perform(env)
-                .await?;
-            stack
-                .assert(AttributeStatement {
-                    the: Relation::from("doc/tag".parse::<dialog_corpus::Relation>()?),
-                    of: entity("doc:1"),
-                    is: Value::String("w".into()),
-                    cardinality: Some(Cardinality::One),
-                })
-                .perform(env)
-                .await?;
+impl Cell {
+    fn relation(self) -> Result<dialog_corpus::Relation> {
+        Ok(match self {
+            Cell::Attribute => "doc/tag",
+            Cell::Entry => "doc.tags/a",
+        }
+        .parse()?)
+    }
 
-            let context = format!("deriving {deriving}, between {between}");
-            for (layer, held) in [
-                ("memory:", vec!["w"]),
-                (
-                    "memory:notes",
+    /// The attribute a rule names the relation by.
+    fn attribute(self) -> Json {
+        match self {
+            Cell::Attribute => json!("doc/tag"),
+            Cell::Entry => json!({ "domain": "doc.tags", "keyed": "dictionary" }),
+        }
+    }
+
+    /// A rule deriving the relation from facts no program writes, so that a
+    /// write of it is settled against what every layer holds.
+    fn deriving(self) -> Result<DeductiveRule> {
+        let mut head = json!({
+            "attribute": { "the": self.attribute(), "cardinality": "one" },
+            "of": var("this"),
+            "is": var("label")
+        });
+        let mut when = vec![json!({
+            "assert": { "the": { "symbol:": "doc/label" }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("label") }
+        })];
+        if let Cell::Entry = self {
+            head["key"] = var("key");
+            when.push(json!({
+                "assert": { "the": { "symbol:": "doc/key" }, "cardinality": "one" },
+                "where": { "of": var("this"), "is": var("key") }
+            }));
+        }
+        let rule: DeduceDescriptor =
+            serde_json::from_value(json!({ "deduce": [head], "when": when }))?;
+        Ok(rule.compile()?)
+    }
+
+    /// A rule that writes the relation of a command's target as the
+    /// command's text into `layer`, by `polarity`.
+    fn writing(self, polarity: &str, layer: &str) -> Result<InductiveRule> {
+        let mut with = json!({
+            "text": { "the": "cmd.write/text", "as": "Text" },
+            "target": { "the": "cmd.write/target", "as": "Entity" }
+        });
+        let mut bound = json!({
+            "this": var("command"),
+            "text": var("tag"),
+            "target": var("this")
+        });
+        if let Cell::Entry = self {
+            with["key"] = json!({ "the": "cmd.write/key", "as": "Text" });
+            bound["key"] = var("tag/key");
+        }
+        Ok(serde_json::from_value(json!({
+            polarity: { "with": { "tag": {
+                "the": self.attribute(), "as": "Text", "cardinality": "one", "in": layer
+            } } },
+            "when": [{ "assert": { "with": with }, "where": bound }]
+        }))?)
+    }
+}
+
+fn var(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+/// How a program writes: by the commit itself, or by a rule a command
+/// fires.
+#[derive(Debug, Clone, Copy)]
+enum Writer {
+    Commit,
+    Rule,
+}
+
+/// `the` of `doc:1` as `tag`, written into `layer`.
+fn written(
+    the: &dialog_corpus::Relation,
+    tag: &str,
+    layer: &str,
+    cardinality: Cardinality,
+    asserted: bool,
+) -> Changes {
+    let row = AttributeStatement {
+        the: Relation::from(the.clone()),
+        of: entity("doc:1"),
+        is: Value::String(tag.into()),
+        cardinality: Some(cardinality),
+    }
+    .at(entity(layer));
+    let mut changes = Changes::new();
+    if asserted {
+        row.assert(&mut changes);
+    } else {
+        row.retract(&mut changes);
+    }
+    changes
+}
+
+/// The tags `layer` holds, sorted.
+async fn held<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+    the: &dialog_corpus::Relation,
+    layer: &str,
+) -> Result<Vec<String>> {
+    let read = AttributeQuery::new(
+        Term::<Relation>::from(Relation::from(the.clone())),
+        Term::from(entity("doc:1")),
+        Term::<Any>::from(&Term::<String>::var("tag")),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )
+    .with_layer(Term::Constant(Value::Entity(entity(layer))));
+    let query = PremiseQuery::new(vec![Premise::Assert(Proposition::from(read))], ["tag"])?;
+    let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+    Ok(spelled(&rows, None)
+        .into_iter()
+        .map(|row| row.split('/').next().unwrap_or_default().to_string())
+        .collect())
+}
+
+/// A write into one layer acts on that layer's copy of a claim, when
+/// another layer holds a newer copy of it: a single-valued write withdraws
+/// it and a retraction takes it out, and the other layer keeps its own. By
+/// the commit or by a rule, on an attribute or an entry of a collection,
+/// with and without a rule deriving the relation.
+async fn acts_on_its_own_copy<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong = Vec::new();
+    for cell in [Cell::Attribute, Cell::Entry] {
+        let the = cell.relation()?;
+        for (target, other) in [("memory:", "memory:notes"), ("memory:notes", "memory:")] {
+            for (writer, asserting, deriving, between) in [Writer::Commit, Writer::Rule]
+                .into_iter()
+                .flat_map(|writer| {
+                    (0..8).map(move |n| (writer, n & 1 == 0, n & 2 == 0, n & 4 == 0))
+                })
+            {
+                let stack = stack(&peers).await?;
+                if deriving {
+                    stack.assert(cell.deriving()?).perform(env).await?;
+                }
+                if let Writer::Rule = writer {
+                    let polarity = if asserting { "assert!" } else { "retract!" };
+                    stack
+                        .assert(cell.writing(polarity, target)?)
+                        .perform(env)
+                        .await?;
+                }
+                let many = |tag, layer| written(&the, tag, layer, Cardinality::Many, true);
+                stack.assert(many("x", target)).perform(env).await?;
+                // Past every edition of the layer written into.
+                for pad in 0..8 {
+                    let pad = dialog_query::the!("doc/pad")
+                        .of(entity("doc:1"))
+                        .is(pad.to_string())
+                        .at(entity(other));
+                    stack.assert(pad).perform(env).await?;
+                }
+                if between {
+                    stack.assert(many("y", other)).perform(env).await?;
+                }
+                stack.assert(many("x", other)).perform(env).await?;
+
+                let tag = if asserting { "w" } else { "x" };
+                match writer {
+                    Writer::Commit => {
+                        let changes = written(&the, tag, target, Cardinality::One, asserting);
+                        stack.assert(changes).perform(env).await?;
+                    }
+                    Writer::Rule => {
+                        let command = entity("cmd:1");
+                        stack
+                            .transaction()
+                            .dispatch(
+                                dialog_query::the!("cmd.write/text")
+                                    .of(command.clone())
+                                    .is(tag.to_string()),
+                            )
+                            .dispatch(
+                                dialog_query::the!("cmd.write/target")
+                                    .of(command.clone())
+                                    .is(entity("doc:1")),
+                            )
+                            .dispatch(
+                                dialog_query::the!("cmd.write/key")
+                                    .of(command)
+                                    .is("a".to_string()),
+                            )
+                            .commit()
+                            .publish()
+                            .perform(env)
+                            .await?;
+                    }
+                }
+
+                let got = (
+                    held(&stack, env, &the, target).await?,
+                    held(&stack, env, &the, other).await?,
+                );
+                let want: (Vec<&str>, Vec<&str>) = (
+                    if asserting { vec!["w"] } else { vec![] },
                     if between { vec!["x", "y"] } else { vec!["x"] },
-                ),
-            ] {
-                let layer = entity(layer);
-                let query = tags(
-                    Cardinality::Many,
-                    Term::Constant(Value::Entity(layer.clone())),
-                )?;
-                let rows: Vec<PremiseRow> =
-                    stack.query().select(query).perform(env).try_vec().await?;
-                let held: Vec<String> = held.iter().map(|tag| format!("{tag}/{layer}")).collect();
-                assert_eq!(spelled(&rows, Some(&layer)), held, "{context}");
+                );
+                if got.0 != want.0 || got.1 != want.1 {
+                    wrong.push(format!(
+                        "{cell:?} {writer:?} into {target} asserting {asserting} deriving \
+                         {deriving} between {between}: {got:?}"
+                    ));
+                }
             }
         }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_over_a_layers_own_copy_of_a_claim() -> Result<()> {
+    acts_on_its_own_copy(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_over_a_layers_own_copy_of_a_claim_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    acts_on_its_own_copy(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// Two joined branches elect a claim both hold at its newest version,
+/// whichever is joined to which.
+async fn elects_over_joined_branches<S: PeerSpace>(
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let repo = test_repo(&session, &peer).await;
+    let one = repo.branch("one").open().perform(&session).await?;
+    let two = repo.branch("two").open().perform(&session).await?;
+    let claims = [
+        (&one, "doc/tag", "x"),
+        (&two, "doc/pad", "1"),
+        (&two, "doc/tag", "y"),
+        (&two, "doc/tag", "x"),
+    ];
+    for (branch, the, is) in claims {
+        branch
+            .transaction()
+            .assert(AttributeStatement {
+                the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+                of: entity("doc:1"),
+                is: Value::String(is.into()),
+                cardinality: Some(Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        branch.refresh(&session).await?;
+    }
+    for (first, second) in [(&one, &two), (&two, &one)] {
+        let rows: Vec<PremiseRow> = first
+            .query()
+            .join(second)
+            .select(tags(Cardinality::One, Term::blank())?)
+            .perform(&session)
+            .try_vec()
+            .await?;
+        let tags: Vec<_> = rows.iter().map(|row| row.get("tag").cloned()).collect();
+        assert_eq!(tags, [Some(Value::String("x".into()))]);
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_succeeds_the_claim_a_read_returns() -> Result<()> {
-    succeeds_the_claim_read(test_session_with_peer().await).await
+async fn it_elects_the_newest_copy_over_joined_branches() -> Result<()> {
+    elects_over_joined_branches(test_session_with_peer().await).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_succeeds_the_claim_a_read_returns_on_the_filesystem() -> Result<()> {
+async fn it_elects_the_newest_copy_over_joined_branches_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
-    succeeds_the_claim_read(filesystem_session_with_peer(root.path()).await?).await
+    elects_over_joined_branches(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// The primary's history cites the primary's own copy of a claim: a write
+/// over `x` names the version the primary wrote `x` at as what it
+/// supersedes, not the newer one a layer holds.
+async fn cites_its_own_copy<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for deriving in [false, true] {
+        let stack = stack(&peers).await?;
+        if deriving {
+            stack
+                .assert(Cell::Attribute.deriving()?)
+                .perform(env)
+                .await?;
+        }
+        let the = Cell::Attribute.relation()?;
+        let many = |layer| written(&the, "x", layer, Cardinality::Many, true);
+        stack.assert(many("memory:")).perform(env).await?;
+        let own = stack.primary().revision().expect("a revision").version();
+        for _ in 0..4 {
+            stack.assert(many("memory:notes")).perform(env).await?;
+            stack
+                .assert(written(&the, "x", "memory:notes", Cardinality::Many, false))
+                .perform(env)
+                .await?;
+        }
+        stack.assert(many("memory:notes")).perform(env).await?;
+        stack
+            .assert(written(&the, "w", "memory:", Cardinality::One, true))
+            .perform(env)
+            .await?;
+        let records = stack
+            .primary()
+            .history(env)
+            .select(HistorySelector::All)
+            .try_collect::<Vec<_>>()
+            .await?;
+        let cited: Vec<_> = records
+            .iter()
+            .filter(|(_, record)| record.claim().the == the)
+            .flat_map(|(_, record)| record.claim().cause.versions().to_vec())
+            .collect();
+        assert_eq!(cited, [own], "deriving {deriving}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_cites_the_primarys_own_copy_in_history() -> Result<()> {
+    cites_its_own_copy(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_cites_the_primarys_own_copy_in_history_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    cites_its_own_copy(filesystem_session_with_peer(root.path()).await?).await
 }

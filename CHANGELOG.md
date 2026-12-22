@@ -258,10 +258,16 @@ What this changes for you:
   another value than before, where the layers hold one claim at several
   versions.
 - A single-valued write into the primary succeeds the claim such a read
-  returns, where a rule derives the relation: it withdraws the primary's
-  copy of that claim, also when a layer holds a newer copy.
+  returns, where a rule derives the relation or an inductive rule makes the
+  write: it withdraws the primary's copy of that claim, also when a layer
+  holds a newer copy.
+- A read over joined branches (`one.query().join(&two)`) does the same,
+  with no stack and no layer: of a claim both hold, it weighs the newest
+  copy, whichever branch is joined to which.
 - The answer no longer depends on the names of the layers, nor on the
   order they were declared in, which a stack forgot once opened again.
+  The exception is a read over trees written in different tree formats,
+  which can still keep the older copy, as before ([#1282](https://github.com/dialog-db/dialog-db/issues/1282)).
 
 Why: neither a layer's name nor the order layers were declared in may
 change an answer.
