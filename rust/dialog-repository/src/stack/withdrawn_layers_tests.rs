@@ -59,9 +59,13 @@ enum Act {
     Withdraw(&'static str),
     /// Write [`noting_rule`] into the layer.
     Rule(&'static str),
+    /// Dispatch a command whose rule declares the durable layer.
+    Restore(&'static str),
+    /// Dispatch a command whose rule withdraws its declaration.
+    Drop(&'static str),
 }
 
-use Act::{Declare, Rule, Tag, Untag, Withdraw};
+use Act::{Declare, Drop, Restore, Rule, Tag, Untag, Withdraw};
 
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
@@ -104,6 +108,17 @@ fn changes(link: &[Act]) -> Result<Changes> {
             }
             Declare(layer) => declaration(layer).assert(&mut changes),
             Withdraw(layer) => declaration(layer).retract(&mut changes),
+            Restore(layer) | Drop(layer) => changes.associate_in(
+                entity("channel:"),
+                match act {
+                    Restore(_) => "cmd/restore",
+                    _ => "cmd/drop",
+                }
+                .parse()?,
+                entity(layer),
+                Value::Entity(entity("branch:")),
+                Cardinality::One,
+            ),
             Rule(layer) => {
                 let mut rule = Changes::new();
                 noting_rule()?.assert(&mut rule);
@@ -197,11 +212,37 @@ async fn fixture<S: PeerSpace>(
     Ok(stack)
 }
 
-/// The rules of the generated chains: a tag two layers hold is copied, a
+/// The rules a [`Restore`] and a [`Drop`] fire: `polarity`,
+/// `dialog.layer/type` of the layer the command `the` is of.
+fn declaring(polarity: &str, the: &str) -> Result<InductiveRule> {
+    let mut rule = serde_json::Map::new();
+    rule.insert(
+        polarity.into(),
+        json!({ "with": { "kind": { "the": "dialog.layer/type", "as": "Entity" } } }),
+    );
+    rule.insert(
+        "when".into(),
+        json!([{
+            "assert": { "with": {
+                "kind": { "the": the, "as": "Entity", "in": "channel:" }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "kind": { "?": { "name": "kind" } }
+            }
+        }]),
+    );
+    Ok(serde_json::from_value(rule.into())?)
+}
+
+/// The rules of the generated chains: a [`Restore`] and a [`Drop`] do what
+/// they say, a tag two layers hold is copied, a
 /// tag of `memory:` is noted with the revision the primary stood at, and
 /// with the one `session:a` did.
 fn rules() -> Result<Vec<InductiveRule>> {
     Ok(vec![
+        declaring("assert!", "cmd/restore")?,
+        declaring("retract!", "cmd/drop")?,
         rule(
             "doc/copy",
             "memory:other",
@@ -327,7 +368,21 @@ async fn alike<S: PeerSpace>(
     for link in links {
         let alone = refusal(apart.assert(changes(link)?).perform(env).await)?;
         match &alone {
-            None => accepted.push(link.clone()),
+            None => {
+                // What it asserted into a durable layer, and did not take
+                // back itself, is read.
+                let rows = held(&apart, env).await?;
+                for act in link {
+                    if let Tag(is, layer) = *act
+                        && DURABLE.contains(&layer)
+                        && !link.contains(&Untag(is, layer))
+                    {
+                        let row = format!("{layer} doc/tag {:?}", Some(Value::String(is.into())));
+                        assert!(rows.contains(&row), "{links:?}: {link:?}: {rows:?}");
+                    }
+                }
+                accepted.push(link.clone());
+            }
             Some(_) => {
                 let stack = fixture(peers, rules()?).await?;
                 let mut chain = accepted.clone();
@@ -361,11 +416,7 @@ async fn alike<S: PeerSpace>(
 async fn by_hand<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let notes = Some("memory:notes".to_string());
     // A link writes into a layer an earlier one withdrew, a tag and a rule.
-    for write in [
-        Tag("w", "memory:notes"),
-        Untag("held", "memory:notes"),
-        Rule("memory:notes"),
-    ] {
+    for write in [Tag("w", "memory:notes"), Rule("memory:notes")] {
         assert_eq!(
             alike(&peers, &[vec![Withdraw("memory:notes")], vec![write]]).await?,
             [None, notes.clone()],
@@ -383,6 +434,53 @@ async fn by_hand<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()>
             );
             assert_eq!(alike(&peers, from_ref(&link)).await?, from_ref(&notes));
         }
+    }
+    // A retraction loses nothing: one commit empties a layer and withdraws
+    // it, in either order. A later link than the one that withdrew it
+    // holds no such layer.
+    let empty = Untag("held", "memory:notes");
+    for link in [
+        vec![Withdraw("memory:notes"), empty],
+        vec![empty, Withdraw("memory:notes")],
+        vec![Drop("memory:notes"), empty],
+    ] {
+        let links = [link, vec![Declare("memory:notes")]];
+        assert_eq!(alike(&peers, &links).await?, [None, None], "{links:?}");
+        let stack = fixture(&peers, rules()?).await?;
+        staged(&stack, &links, &peers.0)
+            .await?
+            .publish()
+            .perform(&peers.0)
+            .await?;
+        let rows = held(&stack, &peers.0).await?;
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.starts_with("memory:notes doc/tag")),
+            "{links:?}: {rows:?}"
+        );
+    }
+    assert_eq!(
+        alike(&peers, &[vec![Withdraw("memory:notes")], vec![empty]]).await?,
+        [None, notes.clone()]
+    );
+    // What decides is the declarations the link's rules leave.
+    let write = Tag("w", "memory:notes");
+    for (link, refused) in [
+        (
+            vec![Withdraw("memory:notes"), write, Restore("memory:notes")],
+            None,
+        ),
+        (vec![write, Drop("memory:notes")], notes.clone()),
+        (vec![Drop("memory:notes")], None),
+    ] {
+        let first = vec![Tag("p", "memory:")];
+        assert_eq!(
+            alike(&peers, &[first, link.clone()]).await?,
+            [None, refused.clone()],
+            "{link:?}"
+        );
+        assert_eq!(alike(&peers, from_ref(&link)).await?, from_ref(&refused));
     }
     // Withdrawn, declared again, and written into; and in one commit.
     assert_eq!(
@@ -508,12 +606,14 @@ fn generated(seed: u64) -> Vec<Vec<Act>> {
                     let layer = LAYERS[next(&mut state, LAYERS.len())];
                     let channel = CHANNELS[next(&mut state, CHANNELS.len())];
                     let tag = ["one", "two", "held"][next(&mut state, 3)];
-                    match next(&mut state, 10) {
+                    match next(&mut state, 12) {
                         0..4 => Tag(tag, layer),
                         4 => Untag(tag, layer),
                         5 | 6 => Withdraw(durable),
                         7 => Declare(durable),
                         8 => Tag(tag, channel),
+                        9 => Restore(durable),
+                        10 => Drop(durable),
                         _ => Rule(durable),
                     }
                 })
@@ -568,8 +668,14 @@ async fn sets_the_rule_aside<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -
     for links in [
         vec![vec![Withdraw("memory:notes")], vec![Tag("p", "memory:")]],
         vec![vec![Withdraw("memory:notes"), Tag("p", "memory:")]],
+        vec![vec![Drop("memory:notes"), Tag("p", "memory:")]],
     ] {
-        let stack = fixture(&peers, vec![noting_rule()?, kept.clone()]).await?;
+        let mut held_rules = vec![noting_rule()?, kept.clone()];
+        held_rules.extend([
+            declaring("assert!", "cmd/restore")?,
+            declaring("retract!", "cmd/drop")?,
+        ]);
+        let stack = fixture(&peers, held_rules).await?;
         staged(&stack, &links, env)
             .await?
             .publish()
@@ -652,4 +758,68 @@ async fn it_lists_durable_layers_by_name() -> Result<()> {
     assert_eq!(stack.layers(), listed);
     assert_eq!(stack.primary().stack().perform(env).await?.layers(), listed);
     Ok(())
+}
+
+/// A commit whose write is refused writes nothing, and the refusal names
+/// the least layer, and the least attribute written into it, whatever
+/// order they were written in.
+async fn names_the_least<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for withdrawing in [false, true] {
+        let stack = fixture(&peers, rules()?).await?;
+        let (head, rows) = (stack.primary().revision(), held(&stack, env).await?);
+        let layers = match withdrawing {
+            true => DURABLE,
+            false => ["memory:none", "memory:nowhere"],
+        };
+        let mut writes = Vec::new();
+        for layer in layers {
+            for the in ["doc/tag", "doc/copy", "z/last", "a/first"] {
+                writes.push((layer, the));
+            }
+        }
+        for turn in 0..writes.len() {
+            writes.rotate_left(1);
+            let mut batch = Changes::new();
+            for (at, (layer, the)) in writes.iter().enumerate() {
+                batch.associate_in(
+                    entity(layer),
+                    the.parse()?,
+                    entity(&format!("doc:{at}")),
+                    Value::String("w".into()),
+                    Cardinality::Many,
+                );
+            }
+            if withdrawing {
+                for layer in layers {
+                    declaration(layer).retract(&mut batch);
+                }
+            }
+            let refused = stack.assert(batch).perform(env).await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::UnboundLayer { layer, attribute })
+                        if layer == layers[0] && attribute == "a/first"
+                ),
+                "{turn}: {:?}",
+                refused.err()
+            );
+        }
+        assert_eq!(stack.primary().revision(), head);
+        assert_eq!(held(&stack, env).await?, rows);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_names_the_least_write_it_refuses() -> Result<()> {
+    names_the_least(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_names_the_least_write_it_refuses_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    names_the_least(filesystem_session_with_peer(root.path()).await?).await
 }

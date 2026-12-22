@@ -56,7 +56,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dialog_capability::Did;
-use dialog_corpus::{Change, Changes, Entity, Fact, Relation, Selector, Value};
+use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
 #[cfg(test)]
 use parking_lot::Mutex;
 use parking_lot::RwLock;
@@ -151,15 +151,9 @@ pub(crate) type Written = (Entity, bool, Value);
 /// The `dialog.layer/type` writes among `changes`, a commit's writes
 /// into the primary.
 pub(crate) fn declared_in(changes: &Changes) -> Vec<Written> {
-    declared_by(changes.iter())
-}
-
-/// [`declared_in`], of the writes themselves.
-pub(crate) fn declared_by<'a>(
-    writes: impl Iterator<Item = (&'a Entity, &'a Relation, &'a Change)>,
-) -> Vec<Written> {
     let the = layer_type_attr();
-    writes
+    changes
+        .iter()
         .filter(|(_, attribute, _)| **attribute == the)
         .map(|(of, _, change)| match change {
             Change::Assert(value, _) => (of.clone(), true, value.clone()),

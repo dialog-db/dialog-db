@@ -45,7 +45,7 @@ use crate::stack::durable::{
     Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
     point, read_failure,
 };
-use crate::stack::layout::{Written, declared_by, declared_in};
+use crate::stack::layout::{Written, declared_in};
 use crate::stack::registry::{Registry, record as discovery};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
@@ -1437,7 +1437,11 @@ fn route_shares(
         } else if through_stack && is_session(&layer) {
             routed.push((layer, share));
         } else {
-            return Err(unbound(&layer, &share));
+            let attribute = facts(&share).map(|(the, _)| the.to_string()).min();
+            return Err(CommitError::UnboundLayer {
+                attribute: attribute.unwrap_or_default(),
+                layer: layer.to_string(),
+            });
         }
     }
     Ok((routed, primary))
@@ -1487,19 +1491,37 @@ fn refuse_unread_layers(
     Ok(())
 }
 
-/// The refusal of `share`, a write named for `layer`, which the writes
-/// cannot land in: [`CommitError::UnboundLayer`], naming the first
-/// attribute it writes.
-fn unbound(layer: &Entity, share: &Changes) -> CommitError {
-    let attribute = share
+/// The refusal of those of `shares`, the writes named for each layer, that
+/// hold a change `refused` picks, or an asset:
+/// [`CommitError::UnboundLayer`], naming the least such layer and the least
+/// attribute such a change of it writes, by name (none for an asset alone).
+/// `None` when none does.
+fn unbound<'a>(
+    shares: impl Iterator<Item = &'a (Entity, Changes)>,
+    refused: impl Fn(&Change) -> bool,
+) -> Option<CommitError> {
+    let (layer, attribute) = shares
+        .filter_map(|(layer, share)| {
+            let attribute = facts(share)
+                .filter(|(_, change)| refused(change))
+                .map(|(the, _)| the.to_string())
+                .min();
+            match attribute {
+                None if !share.has_assets() => None,
+                attribute => Some((layer.to_string(), attribute.unwrap_or_default())),
+            }
+        })
+        .min()?;
+    Some(CommitError::UnboundLayer { attribute, layer })
+}
+
+/// The changes `share` holds, keyed entries among them, each with its
+/// attribute.
+fn facts(share: &Changes) -> impl Iterator<Item = (&CorpusRelation, &Change)> {
+    share
         .iter()
-        .next()
-        .map(|(_, the, _)| the.to_string())
-        .unwrap_or_default();
-    CommitError::UnboundLayer {
-        attribute,
-        layer: layer.to_string(),
-    }
+        .map(|(_, the, change)| (the, change))
+        .chain(share.iter_in().map(|(_, _, the, change)| (the, change)))
 }
 
 /// NaN is not a value: a commit that would write one is refused before
@@ -1636,7 +1658,7 @@ where
     // primary's. A durable layer whose newest claim this replica cannot
     // read is held too: a write into it is refused there with
     // `CommitError::LayerUnread`, and its claims are left as they are.
-    let mut held: Vec<Entity> = stack
+    let held: Vec<Entity> = stack
         .iter()
         .flat_map(|stack| {
             stack
@@ -1664,48 +1686,33 @@ where
     // A declaration is read from the primary alone: one written into a
     // layer is refused before anything is settled.
     refuse_layered_declarations(&shares, through_stack)?;
-    // A durable layer the link itself withdraws is none it can write into,
-    // nor its rules: the stack drops the layer as the link publishes, and
-    // what it wrote there no read would answer.
-    if let Some(stack) = stack
-        && !stack.durables.is_empty()
-    {
-        let memory = memory_layer();
-        let mut declares = declared_by(
-            written
-                .log()
-                .iter()
-                .map(|(the, of, change)| (of, the, change)),
-        );
-        for (_, share) in shares.iter().filter(|(layer, _)| *layer == memory) {
-            declares.extend(declared_in(share));
-        }
-        if !declares.is_empty() {
-            let source = view.to_source();
-            let session = source.overlay().extending(retractions(
-                overlay_retractions(&written, source.overlay()).into_iter(),
-            ));
-            let durables = stack.durables.iter().map(|durable| durable.layer.clone());
-            let withdrawn = stack.layout.withdrawn(durables, &session, &declares);
-            held.retain(|layer| !withdrawn.contains(layer));
-        }
+    // Every write that lands nowhere is found at once, so that which one
+    // the refusal names follows no order they were made in.
+    let memory = memory_layer();
+    let loopback = channel_layer();
+    let lands = |layer: &Entity| {
+        *layer == memory
+            || *layer == loopback
+            || held.contains(layer)
+            || Scheme::of(layer).is_none()
+            || through_stack && (is_session(layer) || is_channel(layer))
+    };
+    if let Some(refused) = unbound(shares.iter().filter(|(layer, _)| !lands(layer)), |_| true) {
+        return Err(refused);
     }
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the
     // loopback, `channel:`, is bound for no layer, as a dispatched
     // command is. A channel is one by its name: the publish creates one
     // the stack does not hold yet. A line alone has the loopback and no
-    // other channel: a write into one is refused, as one into a session
-    // layer it does not hold is.
-    let loopback = channel_layer();
+    // other channel: a write into one was refused above, as one into a
+    // session layer it does not hold was.
     let mut routed = Vec::with_capacity(shares.len());
     for (layer, share) in shares {
         if layer == loopback {
             transients.merge(share);
-        } else if is_channel(&layer) && through_stack {
-            transients.merge(share.into_layer(layer));
         } else if is_channel(&layer) {
-            return Err(unbound(&layer, &share));
+            transients.merge(share.into_layer(layer));
         } else {
             routed.push((layer, share));
         }
@@ -1757,80 +1764,154 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
-    let mut changes = Box::pin(succession::settle(
-        composite.clone(),
-        shared_metadata(from_ref(&view), &operator),
-        &written,
-        env,
-    ))
-    .await?;
-    // A rule the link retracts does not fire in it.
-    let retracted = withdraw::retracted_rules(&changes);
-    if !retracted.is_empty() {
-        Box::pin(withdraw::withdraw_retracted_rules(
-            &view.to_source(),
-            &retracted,
-            &mut changes,
+    // What the rules derive into a durable layer depends on whether the
+    // link leaves it declared, and a rule may declare a layer or withdraw
+    // it: so the rules run, and only if they and the link are then found to
+    // withdraw a layer a rule asserted into do they run again, each match
+    // asserting into it set aside. A layer found withdrawn stays so for the
+    // runs after, so there is at most one for each durable layer.
+    let again = stack.is_some_and(|stack| !stack.durables.is_empty());
+    let mut withdrawn: Vec<Entity> = Vec::new();
+    let (mut changes, induced, mut ticks, ran, aside, machinery, declared) = loop {
+        let transients = match again {
+            true => transients.clone(),
+            false => take(&mut transients),
+        };
+        let mut changes = Box::pin(succession::settle(
+            composite.clone(),
+            shared_metadata(from_ref(&view), &operator),
+            &written,
             env,
         ))
         .await?;
-    }
-    // The link's own writes into layers are its first tick: the rounds
-    // read each layer as that tick leaves it, and they are stimulus of
-    // the first round, as the link's writes into the primary are.
-    for (layer, share) in &shares {
-        // A line's session overlay is read live, and its row of a cell
-        // stands above a write staged for it; a stack's own layer is a
-        // memory layer of the composite, which the rounds read with the
-        // ticks applied, and needs none of this.
-        if *layer == session_layer() && stack.is_none() {
-            let source = view.to_source();
-            changes.merge(succession_in_own(source.overlay(), share).into_layer(layer.clone()));
+        // A rule the link retracts does not fire in it.
+        let retracted = withdraw::retracted_rules(&changes);
+        if !retracted.is_empty() {
+            Box::pin(withdraw::withdraw_retracted_rules(
+                &view.to_source(),
+                &retracted,
+                &mut changes,
+                env,
+            ))
+            .await?;
         }
-        changes.merge(share.clone().into_layer(layer.clone()));
-    }
-    let (induced, rounds, ran, aside) = induce(
-        &view,
-        &composite,
-        &mut changes,
-        transients,
-        Some(Held {
-            layers: &held,
-            creates: through_stack,
-        }),
-        written.declarations(),
-        env,
-    )
-    .await?;
-    // What the rules derived is not checked against the place limit. A
-    // rule can copy a peer's decimal past it, and refusing the commit
-    // would refuse every later one too, since the fact stays in the
-    // induction lag. It lands as a peer's would, and every read through a
-    // decimal or integer type omits it (#1159).
-    // The link's own writes into layers are its first tick; what the
-    // rules derived into a layer follows, one tick per round that wrote
-    // one, routed the same way. Induction left every round's writes in
-    // `changes` too, merged, for the rounds to read: they land tick by
-    // tick instead, so the merged copy is dropped.
-    changes.take_shares();
-    let mut ticks = Vec::with_capacity(1 + rounds.len());
+        // The link's own writes into layers are its first tick: the rounds
+        // read each layer as that tick leaves it, and they are stimulus of
+        // the first round, as the link's writes into the primary are.
+        for (layer, share) in &shares {
+            // A line's session overlay is read live, and its row of a cell
+            // stands above a write staged for it; a stack's own layer is a
+            // memory layer of the composite, which the rounds read with the
+            // ticks applied, and needs none of this.
+            if *layer == session_layer() && stack.is_none() {
+                let source = view.to_source();
+                changes.merge(succession_in_own(source.overlay(), share).into_layer(layer.clone()));
+            }
+            changes.merge(share.clone().into_layer(layer.clone()));
+        }
+        let (induced, rounds, ran, aside) = induce(
+            &view,
+            &composite,
+            &mut changes,
+            transients,
+            Some(Held {
+                layers: &held,
+                creates: through_stack,
+                withdrawn: &withdrawn,
+            }),
+            written.declarations(),
+            env,
+        )
+        .await?;
+        // What the rules derived is not checked against the place limit. A
+        // rule can copy a peer's decimal past it, and refusing the commit
+        // would refuse every later one too, since the fact stays in the
+        // induction lag. It lands as a peer's would, and every read through a
+        // decimal or integer type omits it (#1159).
+        // The link's own writes into layers are its first tick; what the
+        // rules derived into a layer follows, one tick per round that wrote
+        // one, routed the same way. Induction left every round's writes in
+        // `changes` too, merged, for the rounds to read: they land tick by
+        // tick instead, so the merged copy is dropped.
+        changes.take_shares();
+        let mut ticks = Vec::with_capacity(1 + rounds.len());
+        for round in rounds {
+            // What a rule derived is not refused as the link's own writes are:
+            // the rule may be one a peer wrote, and data this replica did not
+            // write never makes its commits fail. A write into a durable layer
+            // the stack does not hold, or on a branch alone into any layer but
+            // the primary and `session:`, was set aside as the rule fired, so
+            // every round routes; a declaration it writes into a layer lands
+            // there, and one no stack can build is set aside by the stack that
+            // opens it ([`crate::SetAsideLayer`]).
+            let (derived, primary) = route_shares(round, &held, through_stack)?;
+            changes.merge(primary);
+            if !derived.is_empty() {
+                ticks.push(derived);
+            }
+        }
+        // A rule body a rule's firing retracted is withdrawn as one the
+        // link retracts itself, and the index facts are settled under every
+        // entity a body is retracted from, once every write is in.
+        let retracted = withdraw::retracted_rules(&changes);
+        if !retracted.is_empty() {
+            Box::pin(withdraw::settle_retracted_rules(
+                &view.to_source(),
+                &retracted,
+                &mut changes,
+                env,
+            ))
+            .await?;
+        }
+        let machinery = machinery(&changes);
+        // The layers the link declares in the primary, looked for only in a
+        // link through a stack that writes a declaration at all.
+        let declared = if machinery.declarations && stack.is_some() {
+            declared_in(&changes)
+        } else {
+            Vec::new()
+        };
+        // The durable layers the stack drops as this link publishes, by the
+        // declarations its rules leave: what is asserted into one no read
+        // would answer.
+        let dropped = match stack {
+            Some(stack) if again && !declared.is_empty() => {
+                let source = view.to_source();
+                let session = source.overlay();
+                let session = session.extending(retractions(
+                    overlay_retractions(&written, session).into_iter(),
+                ));
+                let durables = stack.durables.iter().map(|durable| durable.layer.clone());
+                stack.layout.withdrawn(durables, &session, &declared)
+            }
+            _ => Vec::new(),
+        };
+        let asserted = |layer: &Entity| {
+            ticks
+                .iter()
+                .flatten()
+                .any(|(into, share)| into == layer && asserts(share))
+        };
+        let found: Vec<Entity> = dropped
+            .iter()
+            .filter(|layer| !withdrawn.contains(layer) && asserted(layer))
+            .cloned()
+            .collect();
+        if !found.is_empty() {
+            withdrawn.extend(found);
+            continue;
+        }
+        // A write of the link's own into one is refused, nothing written. A
+        // retraction from one loses nothing.
+        let lost = shares.iter().filter(|(layer, _)| dropped.contains(layer));
+        if let Some(refused) = unbound(lost, |change| matches!(change, Change::Assert(..))) {
+            return Err(refused);
+        }
+        break (changes, induced, ticks, ran, aside, machinery, declared);
+    };
+    // The link's own writes into layers are its first tick.
     if !shares.is_empty() {
-        ticks.push(shares);
-    }
-    for round in rounds {
-        // What a rule derived is not refused as the link's own writes are:
-        // the rule may be one a peer wrote, and data this replica did not
-        // write never makes its commits fail. A write into a durable layer
-        // the stack does not hold, or on a branch alone into any layer but
-        // the primary and `session:`, was set aside as the rule fired, so
-        // every round routes; a declaration it writes into a layer lands
-        // there, and one no stack can build is set aside by the stack that
-        // opens it ([`crate::SetAsideLayer`]).
-        let (derived, primary) = route_shares(round, &held, through_stack)?;
-        changes.merge(primary);
-        if !derived.is_empty() {
-            ticks.push(derived);
-        }
+        ticks.insert(0, shares);
     }
     // What a rule derived and was set aside is reported in `session:`,
     // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
@@ -1847,19 +1928,6 @@ where
         if !report.is_empty() {
             ticks.push(vec![(session_layer(), report)]);
         }
-    }
-    // A rule body a rule's firing retracted is withdrawn as one the
-    // link retracts itself, and the index facts are settled under every
-    // entity a body is retracted from, once every write is in.
-    let retracted = withdraw::retracted_rules(&changes);
-    if !retracted.is_empty() {
-        Box::pin(withdraw::settle_retracted_rules(
-            &view.to_source(),
-            &retracted,
-            &mut changes,
-            env,
-        ))
-        .await?;
     }
     // The durable layers' pointers are the stack's to write, as machinery,
     // past the refusal of a `dialog.` relation the link's own writes and
@@ -1895,15 +1963,8 @@ where
     let Machinery {
         triggers: touches,
         rules: touches_rule_facts,
-        declarations,
-    } = machinery(&changes);
-    // The layers the link declares in the primary, looked for only in a
-    // link through a stack that writes a declaration at all.
-    let declared = if declarations && stack.is_some() {
-        declared_in(&changes)
-    } else {
-        Vec::new()
-    };
+        ..
+    } = machinery;
     let previous = view.revision().cloned();
     let mut machinery = store_assets(&view, changes.take_assets(), env).await?;
     if !pointers.is_empty() {
@@ -1980,6 +2041,11 @@ where
         }
     }
     Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
+}
+
+/// Whether `share` asserts a fact, or holds an asset.
+fn asserts(share: &Changes) -> bool {
+    share.has_assets() || facts(share).any(|(_, change)| matches!(change, Change::Assert(..)))
 }
 
 /// Whether any of `shares` retracts a fact: what

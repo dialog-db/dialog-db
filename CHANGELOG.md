@@ -14,78 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
-
-[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
-
-A read of a many-valued attribute whose layer is a variable nothing
-binds (`:in ?layer`, or `AttributeQuery::with_layer` with a free
-variable) answered a claim two layers both hold once, in one of the
-layers. It now answers a row for each layer that holds the claim, which
-is what reading each layer by its name answers. A single-valued read of
-the same shape elects one claim in each layer: two layers holding one
-value answer a row each, and one layer answers one row whatever the
-others hold.
-
-What this changes for you:
-
-- A query, a rule body or a subscription that binds the layer of a
-  many-valued read can answer more rows than before, never fewer: the
-  added rows are a claim in the layers it was dropped from.
-- A subscription to such a read is told when a claim goes from one layer
-  and stays in another.
-- `Subscription::rows_read` counts those rows, each layer's.
-- A read that names no layer, or names one, answers as before.
-
-Why: which layer's row was kept depended on the order the layers were
-read in, and a reader asking where a claim is held was not told.
-
-#### Compatibility and migration
-
-- Nothing a replica stores changes, and nothing is rewritten. A stored
-  rule that reads a many-valued attribute in a free layer answers the
-  added rows from the upgrade on.
-
-### A later link of a transaction batch reads and writes the stack's layers
-
-[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1039).
-
-A chain of commits staged through a stack, `stack.transaction()` then
-`batch.transaction()`, carried the stack in its first link alone. Every
-later link read the primary only, was refused a write into a durable or
-a session layer with `CommitError::UnboundLayer`, and ran its rules
-without the layers. Each link now reads and writes the layers the first
-did, as the links before it left them.
-
-What this changes for you:
-
-- A later link can write into every layer the first link can, and its
-  query and its rules read the layers with the chain's earlier writes.
-  Publishing a chain leaves every layer what publishing its links one at
-  a time would.
-- A rule that reads a layer can fire in a later link where it did not.
-- A layer declaration written by a later link takes effect in the stack
-  when the chain publishes.
-- A later link whose write meets a tree that does not read is refused
-  with `CommitError::LayerUnread`, as a first link is.
-- A layer a link declares is still built by the publish, so a write into
-  it by a later link of the same chain is refused with `UnboundLayer`.
-
-Why: what a stack accepts in one commit it has to accept in a chain of
-them.
-
-### A stack keeps the layers of the head its primary stands at
-
-[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
-
-A read of the layer declarations at one head could end after a read at a
-later head and replace what that one found, so a stack could hold the
-layers of a head its primary had left until something read them again. A
-late read now changes nothing the stack holds. The query that made it is
-answered at the head it pinned, and a subscription's poll reads the later
-head.
-
-Why: which of two reads ends last is an accident of timing.
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -274,6 +202,111 @@ own; until then it is refused.
   are the checking session's; a stored rule keeps deriving into the
   attribute it names. A document of the refused kind that an earlier
   release accepted is refused when it is checked again.
+
+### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
+
+A read of a many-valued attribute whose layer is a variable nothing
+binds (`:in ?layer`, or `AttributeQuery::with_layer` with a free
+variable) answered a claim two layers both hold once, in one of the
+layers. It now answers a row for each layer that holds the claim, which
+is what reading each layer by its name answers. A single-valued read of
+the same shape elects one claim in each layer: two layers holding one
+value answer a row each, and one layer answers one row whatever the
+others hold.
+
+What this changes for you:
+
+- A query, a rule body or a subscription that binds the layer of a
+  many-valued read can answer other rows than before: rows for the
+  layers a claim was dropped from, and, where the rows are folded by
+  layer, another value. With 1 and 3 in `memory:` and 3 and 2 in
+  `session:`, `(max ?x)` by layer answered 1 for `memory:`, and answers
+  3 for both.
+- Counting the layers that hold a claim, `(count ?layer)` or `(distinct
+  ?layer)` in a concept, counts each of them. It counted one.
+- A subscription to such a read is told when a claim goes from one layer
+  and stays in another.
+- `Subscription::rows_read` counts those rows, each layer's.
+- A read that names no layer, or names one, answers as before.
+
+Why: which layer's row was kept depended on the order the layers were
+read in, and a reader asking where a claim is held was not told.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes, and nothing is rewritten. A stored
+  rule that reads a many-valued attribute in a free layer, and uses the
+  layer elsewhere, answers by layer from the upgrade on. One that uses
+  the layer variable nowhere else answers as before.
+
+### A later link of a transaction batch reads and writes the stack's layers
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1039).
+
+A chain of commits staged through a stack, `stack.transaction()` then
+`batch.transaction()`, carried the stack in its first link alone. Every
+later link read the primary only, was refused a write into a durable or
+a session layer with `CommitError::UnboundLayer`, and ran its rules
+without the layers. Each link now reads and writes the layers the first
+did, as the links before it left them.
+
+What this changes for you:
+
+- A later link can write into every layer the first link can, and its
+  query and its rules read the layers with the chain's earlier writes,
+  the primary's branch metadata and the revisions the stack records of
+  its layers among them. A rule that reads one of these can fire in a
+  later link where it did not. A channel's revision read in a later link
+  can be one the channel does not stand at once the chain has published
+  (#1263).
+- A layer declaration written by a later link takes effect in the stack
+  when the chain publishes. Until then a write into the layer by a later
+  link of the same chain is refused with `UnboundLayer`.
+- Once a link withdraws the declaration of a durable layer, a later link
+  that writes into the layer is refused with `UnboundLayer`, as it is
+  once the withdrawal has published, until a link declares it again.
+- One commit that withdraws a durable layer and asserts into it is
+  refused with `UnboundLayer`. It was accepted, and nothing read what it
+  asserted. What decides is the declarations as the commit's rules leave
+  them: a rule that declares the layer again makes the commit accepted,
+  and one that withdraws it makes it refused. A commit that retracts
+  from a layer and withdraws it is accepted, as before.
+- What a rule asserts into a layer the commit withdraws is set aside,
+  and `dialog.rule/set-aside` of the rule, read in `session:`, says why.
+  The commit lands.
+- What a withdrawn layer holds stays in it, what such a commit left
+  there before the upgrade too, and is read again once the layer is
+  declared again.
+- `CommitError::UnboundLayer` names the least of the layers refused, and
+  the least attribute written into it, by name. Which it named could
+  change from run to run.
+- `Stack::layers()` gives the durable layers in the order of their
+  names, not in the order they were declared.
+- A later link whose write meets a tree that does not read is refused
+  with `CommitError::LayerUnread`, as a first link is.
+
+Why: what a stack accepts in one commit it has to accept in a chain of
+them, and what a commit is accepted with has to be read afterwards.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes its form, and nothing is rewritten. A
+  rule can store rows from a batch that it did not store before.
+
+### A stack keeps the layers of the head its primary stands at
+
+[#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
+
+A read of the layer declarations at one head could end after a read at a
+later head and replace what that one found, so a stack could hold the
+layers of a head its primary had left until something read them again. A
+late read now changes nothing the stack holds. The query that made it is
+answered at the head it pinned, and a subscription's poll reads the later
+head.
+
+Why: which of two reads ends last is an accident of timing.
 
 ### A rule with many alike premise groups compiles in quadratic time
 
