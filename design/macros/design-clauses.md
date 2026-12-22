@@ -392,6 +392,8 @@ What it costs. The prelude's refusal clauses are rewritten as checks, which is r
 
 ## History
 
+- 2026-12-22. Irakli asked for this topic written as a specification. Decided with him: the corpus is `design/` (the older topics stay as they are); specification 000 states that input an implementation does not recognize is kept, passed on unchanged where data passes on, and otherwise set aside and reported, after the design principle "data never breaks a working system"; the reader's forms and the rules about syntax are one specification, 001. Each point the agent proposed and Irakli has not confirmed is an "Open:" note in specification 001.
+
 - 2026-12-21, night. The agent had written a made-up tree, `{head: … parts: …}`; replaced by the decided one. Irakli decided a form's location is a relation of its own and the rest shared, and asked for the pipeline from text to compiled, step by step, before more questions.
 
 - 2026-12-21, latest. Irakli did not recognise `(:map ?value)` or `send`, both from the prelude as agents wrote it, and asked to slow down and align. Decided: everything as relations. The probe of the prelude is dropped until the vocabulary it rests on is reviewed.
