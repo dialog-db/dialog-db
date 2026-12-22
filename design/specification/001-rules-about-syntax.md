@@ -228,10 +228,12 @@ forms that the form becomes. It happens when a document is compiled.
 
 - A match is a rule about syntax, a form, and a binding under which every
   premise of the rule holds for that form.
-- The operator of an expansion is the operator of the form that a match
-  concludes.
-- Two expansions are equal when they are the same tree once the variables that
-  each one introduces are renamed one to one.
+- The result of a match is the set of core forms that its expansion ends at,
+  once every form in it is expanded in turn.
+- The kind of a core form is its operator, such as `claim`, `deduce` or
+  `induce`.
+- Two core forms are equal when they compile to the same record. The names of
+  their variables and the order of their premises make no difference.
 
 ### Invariants
 
@@ -239,12 +241,12 @@ forms that the form becomes. It happens when a document is compiled.
    of the rules in force and of the forms of the document. So are its errors
    and warnings. They are also the same for every naming of the rules'
    variables, and for every order in which the rules arrived.
-2. Equal expansions are one. Two matches whose expansions are equal give one
-   expansion.
-3. Different operators give separate forms. Matches whose expansions have
-   different operators each give a form, and the form becomes all of them.
-4. One operator, two expansions, is ambiguous. When two matches give different
-   expansions with the same operator, the form is refused as ambiguous.
+2. Equal results are one. Core forms that are equal compile to one record,
+   whichever matches gave them.
+3. Different kinds stand together. When one match ends at a `claim` and another
+   ends at a `deduce`, the form becomes both.
+4. One kind, two results, is ambiguous. When two matches both end at core forms
+   of one kind, and those forms differ, the form is refused as ambiguous.
 5. An error refuses the form. A `:syntax/error` of a form, from any match,
    refuses the form. A `:syntax/warning` is reported, and refuses nothing.
 6. Expansion ends at core forms. An expansion is itself a form, and it is
@@ -255,14 +257,28 @@ forms that the form becomes. It happens when a document is compiled.
 8. Compiled forms stay. Expansion happens only when a document is compiled. A
    change to the rules about syntax afterwards changes no compiled record.
 
-Open: invariants 3 and 4 compare one step of expansion, and that misses a
-conflict. When one rule expands a form to a `concept` and another expands it to
-a `deduce`, the operators differ, so both are kept. The exploration proposes to
-compare the core forms that each match ends at. It also proposes that a rule
-takes only forms of its own operator. See "When two expansions conflict" in
-[design-clauses.md](../macros/design-clauses.md).
-
 Open: the value of the bound in invariant 7.
+
+### What two rules are compared by
+
+Two rules are compared by what their expansions end at, and not by the first
+form that each one gives. Suppose one rule expands `acme/badge` to a `concept`,
+and another expands it to a `deduce`:
+
+```clj
+(concept (?p :app/badge "A")
+  (?p :app/status ?s))
+
+(deduce (?p :app/badge "B")
+  (?p :app/status ?s))
+```
+
+The `concept` ends at a `deduce` too, and the two `deduce` forms differ. So the
+form is ambiguous.
+
+Two rules for `concept` can stand together when one ends at a `claim` and the
+other ends at a `deduce`. Two rules that each rewrite another part of one form
+agree when both orders of rewriting end at the same core forms.
 
 ### Ambiguity
 
@@ -328,13 +344,16 @@ the errors that refuse `F`.
 3. If step 2 found an error, return every error that it found.
 4. If step 1 found no match, return `F` when it is a core form.
 5. If step 1 found no match, return the unmatched error.
-6. Group the expansions of step 1 by their operator, and keep one of each set of
-   equal expansions.
-7. If a group holds two expansions, return the ambiguity error for them.
-8. Expand each remaining expansion with these steps, counting each match
-   against the bound.
-9. If the count passes the bound, return the bound error.
-10. Return every core form that step 8 gave, each with the occurrence of `F`.
+6. For each match of step 1, expand every form of its expansion with these
+   steps, and count each match against the bound. The core forms they return are
+   the result of the match.
+7. If the count passes the bound, return the bound error.
+8. If step 6 returned an error for a form, return that error.
+9. For each kind of core form, compare the core forms of that kind among the
+   results that hold one. If two results differ, return the ambiguity error for
+   their rules.
+10. Return the core forms of every result, each equal one once, with the
+    occurrence of `F`.
 
 ## Diagnostics
 
@@ -408,7 +427,7 @@ Setup: compile `(app/greet person:ada "Hello")`, then assert a second rule for
 `app/greet` that expands it differently. Pass: the compiled record is
 unchanged. Compiling the form again refuses it as ambiguous.
 
-### Two equal expansions give one form
+### Two equal results give one record
 
 Setup: two rules for `app/greet` whose expansions differ only in the names of
 their variables. Pass: the form compiles to one record.
@@ -420,13 +439,26 @@ the same form to a `deduce`, and the form
 `(concept (?i :app.grocery/item {:name ?n}) (?i :grocery/name ?n))`. Pass: the
 form compiles to one claim and one rule, and nothing is ambiguous.
 
-### Two expansions with one operator refuse the form as ambiguous
+### Two results of one kind that differ refuse the form as ambiguous
 
 Setup: two members each assert a rule for `acme/badge`. The rules expand
 `(acme/badge (?p :app/status ?s))` to different `deduce` forms. Pass: the form
 is refused as ambiguous, and the error names both rules and both members. The
 error text is the same on two replicas that received the rules in opposite
 orders.
+
+### Rules that reach one kind through different operators are ambiguous
+
+Setup: one rule expands `(acme/badge (?p :app/status ?s))` to a `concept`, and
+another expands it to a `deduce` with another value. Pass: the form is refused
+as ambiguous, and the error names both rules.
+
+### Rules that rewrite different parts of one form agree
+
+Setup: three rules. The first expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`.
+The second expands `(app/pair ?a 3)` to `(app/pair ?a 4)`. The third expands
+`(app/pair 2 4)` to a `deduce`. Compile `(app/pair 1 3)`. Pass: the form
+compiles to one record in every order of the rules.
 
 ### An error from any match refuses the form
 

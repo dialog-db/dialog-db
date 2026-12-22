@@ -212,7 +212,9 @@ What follows from it:
 - Still hard: an election inside a head, `{:at (max ?t)}`. The plain-head rule copies every head; a `max` head needs different `:rule/*` parts, so the plain rule must not match it. The shape of the head has to tell them apart.
 - Open: what the reader asserts. `:deduce/when` and `:concept/head` are per word; a reader knows only the tree (operator, items, labelled terms). Either each word has rules naming its parts from the generic tree (parsing as deduction), or the reader is told each word's parts.
 
-## When two expansions conflict: a flaw in the decided rule, and a proposal (agent's, 2026-12-22, to decide)
+## When two expansions conflict: compare what they end at
+
+Decided, Irakli (2026-12-22), on proposal 1 below: "Sure I assumed we'd be expanding all they way and then comparing". It replaces the one-step comparison the agent had written as option (b), and the merging of parts and carrying sketched above, which nothing needs now. A concept's claim and its rule still come from two clauses. Proposal 2 is open.
 
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
