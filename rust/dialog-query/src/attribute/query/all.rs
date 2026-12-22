@@ -986,7 +986,7 @@ impl AttributeQueryAll {
     /// Whether `base` asks this scan for a number written out that its type
     /// reads no number as: a `-3` of a `natural`, any number of a text. Such
     /// a claim holds no such row, whatever is stored under it.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn refuses_written(&self, base: &Match) -> bool {
         base.writes()
             && self
@@ -1502,7 +1502,7 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
 
 /// The term a scan's `is` resolves to over `source`: itself where `source`
 /// binds it no value.
-#[inline]
+#[inline(always)]
 pub(crate) fn resolved_is(is: &Term<Any>, source: &Match) -> Term<Any> {
     match source.lookup(is).and_then(|binding| binding.content()) {
         Ok(value) => resolved_value(is, value),
