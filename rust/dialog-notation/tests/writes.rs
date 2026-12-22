@@ -6,7 +6,6 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::{Analyzer, Error, Step, check};
-use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/session.rs"]
 mod session;
@@ -63,6 +62,7 @@ fn rules(text: &str) -> Result<Vec<String>> {
         .iter()
         .filter_map(|step| match step {
             Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
             _ => None,
         })
         .collect();
@@ -307,9 +307,9 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
     Ok(())
 }
 
-/// A rule that reads a concept's value whole is the rule an earlier
-/// release installed: these are the entities it had before #1165 was
-/// fixed.
+/// A rule that reads a concept's value, whole, compared with a number, or
+/// as a record's member, is the rule an earlier release installed: these
+/// are the entities it had before #1165 was fixed.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
@@ -317,44 +317,40 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
             "(concept (?x :k/w ?v) (?x :c/v* (max ?v)))
              (deduce (?t :out/yes true) (?t :k/w ?v) (?v > 1))
              (concept (?x :k/f ?v) (?x :c/f ?v))
-             (deduce (?t :out/yes true) (?t :k/f ?v))"
+             (deduce (?t :out/yes true) (?t :k/f ?v))
+             (deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
+             (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
+             (deduce (?t :out/yes true) (?t :k/r {:m ?v}))
+             (effect (?t :k/r {:m ?v}) :name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
+            "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
+            "rule:8s7HwEudZGJqAFy3AEx4xWLDjeVhSzSeHEkbggnn5TW1",
             "rule:9aDaqUo6ocSWjDXKWxQvpUa2Toqo9oiRh2CW5M3Q1P2t",
             "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
+            "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
             "rule:CPcgb6Knuksqs6GLVsJzBgpPRFPL2WGrDJLmTsVC97YP",
             "rule:D5Ja5bCfiK3rJvXRytHhJoMkZdu8e9juim8xBN3sGmvx",
+            "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
         ],
     );
     Ok(())
 }
 
-/// A `float32` read through a concept is compared with a number written
-/// out as one read through its claim is: `0.1` is the float nearest it.
-#[dialog_common::test]
-async fn it_compares_a_concepts_float_as_its_claims() -> Result<()> {
-    let concept = "(concept (?x :k/f ?v) (?x :c/f ?v))";
-    for (read, found) in [
-        ("(?t :c/f ?v) (?v > 0.1)", false),
-        ("(?t :k/f ?v) (?v > 0.1)", false),
-        ("(?t :c/f ?v) (?v = 0.1)", true),
-        ("(?t :k/f ?v) (?v = 0.1)", true),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(CLAIMS).await?;
-        notebook
-            .submit(&format!("{concept} (deduce (?t :out/yes true) {read})"))
-            .await?;
-        assert_eq!(
-            !notebook
-                .submit("(select (?t :out/yes ?v))")
-                .await?
-                .0
-                .is_empty(),
-            found,
-            "{read}"
-        );
+/// Land the rules `text` defines on `notebook`'s branch as a peer's data
+/// arrives: this replica's analyzer never reads them.
+async fn from_a_peer<E: Writer>(notebook: &Notebook<E>, text: &str) -> Result<()> {
+    let mut theirs = Analyzer::new()?;
+    check(&mut theirs, CLAIMS);
+    let checked = check(&mut theirs, text);
+    let mut changes = Changes::new();
+    for step in checked.steps() {
+        if let Step::Deduce(rule) = step {
+            (**rule).clone().assert(&mut changes);
+        }
     }
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
     Ok(())
 }
 
@@ -372,17 +368,7 @@ async fn writes_beside_a_peers_definition<E: Writer>(mut notebook: Notebook<E>) 
     let expected = vec!["(c:1 :out/integer* 3)", "(c:1 :out/integer* 5)"];
     assert_eq!(notebook.submit(INTEGERS).await?.0, expected);
 
-    let mut theirs = Analyzer::new()?;
-    check(&mut theirs, CLAIMS);
-    let checked = check(&mut theirs, "(concept (?x :k/w* ?v) (?x :c/t ?v))");
-    let mut changes = Changes::new();
-    for step in checked.steps() {
-        if let Step::Deduce(rule) = step {
-            (**rule).clone().assert(&mut changes);
-        }
-    }
-    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
-    notebook.branch.refresh(&notebook.operator).await?;
+    from_a_peer(&notebook, "(concept (?x :k/w* ?v) (?x :c/t ?v))").await?;
 
     assert_eq!(
         notebook.submit("(select (?t :k/w* ?v))").await?.0,
@@ -526,242 +512,65 @@ async fn it_refuses_a_case_a_concept_need_not_list() -> Result<()> {
     Ok(())
 }
 
-/// A number tied to a variable a concept and a claim read as two number
-/// types is refused, `Error::Unsupported`, as one two claims read is. Each
-/// read in a variable of its own, tied to the number, says the same.
-#[dialog_common::test]
-async fn it_refuses_a_number_tied_to_reads_of_two_number_types() -> Result<()> {
-    let concept = "(concept (?x :k/w ?v) (?x :c/n ?v))";
-    let claims = "(claim (:c/i integer) :xyz.c/i) (assert (c:1 :c/i 4))";
-    for read in [":k/w", ":c/n"] {
-        let rule = format!("(deduce (?t :out/yes true) (?t {read} ?v) (?t :c/i ?v) (?v = 4))");
-        for text in orders(&[concept, &rule]) {
-            let error = refused(&format!("{claims} {text}"))?;
-            assert!(
-                matches!(error, Some(Error::Unsupported(_))),
-                "{text}: {error:?}"
-            );
-        }
-    }
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    notebook.submit(claims).await?;
-    notebook
-        .submit(&format!(
-            "{concept}
-             (deduce (?t :out/yes true) (?t :k/w ?v) (?t :c/i ?w) (?v = 4) (?w = 4))"
-        ))
-        .await?;
-    assert_eq!(notebook.submit(YES).await?.0, vec!["(c:1 :out/yes true)"]);
-    Ok(())
-}
-
-const YES: &str = "(select (?t :out/yes ?v))";
-
-// The rules the documents of `MOVED` were stored as before #1239, each its
-// entity and its `dialog.rule/source` in hexadecimal.
-const OLD_COMPARISON: (&str, &str) = (
-    "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
-    "a26472756c65a2647768656e82a2657768657265a2626973a1613fa1646e616d65627e31\
-     626f66a1613fa2646e616d65627e306474797065a16474797065a166656e74697479a066\
-     617373657274a263746865a16773796d626f6c3a6b636f6e636570742e6b2f666b636172\
-     64696e616c697479636f6e65a2657768657265a2626f66a1613fa1646e616d65627e3164\
-     77697468a166666c6f61743afb3fb999999999999a66617373657274613e666465647563\
-     6581a3626973a168626f6f6c65616e3af5626f66a1613fa1646e616d65627e3069617474\
-     726962757465a262617368626f6f6c65616e3a637468656b78797a2e6f75742f79657366\
-     666f726d617406",
-);
-const OLD_MEMBER: (&str, &str) = (
-    "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-    "a26472756c65a2647768656e81a2657768657265a2626973a1656d61746368a2632e2e2e\
-     a1613fa0636d61708182a165746578743a616da1613fa0626f66a1613fa2646e616d6562\
-     7e306474797065a16474797065a166656e74697479a066617373657274a263746865a167\
-     73796d626f6c3a6b636f6e636570742e6b2f726b63617264696e616c697479636f6e6566\
-     64656475636581a3626973a168626f6f6c65616e3af5626f66a1613fa1646e616d65627e\
-     3069617474726962757465a262617368626f6f6c65616e3a637468656b78797a2e6f7574\
-     2f79657366666f726d617406",
-);
-const OLD_RECORD: (&str, &str) = (
-    "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
-    "a26472756c65a2647768656e81a2657768657265a2626973a1613fa1646e616d65627e31\
-     626f66a1613fa2646e616d65627e306474797065a16474797065a166656e74697479a066\
-     617373657274a263746865a16773796d626f6c3a6b636f6e636570742e6b2f666b636172\
-     64696e616c697479636f6e656664656475636581a3626973a1656d61746368a1636d6170\
-     8182a165746578743a616da1613fa1646e616d65627e31626f66a1613fa1646e616d6562\
-     7e3069617474726962757465a1637468656b636f6e636570742e6b2f7266666f726d6174\
-     06",
-);
-const OLD_EFFECT: (&str, &str) = (
-    "rule:8s7HwEudZGJqAFy3AEx4xWLDjeVhSzSeHEkbggnn5TW1",
-    "a26472756c65a4646e616d65656170702f65647768656e81a2657768657265a362696ea1\
-     67656e746974793a676d656d6f72793a626973a1656d61746368a2632e2e2ea1613fa063\
-     6d61708182a165746578743a616da1613fa0626f66a1613fa2646e616d65627e30647479\
-     7065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f\
-     6c3a6b636f6e636570742e6b2f726b63617264696e616c697479636f6e6566696e647563\
-     65a16661737365727481a3626973a168626f6f6c65616e3af5626f66a1613fa1646e616d\
-     65627e3069617474726962757465a362617368626f6f6c65616e3a62696ea167656e7469\
-     74793a676d656d6f72793a637468656b78797a2e6f75742f79657367747269676765726b\
-     636f6e636570742e6b2f7266666f726d617406",
-);
-
-fn bytes(hexadecimal: &str) -> Result<Vec<u8>> {
-    (0..hexadecimal.len())
-        .step_by(2)
-        .map(|at| Ok(u8::from_str_radix(&hexadecimal[at..at + 2], 16)?))
-        .collect()
-}
-
-/// A rule whose identity #1239 moves: what an earlier release stored, the
-/// document that installs it, and what it answers.
-struct Moved {
-    /// The entity and the source it was stored as.
-    stored: (&'static str, &'static str),
-    /// The index it is found by, and what it is under there: what it
-    /// concludes.
-    index: &'static str,
-    /// The concepts it reads, whose own rules keep their entities.
-    concepts: &'static str,
-    /// The form that installs it.
-    rule: &'static str,
-    /// What reads its answers.
-    read: &'static str,
-    /// Whether the rule installed now answers as the stored one did.
-    alike: bool,
-}
-
-const MOVED: [Moved; 4] = [
-    Moved {
-        stored: OLD_COMPARISON,
-        index: "(select (?r :rule/derives* on:xyz.out/yes))",
-        concepts: "(concept (?x :k/f ?v) (?x :c/f ?v))",
-        rule: "(deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))",
-        read: YES,
-        alike: false,
-    },
-    Moved {
-        stored: OLD_MEMBER,
-        index: "(select (?r :rule/derives* on:xyz.out/yes))",
-        concepts: "(concept (?x :k/f ?v) (?x :c/t ?v))
-                   (concept (?t :k/r {:m ?v}) (?t :k/f ?v))",
-        rule: "(deduce (?t :out/yes true) (?t :k/r {:m ?v}))",
-        read: YES,
-        alike: true,
-    },
-    Moved {
-        stored: OLD_RECORD,
-        index: "(select (?r :rule/derives* on:concept.k/r))",
-        concepts: "(concept (?x :k/f ?v) (?x :c/f ?v))",
-        rule: "(concept (?t :k/r {:m ?v}) (?t :k/f ?v))",
-        read: "(claim (:r/r any) :concept.k/r) (select (?t :r/r _))",
-        alike: true,
-    },
-    Moved {
-        stored: OLD_EFFECT,
-        index: "(select (?r :rule/induces* on:xyz.out/yes))",
-        concepts: "(concept (?x :k/f ?v) (?x :c/t ?v))
-                   (concept (?t :k/r {:m ?v}) (?t :k/f ?v))",
-        rule: "(effect (?t :k/r {:m ?v}) :name :app/e (assert (?t :out/yes true)))",
-        read: YES,
-        alike: true,
-    },
-];
-
-/// The subjects `read` finds, one a row, after a `c:<n>` of a text and of
-/// a float is written.
-async fn found<E: Writer>(notebook: &mut Notebook<E>, n: u8, read: &str) -> Result<Vec<String>> {
-    notebook
-        .submit(&format!(
-            "(assert (c:{n} :c/t \"t\")) (assert (c:{n} :c/f 0.1))"
-        ))
-        .await?;
-    let rows = notebook.submit(read).await?.0;
-    Ok(rows
-        .iter()
-        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
-        .map(str::to_string)
-        .collect())
-}
-
-/// A rule stored as an earlier release stored it, arrived as a peer's data
-/// does, answers. Its document installed again installs a rule of another
-/// entity beside it, both held and no answer there twice, and the stored
-/// one answers until it is retracted by its entity, which is found by what
-/// it concludes.
-async fn installs_beside_a_stored_rule<E: Writer>(
+/// A plain concept gains a definition of another type after a record's
+/// member is read from it, in a later document or from a peer: a select, a
+/// rule and an effect that read the member find the new values too, and
+/// the document that defined them installs again.
+async fn reads_a_member_of_a_later_type<E: Writer>(
     mut notebook: Notebook<E>,
-    moved: &Moved,
+    peer: bool,
 ) -> Result<()> {
-    let (entity, source) = moved.stored;
-    let expected = |last: u8| -> Vec<String> { (1..=last).map(|n| format!("c:{n}")).collect() };
+    let concepts = "(concept (?x :k/w ?v) (?x :c/n ?v))
+                    (concept (?x :k/r {:a ?v}) (?x :k/w ?v))";
+    let later = "(concept (?x :k/w ?v) (?x :c/t ?v))";
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            "(claim (:rule/derives* any) :dialog.rule/derives)
-             (claim (:rule/induces* any) :dialog.rule/induces)",
+            "(claim (:out/derived any) :xyz.out/derived)
+             (claim (:out/written any) :xyz.out/written)",
         )
         .await?;
-    notebook.submit(moved.concepts).await?;
-    let source = bytes(source)?;
-    let mut changes = Changes::new();
-    let decoded = match moved.index.contains("induces") {
-        true => {
-            let rule = InductiveRule::decode(&source).map_err(anyhow::Error::msg)?;
-            let this = rule.this();
-            rule.assert(&mut changes);
-            this
-        }
-        false => {
-            let rule = DeductiveRule::decode(&source).map_err(anyhow::Error::msg)?;
-            let this = rule.this();
-            rule.assert(&mut changes);
-            this
-        }
-    };
-    assert_eq!(decoded.to_string(), entity);
-    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
-    notebook.branch.refresh(&notebook.operator).await?;
-    let held = notebook.submit(moved.index).await?.0;
-    assert!(held.len() == 1 && held[0].contains(entity), "{held:?}");
-    assert_eq!(
-        found(&mut notebook, 2, moved.read).await?,
-        expected(2),
-        "{}: the stored rule",
-        moved.rule
-    );
-
+    notebook.submit(concepts).await?;
     notebook
-        .submit(&format!("{} {}", moved.concepts, moved.rule))
+        .submit(
+            "(deduce (?t :out/derived ?a) (?t :k/r {:a ?a}))
+             (effect (?t :k/r {:a ?a}) :name :app/e (assert (?t :out/written ?a)))",
+        )
         .await?;
-    let held = notebook.submit(moved.index).await?.0;
-    assert_eq!(held.len(), 2, "{}: {held:?}", moved.rule);
-    assert_eq!(
-        held.iter().filter(|row| row.contains(entity)).count(),
-        1,
-        "{held:?}"
-    );
-    assert_eq!(
-        found(&mut notebook, 3, moved.read).await?,
-        expected(3),
-        "{}: both rules",
-        moved.rule
-    );
-
-    notebook.submit(&format!("(retract {entity})")).await?;
-    let held = notebook.submit(moved.index).await?.0;
-    assert!(held.len() == 1 && !held[0].contains(entity), "{held:?}");
-    assert_eq!(
-        found(&mut notebook, 4, moved.read).await?,
-        if moved.alike { expected(4) } else { Vec::new() },
-        "{}: the new rule",
-        moved.rule
-    );
+    match peer {
+        true => from_a_peer(&notebook, later).await?,
+        false => {
+            notebook.submit(later).await?;
+        }
+    }
+    notebook
+        .submit(r#"(assert (c:4 :c/n 4)) (assert (c:5 :c/t "t"))"#)
+        .await?;
+    for again in [false, true] {
+        if again {
+            notebook.submit(concepts).await?;
+        }
+        for read in [
+            "(select (?t :k/r {:a ?a}))",
+            "(select (?t :out/derived ?a))",
+            "(select (?t :out/written ?a))",
+        ] {
+            let rows = notebook.submit(read).await?.0;
+            for found in ["(c:4 ", "(c:5 "] {
+                assert!(
+                    rows.iter().any(|row| row.starts_with(found)),
+                    "peer {peer}, again {again}, {read}: {rows:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_installs_a_rule_beside_a_stored_one_on_a_volatile_branch() -> Result<()> {
-    for moved in &MOVED {
-        installs_beside_a_stored_rule(Notebook::open().await?, moved).await?;
+async fn it_reads_a_member_of_a_later_type_on_a_volatile_branch() -> Result<()> {
+    for peer in [false, true] {
+        reads_a_member_of_a_later_type(Notebook::open().await?, peer).await?;
     }
     Ok(())
 }
@@ -770,11 +579,172 @@ async fn it_installs_a_rule_beside_a_stored_one_on_a_volatile_branch() -> Result
 /// the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_installs_a_rule_beside_a_stored_one_on_a_filesystem_branch() -> Result<()> {
-    for moved in &MOVED {
+async fn it_reads_a_member_of_a_later_type_on_a_filesystem_branch() -> Result<()> {
+    for peer in [false, true] {
         let root = tempfile::tempdir()?;
         let (operator, branch) = filesystem::branch(root.path()).await?;
-        installs_beside_a_stored_rule(Notebook::on(operator, branch)?, moved).await?;
+        reads_a_member_of_a_later_type(Notebook::on(operator, branch)?, peer).await?;
+    }
+    Ok(())
+}
+
+/// A document installs again after a concept it defines gained a case, or
+/// the same cases listed in another order.
+#[dialog_common::test]
+async fn it_installs_a_document_again_after_its_concept_gained_a_case() -> Result<()> {
+    let concepts = "(concept (?x :k/w* ?v) (?x :c/s ?v))
+                    (concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    for (gained, expected) in [
+        (":c/wide", ["{:a :done}", "{:a :huge}"]),
+        (":c/again", ["{:a :done}", "{:a :todo}"]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(LISTINGS).await?;
+        notebook.submit(concepts).await?;
+        notebook
+            .submit(&format!("(concept (?x :k/w* ?v) (?x {gained} ?v))"))
+            .await?;
+        notebook.submit(concepts).await?;
+        assert_eq!(
+            notebook.submit("(select (?t :k/r* {:a ?a}))").await?.0,
+            expected.map(|record| format!("(c:1 :k/r* {record})")),
+            "{gained}"
+        );
+    }
+    Ok(())
+}
+
+/// Definitions of a plain concept and of a record read from it, added one
+/// at a time in every order of any three: at every step a read of the
+/// record's member finds what a read of the whole record does, and so does
+/// a rule that reads the member, installed before any of them but one.
+#[dialog_common::test]
+async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
+    let base = "(concept (?x :k/w* ?v) (?x :c/s ?v))
+                (concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))
+                (deduce (?t :out/derived* ?a) (?t :k/r* {:a ?a}))";
+    let definitions = [
+        "(concept (?x :k/w* ?v) (?x :c/n ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/t ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/f ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/wide ?v))",
+        "(concept (?x :k/w* ?v) (?x :c/again ?v))",
+        "(concept (?x :k/z* ?v) (?x :c/v* ?v)) (concept (?x :k/r* {:a ?v}) (?x :k/z* ?v))",
+    ];
+    for one in definitions {
+        for two in definitions {
+            for three in definitions {
+                if one == two || two == three || one == three {
+                    continue;
+                }
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(CLAIMS).await?;
+                notebook.submit(LISTINGS).await?;
+                notebook
+                    .submit("(claim (:out/derived* any) :xyz.out/derived)")
+                    .await?;
+                let mut before = 0;
+                for definition in [base, one, two, three] {
+                    let at = format!("{one} {two} {three}, at {definition}");
+                    notebook
+                        .submit(definition)
+                        .await
+                        .map_err(|error| error.context(at.clone()))?;
+                    let whole = notebook.submit("(select (?t :k/r* ?r))").await?.0;
+                    assert!(whole.len() > before, "{at}: {whole:?}");
+                    before = whole.len();
+                    assert_eq!(
+                        notebook.submit("(select (?t :k/r* {:a ?a}))").await?.0,
+                        whole,
+                        "{at}"
+                    );
+                    assert_eq!(
+                        notebook
+                            .submit("(select (?t :out/derived* ?a))")
+                            .await?
+                            .0
+                            .len(),
+                        whole.len(),
+                        "{at}: the rule"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A write of what a record's member reads is checked by the definitions
+/// known then, whichever document each was in and however long the chain
+/// from the one that gained a type.
+#[dialog_common::test]
+async fn it_checks_a_write_by_the_definitions_known_in_any_document_order() -> Result<()> {
+    let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
+    let text = "(concept (?x :k/w* ?v) (?x :c/t ?v))";
+    let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let chain = "(concept (?x :k/q* {:b ?v}) (?x :k/r* {:a ?v}))";
+    let write = "(deduce (?t :out/text* ?v) (?t :k/q* {:b ?v}))";
+    for documents in [
+        [natural, text, record, chain],
+        [natural, record, text, chain],
+        [natural, record, chain, text],
+        [text, record, chain, natural],
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        for document in documents.iter().chain([&write]) {
+            notebook
+                .submit(document)
+                .await
+                .map_err(|error| error.context(format!("{documents:?}")))?;
+        }
+        assert_eq!(
+            notebook.submit("(select (?t :out/text* ?v))").await?.0,
+            vec![r#"(c:1 :out/text* "t")"#],
+            "{documents:?}"
+        );
+    }
+    let error = refused(&format!("{natural} {record} {chain} {write}"))?;
+    assert!(
+        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+/// A view's handler sends what a concept's read binds, whole or as a
+/// record's member, where the command's field takes it, and is refused,
+/// `Error::Mistyped`, where it does not.
+#[dialog_common::test]
+async fn it_sends_what_a_concepts_read_binds() -> Result<()> {
+    for read in ["(?t :k/w ?v)", "(?t :k/r {:a ?v})"] {
+        for (value, bound) in [(":c/t", None), (":c/v*", Some("integer"))] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            let sent = notebook
+                .submit(&format!(
+                    "(concept (?x :k/w ?v) (?x {value} ?v))
+                     (concept (?x :k/r {{:a ?v}}) (?x :k/w ?v))
+                     (view/html (?t :v/row ?row) {read}
+                       (?row = [:li {{:onclick (:a/make! {{:n ?v}})}} \"x\"]))"
+                ))
+                .await;
+            match (bound, sent) {
+                (None, sent) => {
+                    sent?;
+                }
+                (Some(bound), sent) => {
+                    let error = sent.expect_err("the field takes no such value");
+                    assert!(
+                        matches!(
+                            error.downcast_ref::<Error>(),
+                            Some(Error::Mistyped(mistyped)) if mistyped.bound == bound
+                        ),
+                        "{read} {value}: {error:?}"
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

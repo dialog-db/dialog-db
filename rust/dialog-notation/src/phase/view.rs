@@ -44,7 +44,7 @@ use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::Segment;
 
-use super::claim::{Relations, Type};
+use super::claim::{Claim, Relations, Type};
 use super::expand::Macro;
 use super::{Refusal, fact_parts, formula_parts, member};
 
@@ -508,7 +508,7 @@ pub(crate) fn commands(
             .unwrap_or_default();
         return Err((at, error));
     }
-    let types = bound_types(premises, relations);
+    let types = types_read(premises, relations);
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
         posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
             let mut path = place.clone();
@@ -1821,6 +1821,23 @@ pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
 /// and one bound only under `unless`, or by nothing, is refused as
 /// unbound.
 pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    types_by(premises, relations, Claim::value)
+}
+
+/// [`bound_types`] for the check of a write, with a value read of a
+/// concept typed by what the concept's body binds it to, as far as its
+/// definitions are known here ([`Claim::reads`]). Nothing a read answers,
+/// and nothing a rule compiles to, may rest on it: a concept can gain a
+/// definition of another type later, from a document or a peer.
+pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    types_by(premises, relations, Claim::reads)
+}
+
+fn types_by(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+) -> BTreeMap<String, Bound> {
     use std::collections::btree_map::Entry;
     // Arithmetic written infix types what it makes as the engine's
     // formula it is compiled to does.
@@ -1833,24 +1850,25 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     // An election reads a value of the relation's own type: the read is
     // typed as the bare variable would be.
     let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
-    let mut types: BTreeMap<String, Bound> = super::resolve::variable_types(&elected, relations)
-        .into_iter()
-        .filter_map(|(name, mut kinds)| {
-            let bound = match kinds.len() {
-                0 => return None,
-                1 => Bound::Typed(kinds.remove(0)),
-                // The kinds of a variable several reads type are a set:
-                // held in the order of their written forms, so what is
-                // said of them is the same whatever order the premises
-                // are in.
-                _ => {
-                    kinds.sort_by_key(|kind| kind.form().to_string());
-                    Bound::All(kinds)
-                }
-            };
-            Some((name, bound))
-        })
-        .collect();
+    let mut types: BTreeMap<String, Bound> =
+        super::resolve::variable_types(&elected, relations, typed_by)
+            .into_iter()
+            .filter_map(|(name, mut kinds)| {
+                let bound = match kinds.len() {
+                    0 => return None,
+                    1 => Bound::Typed(kinds.remove(0)),
+                    // The kinds of a variable several reads type are a set:
+                    // held in the order of their written forms, so what is
+                    // said of them is the same whatever order the premises
+                    // are in.
+                    _ => {
+                        kinds.sort_by_key(|kind| kind.form().to_string());
+                        Bound::All(kinds)
+                    }
+                };
+                Some((name, bound))
+            })
+            .collect();
     for premise in premises {
         // What a fold makes is what the variable holds, whatever the
         // claim of a lifted fold's relation says.
@@ -2124,7 +2142,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let types = bound_types(&premises, relations);
+    let types = types_read(&premises, relations);
     for markup in found {
         posted(markup, relations, &BTreeSet::new(), &types)?;
     }

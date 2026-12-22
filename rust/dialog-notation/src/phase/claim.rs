@@ -60,7 +60,7 @@
 //!
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 
@@ -538,32 +538,53 @@ pub struct Claim {
     /// it as arithmetic of the variable is
     /// ([`super::view::arithmetic_misfit`]).
     pub(crate) read_as: BTreeMap<String, Vec<Type>>,
-    /// Of a concept whose head's value is a variable, `(concept (?x :k/w
-    /// ?v) …)`, the type its body binds the variable to, `any` where that
-    /// is not known or its definitions bind it to several: `value` is the
-    /// record of no members there, which types no read and keeps the
-    /// identity of a rule that reads it, and what a read binds is checked
-    /// by this ([`reads`](Self::reads)).
-    pub(crate) bare: Option<Box<Type>>,
+    /// What a read of a concept binds, where `value` does not say: a
+    /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
+    /// record's member read from one, which `value` types as the record of
+    /// no members. Only the check of a write asks ([`reads`](Self::reads)):
+    /// a concept can gain a definition of another type later, so what
+    /// reads match and rules compile to stays with `value`.
+    pub(crate) read: Option<Box<Type>>,
 }
 
 impl Claim {
-    /// The type of what a read of the whole value binds: the claim's own,
-    /// or of a concept that concludes a variable, the variable's
-    /// ([`bare`](Self::bare)).
-    pub(crate) fn reads(&self) -> &Type {
-        self.bare.as_deref().unwrap_or(&self.value)
+    /// The type its value is declared or inferred as.
+    pub(crate) fn value(&self) -> &Type {
+        &self.value
     }
 
-    /// Take `other` as one more definition of this concept: where either
-    /// concludes a variable, a read binds what any definition concludes,
-    /// so it is of the type they share, the cases they list between them
-    /// ([`listed`]), or `any`, whichever is met first.
+    /// The type of what a read of it binds, for the check of a write, as
+    /// far as its definitions are known ([`read`](Self::read)).
+    pub(crate) fn reads(&self) -> &Type {
+        self.read.as_deref().unwrap_or(&self.value)
+    }
+
+    /// Take `other` as one more definition of this concept: a read binds
+    /// what any definition concludes, whichever is met first ([`either`]).
     pub(crate) fn join(&mut self, other: &Claim) {
-        if (self.bare.is_some() || other.bare.is_some()) && self.reads() != other.reads() {
-            let shared = listed(&[self.reads().clone(), other.reads().clone()]);
-            self.bare = Some(Box::new(shared.unwrap_or(Type::Any)));
+        if (self.read.is_some() || other.read.is_some()) && self.reads() != other.reads() {
+            self.read = Some(Box::new(either(self.reads(), other.reads())));
         }
+    }
+
+    /// Have what [`read`](Self::read) alone says be `any`. Whether that
+    /// changed it.
+    fn unsettle(&mut self) -> bool {
+        let Some(read) = self.read.as_deref_mut() else {
+            return false;
+        };
+        let before = read.clone();
+        match (read, &self.value) {
+            (Type::Record(members), Type::Record(values)) if !values.is_empty() => {
+                for ((_, field), (_, value)) in members.iter_mut().zip(values) {
+                    if field.kind != value.kind {
+                        field.kind = Type::Any;
+                    }
+                }
+            }
+            (read, _) => *read = Type::Any,
+        }
+        self.read.as_deref() != Some(&before)
     }
 
     /// What it is called where a use names it: `claim:` or `concept:`
@@ -982,7 +1003,7 @@ impl Claim {
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
-            bare: None,
+            read: None,
         };
         Ok((claim, name_at))
     }
@@ -1056,7 +1077,7 @@ impl Claim {
             form,
             concept: true,
             read_as: BTreeMap::new(),
-            bare: None,
+            read: None,
         }
     }
 }
@@ -1065,7 +1086,7 @@ impl Claim {
 /// of `kinds` nor of a listing's cases changes it. `None` where one of
 /// them is no listing.
 pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
-    let mut cases = std::collections::BTreeSet::new();
+    let mut cases = BTreeSet::new();
     for kind in kinds {
         let Type::Enum(listing) = kind else {
             return None;
@@ -1073,6 +1094,35 @@ pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
         cases.extend(listing.iter().cloned());
     }
     Some(Type::Enum(cases.into_iter().collect()))
+}
+
+/// The type of a value that is of `one` or of `other`: of two records of
+/// the same members, member by member; of two listings, the cases they
+/// list between them ([`listed`]); and `any` of two other types.
+fn either(one: &Type, other: &Type) -> Type {
+    match (one, other) {
+        (one, other) if one == other => one.clone(),
+        (Type::Record(members), Type::Record(others))
+            if !members.is_empty()
+                && members
+                    .iter()
+                    .map(|(name, _)| name)
+                    .eq(others.iter().map(|(name, _)| name)) =>
+        {
+            Type::Record(
+                members
+                    .iter()
+                    .zip(others)
+                    .map(|((name, field), (_, of))| {
+                        let kind = either(&field.kind, &of.kind);
+                        let optional = field.optional || of.optional;
+                        (name.clone(), Field { kind, optional })
+                    })
+                    .collect(),
+            )
+        }
+        (one, other) => listed(&[one.clone(), other.clone()]).unwrap_or(Type::Any),
+    }
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
@@ -1277,7 +1327,7 @@ impl Relations {
                 claims.retain(|known| !known.concept);
             }
         }
-        for claim in inferred {
+        for mut claim in inferred {
             let claims = self.claims.entry(claim.name.clone()).or_default();
             if let Some(known) = claims
                 .iter_mut()
@@ -1286,11 +1336,56 @@ impl Relations {
                 known.join(&claim);
                 continue;
             }
-            claims.retain(|known| !(known.concept && refines(&claim.value, &known.value)));
+            claims.retain(|known| {
+                let refined = known.concept && refines(&claim.value, &known.value);
+                if refined {
+                    claim.join(known);
+                }
+                !refined
+            });
             claims.push(claim);
         }
         self.claims.retain(|_, claims| !claims.is_empty());
         self.rechannel();
+    }
+
+    /// Forget what is said of the reads ([`Claim::read`]) of each concept
+    /// `prior` held that reads one whose reads a document has changed,
+    /// and of each that reads such a one in turn: its body binds what it
+    /// did not when it was typed, so what is not known is `any`.
+    pub(crate) fn unsettle(&mut self, prior: &Relations) {
+        let mut changed: BTreeSet<String> = self
+            .claims
+            .iter()
+            .filter(|(name, claims)| {
+                let of = |claims: &[Claim]| -> Vec<Type> {
+                    let concepts = claims.iter().filter(|claim| claim.concept);
+                    concepts.map(|claim| claim.reads().clone()).collect()
+                };
+                let before = of(prior.declared(name));
+                !before.is_empty() && before != of(claims)
+            })
+            .map(|(name, _)| format!(":{name}"))
+            .collect();
+        loop {
+            let mut more = Vec::new();
+            for (attribute, (name, reads)) in self.derived.iter() {
+                if !reads.iter().any(|read| changed.contains(read))
+                    || prior.declared(name).is_empty()
+                {
+                    continue;
+                }
+                for claim in self.claims.get_mut(name).into_iter().flatten() {
+                    if claim.concept && claim.the == *attribute && claim.unsettle() {
+                        more.push(format!(":{name}"));
+                    }
+                }
+            }
+            if more.is_empty() {
+                return;
+            }
+            changed.extend(more);
+        }
     }
 
     /// The attribute of every claim of cardinality one: a relation a read
