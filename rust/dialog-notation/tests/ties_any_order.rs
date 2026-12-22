@@ -11,7 +11,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use dialog_notation::{Analyzer, Error, check};
 
 #[path = "support/session.rs"]
@@ -487,6 +487,26 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
             assert_eq!(rows, expected, "{select}");
         }
     }
+    Ok(())
+}
+
+/// What a sum makes and a text the same variable is tied to: refused by
+/// Dialog-DB, at the first cell of the sum by name, so the number types
+/// it says are those the sum may make in every order and every process.
+#[dialog_common::test]
+fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
+    let analyzer = analyzer()?;
+    let mut said = Vec::new();
+    for read in ["(?c :c/i ?b)", "(?c :c/n ?b)", "(?c :c/f ?b)"] {
+        let premises = [read, "({:of ?b :with 1} math/sum ?n)", "(?n = \"a\")"];
+        let found = alike(&analyzer, "(deduce (?c :out/t ?n) %)", &premises)?;
+        let Some((Error::Refused(_), message)) = found else {
+            bail!("{read}: {found:?}");
+        };
+        said.push(message);
+    }
+    said.dedup();
+    assert_eq!(said.len(), 1, "{said:?}");
     Ok(())
 }
 
