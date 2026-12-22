@@ -49,6 +49,7 @@ Irakli, on how much of it is stored: "I think we don't need store all metadata b
 Irakli, reconciling: "Source maps should be retained. What I meant earlier is if add metadata to each from that could be done in temp layer. Like we need some info during analysis but probably not after just like wisp compiler needs some info during compilation but not after". So:
 - Kept after compilation: the source maps (#1185's names, and what printing back as written needs, decided 2026-11-12).
 - Held in a temporary layer while a document is analysed, then dropped: the occurrences and their metadata, and with them what analysis deduces about forms, `:syntax/expansion`, `:syntax/fail`, `:syntax/warn` and what macros read (types and the like). What compilation gives, with its source map, is kept. This also settles whether `:syntax/expansion` is live or recorded: it lives only while the document is analysed.
+- Irakli, refining it: "I guess they need to be deductions that way we compute as needed but don't retain". Expansions, diagnostics and what macros read are deduced, never asserted: computed when asked for, kept nowhere. Only what the reader gives, the forms and their occurrences, is asserted, into the temporary layer.
 
 Open, one at a time: how a part of a form is pointed at (a path in the tree); whether step 2 runs as rules in the store or as today's in-memory expander, which is a question of cost to measure.
 
