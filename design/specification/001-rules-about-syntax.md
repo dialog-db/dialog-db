@@ -209,25 +209,6 @@ For example, a rule for `deduce` can change the head of a `deduce` and add a
 premise to it. A rule for `app/overdue` says only what `(app/overdue ?t)`
 becomes, also when that form is a premise of a `deduce`.
 
-This rule gives a subject to a head that is written without one, and adds the
-premise that derives the subject:
-
-```clj
-(deduce
-  (?f :syntax/expansion
-      `(deduce (?invocation ?r ?v)
-         ({:relation ?r :payload ?v} entity/from ?invocation)
-         ... ?premises))
-  (?f :syntax/form
-      `(deduce (?r ?v)
-         ... ?premises))
-  (keyword ?r)
-  (:invocation syntax/fresh ?invocation))
-```
-
-Its pattern matches only a head of two parts, so it does not match the form
-that it gives.
-
 A rule reads the parts of its form as they were written. An implementation must
 expand a form before the forms inside it, and then expand the parts that its
 expansion left in place. For example, an `effect` says what it writes with
@@ -239,6 +220,11 @@ expansion left in place. For example, an `effect` says what it writes with
   (?todo :todo/done false)
   (assert (?todo :todo/done true)))
 ```
+
+A fact is not a form that a rule can expand, because it has no operator. This
+includes a fact written without its subject, whose first part is a keyword, such
+as `(:bug/close! {:ident "BUG-15"})`. No rule about syntax matches it. The
+compiler gives it its subject, as the specification of the core forms states.
 
 An operator without a namespace, such as `concept` or `deduce`, belongs to
 Dialog. Only the implementation's own rules may be for such an operator.
@@ -546,6 +532,12 @@ Setup: one rule expands `(app/outer (app/inner ?x))` to a `deduce` that holds
 `?x`, and another expands `(app/inner ?x)` to a fact. Compile
 `(app/outer (app/inner 1))`. Pass: the first rule applies, and the second does
 not.
+
+### No rule expands a fact without a subject
+
+Setup: compile `(:bug/close! {:ident "BUG-15"})` with any rules about syntax in
+force. Pass: no expansion is derived for that form, and it is not reported as
+unmatched.
 
 ### A document's rule for an operator without a namespace is refused
 

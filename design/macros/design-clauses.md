@@ -223,7 +223,14 @@ Decided, Irakli (2026-12-22): "yes keep assert and retract as core, drop the mac
 
 On finding an entity and writing to it once, as tonk does to update a bug: "we just define effect and assert effects". A document defines an effect and asserts its trigger; premises on a top-level `assert` stay refused.
 
-Follows, to decide: with `assert` a core form, a fact with no subject under it, `(assert (:grocery/toggle {:item ?i}))`, has no rule around it that a macro could add a premise to, so the compiler derives its entity there, as Rust does in markup. Agent's proposal: the compiler does so in a rule's head too, one definition in place of three, and the macro above goes. The prelude's `:send`, which takes a bare fact by a pattern that is a variable, goes under the rule that a macro names its operator.
+Decided, Irakli (2026-12-22), "yes, commands only at top level, identical creates make one":
+
+- The compiler gives a fact written without a subject its entity, derived from its relation and value (`entity/from`), in every place one is written: a rule's head, a top-level `(assert …)`, a command at the top level, a handler in markup. No macro does it. His macro for `deduce` that adds the premise stays valid, and is not needed.
+- A bare form at the top level is allowed for a command only, a relation whose name ends in `!`: `(:bug/close! {:ident "BUG-15"})` sends it. A fact to store is written `(assert …)`, as he said on 2026-12-13 (R7). A bare fact there is refused.
+- Two sends of one command with one payload are one entity. In one submission they count once. In two submissions the command fires twice, so a toggle flips and flips back, and a create makes nothing new, since what it makes has the same entity. To make two, the payload has to differ.
+- The prelude's four `:send` clauses go: the one that takes a bare form by a pattern that is a variable, and the three that rewrite a rule around a send.
+
+`tests/commands.rs` pins the third point today (`it_runs_the_todo_list_each_todo_under_its_own_invocation`, `it_toggles_one_grocery_item_of_two`).
 
 Measured with a throwaway model of the expansion ([simulator/expand.py](simulator/expand.py), [simulator/more.py](simulator/more.py)), every case under every order of its rules.
 
