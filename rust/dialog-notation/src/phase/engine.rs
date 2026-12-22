@@ -422,7 +422,7 @@ pub fn shown(
 /// cell and the `=` left out. Such a variable is in that `=` and in one
 /// formula's cell and nowhere else. An `=` of two variables the author
 /// wrote is closed into one variable before the compile
-/// (`crate::expand::closure`), or kept where both are in the head or
+/// (`crate::phase::closure`), or kept where both are in the head or
 /// one is bound only by an optional field, so it is never one of these.
 /// So a stored rule reads back as the rule written, and compiles to the
 /// same rule. `writes` are the rule's writes, whose variables count.

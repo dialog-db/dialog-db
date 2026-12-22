@@ -210,10 +210,10 @@ fn fanning(k: usize, uses: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let rule = format!(
-        "(deduce {{:when #{{(expand (ent ?e ?t))}} :assert #{{{conclusions}}} :name :ent}})"
+        "(deduce {{:when #{{(expand (app/ent ?e ?t))}} :assert #{{{conclusions}}} :name :ent}})"
     );
     let uses = (0..uses)
-        .map(|at| format!("(ent g:e{at} \"t\")"))
+        .map(|at| format!("(app/ent g:e{at} \"t\")"))
         .collect::<Vec<_>>()
         .join("\n");
     format!("{claims}\n{rule}\n{uses}")
@@ -281,14 +281,14 @@ fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
 /// tried before it is given back, sixty times as much work a use.
 #[dialog_common::test]
 fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
-    let rule = "(deduce {:when #{(expand (rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
+    let rule = "(deduce {:when #{(expand (app/rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
                 :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
     let fields = (0..60)
         .map(|at| format!("[:f{at} {at}]"))
         .collect::<Vec<_>>()
         .join(" ");
     let uses = (0..1000)
-        .map(|at| format!("(rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+        .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
         .collect::<Vec<_>>()
         .join("\n");
     let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
@@ -474,14 +474,14 @@ fn it_fills_a_repeat_and_a_written_set_in_linear_work() -> Result<()> {
 /// entities, against `members` members besides `[:id …]`: the member it
 /// names is written last, so each use burns more than its walk's grant.
 fn named_last(uses: usize, members: usize) -> String {
-    let rule = "(deduce {:when #{(expand (rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
+    let rule = "(deduce {:when #{(expand (app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
                 :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})";
     let fields = (0..members)
         .map(|at| format!("[:f{at} {at}]"))
         .collect::<Vec<_>>()
         .join(" ");
     let uses = (0..uses)
-        .map(|at| format!("(rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+        .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
         .collect::<Vec<_>>()
         .join("\n");
     format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}")
@@ -489,9 +489,9 @@ fn named_last(uses: usize, members: usize) -> String {
 
 /// Whether any of `refused` is a use of `rec` refused as `Endless`.
 fn refuses_a_use(refused: &[Error]) -> bool {
-    refused
-        .iter()
-        .any(|error| matches!(error, Error::Endless(endless) if endless.form.starts_with("(rec ")))
+    refused.iter().any(
+        |error| matches!(error, Error::Endless(endless) if endless.form.starts_with("(app/rec ")),
+    )
 }
 
 /// A walk is granted fuel by the parts of its form, a leaf one part
@@ -892,9 +892,9 @@ const MIXED: &str = r#"(claim (:g/id text) :xyz.g/id)
 (deduce {:when   #{(expand (app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
          :assert #{(syntax (assert (app:x :app/slow true)))}
          :name   :app/slow})
-(deduce {:when #{(expand (rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
+(deduce {:when #{(expand (app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
          :assert #{(syntax (assert (?e :g/id ?i)))} :name :rec})
-(deduce {:when #{(expand (recf ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))}
+(deduce {:when #{(expand (app/recf ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))}
          :assert #{(syntax (assert (?e :g/id ?i)))} :name :recf})"#;
 
 /// A select whose form is light, padded with `zeros` zeros: its walks
@@ -909,13 +909,13 @@ fn light(at: usize, zeros: usize) -> String {
 /// A use whose member is named last against `HEAVY` members: it burns
 /// past its form's base, and is taken.
 fn heavy(at: usize) -> String {
-    record("rec", at, HEAVY)
+    record("app/rec", at, HEAVY)
 }
 
 /// A use whose member is named last against `HEAVIER` members: it burns
 /// several times its form's base, draws on the pool, and is taken.
 fn heavier(at: usize) -> String {
-    record("rec", at, HEAVIER)
+    record("app/rec", at, HEAVIER)
 }
 
 /// The members of a heavy use besides `[:id …]`: a walk of it burns
@@ -1022,7 +1022,7 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
     }
     for at in 0..13 {
         text.push('\n');
-        text.push_str(&record("rec", at, 190));
+        text.push_str(&record("app/rec", at, 190));
     }
     let found = verdicts(&text)?;
     assert!(found.whole.forms.is_empty(), "{:?}", found.whole.forms);
@@ -1043,9 +1043,9 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
         .join(" ");
     let mut text = format!(
         "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
-         (deduce {{:when #{{(expand (mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
+         (deduce {{:when #{{(expand (app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
          :assert #{{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
-         (mk :memo/note #{{[:id \"x\"] {fields}}})\n\
+         (app/mk :memo/note #{{[:id \"x\"] {fields}}})\n\
          (select (?t :memo/note ?x))"
     );
     for at in 0..20 {
@@ -1135,11 +1135,11 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
             let form = match pick {
                 1 if clean => (0, heavy(at)),
                 0..=2 => (2, light(at, numbers.next(LIGHT_ZEROS))),
-                3 if clean => (1, record("recf", at, 20 + numbers.next(45))),
+                3 if clean => (1, record("app/recf", at, 20 + numbers.next(45))),
                 3 => (0, heavy(at)),
                 4..=6 => (0, heavier(at)),
-                7 => (1, record("rec", at, 20 + numbers.next(45))),
-                8 => (1, record("recf", at, 20 + numbers.next(45))),
+                7 => (1, record("app/rec", at, 20 + numbers.next(45))),
+                8 => (1, record("app/recf", at, 20 + numbers.next(45))),
                 9 if redefine => (1, format!("(app/dup g:e{at} \"v{at}\")")),
                 _ if bad => match numbers.next(3) {
                     0 => (
@@ -1369,7 +1369,7 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         for at in 0..count {
             let form = match numbers.next(12) {
                 0..=3 => light(at, numbers.next(200)),
-                4 => record("recf", at, 5 + numbers.next(20)),
+                4 => record("app/recf", at, 5 + numbers.next(20)),
                 5 => format!("(app/unruled {at})"),
                 6 => format!(
                     "(select (?e :app/c{} {{:x {at}}}))",
