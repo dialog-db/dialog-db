@@ -18,7 +18,7 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Relation,
@@ -1362,10 +1362,7 @@ async fn it_reads_an_electing_entry_from_a_cycle() -> Result<()> {
                             .await?;
                     }
                     if let Some(delta) = standing.poll(&session).await? {
-                        let row = |row: &dialog_query::query::PremiseRow| match (
-                            row.get("p"),
-                            row.get("t"),
-                        ) {
+                        let row = |row: &PremiseRow| match (row.get("p"), row.get("t")) {
                             (Some(Value::Entity(p)), Some(Value::UnsignedInt(t))) => {
                                 (p.to_string(), *t)
                             }
