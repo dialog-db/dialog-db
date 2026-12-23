@@ -313,6 +313,8 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    /// The bytes `Hydrate` answered with.
+    fetched: Arc<AtomicU64>,
     loads: Loads<P>,
 }
 
@@ -471,6 +473,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            fetched: Arc::new(AtomicU64::new(0)),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -545,6 +548,13 @@ impl<P> Counting<P> {
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
+        self.fetched.store(0, Ordering::Relaxed);
+    }
+
+    /// The bytes of the blocks fetched from a remote so far: those each
+    /// `Hydrate` answered with.
+    pub fn fetched_bytes(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// The full tally, keyed by effect type name.
@@ -606,6 +616,7 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
@@ -651,6 +662,14 @@ impl<P> Counting<P> {
         yield_once().await;
         let output = self.inner.execute(input).await;
         gauge.lock().current -= 1;
+        // What a `Hydrate` answers with is the block it fetched.
+        if name.contains("hydrate::Hydrate")
+            && let Some(Ok(Some(block))) =
+                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        {
+            self.fetched
+                .fetch_add(block.len() as u64, Ordering::Relaxed);
+        }
 
         output
     }

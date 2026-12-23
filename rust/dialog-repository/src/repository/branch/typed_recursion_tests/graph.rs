@@ -218,22 +218,29 @@ async fn layers_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
-/// A peer's body that reads as no rule here: what it leads to is not
-/// known, so the program is looked at. It refuses nothing, and a typed
-/// recursion is refused beside it.
+/// A peer's body that reads as no rule here, under a relation a written
+/// rule reads: what it leads to is not known, so the program is looked at.
+/// It refuses nothing, and a typed recursion is refused beside it. A
+/// commit that does not reach it is cleared as without it.
 async fn unread_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
     let branch = seeded(&repo, operator, "main").await?;
     assert!(cleared(&branch, operator, &[&link("z/a", "x/n")?]).await?);
     let mut changes = Changes::new();
-    changes.record(
-        "dialog.rule/source".parse()?,
-        "rule:unread".parse::<Entity>()?,
-        Value::Bytes(b"no rule".to_vec()),
-        dialog_corpus::Cardinality::Many,
-    );
+    for (the, is) in [
+        ("source", Value::Bytes(b"no rule".to_vec())),
+        ("derives", Value::Entity("on:x/n".parse()?)),
+    ] {
+        changes.record(
+            format!("dialog.rule/{the}").parse()?,
+            "rule:unread".parse::<Entity>()?,
+            is,
+            dialog_corpus::Cardinality::Many,
+        );
+    }
     arrive(&branch, operator, changes).await?;
+    assert!(cleared(&branch, operator, &[&link("z/c", "z/d")?]).await?);
     assert!(!cleared(&branch, operator, &[&link("z/b", "x/n")?]).await?);
     install(&branch, operator, &[&i1, &i2, &r]).await?;
     refused(&branch, operator, &t, "main").await;

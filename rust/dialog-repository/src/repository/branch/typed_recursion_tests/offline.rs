@@ -7,18 +7,9 @@
 //! `stack::separate_stores_tests` do. The check itself runs on wasm in the
 //! other cases of this suite; what differs here is where blocks come from.
 
-use dialog_credentials::Credential;
-use dialog_effects::credential::prelude::*;
-use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::unique_name;
-use dialog_remote_fs::FsAddress;
-use dialog_storage::provider::FileSystem;
-use dialog_storage::resource::Resource as _;
-
+use super::remote::Shared;
 use super::*;
-use crate::RepositoryExt as _;
-use crate::helpers::connect;
-use crate::{Resolved, Route, SiteAddress, Tracking};
+use crate::{Resolved, Route, Tracking};
 
 /// `to` from `from`, as [`copy`] derives it, of the entities whose `x/note`
 /// is a text too long to be stored in the tree: neither is the body of the
@@ -49,49 +40,14 @@ async fn offline_scenario<S: PeerSpace>(
     (owner, owner_profile): (Peer<S, Session>, Peer<S>),
     (operator, profile): (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
-    let source = owner_profile
-        .space(unique_name("offline-source"))
-        .create()
-        .perform(&owner)
-        .await?;
-    let location = Location::new(Directory::Temp, unique_name("offline-remote"));
-    let site = FileSystem::open(&location).await?;
-    source
-        .did()
-        .credential()
-        .key("self")
-        .save(Credential::Signer(source.credential().clone()))
-        .perform(&site)
-        .await?;
-    let address = SiteAddress::Fs(FsAddress::new(location));
-    let main = source.branch("main").open().perform(&owner).await?;
-    let origin = connect("origin", address.clone(), source.did(), &owner).await?;
-    main.set_upstream(origin.branch("main").open().perform(&owner).await?)
-        .perform(&owner)
-        .await?;
+    let shared = Shared::new(&owner, &owner_profile).await?;
+    let main = &shared.main;
     let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
     let apart = long("lib/b", "lib/a")?;
-    install(&main, &owner, &[&i1, &i2, &r, &apart]).await?;
+    install(main, &owner, &[&i1, &i2, &r, &apart]).await?;
     main.push().perform(&owner).await?;
 
-    let grant = source
-        .access()
-        .claim(&source)
-        .delegate(profile.did())
-        .perform(&owner)
-        .await?;
-    profile.access().save(grant).perform(&operator).await?;
-    let replica = profile
-        .space(unique_name("offline-replica"))
-        .open()
-        .perform(&operator)
-        .await?;
-    let origin = connect("origin", address, source.did(), &operator).await?;
-    let branch = replica.branch("main").open().perform(&operator).await?;
-    branch
-        .set_upstream(origin.branch("main").open().perform(&operator).await?)
-        .perform(&operator)
-        .await?;
+    let branch = shared.replica(&owner, &operator, &profile).await?;
     branch
         .pull(Download::MinimalRanges)
         .perform(&operator)

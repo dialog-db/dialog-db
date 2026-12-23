@@ -210,8 +210,7 @@ async fn waiting_scenario<S: PeerSpace>(
     let (alice, _) = entities()?;
     let Program { i1, i2, r, .. } = Program::new(order)?;
     let integers = [&i1, &i2, &r];
-    let waiting = copy(order, "x/v", Some("text:"), "x/s", Some("text:"))?
-        .needing(vec!["q/d".to_string()])?;
+    let waiting = waiting_copy(order, "x/v", "x/s")?;
     let deriving = copy(order, "q/d", None, "x/m", None)?;
     let other = copy(order, "z/i", None, "x/m", None)?;
     let laying = async |branch: &Branch, rule: &DeductiveRule| {
@@ -451,7 +450,7 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
     let named = serde_json::json!({ "text:": "c" });
     let own = copy(order, "k.d/c", text, "x/s", text)?;
     Ok(BTreeMap::from([
-        ("own-waiting", own.clone().needing(vec!["q/d".to_string()])?),
+        ("own-waiting", waiting_copy(order, "k.d/c", "x/s")?),
         ("own", own),
         ("x-of-attribute", from_attribute(order, false)?),
         ("x-unless-attribute", from_attribute(order, true)?),
@@ -483,10 +482,7 @@ fn pool(order: Order) -> Result<BTreeMap<&'static str, DeductiveRule>> {
                 Some("integer:"),
             )?,
         ),
-        (
-            "waiting",
-            copy(order, "x/v", text, "x/m", text)?.needing(vec!["q/d".to_string()])?,
-        ),
+        ("waiting", waiting_copy(order, "x/v", "x/m")?),
         ("deriving", copy(order, "q/d", None, "x/m", None)?),
         ("entry", entry_from(order, &named, "integer:", "y/w")?),
         ("entry-text", entry_from(order, &named, "text:", "x/s")?),

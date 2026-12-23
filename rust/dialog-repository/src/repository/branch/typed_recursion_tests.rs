@@ -42,6 +42,11 @@ mod caused;
 mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
+#[cfg(not(target_arch = "wasm32"))]
+mod reach;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote;
+mod unread;
 mod verdicts;
 
 /// A field over `the`, typed `as_` where it is given.
@@ -72,6 +77,26 @@ fn copy(
             }
         }]
     }))
+}
+
+/// `to` from `from`, both text, of the entities some rule derives `q/d`
+/// of: it reads that relation, and needs it derived.
+fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {
+    let premise = |the: &str, as_: Option<&str>, value: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": field(the, as_) } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": value } }
+            }
+        })
+    };
+    let text = Some("text:");
+    let rule = order.rule(serde_json::json!({
+        "deduce": { "with": { "v": field(to, text) } },
+        "when": [premise(from, text, "v"), premise("q/d", None, "derived")]
+    }))?;
+    Ok(rule.needing(vec!["q/d".to_string()])?)
 }
 
 /// How a case spells its rules: as written; with every rule's premises

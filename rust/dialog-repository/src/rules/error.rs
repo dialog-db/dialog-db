@@ -35,6 +35,7 @@ use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
 use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
+use dialog_query::rule::statement::{on_entity, reads_entities};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +103,14 @@ pub enum RuleError {
     /// read as if the relation held nothing, and lifts once a rule
     /// deriving the relation is installed again.
     Needs {
+        /// The relation needed.
+        relation: String,
+    },
+    /// The rule needs a relation derived that its body does not read by
+    /// name: a commit writing one is refused. What a rule derives is what
+    /// brings such a rule into force, and it is found by what it reads. One
+    /// a peer wrote is a rule all the same.
+    NeedsUnread {
         /// The relation needed.
         relation: String,
     },
@@ -175,6 +184,7 @@ impl RuleError {
             RuleError::ChannelConclusion { .. } => "channel-conclusion",
             RuleError::Placed { .. } => "placed",
             RuleError::Needs { .. } => "needs",
+            RuleError::NeedsUnread { .. } => "needs-unread",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
@@ -335,6 +345,11 @@ impl Display for RuleError {
             RuleError::Placed { layer } => write!(
                 f,
                 "the rule concludes a fact in {layer}, and a deduced fact is in no layer"
+            ),
+            RuleError::NeedsUnread { relation } => write!(
+                f,
+                "the rule needs {relation} derived and does not read it by name: read it in \
+                 the rule's body, or leave it out of what the rule needs"
             ),
             RuleError::Needs { relation } => write!(
                 f,
@@ -1093,11 +1108,39 @@ fn refuse_body(
             };
             Err(CommitError::InvalidRule { rule, reason })
         }
-        Ok(hydrated) => match unknown_layer(&hydrated) {
-            Some(layer) => Err(CommitError::UnknownLayer { rule, layer }),
-            None => Ok(hydrated),
-        },
+        Ok(hydrated) => {
+            if let Some(layer) = unknown_layer(&hydrated) {
+                return Err(CommitError::UnknownLayer { rule, layer });
+            }
+            // One an upgrade writes again was there before it.
+            if !written.restates()
+                && let Hydrated::Deductive(needing) = &hydrated
+                && let Some(relation) = need_unread(needing)
+            {
+                let reason = RuleError::NeedsUnread { relation };
+                return Err(CommitError::InvalidRule { rule, reason });
+            }
+            Ok(hydrated)
+        }
     }
+}
+
+/// The first relation `rule` needs derived that its body does not read by
+/// name, as the `dialog.rule/reads` index lists what it reads.
+pub(crate) fn need_unread(rule: &DeductiveRule) -> Option<String> {
+    let needs = rule.needs();
+    if needs.is_empty() {
+        return None;
+    }
+    let read = reads_entities(rule);
+    let unread = |need: &&String| {
+        let on = need
+            .parse::<Relation>()
+            .ok()
+            .and_then(|the| on_entity(&the));
+        on.is_none_or(|on| !read.contains(&on))
+    };
+    needs.iter().find(unread).cloned()
 }
 
 /// The source map of `rule` the commit's writes `written` hold, bound

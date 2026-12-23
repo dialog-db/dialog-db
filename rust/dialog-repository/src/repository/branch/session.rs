@@ -58,17 +58,20 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
+#[cfg(test)]
+use crate::rules::error::need_unread;
 use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
-use crate::rules::graph::{RuleGraph, RulesAt};
+use crate::rules::graph::{Found as Bodies, RuleGraph, RulesAt, builtin as builtin_graph};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
+use crate::rules::reads_selector;
 use crate::rules::source;
 use crate::rules::{
     Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
-    source_selector,
+    SharedRuleCache, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
+    conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
+    error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr,
+    source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -1187,6 +1190,10 @@ impl<'a> QueryEnv<'a> {
                 .as_ref()
                 .map(|verdict| verdict.unheld.clone())
                 .unwrap_or_default(),
+            derived: self
+                .verdict
+                .as_ref()
+                .and_then(|verdict| verdict.derived.clone()),
         }));
         self
     }
@@ -1649,6 +1656,9 @@ struct Verdict {
     /// Set when a read of rules met something this replica neither holds
     /// nor could fetch.
     unheld: Arc<AtomicBool>,
+    /// The relations rules derive, of those the verdict asks about, where
+    /// they were found already ([`QueryEnv::deriving`]).
+    derived: Option<Derivations>,
 }
 
 /// The rules a [`QueryEnv`] judges, and how many of them it reads (see
@@ -2718,6 +2728,7 @@ impl<'a> QueryEnv<'a> {
         view.verdict = Some(Arc::new(Verdict {
             judged: None,
             unheld: unheld.0.clone(),
+            derived: None,
         }));
         (view, unheld)
     }
@@ -2907,7 +2918,13 @@ impl<'a> QueryEnv<'a> {
         // so hint both spans whole and let the ambient driver
         // replicate them level-parallel while this walk
         // demand-reads; closure depth then finds it local.
-        for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
+        // A verdict on a commit reads what the commit's rules reach and
+        // asks for no more: they may be few of the rules a line holds.
+        let hinted = match self.verdict {
+            Some(_) => Vec::new(),
+            None => vec![conclusion_attr(), derives_attr(), source_attr()],
+        };
+        for attribute in hinted {
             let listening = Provider::<Preload>::execute(
                 self,
                 PreloadRequest {
@@ -3301,6 +3318,46 @@ fn collected(relation: &CorpusRelation) -> &str {
     &name[..(relation.domain().len() + 1).min(name.len())]
 }
 
+/// [`collected`] of a name a rule graph spells.
+fn collected_name(name: &str) -> &str {
+    name.split_inclusive('/').next().unwrap_or(name)
+}
+
+/// Whether `name`, as a rule graph spells it, is a half of a domain: no
+/// relation's own name begins so.
+fn collection_half(name: &str) -> bool {
+    name.split_once('/')
+        .is_some_and(|(_, half)| half.starts_with('_'))
+}
+
+/// The rule graph of a line while a commit asks it about more names.
+struct LineGraph {
+    at: RulesAt,
+    /// Whether it is as the cache of the line keeps it.
+    kept: bool,
+    graph: Arc<RuleGraph>,
+    cache: SharedRuleCache,
+}
+
+impl LineGraph {
+    /// The graph, to hold more: taken from the cache first, so that it is
+    /// not copied where no other reader has it.
+    fn more(&mut self) -> &mut RuleGraph {
+        if take(&mut self.kept) {
+            self.cache.hand_graph(&self.at);
+        }
+        Arc::make_mut(&mut self.graph)
+    }
+}
+
+/// Whether one of `layers`, what a commit writes, withdraws the rule held
+/// under `rule`.
+fn leaves(layers: &[Staged], rule: &Entity) -> bool {
+    layers
+        .iter()
+        .any(|layer| layer.retracts(&source_attr(), rule) || layer.retracts(&derives_attr(), rule))
+}
+
 /// The mark [`gather_derivations`](QueryEnv::gather_derivations) keeps
 /// in a set of derived relations where some rule concludes entries of
 /// any keyed collection: `/`, which names no relation.
@@ -3364,7 +3421,14 @@ impl QueryEnv<'_> {
     /// new. The key names every layer's rule facts, so no install,
     /// retraction, upgrade, pull or merge of rules leaves a set standing
     /// that the layers no longer hold.
+    ///
+    /// A verdict on a commit was given the ones it asks about
+    /// ([`deriving`](Self::deriving)), and gathers none.
     async fn derivations(&self) -> Result<Derivations, EvaluationError> {
+        let given = self.verdict.as_ref();
+        if let Some(derived) = given.and_then(|verdict| verdict.derived.clone()) {
+            return Ok(derived);
+        }
         let key = self.rule_key();
         let cache = self
             .sources
@@ -3624,7 +3688,7 @@ impl QueryEnv<'_> {
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)). `waiting` are the
-    /// rules here that wait for a relation ([`waiting`](Self::waiting)),
+    /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
         self,
@@ -5085,39 +5149,202 @@ impl<'a> QueryEnv<'a> {
         Ok(roots)
     }
 
-    /// The rules the layers here hold, by the names they lead from and to:
-    /// one graph a line and one a layer holding rules, over exactly the
-    /// layers [`rule_key`](Self::rule_key) names. Each is kept by what
-    /// names its rule facts there, in the rule cache of the line, a
-    /// layer's in the first line's, and built from every body it holds
-    /// where none is.
-    pub(crate) async fn rule_graphs(&self) -> Result<Vec<Arc<RuleGraph>>, EvaluationError> {
-        let selector = Selector::new().the(source_attr());
-        let mut graphs = Vec::with_capacity(self.sources.len());
+    /// What the rules held here lead from and to, as far as the rules `own`
+    /// can reach: one graph a line and one a layer holding rules, over
+    /// exactly the layers [`rule_key`](Self::rule_key) names, for
+    /// [`may_recur`] to be asked about `own` by.
+    ///
+    /// A layer is in memory, and its graph is of every rule it holds. A
+    /// line's is asked about the names `own` leads from and to, each a
+    /// lookup of one key of the `derives` index, about those the rules
+    /// found lead to, and so on: the bodies read are of rules `own` can
+    /// reach, and no other rule is read or fetched. A rule here that waits
+    /// for what `own` concludes, and that nothing here concludes but rules
+    /// `leaving` with the commit, is in force once `own` is; it is found by
+    /// the `reads` index, and followed too. A rule reached that reads a
+    /// relation it does not name reaches every rule, and then each is read.
+    ///
+    /// Each graph is kept by what names its rule facts, a line's in the
+    /// rule cache of the line and a layer's in the first line's, so what
+    /// one commit asked about the next does not ask again. The names a
+    /// line's graph was asked about lead on to no name it was not, among
+    /// the rules of the line: over one line and no other rules a name it
+    /// knows is not followed again.
+    pub(crate) async fn rules_around(
+        &self,
+        own: &RuleGraph,
+        leaving: &[Staged],
+    ) -> Result<Vec<Arc<RuleGraph>>, EvaluationError> {
+        let mut layers = self.layer_graphs();
+        let mut lines = Vec::with_capacity(self.sources.len());
         for source in &self.sources {
             let view = source.as_view();
             let cache = view.rule_cache();
             let at = RulesAt::Line(cache.rules_root(view.root()));
-            if let Some(graph) = cache.graph(&at) {
-                #[cfg(test)]
-                if let Ok(bodies) = self.select_tree(source, selector.clone()).await {
-                    assert_eq!(
-                        graph.held(),
-                        self.graph_of(bodies, true).held(),
-                        "a kept rule graph must be the one its line holds"
-                    );
-                }
-                graphs.push(graph);
-                continue;
-            }
-            let bodies = self
-                .select_tree(source, selector.clone())
-                .await
-                .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?;
-            let graph = Arc::new(self.graph_of(bodies, true));
-            cache.record_graph(at, graph.clone());
-            graphs.push(graph);
+            let kept = cache.graph(&at);
+            lines.push(LineGraph {
+                at,
+                kept: kept.is_some(),
+                graph: kept.unwrap_or_default(),
+                cache,
+            });
         }
+        let alone = lines.len() == 1 && layers.is_empty();
+
+        let mut every = own.reads_anything();
+        let mut queue: Vec<Arc<str>> = own.every().cloned().collect();
+        let mut seen: HashSet<Arc<str>> = HashSet::new();
+        let mut waited = false;
+        loop {
+            while !every && !queue.is_empty() {
+                queue.retain(|name| seen.insert(name.clone()));
+                let frontier = take(&mut queue);
+                let mut missing = Vec::new();
+                for (line, held) in lines.iter().enumerate() {
+                    let names = frontier.iter().filter(|name| !held.graph.looked(name));
+                    missing.extend(names.map(|name| (line, name.clone())));
+                }
+                if missing.is_empty() && alone {
+                    break;
+                }
+                let found = self.look_up(&missing, derives_selector).await?;
+                let fresh: HashSet<Arc<str>> =
+                    missing.iter().map(|(_, name)| name.clone()).collect();
+                for ((line, name), found) in missing.into_iter().zip(found) {
+                    lines[line].more().look(&name, found);
+                }
+                for name in &frontier {
+                    if alone && !fresh.contains(name) {
+                        continue;
+                    }
+                    let held = lines.iter().map(|line| &*line.graph);
+                    let held = held.chain(layers.iter().map(|graph| &**graph));
+                    for (_, names) in held
+                        .chain([builtin_graph()])
+                        .flat_map(|held| held.concluding(name))
+                    {
+                        every |= names.anything;
+                        queue.extend(names.to().filter(|name| !seen.contains(*name)).cloned());
+                    }
+                }
+            }
+            if every {
+                for (index, line) in lines.iter_mut().enumerate() {
+                    if !line.graph.is_whole() {
+                        line.graph = Arc::new(self.whole_graph(index).await?);
+                        line.kept = false;
+                    }
+                }
+                break;
+            }
+            if waited {
+                break;
+            }
+            waited = true;
+            let mut waiting = Vec::new();
+            for name in own.concluded() {
+                let stays = |rule: &Entity| !leaves(leaving, rule);
+                let held = lines.iter().map(|line| &*line.graph);
+                let mut held = held.chain(layers.iter().map(|graph| &**graph));
+                let derived = builtin_graph().concluding(name).next().is_some()
+                    || held.any(|held| held.concluding(name).any(|(rule, _)| stays(rule)));
+                if derived || collection_half(name) || waiting.contains(name) {
+                    continue;
+                }
+                waiting.push(name.clone());
+            }
+            let mut missing = Vec::new();
+            for (line, held) in lines.iter().enumerate() {
+                let names = waiting.iter().filter(|name| !held.graph.probed(name));
+                missing.extend(names.map(|name| (line, name.clone())));
+            }
+            if !missing.is_empty() {
+                // One this replica can neither read nor fetch now is no
+                // reason to refuse the commit, nor to judge it by less than
+                // the rules that are here.
+                let (view, unheld) = self.noting_unheld();
+                let found = view.look_up(&missing, reads_selector).await;
+                if let Some(found) = unheld.pass(found)? {
+                    for ((line, name), found) in missing.into_iter().zip(found) {
+                        lines[line].more().probe(&name, found);
+                    }
+                }
+            }
+            for name in &waiting {
+                let held = lines.iter().map(|line| &*line.graph);
+                let held = held.chain(layers.iter().map(|graph| &**graph));
+                for (_, names) in held.flat_map(|held| held.awaiting(name)) {
+                    every |= names.anything;
+                    let names = names.from().chain(names.to());
+                    queue.extend(names.filter(|name| !seen.contains(*name)).cloned());
+                }
+            }
+            if queue.is_empty() && !every {
+                break;
+            }
+        }
+
+        let mut graphs = Vec::with_capacity(lines.len() + layers.len());
+        for mut line in lines {
+            if !line.kept {
+                Arc::make_mut(&mut line.graph).fold();
+                line.cache.record_graph(line.at, line.graph.clone());
+            }
+            graphs.push(line.graph);
+        }
+        #[cfg(test)]
+        self.assert_held(&graphs).await;
+        graphs.append(&mut layers);
+        Ok(graphs)
+    }
+
+    /// The rules each of `asked`, a line and a name, is indexed by there,
+    /// under the key `selector` makes of the name's entity: their bodies,
+    /// read at once, and each judged.
+    ///
+    /// Read by the index's own key and by each body's, and with no hint
+    /// that the rest of the rules is worth fetching, unlike a query's rule
+    /// discovery ([`durable_rule_entities`](Self::durable_rule_entities)).
+    async fn look_up(
+        &self,
+        asked: &[(usize, Arc<str>)],
+        selector: fn(&Entity) -> Selector<Constrained>,
+    ) -> Result<Vec<Bodies>, EvaluationError> {
+        try_join_all(asked.iter().map(|(line, name)| async move {
+            // A name no entity spells is one no index lists.
+            let Ok(on) = format!("on:{name}").parse::<Entity>() else {
+                return Ok(Bodies::new());
+            };
+            let source = &self.sources[*line];
+            let listed = self
+                .select_tree(source, selector(&on))
+                .await
+                .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
+            let bodies = try_join_all(listed.into_iter().map(|fact| async move {
+                self.select_tree(source, source_selector(&fact.of)).await
+            }))
+            .await
+            .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
+            Ok(self.judged_bodies(bodies.into_iter().flatten(), true))
+        }))
+        .await
+    }
+
+    /// The graph of every rule the line at `index` holds.
+    async fn whole_graph(&self, index: usize) -> Result<RuleGraph, EvaluationError> {
+        let selector = Selector::new().the(source_attr());
+        let bodies = self
+            .select_tree(&self.sources[index], selector)
+            .await
+            .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?;
+        Ok(self.graph_of(bodies, true))
+    }
+
+    /// The rules held in the memory of the layers here, one graph each: the
+    /// overlays that hold any and the staged layers.
+    fn layer_graphs(&self) -> Vec<Arc<RuleGraph>> {
+        let selector = Selector::new().the(source_attr());
+        let mut graphs = Vec::new();
         let cache = self
             .sources
             .first()
@@ -5157,61 +5384,176 @@ impl<'a> QueryEnv<'a> {
             let at = || staged.rules().map(RulesAt::Staged);
             layer(&at, &|| staged.scan(&selector), true);
         }
-        Ok(graphs)
+        graphs
     }
 
     /// The graph of the rules `bodies` are, `held` as
     /// [`stored_judged`](Self::stored_judged) takes it.
     fn graph_of(&self, bodies: Vec<Fact>, held: bool) -> RuleGraph {
-        RuleGraph::of(bodies.into_iter().filter_map(|fact| {
+        RuleGraph::of(self.judged_bodies(bodies, held))
+    }
+
+    /// The bodies `facts` hold, each under its rule's entity and judged as
+    /// [`stored_judged`](Self::stored_judged) does.
+    fn judged_bodies(&self, facts: impl IntoIterator<Item = Fact>, held: bool) -> Bodies {
+        let bodies = facts.into_iter().filter_map(|fact| {
             let Value::Bytes(bytes) = &fact.is else {
                 return None;
             };
             let judged = self.stored_judged(&fact.of, bytes, held);
             Some((fact.of, judged))
-        }))
+        });
+        bodies.collect()
     }
 
-    /// Assert that the program itself refuses nothing of a commit writing
-    /// `rules` that the rule graph cleared, and count the commit.
-    #[cfg(test)]
-    pub(crate) async fn assert_cleared(&self, layers: Vec<Staged>, rules: Vec<DeductiveRule>) {
-        if let Some(source) = self.sources.first() {
-            let cache = source.as_view().rule_cache();
-            cache.cleared.fetch_add(1, AtomicOrdering::Relaxed);
+    /// This environment, noting what it does not hold as
+    /// [`noting_unheld`](Self::noting_unheld) does, and taking what rules
+    /// derive from `graphs`, which were asked about the rules `own`
+    /// ([`rules_around`](Self::rules_around)), rather than from every
+    /// line's whole index: what is asked of it is about `own`, and so about
+    /// names the graphs were asked about.
+    pub(crate) fn deriving(&self, graphs: &[Arc<RuleGraph>], own: &RuleGraph) -> (Self, Unreached) {
+        let mut derived = HashSet::new();
+        let held = graphs
+            .iter()
+            .map(|graph| &**graph)
+            .chain([builtin_graph(), own]);
+        for name in held.flat_map(RuleGraph::concluded) {
+            // A half of a domain is marked by the domain too, as
+            // `gather_derivations` does.
+            if collection_half(name) {
+                derived.insert(collected_name(name).to_string());
+                derived.insert(COLLECTED.to_string());
+            }
+            derived.insert(name.to_string());
         }
-        let (view, _) = self.noting_unheld();
-        let Ok(waiting) = view.waiting().await else {
+        let unheld = Unreached::default();
+        let mut view = self.clone();
+        view.verdict = Some(Arc::new(Verdict {
+            judged: None,
+            unheld: unheld.0.clone(),
+            derived: Some(Arc::new(derived)),
+        }));
+        (view, unheld)
+    }
+
+    /// The rules `graphs` hold that wait for what `own` concludes, read
+    /// where they are held.
+    pub(crate) async fn awaiting(
+        &self,
+        graphs: &[Arc<RuleGraph>],
+        own: &RuleGraph,
+    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
+        let mut waiting: BTreeSet<&Entity> = BTreeSet::new();
+        for name in own.concluded() {
+            let rules = graphs.iter().flat_map(|graph| graph.awaiting(name));
+            waiting.extend(rules.map(|(rule, _)| rule));
+        }
+        let mut found = Vec::with_capacity(waiting.len());
+        for rule in waiting {
+            let selector = source_selector(rule);
+            let mut bodies = Vec::new();
+            for source in &self.sources {
+                let facts = self
+                    .select_tree(source, selector.clone())
+                    .await
+                    .map_err(|e| EvaluationError::Store(format!("rule source lookup: {e:?}")))?;
+                bodies.extend(self.judged_bodies(facts, true));
+            }
+            for overlay in self.overlays() {
+                bodies.extend(self.judged_bodies(overlay.scan(&selector), false));
+            }
+            for staged in self.rule_layers() {
+                bodies.extend(self.judged_bodies(staged.scan(&selector), true));
+            }
+            found.extend(bodies.into_iter().find_map(|(_, judged)| match judged {
+                Ok(Hydrated::Deductive(rule)) => Some(rule),
+                _ => None,
+            }));
+        }
+        Ok(found)
+    }
+
+    /// Whether this crate's tests compare what a commit was judged by with
+    /// what every rule held says, which reads them all: a test counting
+    /// what a commit reads turns it off.
+    #[cfg(test)]
+    fn compares(&self) -> bool {
+        let cache = self.sources.first().map(|s| s.as_view().rule_cache());
+        cache.is_none_or(|cache| !cache.uncompared.load(AtomicOrdering::Relaxed))
+    }
+
+    /// Assert that `graphs`, one a line, are the ones the lines hold: each
+    /// holds what the names it was asked about are looked up as afresh.
+    #[cfg(test)]
+    async fn assert_held(&self, graphs: &[Arc<RuleGraph>]) {
+        if !self.compares() {
             return;
-        };
-        let (view, _) = self.noting_unheld();
-        if let Ok(caused) = view.commits_recursion(layers, rules, &waiting).await {
-            assert!(
-                caused.is_none(),
-                "the rule graph cleared a commit the check refuses: {caused:?}"
+        }
+        for (line, graph) in graphs.iter().enumerate() {
+            let mut fresh = RuleGraph::default();
+            match graph.asked() {
+                None => match self.whole_graph(line).await {
+                    Ok(whole) => fresh = whole,
+                    Err(_) => continue,
+                },
+                Some((looked, probed)) => {
+                    let of = |names: hashbrown::HashSet<Arc<str>>| -> Vec<_> {
+                        names.into_iter().map(|name| (line, name)).collect()
+                    };
+                    let (looked, probed) = (of(looked), of(probed));
+                    let (Ok(derives), Ok(reads)) = (
+                        self.look_up(&looked, derives_selector).await,
+                        self.look_up(&probed, reads_selector).await,
+                    ) else {
+                        continue;
+                    };
+                    for ((_, name), found) in looked.iter().zip(derives) {
+                        fresh.look(name, found);
+                    }
+                    for ((_, name), found) in probed.iter().zip(reads) {
+                        fresh.probe(name, found);
+                    }
+                }
+            }
+            assert_eq!(
+                graph.held(),
+                fresh.held(),
+                "a kept rule graph must be the one its line holds"
             );
         }
     }
 
-    /// Every deductive rule the layers hold that needs a relation derived
-    /// ([`DeductiveRule::needing`]), whether or not a rule here derives
-    /// it, gathered once per rule key: no index names them.
-    pub(crate) async fn waiting(&self) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
-        let key = self.rule_key();
-        let cache = self
-            .sources
-            .first()
-            .map(|source| source.as_view().rule_cache());
-        if let Some(waiting) = cache.as_ref().and_then(|cache| cache.waiting(&key)) {
-            return Ok(waiting);
+    /// Assert that the verdict `caused` on a commit writing `rules`, `None`
+    /// too where the rule graph cleared it (`cleared`, counted), is the one
+    /// the program gives over every rule held.
+    #[cfg(test)]
+    pub(crate) async fn assert_judged(
+        &self,
+        layers: Vec<Staged>,
+        rules: Vec<DeductiveRule>,
+        caused: &Option<(Entity, RuleError)>,
+        cleared: bool,
+    ) {
+        if let Some(source) = self.sources.first().filter(|_| cleared) {
+            let cache = source.as_view().rule_cache();
+            cache.cleared.fetch_add(1, AtomicOrdering::Relaxed);
         }
-        let mut rules = self.every_rule().await?;
-        rules.retain(|rule| !rule.needs().is_empty());
-        let waiting: Arc<[DeductiveRule]> = rules.into();
-        if let Some(cache) = cache {
-            cache.record_waiting(key, waiting.clone());
+        if !self.compares() {
+            return;
         }
-        Ok(waiting)
+        let (view, _) = self.noting_unheld();
+        let Ok(mut waiting) = view.every_rule().await else {
+            return;
+        };
+        waiting.retain(|rule| !rule.needs().is_empty() && need_unread(rule).is_none());
+        let (view, _) = self.noting_unheld();
+        if let Ok(whole) = view.commits_recursion(layers, rules, &waiting).await {
+            assert_eq!(
+                *caused, whole,
+                "a commit is judged as every rule held says (cleared: {cleared})"
+            );
+        }
     }
 
     /// The program reachable from `roots`, each resolved to its rules of

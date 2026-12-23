@@ -165,6 +165,15 @@ pub enum Reach {
     },
 }
 
+/// What the rule indexes call the half of a domain whose names have
+/// `shape`: no stored name begins so.
+pub(crate) fn half_name(shape: NameShape) -> &'static str {
+    match shape {
+        NameShape::Position => "_position",
+        NameShape::Symbol => "_symbol",
+    }
+}
+
 impl Reach {
     /// The reach of a concept field.
     pub fn of(relation: &The) -> Reach {
@@ -179,11 +188,7 @@ impl Reach {
 
     /// The cover key for one half of a domain.
     fn cover_entity(domain: &str, shape: NameShape) -> Option<Entity> {
-        let half = match shape {
-            NameShape::Position => "_position",
-            NameShape::Symbol => "_symbol",
-        };
-        format!("on:{domain}/{half}").parse().ok()
+        format!("on:{domain}/{}", half_name(shape)).parse().ok()
     }
 
     /// Whether `attribute` is inside this reach.

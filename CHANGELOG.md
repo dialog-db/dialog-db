@@ -843,18 +843,27 @@ What this changes for you:
   (`TypedCycle::caused`); and `Quarantine::held`, the identities a rule
   set aside is stored under, beside `Quarantine::rule`, the head of it
   that is left out.
-- A commit writing a rule costs what it did, but the first after a branch
-  is opened or pulled. Each rule commit is first looked up in a graph of
-  the names the held rules conclude and read, kept in memory from commit
-  to commit, and only one that may close a cycle, or concludes into one,
-  has the program analysed. With 1,000 rules held, a commit of an
-  unrelated rule takes 2.9 ms (2.9 before), one on top of a chain of
-  1,000 rules 3.2 ms (3.0), and the first rule commit with cold caches,
-  which reads every rule held to build the graph, 11 ms (6.7). The graph
-  holds about 0.9 MB for 1,000 rules and is dropped with the branch's
-  other rule caches. While a branch holds a rule body this release cannot
-  decode, every rule commit analyses the program, which with 1,000 rules
-  held takes 6 to 50 ms.
+- A commit writing a rule reads the held rules it can reach: those
+  concluding what it concludes or reads, those concluding what they read,
+  and so on, each found by a key of the rule indexes. A replica that
+  fetches on demand fetches those and no other rule's body, however many
+  the branch holds. What was found is kept in memory from commit to
+  commit as a graph of names, is dropped with the branch's other rule
+  caches, and is found again after a pull or a merge that brings a rule.
+  Only a commit that may close a cycle, or concludes into one, has the
+  program analysed, over the same rules.
+- Where the rules a commit can reach include one reading a relation it
+  names by a variable, every rule held may be reached, and the commit
+  reads every rule. A held rule of that kind that the commit does not
+  reach costs it nothing.
+- New: `RuleError::NeedsUnread { relation }`. A commit of a deductive rule
+  that needs a relation derived (`DeductiveRule::needing`) and does not
+  read it by name in its body is refused, `CommitError::InvalidRule`, and
+  writes nothing: a rule is brought into force by what derives its need,
+  and is found then by what it reads. The rules the notation stores read
+  what they need. One a peer wrote stops nothing: it is evaluated as
+  before, a later commit is not judged for it, and where it types a cycle
+  twice it is set aside by reads and reported.
 - New: `ProgramAnalysis::names(rule, share)` and `RuleNames`, the names a
   rule concludes, reads and waits for.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and
@@ -897,6 +906,8 @@ apart (C5-2b), a cycle takes one.
   After it they are in force, and the one of least identity is set aside
   and reported. The upgrade is never refused for the shape, which was
   there before it.
+- A rule stored already that needs a relation it does not read stays as
+  it is. An upgrade writes it again; only a new commit of one is refused.
 - An older release reading what this one writes finds rules by
   relation alone, as it always did: it mixes two typed rules of one
   relation in one read, a typed read dropping the values its type does
@@ -905,7 +916,7 @@ apart (C5-2b), a cycle takes one.
   Match no longer on
   `QuarantineReason::Unlike` or `RuleError::Unlike`; match
   `TypedRecursion` where a quarantine reason or a rule error is matched
-  exhaustively.
+  exhaustively, and `RuleError::NeedsUnread` where a rule error is.
 
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 

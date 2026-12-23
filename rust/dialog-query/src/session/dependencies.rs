@@ -75,13 +75,13 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::statement::{Reach, on_entity};
+use crate::rule::statement::{Reach, half_name, on_entity};
 use crate::term::Term;
 use crate::types::{Any, Type};
+use dialog_corpus::NameShape;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
-use std::mem::take;
 use std::sync::Arc;
 
 /// Polarity of a dependency edge: whether the rule body references
@@ -632,7 +632,9 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
 }
 
 /// The relations a rule leads from and to, by name: a relation under its
-/// own (`domain/name`), a keyed collection under its domain (`domain/`).
+/// own (`domain/name`), a keyed collection under the half of its domain it
+/// is (`domain/_symbol`, `domain/_position`). Each is what an entity of the
+/// rule indexes (`on:<name>`) is spelled with.
 /// What [`ProgramAnalysis::names`] says of a rule.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuleNames {
@@ -644,8 +646,7 @@ pub struct RuleNames {
     /// conform to a concept, each with a relation that concept reads: a
     /// read of the one is a read of the other.
     pub links: Vec<(Arc<str>, Arc<str>)>,
-    /// The relations the rule waits for ([`DeductiveRule::needs`]), and the
-    /// domains they are in.
+    /// The relations the rule waits for ([`DeductiveRule::needs`]).
     pub needs: Vec<Arc<str>>,
     /// Whether the body reads a relation it does not name.
     pub anything: bool,
@@ -669,6 +670,9 @@ impl RuleNames {
 struct Naming<'a> {
     names: RuleNames,
     share: &'a mut dyn FnMut(&str) -> Arc<str>,
+    /// Where the name of a collection's half is spelled before it is
+    /// shared.
+    spelling: String,
 }
 
 impl Naming<'_> {
@@ -676,16 +680,31 @@ impl Naming<'_> {
     fn name(&mut self, the: &The) -> Arc<str> {
         match the {
             The::Relation(name) => (self.share)(name.as_str()),
-            The::Collection { domain, .. } => (self.share)(&format!("{domain}/")),
+            The::Collection { domain, keyed } => self.half(domain.as_str(), (*keyed).into()),
         }
+    }
+
+    /// The name of one half of `domain`, as the rule indexes spell it.
+    fn half(&mut self, domain: &str, shape: NameShape) -> Arc<str> {
+        self.spelling.clear();
+        self.spelling.push_str(domain);
+        self.spelling.push('/');
+        self.spelling.push_str(half_name(shape));
+        (self.share)(&self.spelling)
     }
 
     /// Read the relation `name`: also the entry under its name of a keyed
     /// collection over its domain.
     fn relation(&mut self, name: &str) {
-        self.names.reads.push((self.share)(name));
-        if let Some(domain) = name.find('/') {
-            self.names.reads.push((self.share)(&name[..=domain]));
+        let read = (self.share)(name);
+        self.names.reads.push(read);
+        if let Some((domain, key)) = name.split_once('/') {
+            let shape = match key.starts_with(|first: char| first.is_ascii_uppercase()) {
+                true => NameShape::Position,
+                false => NameShape::Symbol,
+            };
+            let entry = self.half(domain, shape);
+            self.names.reads.push(entry);
         }
     }
 
@@ -2247,6 +2266,7 @@ impl ProgramAnalysis {
         let mut naming = Naming {
             names: RuleNames::default(),
             share,
+            spelling: String::new(),
         };
         for (_, field) in rule.conclusion().with().iter() {
             let name = naming.name(field.the());
@@ -2257,9 +2277,9 @@ impl ProgramAnalysis {
             naming.names.reads.clear();
         }
         for need in rule.needs() {
-            naming.relation(need);
+            let need = (naming.share)(need);
+            naming.names.needs.push(need);
         }
-        naming.names.needs = take(&mut naming.names.reads);
         for premise in rule.analysis().premises() {
             let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
             match read {

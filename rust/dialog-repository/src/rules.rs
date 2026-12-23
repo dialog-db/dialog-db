@@ -67,7 +67,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -160,6 +160,14 @@ pub(crate) fn derives_keys(attribute: &ConceptDescriptor) -> Vec<Entity> {
         return Vec::new();
     }
     head_entities(attribute).into_iter().collect()
+}
+
+/// Selector for `dialog.rule/reads is = <on entity>`: finds the rule
+/// entities whose bodies read an attribute by its name.
+pub(crate) fn reads_selector(on: &Entity) -> Selector<Constrained> {
+    Selector::new()
+        .the(reads_attr())
+        .is(Value::Entity(on.clone()))
 }
 
 /// Selector for `dialog.rule/source of = <rule>` — fetches a rule's body.
@@ -511,6 +519,11 @@ pub struct RuleCache {
     /// tell one from a commit whose program was looked at.
     #[cfg(test)]
     pub(crate) cleared: AtomicUsize,
+    /// Whether a test turned off the comparison of what a commit is judged
+    /// by with every rule held, which reads them all: only one counting
+    /// what a commit reads does.
+    #[cfg(test)]
+    pub(crate) uncompared: AtomicBool,
     /// How many reads of a stored rule's bodies or maps were made to say
     /// a refusal in written names, so a test can tell what a report costs.
     #[cfg(test)]
@@ -651,10 +664,6 @@ struct RuleCacheInner {
     /// branch's reads and a transaction's, whose staged rules key a set
     /// of their own, do not evict each other's.
     derivations: Vec<(RuleKey, Derivations)>,
-    /// The rules needing a relation derived
-    /// ([`DeductiveRule::needing`]), per rule key, kept as `derivations`
-    /// are.
-    waiting: Vec<(RuleKey, Arc<[DeductiveRule]>)>,
     /// The rules of a line or a layer by the names they lead from and to,
     /// each graph under the rule facts it is a function of, the latest
     /// last: at most [`GRAPHS`].
@@ -1216,22 +1225,20 @@ impl RuleCache {
         inner.derivations.push((key, derivations));
     }
 
-    /// The rules needing a relation derived, under the rule facts `key`
-    /// names, where they were gathered.
-    pub(crate) fn waiting(&self, key: &RuleKey) -> Option<Arc<[DeductiveRule]>> {
-        let inner = self.inner.read();
-        inner
-            .waiting
-            .iter()
-            .find(|(at, _)| at == key)
-            .map(|(_, waiting)| waiting.clone())
-    }
-
     /// The graph of the rules `at` names, where it is kept.
     pub(crate) fn graph(&self, at: &RulesAt) -> Option<Arc<RuleGraph>> {
         let inner = self.inner.read();
         let kept = inner.graphs.iter().find(|(known, _)| known == at);
         kept.map(|(_, graph)| graph.clone())
+    }
+
+    /// How many rules the graph kept for the tree of `head` holds, where
+    /// one is kept.
+    #[cfg(test)]
+    pub(crate) fn kept_graph(&self, head: Option<&Revision>) -> Option<usize> {
+        let root = self.rules_root(head.map(|head| *head.tree.hash()));
+        let graph = self.graph(&RulesAt::Line(root))?;
+        Some(graph.held().0.len())
     }
 
     /// Keep `graph` as the one of the rules `at` names.
@@ -1242,6 +1249,14 @@ impl RuleCache {
             inner.graphs.pop_front();
         }
         inner.graphs.push_back((at, graph));
+    }
+
+    /// Leave the graph of the rules `at` names to the reader that found it
+    /// here, which records it again once it holds more: until then another
+    /// reader makes one of its own.
+    pub(crate) fn hand_graph(&self, at: &RulesAt) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| known != at);
     }
 
     /// Note that the commit from the tree at `previous` to the tree at
@@ -1258,18 +1273,10 @@ impl RuleCache {
         own: &RuleGraph,
     ) {
         if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous))) {
-            self.record_graph(RulesAt::Line(root), Arc::new(graph.after(edits, own)));
+            if let Some(next) = graph.after(edits, own) {
+                self.record_graph(RulesAt::Line(root), Arc::new(next));
+            }
         }
-    }
-
-    /// Remember the rules [`waiting`](Self::waiting) answers.
-    pub(crate) fn record_waiting(&self, key: RuleKey, waiting: Arc<[DeductiveRule]>) {
-        let mut inner = self.inner.write();
-        inner.waiting.retain(|(at, _)| *at != key);
-        if inner.waiting.len() == SPELLINGS {
-            inner.waiting.remove(0);
-        }
-        inner.waiting.push((key, waiting));
     }
 
     /// The rule set assembled for `descriptor` over layers holding the

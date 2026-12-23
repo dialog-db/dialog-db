@@ -2110,19 +2110,32 @@ async fn refuse_typed_recursion(
     // The graph of the rules held clears most commits, by name alone. It
     // never refuses one: any it does not clear, and any beside a rule this
     // replica cannot read, is judged by the program itself.
+    // Only what the rules written can reach is read, for both.
     let (view, unheld) = beneath.noting_unheld();
-    let held = unheld.pass(view.rule_graphs().await)?;
     let own = RuleGraph::written(&rules);
-    if held.is_some_and(|held| !may_recur(&held, &own)) {
+    let Some(held) = unheld.pass(view.rules_around(&own, &layers()).await)? else {
+        return Ok(own);
+    };
+    if !may_recur(&held, &own) {
         #[cfg(test)]
-        beneath.assert_cleared(layers(), rules).await;
+        beneath.assert_judged(layers(), rules, &None, true).await;
         return Ok(own);
     }
     let (view, unheld) = beneath.noting_unheld();
-    let waiting = unheld.pass(view.waiting().await)?.unwrap_or_default();
-    let (view, unheld) = beneath.noting_unheld();
-    let caused = unheld.pass(view.commits_recursion(layers(), rules, &waiting).await)?;
-    match caused.flatten() {
+    let waiting = unheld.pass(view.awaiting(&held, &own).await)?;
+    let waiting = waiting.unwrap_or_default();
+    let (view, unheld) = beneath.deriving(&held, &own);
+    #[cfg(test)]
+    let written = rules.clone();
+    let judged = view.commits_recursion(layers(), rules, &waiting);
+    let Some(caused) = unheld.pass(judged.await)? else {
+        return Ok(own);
+    };
+    #[cfg(test)]
+    beneath
+        .assert_judged(layers(), written, &caused, false)
+        .await;
+    match caused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
         None => Ok(own),
     }
