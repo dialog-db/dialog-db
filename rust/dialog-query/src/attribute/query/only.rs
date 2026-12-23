@@ -491,12 +491,6 @@ where
         {
             return;
         }
-        // Every claim's cause is the same bytes, the winner's included:
-        // the candidate passes when its cause names them.
-        let cause_term = selector.cause();
-        let cause = cause_term.is_blank()
-            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-
         let challengers = Provider::<Select<'_>>::execute(
             env,
             challenged(selector.source(), &candidate, selector.elected_layer())?,
@@ -521,7 +515,6 @@ where
         // too when it is that number, in whatever type.
         if let Some(winner) = winner
             && winner.value()?.same_number(&value)
-            && cause
         {
             yield candidate;
         }
@@ -581,12 +574,6 @@ where
         if winner.is != *claim.is() {
             return;
         }
-        let cause_term = selector.cause();
-        if !cause_term.is_blank()
-            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
-        {
-            return;
-        }
         let mut row = base;
         if super::all::agreed(selector.merge(&mut row, winner, standing, stamp.as_ref()))? {
             yield row;
@@ -612,8 +599,8 @@ pub struct AttributeQueryOnly {
 impl AttributeQueryOnly {
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
-        self.query.slots()
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        self.query.each_slot(visit)
     }
 
     /// Whether `other` reads what this query reads, bound as it binds
@@ -857,9 +844,7 @@ impl AttributeQueryOnly {
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
-                // A scan reads written facts: asked for deduced ones
-                // alone, it has none.
-                if resolved.deduced_only() {
+                if resolved.matches_none() {
                     continue;
                 }
 

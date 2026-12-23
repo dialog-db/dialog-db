@@ -65,10 +65,10 @@ pub enum DynamicAttributeQuery {
 impl DynamicAttributeQuery {
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         match self {
-            DynamicAttributeQuery::All(query) => query.slots(),
-            DynamicAttributeQuery::Only(query) => query.slots(),
+            DynamicAttributeQuery::All(query) => query.each_slot(visit),
+            DynamicAttributeQuery::Only(query) => query.each_slot(visit),
         }
     }
 

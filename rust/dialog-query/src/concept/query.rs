@@ -1095,10 +1095,10 @@ impl ConceptQuery {
                         }
                     }
                     if widen && !matched {
-                        let Some(row) = widened(&input, &app.terms)? else {
-                            continue;
-                        };
-                        yield row;
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
+                            yield row;
+                        }
                     }
                 }
                 return;
@@ -1225,10 +1225,10 @@ impl ConceptQuery {
                         yield merged?;
                     }
                     if !matched {
-                        let Some(row) = widened(&input, &app.terms)? else {
-                            continue;
-                        };
-                        yield row;
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
+                            yield row;
+                        }
                     }
                 }
             } else {
@@ -1537,10 +1537,10 @@ impl ConceptQuery {
                 let callers = mem::take(&mut *callers.lock().expect("callers lock"));
                 for caller in callers {
                     if !matched.contains(&(Arc::as_ptr(&caller) as usize)) {
-                        let Some(row) = widened(&caller, &back)? else {
-                            continue;
-                        };
-                        yield row;
+                        let row = widened(&caller, &back)?;
+                        if let Some(row) = row {
+                            yield row;
+                        }
                     }
                 }
             }
@@ -1639,7 +1639,8 @@ impl ConceptQuery {
                     .all(|(_, term)| term.name().is_none() || !input.contains(term));
                 if independent && let Some(survivors) = &unconditional {
                     if survivors.is_empty() && widen {
-                        if let Some(row) = widened(&input, &app.terms)? {
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
                             yield row;
                         }
                         continue;
@@ -1738,7 +1739,11 @@ impl ConceptQuery {
                                     Ok(Binding::Present(value)) => Some(value),
                                     _ => None,
                                 };
-                                let Some(this) = read(&recall.entity) else { continue };
+                                // A head is about an entity, and an
+                                // entry's key is a text.
+                                let Some(this @ Value::Entity(_)) = read(&recall.entity) else {
+                                    continue;
+                                };
                                 // A seeded run's rows are the entity's; only
                                 // the free run of a constant entity is
                                 // matched against the entity asked for.
@@ -1752,8 +1757,8 @@ impl ConceptQuery {
                                 let Some(value) = read(&recall.value) else { continue };
                                 let key = match &recall.key {
                                     Some(operand) => match read(operand) {
-                                        Some(key) => Some(key),
-                                        None => continue,
+                                        Some(key @ Value::String(_)) => Some(key),
+                                        _ => continue,
                                     },
                                     None => None,
                                 };
@@ -1804,6 +1809,9 @@ impl ConceptQuery {
                                     continue;
                                 };
                                 let key = row.value_of(key_operand).cloned();
+                                if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
+                                    continue;
+                                }
                                 let mut standing = row
                                     .standing_of(ConceptDescriptor::VALUE)
                                     .or_else(|| row.standing());
@@ -1933,7 +1941,8 @@ impl ConceptQuery {
                     unconditional = Some(survivors.clone());
                 }
                 if survivors.is_empty() && widen {
-                    if let Some(row) = widened(&input, &app.terms)? {
+                    let row = widened(&input, &app.terms)?;
+                    if let Some(row) = row {
                         yield row;
                     }
                     continue;
@@ -3402,12 +3411,12 @@ fn cell(entity: &[u8], key: &[u8]) -> Vec<u8> {
 }
 
 /// `input` extended with the query's value bound `Absent`: the row a
-/// set-widened read yields where nothing matched. `None` where `input` holds
-/// a value for it already: what holds no value does not hold that one.
+/// set-widened read yields where nothing matched. `None` where `input`
+/// holds a value there: one no fact matches is a mismatch, not absence.
 fn widened(input: &Match, terms: &Parameters) -> Result<Option<Match>, EvaluationError> {
     let mut widened = input.clone();
     if let Some(term) = terms.get(ConceptDescriptor::VALUE) {
-        if term.is_constant() || matches!(input.lookup(term), Ok(Binding::Present(_))) {
+        if widened.is_present(term) {
             return Ok(None);
         }
         widened.bind_absent(term)?;
