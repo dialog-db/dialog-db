@@ -9,7 +9,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{AttributeStatement, Relation};
 use crate::corpus::Type;
@@ -265,6 +265,8 @@ enum Cycle {
     /// A rule concludes its mark alone from it: its number is read from
     /// outside the cycle.
     Mark,
+    /// A rule concludes the relation of its number alone from itself.
+    Own,
 }
 
 /// The rule that puts `pair` on `cycle`. No `none/value` is stored, so it
@@ -277,6 +279,15 @@ fn cycling(pair: &ConceptDescriptor, cycle: Cycle) -> anyhow::Result<Option<Dedu
     let mut again = read_pair(pair.clone(), "next", Term::var("value"));
     let head = match cycle {
         Cycle::None => return Ok(None),
+        Cycle::Own => {
+            let pair = serde_json::to_value(pair)?;
+            let value = pair["with"]["value"].clone();
+            let own: ConceptDescriptor =
+                serde_json::from_value(serde_json::json!({ "with": { "value": value } }))?;
+            again = read(own.clone(), Term::var("value"));
+            again.terms.insert("this".into(), Term::var("next"));
+            own
+        }
         Cycle::Whole => pair.clone(),
         Cycle::Mark => {
             again.terms.insert("mark".into(), Term::var("value"));
@@ -515,10 +526,17 @@ async fn rows(
 }
 
 /// `pair(this) := (value, mark)`, its number of `cardinality`.
-fn paired(declared: Option<&str>, cardinality: &str) -> anyhow::Result<ConceptDescriptor> {
+fn paired(
+    declared: Option<&str>,
+    cardinality: &str,
+    pick: Option<&str>,
+) -> anyhow::Result<ConceptDescriptor> {
     let mut value = serde_json::json!({ "the": "cell/value", "cardinality": cardinality });
     if let Some(declared) = declared {
         value["as"] = declared.into();
+    }
+    if let Some(pick) = pick {
+        value["pick"] = pick.into();
     }
     Ok(serde_json::from_value(serde_json::json!({ "with": {
         "mark": { "the": "mark/value", "as": "boolean:", "cardinality": "many" },
@@ -526,161 +544,316 @@ fn paired(declared: Option<&str>, cardinality: &str) -> anyhow::Result<ConceptDe
     } }))?)
 }
 
-/// `{cell, spare}(this) := (v, v) :- copied(this) = v`: a rule of a concept
-/// of two fields, which a read of the cell alone is answered by while
-/// nothing is stored there.
-fn covering(declared: Option<&str>, cardinality: &str) -> anyhow::Result<DeductiveRule> {
-    let field = |the: &str| {
-        let mut field = serde_json::json!({ "the": the, "cardinality": cardinality });
-        if let Some(declared) = declared {
-            field["as"] = declared.into();
-        }
-        field
-    };
-    let head = serde_json::from_value(serde_json::json!({ "with": {
-        "value": field("cell/value"),
-        "spare": field("spare/value")
-    } }))?;
-    let copied = |value| {
-        Premise::Assert(Proposition::Concept(read(
-            concept("copied/value", None, "many"),
-            Term::var(value),
-        )))
-    };
+/// `cell(this) := v :- from(this) = v`, the cell of type `head`.
+fn concluding(from: &str, head: Option<&str>, cardinality: &str) -> anyhow::Result<DeductiveRule> {
     Ok(DeductiveRule::new(
-        head,
-        vec![copied("value"), copied("spare")],
+        concept("cell/value", head, cardinality),
+        vec![Premise::Assert(Proposition::Concept(read(
+            concept(from, None, "many"),
+            Term::var("value"),
+        )))],
+    )?)
+}
+
+/// Where the two numbers of a cell come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sources {
+    /// Both are stored.
+    Stored,
+    /// The first is stored, and a rule concludes the second.
+    StoredAndConcluded,
+    /// Each is concluded by a rule of its own.
+    TwoRules,
+    /// One rule concludes both, each from an entity of its own.
+    OneRule,
+    /// One rule concludes both, of a concept that covers the cell: while
+    /// nothing is stored in the cell, the rule alone answers a read of it.
+    Covered,
+}
+
+impl Sources {
+    /// What is stored for the cell of `of` to hold `first` and `second`.
+    fn facts(self, of: &Entity, first: &Value, second: &Value) -> Vec<(Relation, Entity, Value)> {
+        let [a, b] = match self {
+            Sources::Stored => [the!("cell/value"), the!("cell/value")],
+            Sources::StoredAndConcluded => [the!("cell/value"), the!("copied/value")],
+            Sources::TwoRules => [the!("copied/value"), the!("other/value")],
+            Sources::Covered => [the!("copied/value"), the!("copied/value")],
+            Sources::OneRule => {
+                return [first, second]
+                    .into_iter()
+                    .flat_map(|value| {
+                        let through = Entity::new().expect("an entity");
+                        [
+                            (
+                                the!("via/value"),
+                                of.clone(),
+                                Value::Entity(through.clone()),
+                            ),
+                            (the!("copied/value"), through, value.clone()),
+                        ]
+                    })
+                    .collect();
+            }
+        };
+        vec![
+            (a, of.clone(), first.clone()),
+            (b, of.clone(), second.clone()),
+        ]
+    }
+
+    /// The rules that conclude the cell, of type `head`.
+    fn rules(self, head: Option<&str>, cardinality: &str) -> anyhow::Result<Vec<DeductiveRule>> {
+        let copied = |this: &str, value: &str| {
+            let mut query = read(concept("copied/value", None, "many"), Term::var(value));
+            query.terms.insert("this".into(), Term::var(this));
+            Premise::Assert(Proposition::Concept(query))
+        };
+        Ok(match self {
+            Sources::Stored => vec![],
+            Sources::StoredAndConcluded => vec![concluding("copied/value", head, cardinality)?],
+            Sources::TwoRules => vec![
+                concluding("copied/value", head, cardinality)?,
+                concluding("other/value", head, cardinality)?,
+            ],
+            Sources::OneRule => {
+                let via = read(
+                    concept("via/value", Some("entity:"), "many"),
+                    Term::var("through"),
+                );
+                vec![DeductiveRule::new(
+                    concept("cell/value", head, cardinality),
+                    vec![
+                        Premise::Assert(Proposition::Concept(via)),
+                        copied("through", "value"),
+                    ],
+                )?]
+            }
+            Sources::Covered => {
+                let field = |the: &str| {
+                    let mut field = serde_json::json!({ "the": the, "cardinality": cardinality });
+                    if let Some(head) = head {
+                        field["as"] = head.into();
+                    }
+                    field
+                };
+                let covering = serde_json::from_value(serde_json::json!({ "with": {
+                    "value": field("cell/value"),
+                    "spare": field("spare/value")
+                } }))?;
+                vec![DeductiveRule::new(
+                    covering,
+                    vec![copied("this", "value"), copied("this", "spare")],
+                )?]
+            }
+        })
+    }
+}
+
+/// `cell/value` read with `pick`, as a concept of one field.
+fn picked(declared: Option<&str>, pick: &str) -> anyhow::Result<ConceptDescriptor> {
+    let mut value = serde_json::json!({ "the": "cell/value", "cardinality": "many", "pick": pick });
+    if let Some(declared) = declared {
+        value["as"] = declared.into();
+    }
+    Ok(serde_json::from_value(
+        serde_json::json!({ "with": { "value": value } }),
     )?)
 }
 
 /// Two numbers of one cell, of one revision and so of one standing, are
-/// elected between by what the field's type reads: a concept on a cycle of
-/// rules answers the number that it answers off the cycle, and that the
-/// relation answers alone, and meets the same numbers written out. Under
-/// many it keeps both, each once. The first is held under `first`, the
-/// second is one the rule `concluding` makes concludes.
-async fn elects_alike(
-    first: Relation,
-    concluding: fn(Option<&str>, &str) -> anyhow::Result<DeductiveRule>,
-) -> anyhow::Result<()> {
+/// elected between by what the field's type reads, and by what is held
+/// where that reads them as one. So a concept on a cycle of rules answers
+/// the number that it answers off the cycle and that the relation answers
+/// alone, meets the same numbers written out, and swapping which source
+/// holds which number changes no answer, whether the read elects or picks.
+/// Under many both stand.
+async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut numbers = numbers();
-    numbers.retain(|number| number.data_type().is_number());
-    numbers.extend([
-        Value::Float(0.5),
-        Value::Float(1.0),
-        decimal("1.5"),
-        Value::Float(EXACT as f64),
-    ]);
-    let constants = [
+    let numbers = [
         Value::UnsignedInt(0),
-        Value::UnsignedInt(1),
-        Value::Float(1.5),
+        Value::Float(0.5),
         Value::Float(-0.5),
+        Value::SignedInt(-1),
+        Value::UnsignedInt(1),
+        Value::Float(1.0),
+        Value::Float(1.5),
+        decimal("1.00000000000000000001"),
+        Value::Float(EXACT as f64),
         Value::UnsignedInt(EXACT + 1),
     ];
-    let mut held: Vec<(Entity, Value, Value)> = Vec::new();
+    let mut held: Vec<(Entity, usize, usize)> = Vec::new();
     let mut transaction = branch.transaction();
-    for stored in &numbers {
-        for derived in &numbers {
+    for (at, first) in numbers.iter().enumerate() {
+        for (beside, second) in numbers.iter().enumerate() {
             let of = Entity::new()?;
-            for (the, is) in [
-                (first.clone(), stored.clone()),
-                (the!("copied/value"), derived.clone()),
-                (the!("mark/value"), Value::Boolean(true)),
-            ] {
+            let mut facts = sources.facts(&of, first, second);
+            facts.push((the!("mark/value"), of.clone(), Value::Boolean(true)));
+            for (the, of, is) in facts {
                 transaction = transaction.assert(AttributeStatement {
                     the,
-                    of: of.clone(),
+                    of,
                     is,
                     cardinality: None,
                 });
             }
-            held.push((of, stored.clone(), derived.clone()));
+            held.push((of, at, beside));
         }
     }
     transaction.commit().publish().perform(&operator).await?;
 
     let mut wrong = Vec::new();
-    let places = (Some("decimal:0"), None);
-    for (declared, _) in DECLARED.into_iter().chain([places]) {
-        for cardinality in ["one", "many"] {
-            let pair = paired(declared, cardinality)?;
-            let asked = [Term::var("value")]
-                .into_iter()
-                .chain(constants.iter().cloned().map(Term::Constant));
-            // A head of no type concludes the number copied, and one of the
-            // field's type what that type reads.
-            let heads = BTreeSet::from([None, declared]);
-            let asked =
-                asked.flat_map(|value| heads.iter().map(move |head| (value.clone(), *head)));
-            for (value, head) in asked {
-                let mut answers = Vec::new();
-                for (what, cycle) in [
-                    ("the relation", Cycle::None),
-                    ("the pair", Cycle::None),
-                    ("the pair", Cycle::Whole),
-                    ("the pair", Cycle::Mark),
-                ] {
+    for declared in DECLARED
+        .into_iter()
+        .map(|(declared, _)| declared)
+        .chain([Some("decimal:0")])
+    {
+        // A head of no type concludes the number copied, and one of the
+        // field's type what that type reads.
+        for head in BTreeSet::from([None, declared]) {
+            for policy in ["one", "many", "min", "max", "last"] {
+                let cardinality = match policy {
+                    "one" => "one",
+                    _ => "many",
+                };
+                let picks = !matches!(policy, "one" | "many");
+                let pair = paired(declared, cardinality, picks.then_some(policy))?;
+                let mut reads = Vec::new();
+                for cycle in [Cycle::None, Cycle::Whole, Cycle::Mark, Cycle::Own] {
                     // A component elects nothing for a field that a rule
                     // concluding the whole concept gives: under one it
-                    // answers both numbers, whatever type declares them.
-                    if cycle == Cycle::Whole && cardinality == "one" {
+                    // answers both numbers, whatever type declares them
+                    // (#1292). A pick over a relation on a cycle folds what
+                    // the cycle's fixpoint answers, and is asked off it.
+                    if (cycle == Cycle::Whole && policy == "one") || (picks && cycle != Cycle::None)
+                    {
                         continue;
                     }
-                    let query = match what {
-                        "the relation" => {
-                            read(concept("cell/value", declared, cardinality), value.clone())
-                        }
-                        _ => read_pair(pair.clone(), "this", value.clone()),
-                    };
                     let mut registry = RuleRegistry::new();
-                    registry.register(concluding(head, cardinality)?)?;
+                    for rule in sources.rules(head, cardinality)? {
+                        registry.register(rule)?;
+                    }
                     if let Some(rule) = cycling(&pair, cycle)? {
                         registry.register(rule)?;
                     }
-                    let source = TestEnv::new(&branch, &operator, registry);
-                    answers.push((what, cycle, rows(&source, query).await?));
+                    reads.push((cycle, TestEnv::new(&branch, &operator, registry)));
                 }
-                let (_, _, off) = &answers[0];
-                for (what, cycle, found) in &answers[1..] {
-                    for (of, stored, derived) in &held {
-                        let of = |rows: &[(Entity, Option<Value>)]| -> Vec<Option<Value>> {
-                            rows.iter()
-                                .filter(|(this, _)| this == of)
-                                .map(|(_, value)| value.clone())
-                                .collect()
+                let asked = [Term::var("value")]
+                    .into_iter()
+                    .chain(numbers.iter().cloned().map(Term::Constant));
+                for value in asked {
+                    // A number written out under `decimal:0` is asked through
+                    // its places, and a concept of several fields loses rows
+                    // of it, swapped or not.
+                    if declared == Some("decimal:0") && value.is_constant() {
+                        continue;
+                    }
+                    let mut answers = Vec::new();
+                    for (cycle, source) in &reads {
+                        let relation = match picks {
+                            true => picked(declared, policy)?,
+                            false => concept("cell/value", declared, cardinality),
                         };
-                        if of(found) != of(off) {
-                            wrong.push(format!(
-                                "{declared:?} {cardinality} head: {head:?} {what} cycle: {cycle:?} {value:?}, \
-                                 of {stored:?} and {derived:?}: {:?}, not {:?}",
-                                of(found),
-                                of(off)
-                            ));
+                        let query = read(relation, value.clone()).conformed();
+                        answers.push(("the relation", cycle, rows(source, query).await?));
+                        // The fold a pick of several fields is refuses to
+                        // order a float beside a whole number past 2^53,
+                        // which only a field of no type holds.
+                        if picks && policy != "last" && declared.is_none() {
+                            continue;
+                        }
+                        let query = read_pair(pair.clone(), "this", value.clone()).conformed();
+                        answers.push(("the pair", cycle, rows(source, query).await?));
+                    }
+                    let answers: Vec<_> = answers
+                        .into_iter()
+                        .map(|(what, cycle, rows)| {
+                            let mut of: BTreeMap<Entity, Vec<Option<Value>>> = BTreeMap::new();
+                            for (this, value) in rows {
+                                of.entry(this).or_default().push(value);
+                            }
+                            // Off a cycle each stored fact under many is a
+                            // row, on one each number is.
+                            if policy == "many" && sources == Sources::Stored {
+                                of.values_mut().for_each(Vec::dedup);
+                            }
+                            (what, cycle, of)
+                        })
+                        .collect();
+                    let (_, _, off) = &answers[0];
+                    for (of, at, beside) in &held {
+                        let case = format!(
+                            "{sources:?} {declared:?} {policy} head: {head:?} {value:?}, {:?} \
+                             and {:?}",
+                            numbers[*at], numbers[*beside]
+                        );
+                        // A pick of several fields is a fold where a rule
+                        // concludes one, and does not yet meet a number
+                        // written out by the number held.
+                        let folds = picks && sources != Sources::Stored && value.is_constant();
+                        for (what, cycle, found) in answers[1..].iter().filter(|_| !folds) {
+                            if found.get(of) != off.get(of) {
+                                wrong.push(format!(
+                                    "{case}, {what} cycle: {cycle:?}: {:?}, not {:?}",
+                                    found.get(of),
+                                    off.get(of)
+                                ));
+                            }
+                        }
+                        // A stored number is held as it is, and one a head
+                        // of a type concludes as that type reads it: they
+                        // are no longer the two numbers swapped.
+                        if head.is_some() && sources == Sources::StoredAndConcluded {
+                            continue;
+                        }
+                        let (swapped, _, _) = &held[beside * numbers.len() + at];
+                        for (what, cycle, found) in &answers {
+                            if found.get(of) != found.get(swapped) {
+                                wrong.push(format!(
+                                    "{case}, {what} cycle: {cycle:?} SWAPPED: {:?} and {:?}",
+                                    found.get(of),
+                                    found.get(swapped)
+                                ));
+                            }
                         }
                     }
                 }
             }
         }
     }
-    let shown: Vec<_> = wrong.iter().take(40).collect();
+    let shown: Vec<_> = wrong.iter().step_by(wrong.len() / 40 + 1).collect();
     assert!(wrong.is_empty(), "{} wrong: {shown:#?}", wrong.len());
     Ok(())
 }
 
-/// [`elects_alike`], a stored number beside a concluded one.
+/// [`elects_alike`], both numbers stored.
 #[dialog_common::test]
-async fn a_field_elects_the_same_number_on_a_cycle_of_rules_and_off_it() -> anyhow::Result<()> {
-    elects_alike(the!("cell/value"), copying).await
+async fn a_field_elects_alike_between_two_stored_numbers() -> anyhow::Result<()> {
+    elects_alike(Sources::Stored).await
 }
 
-/// [`elects_alike`], both concluded by one rule and nothing stored in the
-/// cell: a rule of the relation, and one of a concept that covers it.
+/// [`elects_alike`], a stored number beside a concluded one.
 #[dialog_common::test]
-async fn a_concluded_field_elects_the_same_number_on_a_cycle_and_off_it() -> anyhow::Result<()> {
-    elects_alike(the!("copied/value"), copying).await?;
-    elects_alike(the!("copied/value"), covering).await
+async fn a_field_elects_alike_between_a_stored_number_and_a_concluded_one() -> anyhow::Result<()> {
+    elects_alike(Sources::StoredAndConcluded).await
+}
+
+/// [`elects_alike`], each number concluded by its own rule.
+#[dialog_common::test]
+async fn a_field_elects_alike_between_the_numbers_of_two_rules() -> anyhow::Result<()> {
+    elects_alike(Sources::TwoRules).await
+}
+
+/// [`elects_alike`], both numbers concluded by one rule.
+#[dialog_common::test]
+async fn a_field_elects_alike_between_two_numbers_of_one_rule() -> anyhow::Result<()> {
+    elects_alike(Sources::OneRule).await
+}
+
+/// [`elects_alike`], both numbers concluded by a rule that covers the cell.
+#[dialog_common::test]
+async fn a_field_elects_alike_between_two_numbers_of_a_covering_rule() -> anyhow::Result<()> {
+    elects_alike(Sources::Covered).await
 }

@@ -43,7 +43,7 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
+use dialog_corpus::{Contender, Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -174,12 +174,17 @@ fn read_as(kind: &Kind, value: &mut Value) -> bool {
 }
 
 /// `value` as `kind` reads it, for a comparison that leaves it as it is:
-/// `value` itself where there is no `kind`, or it does not read it.
+/// borrowed where that is `value` itself, or `kind` does not read it, and
+/// where there is no `kind`.
 fn as_read<'a>(kind: Option<&Kind>, value: &'a Value) -> Cow<'a, Value> {
-    match kind {
-        Some(kind) if !(matches!(kind, Kind::Primitive(_)) && kind.admits(value)) => kind
-            .view(value.clone())
-            .map_or(Cow::Borrowed(value), Cow::Owned),
+    let Some(kind) = kind else {
+        return Cow::Borrowed(value);
+    };
+    if matches!(kind, Kind::Primitive(_)) && kind.admits(value) {
+        return Cow::Borrowed(value);
+    }
+    match kind.view(value.clone()) {
+        Some(read) if read != *value => Cow::Owned(read),
         _ => Cow::Borrowed(value),
     }
 }
@@ -1451,6 +1456,15 @@ impl ConceptQuery {
                 if !met && elect.as_ref().is_some_and(|election| !election.elects()) {
                     continue;
                 }
+                // The number concluded, where the field's type reads it as
+                // another: what an election falls back to.
+                let held = match (&declared, &elect) {
+                    (Some(kind), Some(election)) if election.elects() => result
+                        .value_of(ConceptDescriptor::VALUE)
+                        .filter(|value| matches!(as_read(Some(kind), value), Cow::Owned(_)))
+                        .cloned(),
+                    _ => None,
+                };
                 if let Some(kind) = &declared
                     && !read_bound_as(kind, &mut result, stored)?
                 {
@@ -1483,9 +1497,12 @@ impl ConceptQuery {
                     Ok(Binding::Present(value)) => value,
                     _ => continue,
                 };
-                if stored
+                // Read as off a cycle, for the election. The head of a rule
+                // that covers the concept has the field's type today, so it
+                // concludes no other number; without this, one that did
+                // would be elected by a number the field does not read.
+                if held.is_some()
                     && let Some(kind) = &declared
-                    && elect.as_ref().is_some_and(Election::elects)
                 {
                     read_as(kind, &mut value);
                 }
@@ -1516,6 +1533,7 @@ impl ConceptQuery {
                 groups.entry(key).or_default().push(Entry {
                     standing,
                     value,
+                    held,
                     identity,
                     carrier: (result, caller, written.map(|written| (written, met))),
                 });
@@ -1627,6 +1645,12 @@ impl ConceptQuery {
             // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
             let holds = ConceptNarrowing::reads_stored(narrowing.as_deref());
+            // One that is elected among, or picked from, keeps the number
+            // stored until the winner stands: it settles between two that
+            // the field's type reads as one.
+            let electing = ranking.is_some() || election.elects();
+            let held = holds
+                || (electing && declared.as_ref().is_some_and(matching::reads_several));
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1694,7 +1718,7 @@ impl ConceptQuery {
                                     layered.plan(&app.seeds(true), &input),
                                     narrowing.as_deref(),
                                 );
-                                let plan = match (holds || written.is_some(), stored_first) {
+                                let plan = match (held || written.is_some(), stored_first) {
                                     (true, true) => Arc::new(plan.reading_stored()),
                                     _ => plan,
                                 };
@@ -1708,7 +1732,7 @@ impl ConceptQuery {
                     None => {
                         let plan = stored.get_or_insert_with(|| {
                             let plan = narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref());
-                            match (holds || written.is_some(), stored_first) {
+                            match (held || written.is_some(), stored_first) {
                                 (true, true) => Arc::new(plan.reading_stored()),
                                 _ => plan,
                             }
@@ -1891,13 +1915,14 @@ impl ConceptQuery {
                     }
                 }
                 if let Some(kind) = &declared {
-                    candidates.retain_mut(|candidate| match holds {
+                    candidates.retain_mut(|candidate| match holds || electing {
                         true => kind.reads(&candidate.value),
                         false => read_as(kind, &mut candidate.value),
                     });
                 }
-                if let Some(kind) = &lens {
-                    candidates.retain(|candidate| kind.reads(&candidate.value));
+                if let Some(lens) = &lens {
+                    let unread = declared.as_ref().filter(|_| electing && !holds);
+                    candidates.retain(|candidate| lens.reads(&as_read(unread, &candidate.value)));
                 }
                 // A read narrowed to a layer, or to written or deduced
                 // facts, keeps the candidates it asks for before any is
@@ -1920,11 +1945,18 @@ impl ConceptQuery {
                         candidate.entity = cell(&candidate.entity, &apart);
                     }
                 }
-                let held = declared.as_ref().filter(|_| holds);
-                let survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking, held),
-                    None => elect(candidates, &election, held)?,
+                let mut survivors = match &ranking {
+                    Some(ranking) => pick(candidates, ranking, declared.as_ref()),
+                    None => elect(candidates, &election, declared.as_ref())?,
                 };
+                if electing
+                    && !holds
+                    && let Some(kind) = &declared
+                {
+                    for survivor in &mut survivors {
+                        read_as(kind, &mut survivor.value);
+                    }
+                }
                 if independent {
                     unconditional = Some(survivors.clone());
                 }
@@ -3166,6 +3198,9 @@ struct Entry<T> {
     /// What the election compares: under one, the number as the field's
     /// type reads it, also where `carrier` holds it as stored.
     value: Value,
+    /// The number stored or concluded, where `value` is another
+    /// ([`supersedes`]).
+    held: Option<Value>,
     identity: Vec<u8>,
     carrier: T,
 }
@@ -3173,6 +3208,28 @@ struct Entry<T> {
 /// What an election leaves of one entity's candidates: one under
 /// cardinality one, every distinct value under many.
 struct Resolved<T>(Vec<T>);
+
+/// Whether a candidate wins over an incumbent, each its value as the field's
+/// type reads it, the number it was read from where that is another, and its
+/// standing. `wins` is the order over what is read. Where that sets neither
+/// first, as for a `1` and a `1.5` that an integer field reads as one, the
+/// numbers read from settle it by [`Cardinality::newer`], so which candidate
+/// arrived first never does.
+fn supersedes(
+    wins: impl Fn(Contender<'_>, Contender<'_>) -> bool,
+    candidate: (&Value, Option<&Value>, Option<&Standing>),
+    incumbent: (&Value, Option<&Value>, Option<&Standing>),
+) -> bool {
+    let read = |(value, _, standing)| (value, standing);
+    if wins(read(candidate), read(incumbent)) {
+        return true;
+    }
+    if candidate.1.is_none() && incumbent.1.is_none() {
+        return false;
+    }
+    let held = |(value, held, standing): (_, Option<_>, _)| (held.unwrap_or(value), standing);
+    !wins(read(incumbent), read(candidate)) && Cardinality::newer(held(candidate), held(incumbent))
+}
 
 impl Election {
     /// The election a concept field declares.
@@ -3209,9 +3266,14 @@ impl Election {
         for entry in entries {
             best = Some(match best {
                 Some(incumbent)
-                    if !Cardinality::newer(
-                        (&entry.value, entry.standing.as_ref()),
-                        (&incumbent.value, incumbent.standing.as_ref()),
+                    if !supersedes(
+                        Cardinality::newer,
+                        (&entry.value, entry.held.as_ref(), entry.standing.as_ref()),
+                        (
+                            &incumbent.value,
+                            incumbent.held.as_ref(),
+                            incumbent.standing.as_ref(),
+                        ),
                     ) =>
                 {
                     incumbent
@@ -3294,6 +3356,11 @@ impl Election {
             let entry = Entry {
                 standing: answer.standing.clone(),
                 value,
+                held: answer
+                    .held
+                    .as_ref()
+                    .and_then(|held| held.get(field))
+                    .cloned(),
                 identity,
                 carrier: answer,
             };
@@ -3309,24 +3376,26 @@ impl Election {
 }
 
 /// The candidate each entity's pick chooses among all of its
-/// candidates, in the order the entities were first seen. `held` is the
-/// type the candidates are ranked through where they hold their numbers as
-/// stored.
-fn pick(candidates: Vec<Candidate>, ranking: &Ranking, held: Option<&Kind>) -> Vec<Candidate> {
+/// candidates, in the order the entities were first seen. The candidates
+/// hold their numbers as stored, and `declared` is the type that reads them
+/// to be ranked.
+fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
     let mut picked: Vec<Candidate> = Vec::new();
     let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
     for candidate in candidates {
         match at.get(&candidate.entity) {
             Some(&index) => {
                 let incumbent = &picked[index];
-                if ranking.aggregate.prefers(
-                    &ranking.listed,
+                if supersedes(
+                    |a, b| ranking.aggregate.prefers(&ranking.listed, a, b),
                     (
-                        &as_read(held, &candidate.value),
+                        &as_read(declared, &candidate.value),
+                        Some(&candidate.value),
                         candidate.standing.as_ref(),
                     ),
                     (
-                        &as_read(held, &incumbent.value),
+                        &as_read(declared, &incumbent.value),
+                        Some(&incumbent.value),
                         incumbent.standing.as_ref(),
                     ),
                 ) {
@@ -3346,19 +3415,19 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, held: Option<&Kind>) -> V
 /// field's cardinality: one per entity under one, every distinct value
 /// per entity under many.
 ///
-/// `held` is the type of the field where the candidates hold their numbers
-/// as stored. The winner under one is the one an election of the numbers
-/// that type reads leaves, so a read elects alike on a cycle of rules and
-/// off it. Under many nothing is elected, and each number held is distinct.
+/// Under one the candidates hold their numbers as stored, and are elected
+/// by the numbers that `declared`, the field's type, reads them as, on a
+/// cycle of rules and off it alike. Under many nothing is elected: each
+/// number a candidate holds is a distinct one.
 fn elect(
     candidates: Vec<Candidate>,
     election: &Election,
-    held: Option<&Kind>,
+    declared: Option<&Kind>,
 ) -> Result<Vec<Candidate>, EvaluationError> {
     if candidates.len() <= 1 {
         return Ok(candidates);
     }
-    let held = held.filter(|_| election.elects());
+    let declared = declared.filter(|_| election.elects());
     let mut order: Vec<Vec<u8>> = Vec::new();
     let mut groups: HashMap<Vec<u8>, Vec<Entry<Candidate>>> = HashMap::new();
     for candidate in candidates {
@@ -3373,9 +3442,14 @@ fn elect(
         if !groups.contains_key(&key) {
             order.push(key.clone());
         }
+        let (value, held) = match as_read(declared, &candidate.value) {
+            Cow::Owned(read) => (read, Some(candidate.value.clone())),
+            Cow::Borrowed(value) => (value.clone(), None),
+        };
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
-            value: as_read(held, &candidate.value).into_owned(),
+            value,
+            held,
             identity,
             carrier: candidate,
         });

@@ -582,6 +582,73 @@ async fn it_matches_alike_on_a_filesystem_branch_opened_again() -> Result<()> {
     Ok(())
 }
 
+/// `1` and `1.5`, which an integer read takes as one number, in the cell of
+/// `a:1` and the other way round in that of `a:2`: concluded by a rule each,
+/// and one stored beside one concluded. Which number a cell holds is never
+/// decided by which source held it.
+async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
+    let program = "
+(claim (:v/v integer) :xyz.v/v)
+(claim (:v/a any) :xyz.v/v)
+(claim (:w/v integer) :xyz.w/v)
+(claim (:w/a any) :xyz.w/v)
+(claim (:s/a any) :xyz.s/a)
+(claim (:s/b any) :xyz.s/b)
+(deduce (?p :v/a ?v) (?p :s/a ?v))
+(deduce (?p :v/a ?v) (?p :s/b ?v))
+(deduce (?p :w/a ?v) (?p :s/b ?v))
+(assert (a:1 :s/a 1))
+(assert (a:1 :s/b 1.5))
+(assert (a:1 :w/a 1))
+(assert (a:2 :s/a 1.5))
+(assert (a:2 :s/b 1))
+(assert (a:2 :w/a 1.5))
+(assert (a:3 :s/b 2))
+(assert (a:3 :w/a 3))
+(assert (a:4 :s/b 3))
+(assert (a:4 :w/a 2))";
+    let (_, said) = notebook.submit(program).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    for word in ["v", "w"] {
+        let mut found = Vec::new();
+        for asked in ["?n", "1"] {
+            let (rows, said) = notebook
+                .submit(&format!("(select (?p :{word}/v {asked}))"))
+                .await?;
+            assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+            found.push(["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of))));
+        }
+        assert_eq!(found[0], [true, true], "{word}/v is read");
+        assert_eq!(found[1][0], found[1][1], "{word}/v 1, swapped");
+    }
+    // Nor for two numbers that no type reads as one.
+    let (rows, _) = notebook.submit("(select (?p :w/v 2))").await?;
+    let [one, other] = ["a:3", "a:4"].map(|of| rows.iter().any(|row| row.contains(of)));
+    assert_eq!(
+        one, other,
+        "a stored 3 beside a concluded 2, swapped: {rows:?}"
+    );
+    Ok(())
+}
+
+/// [`elects_alike`] on the volatile provider.
+#[dialog_common::test]
+async fn it_elects_alike_whichever_source_holds_a_number() -> Result<()> {
+    elects_alike(Notebook::open().await?).await
+}
+
+/// [`elects_alike`] on the filesystem provider. A wasm build has no
+/// filesystem: there `it_elects_alike_whichever_source_holds_a_number` asks
+/// the same of a peer kept in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_elects_alike_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, repo) = filesystem::repository(root.path()).await?;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    elects_alike(Notebook::on(operator, branch)?).await
+}
+
 /// Two reads of one variable whose entity a premise binds, and each
 /// written out, in either order.
 #[dialog_common::test]
