@@ -42,10 +42,11 @@ What this changes for you:
   how many relations it reads and never by how many facts or rules there
   are. Where the bodies of all the rules lie in one block, that block is
   fetched with the first lookup, whether a rule is found or not.
-- In two shapes a cold read of a derived relation still takes one round trip
-  more than before, both where rule bodies are over 4,096 bytes: beside 30
-  unused rules, 3 or 4 where it took 2 or 3; and at the end of a chain of 30
-  among 3,000 rules, 25 where it took 24.
+- Where rule bodies are over 4,096 bytes, a cold read of a derived relation
+  can still take one round trip more than before: beside 30 or 50 unused
+  rules, 3 or 4 where it took 2 or 3; and at the end of a chain of 30 rules,
+  7 where it took 6 among 100 or 200 rules, and 25 where it took 24 among
+  3,000.
 - A commit no longer leaves those ranges for the next read to fetch. The
   first commit after a branch is opened still reads the relations every rule
   watches or reads; #1305 stays open for that.
@@ -57,6 +58,41 @@ What this changes for you:
 Why: what a cold read fetched grew with every rule the branch holds, used or
 not. A round trip is what a reader far from the remote waits for, so fetching
 less must not cost one.
+
+### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
+
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A short name may be claimed over several attributes, each of a type, and a
+read of it says which it means by the type of its value, `(?t :c/v*
+(text ?v))`. A claim of `keyword` or `any` could not be named so, as
+neither word was taken around a variable.
+
+What this changes for you:
+
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
+- Of several claims a typed read fits, the one whose type is exactly the
+  one written is read: `(text ?v)` reads the claim of `text` beside one of
+  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
+  Each was refused, `Error::Several`, and nothing told the two apart. A
+  read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
+- The rule is the one that reads the same claim by a name of its own, so
+  no identity is new and none moves.
+
+Why: what a claim may declare, a read has to be able to name, or the claim
+cannot be read once its name is shared.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
