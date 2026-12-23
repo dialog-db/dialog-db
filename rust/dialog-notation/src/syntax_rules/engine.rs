@@ -551,14 +551,27 @@ fn outcome(form: &Syntax, said: &[(Conclusion, Value)]) -> (Outcome, Vec<String>
 
     // The forms each rule concluded by `conclusion`, each with the
     // entity that names it: two values that say one form are one.
+    //
+    // The name tells a form from another concluded by the same
+    // relation, and one form alone has no other to be told from. It is
+    // still written as the value it is kept as, which refuses a tree
+    // that is no form (a key or a member written twice, a name too
+    // long), and the value is not hashed to name it.
     let forms_of =
         |conclusion: Conclusion| -> Result<BTreeMap<String, BTreeMap<String, Syntax>>, Error> {
             let mut concluded: BTreeMap<String, BTreeMap<String, Syntax>> = BTreeMap::new();
+            let alone = by
+                .get(&conclusion)
+                .is_some_and(|rules| rules.values().map(Vec::len).sum::<usize>() == 1);
             for (rule, values) in by.get(&conclusion).into_iter().flatten() {
                 for value in values {
                     let record = data::entries(value)?.expect("read as a record above");
                     let made = tree(record.get("is").expect("read above"))?;
-                    let named = made.entity()?.to_string();
+                    let kept = made.value()?;
+                    let named = match alone {
+                        true => String::new(),
+                        false => Syntax::entity_of(&kept)?.to_string(),
+                    };
                     concluded
                         .entry(rule.clone())
                         .or_default()
