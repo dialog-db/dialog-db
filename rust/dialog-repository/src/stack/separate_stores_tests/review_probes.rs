@@ -46,8 +46,7 @@ async fn claims_with_holes<S: PeerSpace>(replica: &Apart<S>) -> Result<Vec<Strin
 }
 
 /// M1 neighbour: a retraction in a batch, after a link that writes into
-/// the primary, is refused (`LayerUnread`, or `UnboundLayer` until a
-/// later link can write a durable layer). A link that writes into
+/// the primary, is refused with `LayerUnread`. A link that writes into
 /// the layer meets the block, and the layer's newest claim does not
 /// read: it is refused with `LayerUnread`, naming the layer, the tree
 /// and the block, on every run, so no link retracts after it. Nothing is
@@ -75,16 +74,9 @@ async fn batch_link_refusals<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()
         .perform(&failing)
         .await;
     let second = second.map(|_| ());
-    // A later link of a batch cannot write a durable layer at all yet
-    // (`UnboundLayer`, dialog-db/dialog-db#1039): until it can, what
-    // must hold is that the retraction never lands and is never the
-    // retry signal. Narrow both asserts to `LayerUnread` with #1039: the
-    // retraction meets the tree the layer stands at, its newest claim.
-    assert!(
-        layer_unread(&second, &own) || matches!(&second, Err(CommitError::UnboundLayer { .. })),
-        "link two: {}",
-        shown(&second)
-    );
+    // The retraction meets the tree the layer stands at, its newest
+    // claim.
+    assert!(layer_unread(&second, &own), "link two: {}", shown(&second));
     // Link one writes a note into the layer. Run as a caller runs a
     // batch refused as stale: again from the start.
     for run in ["first", "second", "third"] {

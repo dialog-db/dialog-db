@@ -93,6 +93,10 @@ pub(crate) struct Canonical {
     pub reduce: Vec<(String, ReduceSpec)>,
     /// The canonical spelling, which the identity hashes.
     pub identity: Identity,
+    /// The labelling the canonical spelling was made by: each variable
+    /// as given, to its name in the identity. What a rule's source map
+    /// is read from ([`SourceMap::of_labels`](crate::rule::source::SourceMap::of_labels)).
+    pub labels: Rename,
 }
 
 /// A rule in its canonical spelling.
@@ -423,6 +427,7 @@ pub(crate) fn canonicalize(
         premises,
         reduce,
         identity,
+        labels: names,
     })
 }
 
@@ -690,6 +695,7 @@ fn respell(
             premises,
             reduce: Vec::new(),
             identity,
+            labels: names,
         },
     ))
 }
@@ -2970,7 +2976,7 @@ mod tests {
     fn it_keeps_the_layer_a_one_valued_read_alone_names() {
         let read = |cardinality: &str, layer: Value| {
             json!({
-                "assert": { "the": "social/seen", "cardinality": cardinality },
+                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
                 "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
             })
         };
@@ -3003,7 +3009,7 @@ mod tests {
     fn it_stores_one_body_for_an_attribute_premise_written_twice() {
         let read = |of: &str, is: Value| {
             json!({
-                "assert": { "the": "social/seen", "cardinality": "many" },
+                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": "many" },
                 "where": { "of": { "?": { "name": of } }, "is": is }
             })
         };
