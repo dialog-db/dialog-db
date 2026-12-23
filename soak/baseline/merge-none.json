@@ -1,0 +1,1201 @@
+{
+  "scenario": "merge",
+  "network": "none",
+  "latency_ms": 0.0,
+  "auth_ms": 0.0,
+  "bandwidth_mbps": 0.0,
+  "connections": null,
+  "fanout_n": 8,
+  "max_segment": 65536,
+  "entities": 122400,
+  "facts": 122400,
+  "commits": 48,
+  "vault_files": 5097,
+  "vault_bytes": 122850928,
+  "seed": 6840353898566254593,
+  "seeded_root": "ea11e18930304ebd2efc6d868a82c0e3f4c68c85e4318fed22f915b4adfcdf67",
+  "phases": [
+    {
+      "name": "merge-300",
+      "virtual_ms": 32,
+      "rounds": 0.0,
+      "round_trips": 32,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 30,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            30,
+            843576
+          ],
+          [
+            "memory.resolve",
+            8,
+            2385
+          ]
+        ],
+        "requests": 38,
+        "bytes": 845961
+      }
+    },
+    {
+      "name": "merge-300#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-300#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-300",
+      "virtual_ms": 32,
+      "rounds": 0.0,
+      "round_trips": 32,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            54,
+            1510036
+          ],
+          [
+            "memory.resolve",
+            8,
+            2385
+          ],
+          [
+            "memory.publish",
+            8,
+            2384
+          ]
+        ],
+        "requests": 70,
+        "bytes": 1514805
+      }
+    },
+    {
+      "name": "merge-1000",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 48,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            48,
+            1484896
+          ],
+          [
+            "memory.resolve",
+            8,
+            2397
+          ]
+        ],
+        "requests": 56,
+        "bytes": 1487293
+      }
+    },
+    {
+      "name": "merge-1000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-1000#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-1000",
+      "virtual_ms": 32,
+      "rounds": 0.0,
+      "round_trips": 32,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            56,
+            2240872
+          ],
+          [
+            "memory.resolve",
+            8,
+            2397
+          ],
+          [
+            "memory.publish",
+            8,
+            2391
+          ]
+        ],
+        "requests": 72,
+        "bytes": 2245660
+      }
+    },
+    {
+      "name": "merge-2000",
+      "virtual_ms": 65,
+      "rounds": 0.0,
+      "round_trips": 65,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 83,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            83,
+            2335728
+          ],
+          [
+            "memory.resolve",
+            8,
+            2388
+          ]
+        ],
+        "requests": 91,
+        "bytes": 2338116
+      }
+    },
+    {
+      "name": "merge-2000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-2000#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-2000",
+      "virtual_ms": 33,
+      "rounds": 0.0,
+      "round_trips": 33,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            59,
+            1849316
+          ],
+          [
+            "memory.resolve",
+            8,
+            2388
+          ],
+          [
+            "memory.publish",
+            8,
+            2394
+          ]
+        ],
+        "requests": 75,
+        "bytes": 1854098
+      }
+    },
+    {
+      "name": "merge-5000",
+      "virtual_ms": 45,
+      "rounds": 0.0,
+      "round_trips": 45,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 45,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            45,
+            1715072
+          ],
+          [
+            "memory.resolve",
+            8,
+            2397
+          ]
+        ],
+        "requests": 53,
+        "bytes": 1717469
+      }
+    },
+    {
+      "name": "merge-5000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-5000#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-5000",
+      "virtual_ms": 33,
+      "rounds": 0.0,
+      "round_trips": 33,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            58,
+            2452000
+          ],
+          [
+            "memory.resolve",
+            8,
+            2397
+          ],
+          [
+            "memory.publish",
+            8,
+            2390
+          ]
+        ],
+        "requests": 74,
+        "bytes": 2456787
+      }
+    },
+    {
+      "name": "merge-theirs-many",
+      "virtual_ms": 72,
+      "rounds": 0.0,
+      "round_trips": 72,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 92,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            92,
+            4254128
+          ],
+          [
+            "memory.resolve",
+            8,
+            2387
+          ]
+        ],
+        "requests": 100,
+        "bytes": 4256515
+      }
+    },
+    {
+      "name": "merge-theirs-many#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 11,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 11,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-theirs-many#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 11,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-theirs-many",
+      "virtual_ms": 34,
+      "rounds": 0.0,
+      "round_trips": 34,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            62,
+            2866892
+          ],
+          [
+            "memory.resolve",
+            8,
+            2387
+          ],
+          [
+            "memory.publish",
+            8,
+            2401
+          ]
+        ],
+        "requests": 78,
+        "bytes": 2871680
+      }
+    },
+    {
+      "name": "merge-both-many",
+      "virtual_ms": 106,
+      "rounds": 0.0,
+      "round_trips": 106,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 360,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            360,
+            8774760
+          ],
+          [
+            "memory.resolve",
+            8,
+            2392
+          ]
+        ],
+        "requests": 368,
+        "bytes": 8777152
+      }
+    },
+    {
+      "name": "merge-both-many#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 15,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 13,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 13,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 13,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-both-many#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 14,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-both-many",
+      "virtual_ms": 56,
+      "rounds": 0.0,
+      "round_trips": 56,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            431,
+            10703908
+          ],
+          [
+            "memory.resolve",
+            8,
+            2392
+          ],
+          [
+            "memory.publish",
+            8,
+            2392
+          ]
+        ],
+        "requests": 447,
+        "bytes": 10708692
+      }
+    }
+  ]
+}
