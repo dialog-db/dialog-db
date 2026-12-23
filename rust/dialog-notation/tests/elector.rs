@@ -1,0 +1,338 @@
+//! An elector belongs to the relation (#1237): `(max ?t)` in one
+//! definition's head ranks the candidates of every definition of the
+//! relation, whichever is evaluated first and whichever replica wrote it.
+//!
+//! These pin what a reader sees, and nothing of how the core rule holds
+//! the elector. The answers of `it_ranks_a_plain_definition_too` and the
+//! refusals are the coordinator's decisions of 2026-12-23, which the
+//! maintainer has to confirm (#1351).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Error, Result, bail};
+use dialog_notation::live::{Live, Standing};
+use dialog_notation::{Analyzer, check};
+use dialog_query::query::Output as _;
+use dialog_query::{Composite, ConceptQuery, DeductiveRule, Parameters, Term, Value};
+use dialog_repository::{Branch, Download, Transaction};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "
+    (claim (:e/at* integer) :app.e/at)
+    (claim (:p/lo* integer) :app.p/lo)
+    (claim (:p/dflt integer) :app.p/dflt)";
+
+const FACTS: &str = "
+    (assert (p:1 :e/at* 1))
+    (assert (p:1 :e/at* 5))
+    (assert (p:1 :p/lo* 3))
+    (assert (p:1 :p/lo* 8))
+    (assert (p:1 :p/dflt 2))";
+
+/// The candidates 1 and 5, elected by the greatest.
+const GREATEST: &str = "(concept (?p :app/latest {:at (max ?t)}) (?p :e/at* ?t))";
+/// The candidates 3 and 8, elected by the greatest.
+const GREATEST_LO: &str = "(concept (?p :app/latest {:at (max ?t)}) (?p :p/lo* ?t))";
+/// The candidates 3 and 8, elected by the least.
+const LEAST_LO: &str = "(concept (?p :app/latest {:at (min ?t)}) (?p :p/lo* ?t))";
+/// The candidate 2, and no elector.
+const PLAIN: &str = "(concept (?p :app/latest {:at ?t}) (?p :p/dflt ?t))";
+
+const SELECT: &str = "(select (?p :app/latest {:at ?t}))";
+
+/// The one record `:app/latest` answers, ranked `at`.
+fn latest(at: i64) -> Vec<String> {
+    vec![format!("(p:1 :app/latest {{:at {at}}})")]
+}
+
+/// The rows `select` answers, sorted.
+async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    let (mut rows, _) = notebook.submit(select).await?;
+    rows.sort();
+    Ok(rows)
+}
+
+/// What `:app/latest` answers with `definitions` submitted one after
+/// another.
+async fn answered(definitions: &[&str]) -> Result<Vec<String>> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for definition in definitions {
+        notebook.submit(definition).await?;
+    }
+    notebook.submit(FACTS).await?;
+    rows(&mut notebook, SELECT).await
+}
+
+/// What `:app/latest` answers on two replicas, each of which wrote one of
+/// two definitions, once each pulled the other's.
+async fn met(here: &str, there: &str) -> Result<[Vec<String>; 2]> {
+    let (mut one, mut other) = Notebook::open_two().await?;
+    for notebook in [&mut one, &mut other] {
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(FACTS).await?;
+    }
+    one.submit(here).await?;
+    other.submit(there).await?;
+    pull(&one, &other).await?;
+    pull(&other, &one).await?;
+    Ok([
+        rows(&mut one, SELECT).await?,
+        rows(&mut other, SELECT).await?,
+    ])
+}
+
+/// `into` pulls what `from` holds.
+async fn pull(into: &Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// What the check refuses of `last`, evaluated after `before`.
+fn refused(before: &str, last: &str) -> Result<Vec<String>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let first = check(&mut analyzer, before);
+    if let Some(refusal) = first.refusals().next() {
+        bail!("{before}: {}", refusal.message);
+    }
+    Ok(check(&mut analyzer, last)
+        .refusals()
+        .map(|refusal| refusal.message.clone())
+        .collect())
+}
+
+/// Two definitions naming one elector have one maximum.
+#[dialog_common::test]
+async fn it_elects_the_greatest_of_two_definitions() -> Result<()> {
+    assert_eq!(answered(&[GREATEST, GREATEST_LO]).await?, latest(8));
+    assert_eq!(answered(&[GREATEST_LO, GREATEST]).await?, latest(8));
+    assert_eq!(met(GREATEST, GREATEST_LO).await?, [latest(8), latest(8)]);
+    assert_eq!(met(GREATEST_LO, GREATEST).await?, [latest(8), latest(8)]);
+    Ok(())
+}
+
+/// A definition naming no elector gives a candidate like any other: 5 is
+/// the greatest of 1, 5 and 2, and 2 does not stand past the rank.
+#[dialog_common::test]
+async fn it_ranks_a_plain_definition_too() -> Result<()> {
+    assert_eq!(answered(&[GREATEST, PLAIN]).await?, latest(5));
+    assert_eq!(answered(&[PLAIN, GREATEST]).await?, latest(5));
+    Ok(())
+}
+
+/// [`it_ranks_a_plain_definition_too`], where a replica each wrote them.
+#[dialog_common::test]
+async fn it_ranks_a_plain_definition_a_peer_wrote() -> Result<()> {
+    assert_eq!(met(GREATEST, PLAIN).await?, [latest(5), latest(5)]);
+    assert_eq!(met(PLAIN, GREATEST).await?, [latest(5), latest(5)]);
+    Ok(())
+}
+
+/// Two electors of one relation are refused where their author can act,
+/// in one document and in a later one, and the refusal names both.
+#[dialog_common::test]
+fn it_refuses_a_second_elector_of_a_relation() -> Result<()> {
+    for (one, other) in [(GREATEST, LEAST_LO), (LEAST_LO, GREATEST)] {
+        let together = refused(CLAIMS, &format!("{one} {other}"))?;
+        let later = refused(&format!("{CLAIMS} {one}"), other)?;
+        for said in [together, later] {
+            assert!(
+                said.iter()
+                    .any(|said| said.contains("max") && said.contains("min")),
+                "{one} beside {other}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Two electors that met by a pull both stay, since neither author can be
+/// refused: each elects among its own
+/// definition's candidates, 5 and 3, and the ordinary election picks one
+/// of the two, the same on both replicas.
+#[dialog_common::test]
+async fn it_keeps_two_electors_that_met_by_a_pull() -> Result<()> {
+    assert_eq!(met(GREATEST, LEAST_LO).await?, [latest(3), latest(3)]);
+    assert_eq!(met(LEAST_LO, GREATEST).await?, [latest(3), latest(3)]);
+    Ok(())
+}
+
+/// A read elects first and narrows after: a losing rank answers nothing,
+/// and a read that does not ask for the ranked field elects by it all the
+/// same.
+#[dialog_common::test]
+async fn it_elects_before_a_read_narrows() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:e/at integer) :app.e/at)
+(claim (:e/label text) :app.e/label)
+(claim (:e/owner entity) :app.e/owner)
+(concept (?p :app/latest {:at (max ?t) :label ?l})
+  (?e :e/owner ?p) (?e :e/at ?t) (?e :e/label ?l))
+(assert (e:1 :e/owner p:1)) (assert (e:1 :e/at 5)) (assert (e:1 :e/label "five"))
+(assert (e:2 :e/owner p:1)) (assert (e:2 :e/at 1)) (assert (e:2 :e/label "one"))"#,
+        )
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?p :app/latest {:label ?l}))").await?,
+        [r#"(p:1 :app/latest {:at 5 :label "five"})"#]
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(
+        rows(&mut notebook, "(select (?p :app/latest {:at 1}))").await?,
+        none
+    );
+    assert_eq!(
+        rows(&mut notebook, r#"(select (?p :app/latest {:label "one"}))"#).await?,
+        none
+    );
+    Ok(())
+}
+
+/// The next answers of `standing`, `None` where nothing moved.
+async fn polled(standing: &mut Standing, notebook: &Notebook) -> Result<Option<Vec<String>>> {
+    Ok(standing
+        .poll(&notebook.operator)
+        .await?
+        .map(|answers| answers.iter().map(ToString::to_string).collect()))
+}
+
+/// A live query moves with the elected record, and only with it: a
+/// greater value wins, the next greatest stands again once it is
+/// retracted, and a value that loses moves nothing.
+#[dialog_common::test]
+async fn it_keeps_the_elected_record_current() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(GREATEST).await?;
+    notebook.submit(FACTS).await?;
+    let mut standing = Live::new(notebook.branch.clone()).standing(notebook.select(SELECT)?)?;
+    assert_eq!(polled(&mut standing, &notebook).await?, Some(latest(5)));
+    notebook.submit("(assert (p:1 :e/at* 7))").await?;
+    assert_eq!(polled(&mut standing, &notebook).await?, Some(latest(7)));
+    notebook.submit("(retract (p:1 :e/at* 7))").await?;
+    assert_eq!(polled(&mut standing, &notebook).await?, Some(latest(5)));
+    notebook.submit("(assert (p:1 :e/at* 2))").await?;
+    assert_eq!(polled(&mut standing, &notebook).await?, None);
+    Ok(())
+}
+
+/// A live query elects again when a definition arrives by a pull.
+#[dialog_common::test]
+async fn it_elects_again_when_a_definition_arrives() -> Result<()> {
+    let (mut one, mut other) = Notebook::open_two().await?;
+    for notebook in [&mut one, &mut other] {
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(FACTS).await?;
+    }
+    one.submit(GREATEST).await?;
+    other.submit(GREATEST_LO).await?;
+    let mut standing = Live::new(one.branch.clone()).standing(one.select(SELECT)?)?;
+    assert_eq!(polled(&mut standing, &one).await?, Some(latest(5)));
+    pull(&one, &other).await?;
+    assert_eq!(polled(&mut standing, &one).await?, Some(latest(8)));
+    Ok(())
+}
+
+/// A claim says how its relation elects, by a type.
+#[dialog_common::test]
+fn it_takes_an_elector_in_a_written_claim() -> Result<()> {
+    let none: [&str; 0] = [];
+    for elector in ["max", "min"] {
+        let claim = format!("(claim (:app/latest {{:at ({elector} integer)}}) :my.app/latest)");
+        assert_eq!(refused("", &claim)?, none, "{claim}");
+    }
+    Ok(())
+}
+
+/// The cell of a relation keeps its newest value only, which need not be
+/// the greatest written, so a relation that elects by one is written by
+/// its definitions and never by an `assert`.
+#[dialog_common::test]
+fn it_refuses_a_write_of_a_relation_that_elects() -> Result<()> {
+    let claim = "(claim (:app/latest {:at (max integer)}) :my.app/latest)";
+    let said = refused(claim, "(assert (p:1 :app/latest {:at 4}))")?;
+    assert!(
+        said.iter().any(|said| said.contains(":app/latest")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// The bodies of the two rules stored for [`GREATEST`] before #1237, byte
+/// for byte: the one gathering the candidates, and the one reading the
+/// greatest of them.
+const OLDER: [&[u8]; 2] = [
+    include_bytes!("fixtures/elector-candidates.cbor"),
+    include_bytes!("fixtures/elector-greatest.cbor"),
+];
+
+/// The ranks `:app/latest` answers for each subject, read by its
+/// attribute: a replica may hold the older rules and no document that
+/// names them.
+async fn ranks(notebook: &Notebook) -> Result<Vec<Composite>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    let query = ConceptQuery {
+        predicate: serde_json::from_str(
+            r#"{ "with": { "value": { "the": "concept.app/latest" } } }"#,
+        )?,
+        terms,
+    };
+    let found = notebook
+        .branch
+        .query()
+        .select(query)
+        .perform(&notebook.operator)
+        .try_vec()
+        .await?;
+    Ok(found
+        .iter()
+        .filter_map(|row| row.get::<Composite>("value").ok())
+        .collect())
+}
+
+/// Lands `transaction` on the notebook's branch, which it alone writes.
+#[allow(deprecated)]
+async fn land(transaction: Transaction<&Branch>, notebook: &Notebook) -> Result<()> {
+    transaction
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await?;
+    Ok(())
+}
+
+/// The rules an earlier release stored for an electing concept answer as
+/// they did, alone and beside a definition evaluated since.
+#[dialog_common::test]
+async fn it_answers_by_the_rules_an_older_release_stored() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(FACTS).await?;
+    let mut transaction = notebook.branch.transaction();
+    for stored in OLDER {
+        let rule = DeductiveRule::decode(stored).map_err(Error::msg)?;
+        assert_eq!(rule.encode(), stored, "stored as it was");
+        transaction = transaction.assert(rule);
+    }
+    land(transaction, &notebook).await?;
+    let record = Composite::map([(Value::String("at".into()), Value::UnsignedInt(5))])?;
+    assert_eq!(ranks(&notebook).await?, [record]);
+    notebook.submit(GREATEST_LO).await?;
+    assert_eq!(rows(&mut notebook, SELECT).await?, latest(8));
+    Ok(())
+}
