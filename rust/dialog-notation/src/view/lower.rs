@@ -381,16 +381,14 @@ impl<Q> Nested<Q> {
     }
 }
 
-/// The level at `depth` of `levels`, folding `inputs` under the rows of
-/// `groups`; every level but the root projected for the level above.
+/// `fold`, the level at `depth` of `levels`; every level but the root
+/// projected for the level above.
 fn level<Q: Application, I>(
     view: &str,
     levels: &[Level],
     depth: usize,
-    groups: Q,
-    inputs: I,
+    fold: Fold<Q, I>,
 ) -> Result<Fold<Q, I>, LowerError> {
-    let fold = Fold::new(groups, inputs, reduce(levels, depth));
     if depth == 0 {
         return Ok(fold);
     }
@@ -421,14 +419,18 @@ pub fn nest<Q: Application + Clone>(
             view: view.to_string(),
         });
     };
-    let leaf = level(view, levels, last, at(last), at(last))?;
+    // The innermost level folds the rows it is grouped by.
+    let leaf = Fold::over(at(last), reduce(levels, last));
+    let leaf = level(view, levels, last, leaf)?;
     if last == 0 {
         return Ok(Nested::One(leaf));
     }
     // From the innermost level out: each a fold over the ones below.
     let mut below = Deep::One(leaf);
     for depth in (1..last).rev() {
-        below = Deep::More(Box::new(level(view, levels, depth, at(depth), below)?));
+        let fold = Fold::new(at(depth), below, reduce(levels, depth));
+        below = Deep::More(Box::new(level(view, levels, depth, fold)?));
     }
-    Ok(Nested::Deep(level(view, levels, 0, at(0), below)?))
+    let root = Fold::new(at(0), below, reduce(levels, 0));
+    Ok(Nested::Deep(level(view, levels, 0, root)?))
 }

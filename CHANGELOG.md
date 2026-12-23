@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A fold of a query over its own rows evaluates the query once
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+`Fold::over(query, reduce)` folds a query's rows grouped by those same rows.
+The innermost level of a view is folded so.
+
+What this changes for you:
+
+- A view is drawn, and kept, with one evaluation of its innermost query
+  where there were two. What it draws does not change.
+- `Fold::is_over_one` says that a fold is over one query.
+  `FoldSubscription::inputs` of such a fold is never polled, and its counts
+  stay at zero, so the counts of a level are lower by its own.
+
+Why: the innermost level's groups and the rows they fold are the same query,
+and a subscription kept, and asked, each of them.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).

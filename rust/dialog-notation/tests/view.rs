@@ -633,13 +633,13 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
     let (_, evaluated) = the_card_through_its_changes().await?;
     // A level's count is of the whole evaluations of its queries and of
     // every level below it (`LevelCounts::recomputes`): the items' level
-    // has two queries, its groups and its rows, each evaluated once, and
-    // the card's root its own groups once over the items' two. The list's
+    // groups its rows by the query that gives them, evaluated once, and
+    // the card's root its own groups once over the items' one. The list's
     // root is asked of a constant subject, `list:home`, and a change of
     // its name, a claim of one value replaced, is kept from the change
     // like any other.
     for (step, now) in evaluated.iter().enumerate() {
-        assert_eq!(now, &[[3, 2]], "after step {step}");
+        assert_eq!(now, &[[2, 1]], "after step {step}");
     }
     Ok(())
 }
