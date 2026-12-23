@@ -1006,7 +1006,7 @@ impl StackContext {
     ) -> Result<(), CommitError> {
         // Once a claim of a layer at most: each pass looks every key up in
         // every layer or takes a tree out of the layers.
-        'layers: loop {
+        loop {
             // Every layer at once, each key of both indexes at once: none
             // depends on another. The first layer in their order that does
             // not read is the one left out, whichever answered first.
@@ -1026,13 +1026,12 @@ impl StackContext {
                 });
             }
             let looked = join_all(looking).await;
-            for (layer, error) in looked.into_iter().flatten() {
-                if self.leave_out(&layer, &error, base, &[], env).await? {
-                    continue 'layers;
-                }
+            let Some((layer, error)) = looked.into_iter().flatten().next() else {
+                return Ok(());
+            };
+            if !self.leave_out(&layer, &error, base, &[], env).await? {
                 return Err(error);
             }
-            return Ok(());
         }
     }
 
@@ -3111,7 +3110,7 @@ mod tests {
     use dialog_effects::blob::Read as BlobRead;
     use dialog_effects::memory::Resolve;
     use dialog_peer::helpers::test_session_with_peer;
-    use dialog_query::rule::statement::on_entities;
+    use dialog_query::rule::statement::{on_entities, on_entity};
     use dialog_query::{ConceptDescriptor, InductiveRule};
     use dialog_search_tree::nodes;
     use futures_util::StreamExt as _;
@@ -5256,7 +5255,7 @@ mod tests {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let on = dialog_query::rule::statement::on_entity(&"doc/note".parse()?).expect("a key");
+        let on = on_entity(&"doc/note".parse()?).expect("a key");
         // What is held at the branch's head of the rules filed under the
         // relation written: `None` when nothing is.
         let held = |branch: &Branch| {
