@@ -1127,6 +1127,25 @@ pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
     Some(Type::Enum(cases.into_iter().collect()))
 }
 
+/// The listing of the cases every one of `listings` lists, sorted, so
+/// neither the order of `listings` nor of a listing's cases changes it:
+/// what a value read by each of them may be. `None` where one of them is
+/// no listing, or none is given.
+pub(crate) fn common(listings: &[Type]) -> Option<Type> {
+    let mut cases: Option<BTreeSet<&String>> = None;
+    for kind in listings {
+        let Type::Enum(listing) = kind else {
+            return None;
+        };
+        let listing: BTreeSet<&String> = listing.iter().collect();
+        cases = Some(match cases {
+            Some(cases) => cases.intersection(&listing).copied().collect(),
+            None => listing,
+        });
+    }
+    cases.map(|cases| Type::Enum(cases.into_iter().cloned().collect()))
+}
+
 /// The type of a value that is of `one` or of `other`: of two records of
 /// the same members, member by member, and of two of other members, a
 /// record of none, which is what one of them may have been left as
@@ -1764,6 +1783,10 @@ impl Relations {
                                     && field.optional == by.optional
                                     && fits(&field.kind, &by.kind)
                             })
+                }
+                // Two listings of the same cases are one type.
+                (Type::Enum(cases), Type::Enum(others)) => {
+                    cases.iter().collect::<BTreeSet<_>>() == others.iter().collect()
                 }
                 (declared, typed) => declared == typed,
             }
