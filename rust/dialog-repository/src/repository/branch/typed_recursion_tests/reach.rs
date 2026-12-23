@@ -119,10 +119,15 @@ async fn costs<S: PeerSpace>(
 /// rules: a level more of it, on each of the few keys looked up.
 const DEEPER: u64 = 4;
 
+/// The rules of the chain a commit reaches: each is a key looked up and a
+/// body read, each in a leaf of its own at most.
+const CHAIN: u64 = 5;
+
 /// The first commit of a rule on a fresh replica fetches the keys it looks
 /// up beside what a commit of a fact does, over ten times the rules as
 /// well, one that reads any relation among them. One at the end of a chain
-/// fetches no more than the first read of that end, and one that reaches the
+/// fetches what the chain is long beside that, whatever else is held, and
+/// no more than the first read of that end, and one that reaches the
 /// rule reading any relation reads that one alone.
 #[dialog_common::test]
 async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
@@ -140,6 +145,12 @@ async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
             costs.chained,
             costs.fact,
             costs.read
+        );
+        assert!(
+            costs.chained.blocks <= costs.apart.blocks + 2 * CHAIN,
+            "{held}: the chain costs what it is long: {:?} beside {:?}",
+            costs.chained,
+            costs.apart
         );
         beside.push(more(costs.apart).max(more(costs.any)));
     }

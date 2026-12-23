@@ -141,6 +141,8 @@ async fn following_scenario<S: PeerSpace>(
 /// is set aside. The graph leads nowhere from one either, and what it
 /// clears here the program, asked of every rule as after every commit of
 /// this suite, clears too. The same rule naming the relation is refused.
+/// So it is of a peer's rules: the variable sets none aside, and the name
+/// one.
 async fn any_relation_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -159,7 +161,82 @@ async fn any_relation_scenario<S: PeerSpace>(
         let committed = install(&branch, operator, &[&named]).await;
         assert_eq!(refused_on("a/r", name, &committed), named.this());
         assert_eq!(branch.revision(), before, "{name}: nothing is written");
+
+        let peers = seeded(&repo, operator, &format!("{name}-peer")).await?;
+        for rule in rules {
+            plant(&peers, operator, &[rule]).await?;
+        }
+        assert_eq!(set_aside(&peers, operator).await?, (vec![], vec![]));
+        plant(&peers, operator, &[&named]).await?;
+        let (aside, _) = set_aside(&peers, operator).await?;
+        assert_eq!(aside.len(), 1, "{name}: {aside:?}");
     }
+    Ok(())
+}
+
+/// A premise whose relation is a variable reads the facts stored, and none
+/// a rule derives, which one naming the relation does read. That is why it
+/// is no edge of the program analysis nor of the rule graph
+/// (`ProgramAnalysis::names`): if such a read ever answers what rules
+/// derive, both need the edge in the same change, for a relation read so
+/// may then be on a cycle.
+async fn stored_alone_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let bob: Entity = "id:bob".parse()?;
+    // `y/d` of whoever is the friend of an entity with an `x/secret`: no
+    // fact of theirs holds the value.
+    let read = |the: &str, this: &str, value: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": field(the, Some("entity:")) } },
+            "where": { "this": { "?": { "name": this } }, "value": { "?": { "name": value } } }
+        })
+    };
+    let derived = Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": field("y/d", Some("entity:")) } },
+        "when": [read("x/friend", "other", "this"), read("x/secret", "other", "v")]
+    }))?;
+    // Two rules reading an entity's friend: any relation of it, and `y/d`.
+    let of_friend = |to: &str, read_friend: serde_json::Value| {
+        Order::Written.rule(serde_json::json!({
+            "deduce": { "with": { "v": field(to, Some("entity:")) } },
+            "when": [read("x/friend", "this", "friend"), read_friend]
+        }))
+    };
+    let any = of_friend(
+        "z/any",
+        serde_json::json!({
+            "assert": { "the": { "?": { "name": "the" } }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "friend" } }, "is": { "?": { "name": "v" } } }
+        }),
+    )?;
+    let named = of_friend("z/named", read("y/d", "friend", "v"))?;
+    let branch = seeded(&repo, operator, "main").await?;
+    branch
+        .transaction()
+        .assert(the!("x/friend").of(alice.clone()).is(bob.clone()))
+        .assert(
+            the!("x/stored")
+                .of(bob.clone())
+                .is("id:stored".parse::<Entity>()?),
+        )
+        .assert(
+            the!("x/secret")
+                .of(alice.clone())
+                .is("id:secret".parse::<Entity>()?),
+        )
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    install(&branch, operator, &[&derived, &any, &named]).await?;
+    let named = answered::<_, Entity>(&branch, operator, "z/named", "entity:").await?;
+    assert_eq!(named, vec![(alice.clone(), "id:secret".parse()?)]);
+    let any = answered::<_, Entity>(&branch, operator, "z/any", "entity:").await?;
+    assert_eq!(any, vec![(alice, "id:stored".parse()?)]);
     Ok(())
 }
 
@@ -375,6 +452,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 any_relation_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reads_stored_facts_alone_by_a_variable_relation() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                stored_alone_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]
