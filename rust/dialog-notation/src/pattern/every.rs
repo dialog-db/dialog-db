@@ -559,3 +559,141 @@ fn keyed(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pattern::bounded;
+
+    fn tree(text: &str) -> Syntax {
+        let forms = crate::read(text).expect("text that reads");
+        Syntax::try_from(forms.first().expect("one form")).expect("a tree")
+    }
+
+    /// Each way `pattern` matches `form`, as what the variables `names`
+    /// took, printed.
+    fn found(form: &str, pattern: &str, names: &[&str]) -> Result<Vec<Vec<String>>, GaveUp> {
+        let ways = every(&tree(form), &tree(pattern), Order::Ranked)?;
+        Ok(ways
+            .iter()
+            .map(|way| {
+                names
+                    .iter()
+                    .map(|name| match way.get(*name) {
+                        Some(Binding::One(tree)) => tree.to_string(),
+                        Some(Binding::Many(trees)) => format!(
+                            "[{}]",
+                            trees
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ),
+                        Some(Binding::Row(rows)) => format!("{} rows", rows.len()),
+                        None => "-".to_string(),
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    #[dialog_common::test]
+    fn a_pattern_with_no_set_that_chooses_matches_as_the_matcher_does() {
+        for (form, pattern) in [
+            ("(app/a 1 2 3)", "(app/a ?x ... ?rest)"),
+            ("(app/a 1 2 3)", "(app/a ?x)"),
+            ("(app/a {:k 1 :j 2})", "(app/a {:k ?k ... ?others})"),
+            ("(app/a #{1 2 3})", "(app/a #{... ?all})"),
+            ("(app/a #{1})", "(app/a #{?one})"),
+            ("(app/a (item 1) (item 2))", "(app/a ... (item ?x))"),
+        ] {
+            let first = matches_in(&tree(form), &tree(pattern), Bindings::new(), Order::Ranked);
+            let all = every(&tree(form), &tree(pattern), Order::Ranked).expect("no giving up");
+            assert_eq!(all, first.into_iter().collect::<Vec<_>>(), "{pattern}");
+        }
+    }
+
+    #[dialog_common::test]
+    fn a_member_named_beside_the_rest_matches_once_for_each_member_it_fits() {
+        let ways = found(
+            "(app/do #{(assert 1) (retract 2) (assert 3)})",
+            "(app/do #{(assert ?fact) ... ?others})",
+            &["fact", "others"],
+        )
+        .expect("no giving up");
+        assert_eq!(
+            ways,
+            [
+                ["1", "[(assert 3) (retract 2)]"],
+                ["3", "[(assert 1) (retract 2)]"]
+            ]
+        );
+        // The matcher the expander asks gives the first of them.
+        let first = matches_in(
+            &tree("(app/do #{(assert 1) (retract 2) (assert 3)})"),
+            &tree("(app/do #{(assert ?fact) ... ?others})"),
+            Bindings::new(),
+            Order::Ranked,
+        )
+        .expect("a match");
+        assert_eq!(first.get("fact"), Some(&Binding::One(tree("1"))));
+    }
+
+    #[dialog_common::test]
+    fn several_members_named_match_in_every_assignment() {
+        let ways = found("(app/a #{1 2 3})", "(app/a #{?a ?b ... ?r})", &["a", "b"])
+            .expect("no giving up");
+        assert_eq!(ways.len(), 6, "3 * 2 ways: {ways:?}");
+        let ways =
+            found("(app/a #{1 2})", "(app/a #{?a ?a ... ?r})", &["a"]).expect("no giving up");
+        assert_eq!(ways.len(), 0, "one variable is one value: {ways:?}");
+        // Two patterns that fit the same members, and bind nothing: the
+        // ways that bind the same are one.
+        let ways =
+            found("(app/a #{(k 1) (k 2)})", "(app/a #{(k _) (k _)})", &[]).expect("no giving up");
+        assert_eq!(ways.len(), 1, "{ways:?}");
+    }
+
+    #[dialog_common::test]
+    fn sets_in_two_places_match_in_every_pair_of_their_ways() {
+        let ways = found(
+            "(app/a #{1 2} #{3 4})",
+            "(app/a #{?a ... ?r} #{?b ... ?s})",
+            &["a", "b"],
+        )
+        .expect("no giving up");
+        assert_eq!(ways, [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]]);
+    }
+
+    #[dialog_common::test]
+    fn more_ways_than_are_kept_is_giving_up_and_not_fewer_ways() {
+        let form = "(app/a #{1 2 3 4 5 6 7 8 9 10 11 12})";
+        assert!(matches!(
+            found(form, "(app/a #{?a ?b ?c ?d ... ?r})", &["a"]),
+            Err(GaveUp::Ways)
+        ));
+        // 12 * 11 * 10 = 1320 is more than are kept, 12 * 11 is not.
+        assert!(matches!(
+            found(form, "(app/a #{?a ?b ?c ... ?r})", &["a"]),
+            Err(GaveUp::Ways)
+        ));
+        assert_eq!(
+            found(form, "(app/a #{?a ?b ... ?r})", &["a"])
+                .expect("no giving up")
+                .len(),
+            132
+        );
+    }
+
+    #[dialog_common::test]
+    fn a_budget_spent_is_giving_up() {
+        let (found, _) = bounded(64, 0, || {
+            found(
+                "(app/a #{1 2 3 4 5 6 7 8 9 10 11 12})",
+                "(app/a #{?a ?b ... ?r})",
+                &["a"],
+            )
+        });
+        assert!(matches!(found, Err(GaveUp::Budget)), "{found:?}");
+    }
+}
