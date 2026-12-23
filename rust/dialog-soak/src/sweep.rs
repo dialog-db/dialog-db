@@ -11,7 +11,8 @@
 //! (the per-PR gate) every run mints the same identities and writes the
 //! same tree, so the sweep requires its repeats to agree: the same seeded
 //! root everywhere, and on the unshaped profile the same requests, bytes,
-//! duplicates and blob opens in every phase (see `reproduced`). A
+//! duplicates, blob opens and round trips in every phase (see
+//! `reproduced`). A
 //! disagreement means something the seed does not reach moved the tree,
 //! and fails the sweep. Under random seeding (the nightly) each
 //! run draws its own identities, which move leaf seams and with them a
@@ -24,7 +25,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result};
 
 use crate::report::Report;
-use crate::scenario::{Kind, SEED_VARIABLE, Seeding};
+use crate::scenario::{Kind, SEED_VARIABLE, Seeding, chain_is_exact};
 
 /// Configuration for one sweep.
 #[derive(Debug, Clone)]
@@ -62,12 +63,11 @@ fn lazy_ms(report: &Report) -> u64 {
 /// and on the unshaped profile the same requests, duplicates, blob opens
 /// and bytes in every phase.
 ///
-/// The chain is not held to it. Every count of what a phase fetched
-/// repeats exactly, but which round one fetch goes out in still moves for
-/// one phase of the join (`filtered`, by one, in about one run in ten):
-/// something in the process that the seed does not reach decides whether
-/// a read-ahead joins the round of the read beside it. The compare's
-/// slack holds the chain instead.
+/// The chain is held to it too in every phase whose chain is exact, which
+/// is all but the join's `filtered` (see [`chain_is_exact`]): the compare
+/// allows such a phase no round trip more, so one that moves between runs
+/// of one seed has to fail here, as the harness's fault, and not there, as
+/// the change's.
 fn reproduced(runs: &[Report], seed: u64) -> Result<()> {
     let Some((first, rest)) = runs.split_first() else {
         return Ok(());
@@ -90,12 +90,15 @@ fn reproduced(runs: &[Report], seed: u64) -> Result<()> {
                     phase.duplicate_requests,
                     phase.blob_requests,
                     phase.traffic.bytes,
+                    phase
+                        .round_trips
+                        .filter(|_| chain_is_exact(&run.scenario, &phase.name)),
                 )
             };
             anyhow::ensure!(
                 counts(expected) == counts(phase),
                 "seed {seed} ran phase {} two ways (requests, duplicates, blobs, \
-                 bytes): {:?} and {:?}",
+                 bytes, round trips): {:?} and {:?}",
                 phase.name,
                 counts(expected),
                 counts(phase)

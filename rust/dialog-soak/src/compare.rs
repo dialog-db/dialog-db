@@ -11,8 +11,7 @@
 //! shape.
 //!
 //! The gate therefore holds a `none` report run with the baseline's seed
-//! tight (threshold, slack 2, in every phase: a new round trip on any
-//! phase is a protocol regression) and the shaped reports loose (2.5x
+//! tight (threshold, slack 2, in every phase) and the shaped reports loose (2.5x
 //! threshold on requests, 2x on bytes and modeled time, over lazy-join and
 //! download totals). Costs migrating between phases cancel in the totals;
 //! real growth does not. Duplicate fetches are gated per phase with the
@@ -23,6 +22,12 @@
 //! that moves is a layout change that moved bytes between blocks and
 //! blobs. A baseline recorded before the chain was counted (`round_trips`
 //! absent) gates only what it carries.
+//!
+//! The chain has no slack and no threshold where it is exact: a `none`
+//! report under the baseline's seed, in every phase but the join's
+//! `filtered` (`chain_is_exact` in [`crate::scenario`]). A round trip is
+//! what a user waits for, and one more in a phase that takes three is a
+//! third longer, so one more fails.
 //!
 //! A `none` report run with another seed than its baseline's (the nightly
 //! draws a fresh one per run) is not exact: its seams sit elsewhere. It is
@@ -48,6 +53,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 use crate::report::{PhaseReport, Report};
+use crate::scenario::chain_is_exact;
 
 /// What the new sweep is compared against.
 #[derive(Debug, Clone)]
@@ -492,6 +498,15 @@ fn compare_reports(
     let request_slack = if loose { 3 } else { 2 };
     let request_threshold = threshold_pct * if loose { 2.5 } else { 1.0 };
     let request_tolerance = (request_slack, request_threshold);
+    // The chain of an exact phase takes the same round trips in every run,
+    // so one more is the change's.
+    let tolerance = |phase: &str, metric: &str| {
+        if metric == "round trips" && exact && chain_is_exact(&new.scenario, phase) {
+            (0, 0.0)
+        } else {
+            request_tolerance
+        }
+    };
     // An unshaped run of another seed moved its seams: a block moves
     // between phases, which only the totals see through. Its duplicate
     // fetches are still gated per phase.
@@ -510,7 +525,7 @@ fn compare_reports(
                 metric,
                 before,
                 after,
-                (gated && per_phase(metric)).then_some(request_tolerance),
+                (gated && per_phase(metric)).then(|| tolerance(&new_phase.name, metric)),
                 |before, after| format!("{metric} {before} -> {after}"),
             );
         }
@@ -747,6 +762,71 @@ mod tests {
         );
     }
 
+    /// Where the chain is exact one round trip more regresses and one less
+    /// is an improvement, however long the chain. The join's `filtered` is
+    /// the one phase that keeps the slack and the threshold, a phase of
+    /// that name elsewhere does not, and neither do the requests beside an
+    /// exact chain.
+    #[test]
+    fn it_allows_no_round_trip_more_where_the_chain_is_exact() {
+        let verdicts = |scenario: &str, name: &str, before: u64, after: u64| {
+            let chained = |trips: u64| {
+                let mut phase = phase(name, 100, 1000, 0);
+                phase.round_trips = Some(trips);
+                let mut report = report("none", vec![phase]);
+                report.scenario = scenario.into();
+                report
+            };
+            let mut out = Comparison::default();
+            super::compare_reports(
+                &mut out,
+                &gate(false),
+                &chained(before),
+                &chained(after),
+                10.0,
+            );
+            let verdict = out
+                .rows
+                .iter()
+                .find(|row| row.phase == name && row.metric == "round trips")
+                .map(|row| row.verdict);
+            (verdict, out.passed())
+        };
+        for trips in [0, 3, 100] {
+            assert_eq!(
+                verdicts("join", "render", trips, trips + 1),
+                (Some(Verdict::Regressed), false),
+                "one more than {trips}"
+            );
+        }
+        assert_eq!(
+            verdicts("join", "render", 100, 100),
+            (Some(Verdict::Within), true)
+        );
+        assert_eq!(
+            verdicts("join", "render", 100, 99),
+            (Some(Verdict::Improved), true)
+        );
+
+        assert_eq!(
+            verdicts("join", "filtered", 107, 109),
+            (Some(Verdict::Within), true)
+        );
+        assert_eq!(
+            verdicts("join", "filtered", 107, 118),
+            (Some(Verdict::Regressed), false)
+        );
+        assert_eq!(
+            verdicts("layers", "filtered", 107, 108),
+            (Some(Verdict::Regressed), false)
+        );
+
+        let base = report("none", vec![phase("render", 10, 1000, 0)]);
+        let mut new = report("none", vec![phase("render", 12, 1000, 0)]);
+        new.phases[0].round_trips = Some(10);
+        assert!(compare_reports("join-none.json", &base, &new, 10.0).is_empty());
+    }
+
     /// Cost migrating between lazy phases cancels in the totals; growing
     /// the total virtual time past the threshold does not.
     #[test]
@@ -755,10 +835,12 @@ mod tests {
             "none",
             vec![phase("probe", 10, 1000, 50), phase("render", 10, 1000, 50)],
         );
-        let migrated = report(
+        let mut migrated = report(
             "none",
             vec![phase("probe", 12, 1000, 90), phase("render", 8, 1000, 10)],
         );
+        // The chain is held in each phase, and does not migrate.
+        migrated.phases[0].round_trips = Some(10);
         assert!(
             compare_reports("join-none.json", &base, &migrated, 10.0).is_empty(),
             "migration within totals passes"
@@ -807,7 +889,7 @@ mod tests {
             probe,
             [
                 ("requests", Verdict::Within),
-                ("round trips", Verdict::Within),
+                ("round trips", Verdict::Regressed),
                 ("blob requests", Verdict::Within),
                 ("duplicate fetches", Verdict::Within),
                 ("bytes", Verdict::Reported),

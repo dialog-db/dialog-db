@@ -102,6 +102,22 @@ impl std::fmt::Display for Kind {
     }
 }
 
+/// The phases whose chain is not exact under a fixed seed, by scenario:
+/// [`chain_is_exact`] is what the gate and the sweep ask.
+///
+/// The join's `filtered` reads 106 instead of 107 in about one run in ten:
+/// one read ahead joins the round of the read beside it, and something the
+/// seed does not reach decides whether it does. A phase added here is one
+/// the gate lets take more round trips, so a second one is a bug to find in
+/// the harness, not an entry to add.
+const INEXACT_CHAINS: [(&str, &str); 1] = [("join", "filtered")];
+
+/// Whether runs of one seed on the unshaped profile take the same round
+/// trips in `phase` of `scenario`, every time.
+pub(crate) fn chain_is_exact(scenario: &str, phase: &str) -> bool {
+    !INEXACT_CHAINS.contains(&(scenario, phase))
+}
+
 /// Configuration for one scenario run.
 #[derive(Debug, Clone)]
 pub struct Scenario {

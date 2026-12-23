@@ -135,18 +135,20 @@ cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 
 The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers`)
 over every profile (`merge` and `layers` over `none` alone), each
-configuration three times, and keeps the median run.
-Under the default fixed seed the repeats must agree (the same seeded root,
-and on `none` the same requests, bytes, duplicates and blob opens in every
-phase) or the sweep fails: something the seed does not reach moved the
+configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
+and on `none` the same requests, bytes, duplicates, blob opens and chain in
+every phase) or the sweep fails: something the seed does not reach moved the
 tree. The chain is exact in every phase but one: the join's `filtered`
 reads 106 instead of 107 in about one run in ten (one read-ahead joins the
-round of the read beside it), so it is left to the compare's slack. With `DIALOG_SOAK_SEED=random`
+round of the read beside it), so it alone is left to the compare's slack
+(`INEXACT_CHAINS` in `src/scenario.rs`). With `DIALOG_SOAK_SEED=random`
 each run draws its own seed, so the repeats exercise the spread identities
 cause (a leaf seam moves, and a block or two with it between phases).
 
 The `none` profile run under the baseline's seed is exact, so the gate
-holds it tight in every phase; shaped profiles, and a `none` run under
+holds it tight in every phase, and allows no round trip more in any whose
+chain is exact: a round trip is what a user waits for, and one more is the
+change's; shaped profiles, and a `none` run under
 another seed, gate their lazy-join and download totals loosely, and every
 profile gates duplicate fetches per phase (see the `dialog_soak::compare`
 module docs). The nightly `soak:sync` arm runs this against the
