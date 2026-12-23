@@ -943,3 +943,92 @@ mod support {
     #[cfg(feature = "integration-tests")]
     pub mod s3;
 }
+
+/// A definition of `members` relations of many values, each read with a
+/// blank in `within`, beside one value that it answers.
+fn blanks(members: usize, within: &str) -> String {
+    let mut text =
+        String::from("(claim (:n/x natural) :app.n/x)\n(claim (:k/full* natural) :app.k/full)\n");
+    let mut body = String::new();
+    for at in 0..members {
+        text += &format!("(claim (:n/b{at}* natural) :app.n/b{at})\n");
+        body += &format!(" (?t :n/b{at}* _{within})");
+    }
+    format!("{text}(deduce (?t :k/full* ?x) (?t :n/x ?x{within}){body})")
+}
+
+/// Two values of each of `members` relations, and the one answered, of
+/// `record` in `layer`.
+fn filled(members: usize, record: &str, layer: &str) -> String {
+    let mut text = format!("(assert ({record} :n/x 7 :in {layer}))\n");
+    for at in 0..members {
+        text += &format!(
+            "(assert ({record} :n/b{at}* 1 :in {layer}))\n(assert ({record} :n/b{at}* 2 :in {layer}))\n"
+        );
+    }
+    text
+}
+
+/// Blank members of two values each build rows in proportion to their
+/// number, in one layer and in two: asked anew and kept current. A row for
+/// each choice of values would be `2^32` (#1390).
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
+    let select = "(select (?t :k/full* ?x))";
+    for (within, layers) in [
+        ("", &[":memory"][..]),
+        (" :in _", &[":memory"][..]),
+        (" :in _", &[":memory", "memory:a"][..]),
+    ] {
+        for members in [16, 32] {
+            let said = format!("{members} members{within} over {layers:?}");
+            let mut replica = Replica::open(&blanks(members, within)).await?;
+            let mut kept = replica.keep(select)?;
+            kept.poll(&replica.operator).await?;
+            let mut held = Vec::new();
+            for layer in layers {
+                replica.write(&filled(members, "n:1", layer)).await?;
+                let before = rows_built();
+                if let Some(rows) = kept.poll(&replica.operator).await? {
+                    held = rows.iter().map(ToString::to_string).collect();
+                }
+                let built = rows_built() - before;
+                assert!(built <= 32 * members, "a poll built {built}: {said}");
+            }
+            let before = rows_built();
+            let rows = replica.rows(select).await?;
+            let built = rows_built() - before;
+            assert_eq!(rows, ["(n:1 :k/full* 7)"], "{said}");
+            assert_eq!(held, rows, "kept: {said}");
+            assert!(
+                (members..=16 * members).contains(&built),
+                "{built} built: {said}"
+            );
+            let count = replica.rows("(select (n:1 :k/full* (count ?x)))").await?;
+            assert_eq!(count, ["(n:1 :k/full* 1)"], "{said}");
+        }
+    }
+    Ok(())
+}
+
+/// The same in a commit whose effect reads the definition.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Result<()> {
+    let members = 32;
+    let mut replica = Replica::open(&format!(
+        "{}
+(claim (:n/seen* natural) :app.n/seen)
+(effect (?t :k/full* ?x) :name :app/seen (assert (?t :n/seen* ?x)))",
+        blanks(members, "")
+    ))
+    .await?;
+    let before = rows_built();
+    replica.write(&filled(members, "n:1", ":memory")).await?;
+    let built = rows_built() - before;
+    assert!(built <= 64 * members, "{built} built");
+    assert_eq!(
+        replica.rows("(select (?t :n/seen* ?x))").await?,
+        ["(n:1 :n/seen* 7)"]
+    );
+    Ok(())
+}

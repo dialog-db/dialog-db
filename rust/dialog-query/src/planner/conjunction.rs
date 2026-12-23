@@ -61,9 +61,10 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
-    /// Whether two steps or more answer what they keep once for each
-    /// place, and so multiply each other's rows. Said by the plan, which is
-    /// evaluated far more often than it is made.
+    /// Whether two steps or more can answer one binding with several rows,
+    /// once for each place or for each value a blank meets, and so multiply
+    /// each other's rows. Said by the plan, which is evaluated far more
+    /// often than it is made.
     pub placed: bool,
 }
 
@@ -282,9 +283,10 @@ impl Conjunction {
             })
     }
 
-    /// [`fold_within`](Self::fold_within) where several steps answer once
-    /// for each place: each multiplies the rows of the ones before it, so
-    /// what comes out of it is kept to one row for each place.
+    /// [`fold_within`](Self::fold_within) where several steps can answer
+    /// one binding with several rows: each multiplies the rows of the ones
+    /// before it, so what comes out of it is kept to one row for each
+    /// binding and place.
     fn fold_placed<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
@@ -294,7 +296,7 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = self.steps.iter().position(Plan::by_place);
+        let first = self.steps.iter().position(Plan::repeats);
         let checks = self.checks;
         self.steps
             .into_iter()
@@ -304,7 +306,7 @@ impl Conjunction {
                     Some(checks) => fitting(selection, checks.step(index)),
                     None => selection,
                 };
-                let settles = first.is_some_and(|first| index > first) && plan.by_place();
+                let settles = first.is_some_and(|first| index > first) && plan.repeats();
                 let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
                 match settles {
                     true => settled(rows),
