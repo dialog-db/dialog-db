@@ -2848,7 +2848,8 @@ Why: what the check accepts must run, and what it refuses it refuses where the a
 
 ### A subscription to a recursive relation of numbers follows its facts
 
-For [#1299](https://github.com/dialog-db/dialog-db/issues/1299).
+[#1314](https://github.com/dialog-db/dialog-db/pull/1314), for
+[#1299](https://github.com/dialog-db/dialog-db/issues/1299).
 
 A subscription to a relation deduced through itself is kept from the facts
 that changed. Which rows and rules a changed fact concerns was told by its
