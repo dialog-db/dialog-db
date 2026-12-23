@@ -69,7 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::{Refusal, is_type_word, member, option, typed};
+use super::{Refusal, is_type_word, member, option, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +316,39 @@ impl Type {
         }
     }
 
+    /// Whether each type written in `value`, `(text ?x)`, itself or a
+    /// member's, is exactly the one declared where it stands: of several
+    /// claims that hold a value written so, it names this one. `None`
+    /// where `value` writes no type.
+    fn named(&self, value: &Syntax) -> Option<bool> {
+        if let Some(inner) = option(value) {
+            return self.named(inner);
+        }
+        if let Some((written, _)) = written_type(value) {
+            return Some(match self {
+                Type::Any => written == "any",
+                Type::Keyword => written == "keyword",
+                Type::Word(word) => word == written,
+                Type::Enum(_) | Type::Record(_) | Type::Keyed { .. } => false,
+            });
+        }
+        let Syntax::Map(entries) = value else {
+            return None;
+        };
+        entries
+            .iter()
+            .filter_map(|(key, value)| match self {
+                Type::Record(members) => {
+                    let name = member(key)?;
+                    let (_, field) = members.iter().find(|(known, _)| known == name)?;
+                    field.kind.named(value)
+                }
+                Type::Keyed { value: kind, .. } => kind.named(value),
+                _ => None,
+            })
+            .reduce(|one, other| one && other)
+    }
+
     /// Why `value`, a term or a record written where a value of this
     /// type stands, does not fit it; `None` where it does. A variable
     /// or `_` fits anything, `(option …)` what it holds, and a typed
@@ -327,6 +360,10 @@ impl Type {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
         }
+        if let Some(("any", _)) = written_type(value) {
+            return (*self != Type::Any)
+                .then(|| format!("{value} is typed any, and the value is {}", self.form()));
+        }
         if let Some((word, _)) = typed(value) {
             return match self.word() {
                 None if matches!(self, Type::Any) => None,
@@ -336,7 +373,8 @@ impl Type {
                     None
                 }
                 _ => Some(format!(
-                    "{value} is typed {word}, and the value is {}",
+                    "{value} is typed {}, and the value is {}",
+                    written_type(value).map_or(word, |(written, _)| written),
                     self.form()
                 )),
             };
@@ -1217,11 +1255,6 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
-/// A clause of a concept, as a later read of it is checked through: its
-/// head as written, `(?p :x/pair {:a ?a :b ?b})`, and the equalities of
-/// its body, `(?a = [:w ?b])`.
-pub(crate) type Clause = (Syntax, Vec<Syntax>);
-
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
@@ -1245,16 +1278,6 @@ pub struct Relations {
     /// What [`derived`](Self::derived) held before the document being
     /// read: each pass of its declaration starts from it.
     derived_before: Uncompared<Option<DerivedMap>>,
-    /// The head and the equalities of each clause of a concept an
-    /// earlier document defined, by the relation it concludes: what a
-    /// later read of it is checked through for a list that would hold
-    /// itself (`super::document`).
-    bindings: BTreeMap<String, Vec<Clause>>,
-    /// The clauses the document last read kept into
-    /// [`bindings`](Self::bindings), each by the tree of the document that
-    /// defined it: what [`crate::Analyzer`] ties to the rule each tree is
-    /// installed as, so that retracting the rule forgets the clause.
-    fresh: Vec<(usize, String, Clause)>,
     /// The claims of a select's head fold the document last read
     /// declared, by name, with the fold's domain they are answered by:
     /// forgotten when the next document begins, so a session declares
@@ -1582,23 +1605,10 @@ impl Relations {
         self.folded.insert(fold, (domain, name));
     }
 
-    /// Keep `clause`, the head and the equalities of a clause of a
-    /// concept of `relation` a document defined, for the documents after
-    /// it ([`bindings`](Self::bindings)); one kept already is kept once.
-    /// `at` is the tree of the document that defined it
-    /// ([`fresh`](Self::fresh)).
-    pub(crate) fn keep_bindings(&mut self, at: usize, relation: String, clause: Clause) {
-        self.fresh.push((at, relation.clone(), clause.clone()));
-        let kept = self.bindings.entry(relation).or_default();
-        if !kept.contains(&clause) {
-            kept.push(clause);
-        }
-    }
-
-    /// Begin reading a document: no clause it keeps is known yet
-    /// ([`fresh`](Self::fresh)).
+    /// Begin reading a document: the claims the last one's folds declared
+    /// are forgotten ([`transient`](Self::transient)), and no definition it
+    /// keeps is known yet ([`fresh_definitions`](Self::fresh_definitions)).
     pub(crate) fn begin_document(&mut self) {
-        self.fresh.clear();
         self.fresh_definitions.0.clear();
         self.forget_transient();
         self.begin_declaration();
@@ -1618,30 +1628,6 @@ impl Relations {
         if let Some(before) = &self.derived_before.0 {
             self.derived = Uncompared(before.clone());
         }
-    }
-
-    /// The clauses the document last read kept, each with the tree of
-    /// the document that defined it and its relation.
-    pub(crate) fn fresh(&self) -> &[(usize, String, Clause)] {
-        &self.fresh
-    }
-
-    /// Forget `clause` of a concept of `relation`, whose every rule is
-    /// retracted: a later read of the concept is no longer checked
-    /// through it.
-    pub(crate) fn forget_bindings(&mut self, relation: &str, clause: &Clause) {
-        if let Some(kept) = self.bindings.get_mut(relation) {
-            kept.retain(|known| known != clause);
-            if kept.is_empty() {
-                self.bindings.remove(relation);
-            }
-        }
-    }
-
-    /// The clauses of concepts earlier documents defined, by relation
-    /// ([`keep_bindings`](Self::keep_bindings)).
-    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<Clause>> {
-        &self.bindings
     }
 
     /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).
@@ -1696,7 +1682,9 @@ impl Relations {
     ///
     /// A name of one claim that the use does not fit is refused saying
     /// why; one of several, by naming them all. A use that fits more
-    /// than one is refused, naming those it fits. The refusal says which
+    /// than one is the one's whose types it writes, `(text ?x)`
+    /// ([`Type::named`]), and is refused where it writes none, naming those
+    /// it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
     ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
@@ -1736,14 +1724,25 @@ impl Relations {
                     several.iter().map(|claim| claim.signature()).collect(),
                 ),
             )),
-            (several, _) => Err((
-                None,
-                Error::Several(
-                    written,
-                    several.iter().map(|claim| claim.signature()).collect(),
-                    "type its value, `(text ?x)`, or write a constant of one type".into(),
-                ),
-            )),
+            (several, _) => {
+                // A type written is the claim's of exactly that type:
+                // `(text ?x)` is held by a claim of `any` too.
+                let mut named = several
+                    .iter()
+                    .copied()
+                    .filter(|claim| claim.value.named(value) == Some(true));
+                if let (Some(one), None) = (named.next(), named.next()) {
+                    return Ok(one);
+                }
+                Err((
+                    None,
+                    Error::Several(
+                        written,
+                        several.iter().map(|claim| claim.signature()).collect(),
+                        "type its value, `(text ?x)`, or write a constant of one type".into(),
+                    ),
+                ))
+            }
         }
     }
 

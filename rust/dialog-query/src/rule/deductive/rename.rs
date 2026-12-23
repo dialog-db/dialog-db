@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::attribute::layer::respelled;
 use crate::attribute::query::AttributeQuery;
 use crate::concept::query::ConceptQuery;
 use crate::error::TypeError;
@@ -81,7 +82,8 @@ pub fn rename_premises(premises: &[Premise], map: &Rename) -> Result<Vec<Premise
 /// Make each variable in `names` a blank where a premise reads facts
 /// (a concept, an attribute, an optional attribute), inside `unless`
 /// too. A formula, a resolver and a constraint keep their names: a
-/// blank there would not mean what the name meant.
+/// blank there would not mean what the name meant. A layer made a blank
+/// is every layer, which the variable ranged over.
 pub(crate) fn blank_premises(
     premises: &[Premise],
     names: &BTreeSet<String>,
@@ -125,7 +127,7 @@ fn rename_proposition(
                 change_term(query.cause(), map),
                 Some(query.cardinality()),
             )
-            .with_layer(change_term(query.layer(), map))
+            .with_layer(respelled(query.layer(), change_term(query.layer(), map)))
             .with_deduced(change_term(query.deduced(), map));
             Proposition::Attribute(Box::new(match query.ranking() {
                 Some(pick) => renamed.ranked(pick.clone()),
@@ -141,7 +143,7 @@ fn rename_proposition(
                 change_term(inner.cause(), map),
                 Some(inner.cardinality()),
             )
-            .with_layer(change_term(inner.layer(), map))
+            .with_layer(respelled(inner.layer(), change_term(inner.layer(), map)))
             .with_deduced(change_term(inner.deduced(), map));
             Proposition::OptionalAttribute(Box::new(match inner.ranking() {
                 Some(pick) => renamed.ranked(pick.clone()),

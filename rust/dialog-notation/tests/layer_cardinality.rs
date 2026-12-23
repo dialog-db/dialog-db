@@ -107,10 +107,8 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
 
 /// `:in _` elects one value across every layer, the newest write: a
 /// select of it answers the session's title, and so does an unstarred
-/// concept of it read `:in _`. A member written `:in _` is stored as one
-/// naming no layer (§6 of `design/notation-integration.md`), so the
-/// concept read naming no layer, which reads the primary since decision
-/// A' (taken by agents 2026-12-20, to confirm), answers the primary's.
+/// concept of it, read `:in _` or naming no layer: a member written `:in
+/// _` reads every layer wherever the concept is read (#1139).
 #[dialog_common::test]
 async fn it_elects_one_value_across_every_layer() -> Result<()> {
     assert_eq!(
@@ -130,7 +128,7 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
             "{any} (select (?t :todo/any-title {{:title ?x}}))"
         ))
         .await?,
-        [r#"(todo:1 :todo/any-title {:title "memory"})"#]
+        [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     Ok(())
 }
@@ -282,6 +280,8 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
 
 /// `:in ?layer` used nowhere else and `:in _` are two rules of two
 /// identities: one binds each layer's value, the other elects across them.
+/// One naming no layer, which the layer the concept is read in fills, is a
+/// third (#1139).
 #[dialog_common::test]
 fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
@@ -300,6 +300,10 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
     };
     assert_ne!(
         identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in ?layer))")?,
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
+    );
+    assert_ne!(
+        identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x))")?,
         identity("(concept (?t :todo/t* {:title ?x}) (?t :todo/title ?x :in _))")?
     );
     Ok(())

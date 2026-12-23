@@ -101,6 +101,7 @@ use crate::corpus::{Composite, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
 use crate::matching::as_read;
+use crate::selection::Layers;
 use crate::selection::{Binding, Match, Selection};
 use crate::selective::Selective;
 use crate::term::Term;
@@ -556,9 +557,9 @@ pub struct Reduce {
     pub entries: Vec<ReduceEntry>,
 }
 
-/// A present input of a fold: the value, and the standing of the fact
-/// it was bound from, when a fact did.
-type Input = (Value, Option<Standing>);
+/// A present input of a fold: the value, the standing of the fact it was
+/// bound from, when a fact did, and the layers its row was read from.
+type Input = (Value, Option<Standing>, Layers);
 
 /// Buffered per-group state: the decoded key tuple and one column of
 /// present inputs per reduce entry.
@@ -638,7 +639,7 @@ impl Table {
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
                     positions.push(position);
-                    column.push((value, None));
+                    column.push((value, None, Layers::default()));
                 }
                 continue;
             }
@@ -648,7 +649,7 @@ impl Table {
                         .input
                         .name()
                         .and_then(|variable| row.standing_of(variable));
-                    column.push((value, standing));
+                    column.push((value, standing, row.layers()));
                 }
                 Binding::Absent => {}
             }
@@ -681,13 +682,15 @@ impl Table {
             {
                 let out: Term<Any> = Term::var(entry.field.as_str());
                 let folded = if entry.by.is_some() {
-                    fold_positioned(entry, column, positions)?.map(|value| (value, None))
+                    fold_positioned(entry, column, positions)?
+                        .map(|value| (value, None, Layers::default()))
                 } else {
                     fold_column(entry, read.as_ref(), column)?
                 };
                 match folded {
-                    Some((value, standing)) => {
+                    Some((value, standing, layers)) => {
                         row.bind(&out, value)?;
+                        row.read_from_each(&layers);
                         // A chosen value stands as the fact it was
                         // bound from; a computed one cites none.
                         if let Some(standing) = standing {
@@ -823,9 +826,9 @@ fn fold_column(
     if entry.is_selective() {
         return choose(entry, read, inputs);
     }
-    let values: Vec<Value> = inputs.into_iter().map(|(value, _)| value).collect();
+    let values: Vec<Value> = inputs.into_iter().map(|(value, ..)| value).collect();
     let folded = fold_values(entry, values)?;
-    Ok(folded.map(|value| (value, None)))
+    Ok(folded.map(|value| (value, None, Layers::default())))
 }
 
 /// The input a selective fold returns: the least or the greatest value
@@ -866,8 +869,17 @@ fn choose(
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
                 // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, so the choice is independent of row order.
-                if ahead || (!behind && encode(&candidate.0)? < encode(&incumbent.0)?) {
+                // is kept, and of one value read from other layers the
+                // one [`Layers::preference`] says, so the choice is
+                // independent of row order.
+                let tied = !ahead && !behind;
+                if ahead
+                    || (tied
+                        && encode(&incumbent.0)?
+                            .cmp(&encode(&candidate.0)?)
+                            .then_with(|| candidate.2.preference(&incumbent.2))
+                            .is_gt())
+                {
                     candidate
                 } else {
                     incumbent
@@ -914,7 +926,7 @@ fn fold_positioned(
     let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
         .into_iter()
         .zip(column)
-        .map(|(position, (value, _))| {
+        .map(|(position, (value, ..))| {
             let at = position.identity_key();
             let identity = value.identity_key();
             (position, at, value, identity)

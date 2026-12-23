@@ -457,83 +457,75 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// A read of a concept the document defines, whose own bindings would
-/// make a list hold itself with what the read gives it, `(?p :x/pair {:a
-/// ?h :b ?h})` of a concept binding `(?a = [:w ?b])`, is refused at
-/// check, `Error::Circular`, naming the read and the concept's binding as
-/// the read binds it, and nothing is kept: accepted, the select answered
-/// nothing. A read giving the members apart is accepted.
+/// A read of a concept is not refused for what one of its clauses binds
+/// (#1046): facts, other clauses and a peer's rules answer the relation
+/// too. A read a clause would hold a list in itself for, `(?p :x/pair {:a
+/// ?h :b ?h})` of a clause binding `(?a = [:w ?b])`, is accepted in the
+/// document that defines the clause and in a later one, in a select, a
+/// deduction and a view, and answers what the other clause holds.
 #[dialog_common::test]
-fn a_read_of_a_concept_whose_bindings_would_hold_themselves_is_refused() -> Result<()> {
-    let concept = "(claim (:x/pair {:a any :b any}) :demo.x/pair)
-(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
-    let document = format!("{concept}\n(select (?p :x/pair {{:a ?h :b ?h}}))");
-    let refused = refusals(&document)?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Circular(variable, through)]
-            if variable == "h"
-                && through == &["(?p :x/pair {:a ?h :b ?h})", "(?h = [:w ?h])"]),
-        "{document}: {refused:?}"
-    );
-    let document = format!("{concept}\n(select (?p :x/pair {{:a ?h :b ?g}}))");
+async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<()> {
+    let claims = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
+(claim (:x/seen* any) :demo.x/seen)";
+    let holding =
+        "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
+    let agreeing = "(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
+    let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
+    let document = format!("{claims}\n{holding}\n{read}");
     let refused = refusals(&document)?;
     assert!(refused.is_empty(), "{document}: {refused:?}");
+
+    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+    notebook.submit(PAGES).await?;
+    let (rows, _) = notebook.submit(&document).await?;
+    assert!(rows.is_empty(), "the clause alone holds none: {rows:?}");
+    notebook.submit(agreeing).await?;
+    let (rows, _) = notebook.submit(read).await?;
+    assert_eq!(rows.len(), 2, "a page by the other clause: {rows:?}");
+    for definition in [
+        "(deduce (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
+        "(view/html (?p :app/page [:ul ... #{[:li ?h]}]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
+    ] {
+        let (_, said) = notebook.submit(definition).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{definition}: {said:?}"
+        );
+    }
+    let (rows, _) = notebook.submit("(select (?p :x/seen* ?h))").await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (rows, _) = notebook
+        .submit("(select (?p :app/page {:html ?h}))")
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
 
-/// A read of a concept an earlier document defined is checked through
-/// that concept's bindings as a read in the same document is: one whose
-/// list would hold itself is refused, `Error::Circular`, in a select, a
-/// deduction and a view, also when only a clause a later document added
-/// would hold it. The refusal is the reading document's: nothing of it
-/// is kept, and the concept and every other read of it answer as before.
-/// Before, the later read was accepted and answered nothing.
+/// A read's verdict and answer do not depend on whether the analyzer
+/// saw the concept defined (#1046): the session that defined it and one
+/// opened afresh over the branch, whose analyzer declares the claims
+/// alone, both accept the read and answer it alike. The warm one was
+/// refused, `Error::Circular`.
 #[dialog_common::test]
-async fn a_read_of_an_earlier_documents_concept_is_checked_through_its_bindings() -> Result<()> {
-    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
-    let (_, said) = notebook.submit(PAGES).await?;
-    assert!(said.is_empty(), "{said:?}");
-    let (_, said) = notebook
-        .submit(
-            "(claim (:x/pair* {:a any :b any}) :demo.x/pair)
-(claim (:x/seen any) :demo.x/seen)
-(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = ?t) (?b = ?t))",
-        )
+async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
+    let claim = "(claim (:x/pair* {:a any :b any}) :demo.x/pair)";
+    let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
+    let mut warm = Notebook::open_with(dialog_html::policies()).await?;
+    warm.submit(PAGES).await?;
+    warm.submit(claim).await?;
+    for clause in ["(?a = [:w ?b]) (?b = ?t)", "(?a = ?t) (?b = ?t)"] {
+        warm.submit(&format!(
+            "(concept (?p :x/pair* {{:a ?a :b ?b}}) (?p :app/title ?t) {clause})"
+        ))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
-    // The first clause holds nothing; a later document adds one that
-    // would hold a list in itself where `:a` and `:b` are one value.
-    let (_, said) = notebook
-        .submit("(concept (?p :x/pair* {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))")
-        .await?;
-    assert!(said.is_empty(), "{said:?}");
-    for read in [
-        "(select (?p :x/pair* {:a ?h :b ?h}))",
-        "(deduce (?p :x/seen ?h) (?p :x/pair* {:a ?h :b ?h}))",
-        "(view/html (?p :app/page [:p ?h]) (?p :x/pair* {:a ?h :b ?h}))",
-    ] {
-        let submitted = notebook.submit(read).await;
-        assert!(
-            matches!(
-                submitted
-                    .as_ref()
-                    .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Circular(variable, _))) if variable == "h"
-            ),
-            "{read}: {submitted:?}"
-        );
     }
-    let (rows, _) = notebook.submit("(select (?p :x/seen ?h))").await?;
-    assert!(
-        rows.is_empty(),
-        "the refused deduction is not kept: {rows:?}"
-    );
-    let (rows, _) = notebook
-        .submit("(select (app:sec :x/pair* {:a ?a :b ?b}))")
-        .await?;
-    assert_eq!(rows.len(), 2, "both clauses answer: {rows:?}");
-    let (rows, _) = notebook.submit("(select (?p :app/title ?t))").await?;
-    assert_eq!(rows.len(), 2, "{rows:?}");
+    let mut cold = Notebook::on(warm.operator.clone(), warm.branch.clone())?;
+    let (mut warmly, _) = warm.submit(read).await?;
+    let (mut coldly, _) = cold.submit(&format!("{claim}\n{read}")).await?;
+    warmly.sort();
+    coldly.sort();
+    assert_eq!(warmly.len(), 2, "{warmly:?}");
+    assert_eq!(warmly, coldly);
     Ok(())
 }
 

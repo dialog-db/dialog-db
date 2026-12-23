@@ -1,4 +1,5 @@
 use super::fit::Check;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -318,6 +319,21 @@ impl Plan {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
             self.as_premise();
         proposition.slots().iter().filter_map(Check::of).collect()
+    }
+
+    /// Whether this step answers what it keeps once for each place it lies
+    /// in ([`by_place`]).
+    pub(crate) fn by_place(&self) -> bool {
+        match self {
+            Plan::Scan(_, query) => by_place(query.layer()),
+            Plan::OptionalScan(_, query) => by_place(query.query().layer()),
+            Plan::Concept(_, query) => query
+                .predicate
+                .with()
+                .iter()
+                .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
+            _ => false,
+        }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a

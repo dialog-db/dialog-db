@@ -85,7 +85,9 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
-use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
+use super::{
+    Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed, written_type,
+};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
@@ -196,6 +198,16 @@ impl Unmarked {
         match self {
             Unmarked::Memory => keyword(crate::primitive::MEMORY),
             Unmarked::Within => Syntax::Blank,
+        }
+    }
+
+    /// The layer a read written `:in _` is given, every layer: said, in
+    /// a definition, as the layer the definition is read in fills a
+    /// member that says none. A direct read is read in no other.
+    fn every(self) -> Syntax {
+        match self {
+            Unmarked::Memory => Syntax::Blank,
+            Unmarked::Within => super::primitive::every(),
         }
     }
 }
@@ -405,7 +417,9 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
+                if matches!(role, Role::Write | Role::Retract)
+                    && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
+                {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
@@ -1746,7 +1760,10 @@ fn resolved(
                 )),
             ));
         }
-        at.clone()
+        match at {
+            Syntax::Blank => unmarked.every(),
+            at => at.clone(),
+        }
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
@@ -1789,7 +1806,7 @@ fn resolved(
             }),
         _ => None,
     };
-    let value = elected.map_or(value, |(inner, _)| inner);
+    let value = &super::without_any(elected.map_or(value, |(inner, _)| inner));
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
@@ -2291,7 +2308,7 @@ pub(crate) fn plain_holes(
             let (Some(subject), relation, value) = fact_parts(premise)? else {
                 return None;
             };
-            let name = match typed(&value) {
+            let name = match written_type(&value) {
                 Some((_, Syntax::Variable(name))) => name.clone(),
                 _ => match &value {
                     Syntax::Variable(name) => name.clone(),
@@ -2654,7 +2671,7 @@ pub(crate) fn tied_across_number_types(
             return None;
         };
         // A read `hole_lenses` already wrote through its type is one too.
-        let name = match typed(&value) {
+        let name = match written_type(&value) {
             Some((_, Syntax::Variable(name))) => name.clone(),
             _ => match &value {
                 Syntax::Variable(name) => name.clone(),
@@ -2962,6 +2979,9 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
             if let Syntax::Variable(name) = inner {
                 known.push((name.clone(), word.to_string()));
             }
+            return bind(inner, kind, known);
+        }
+        if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, known);
         }
         match (value, kind) {
@@ -3289,7 +3309,7 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
-        if let Some((_, inner)) = typed(value) {
+        if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, optional, known);
         }
         match (value, kind) {
