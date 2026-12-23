@@ -36,7 +36,7 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
 use crate::types::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -105,6 +105,29 @@ pub struct TypeEnv {
     typed_slots: Typed,
 }
 
+/// The order inference visits the slots of a premise in. A schema holds
+/// them in a map whose order differs from one process to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slots {
+    /// As the schema holds them.
+    AsHeld,
+    /// By name.
+    ByName,
+}
+
+impl Slots {
+    /// `slots`, in this order.
+    fn of<K: Ord, T>(self, slots: impl Iterator<Item = (K, T)>) -> impl Iterator<Item = (K, T)> {
+        let (held, named) = match self {
+            Slots::AsHeld => (Some(slots), None),
+            Slots::ByName => (None, Some(slots.collect::<BTreeMap<K, T>>())),
+        };
+        held.into_iter()
+            .flatten()
+            .chain(named.into_iter().flatten())
+    }
+}
+
 impl TypeEnv {
     /// Empty environment: no variables inferred.
     pub fn new() -> Self {
@@ -135,6 +158,19 @@ impl TypeEnv {
     pub fn infer_for(
         premises: &[Premise],
         head: &[(String, Kind)],
+    ) -> Result<Self, InferenceError> {
+        Self::infer_by(premises, head, Slots::AsHeld)
+            // Two slots of one premise may each conflict, and the refusal
+            // says the first visited, so a rule refused is inferred again
+            // with each premise's slots by name: one rule is refused with
+            // one message in every process. A rule accepted pays nothing.
+            .or_else(|_| Self::infer_by(premises, head, Slots::ByName))
+    }
+
+    fn infer_by(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
         let mut narrowings: Vec<Narrowing> = Vec::new();
@@ -186,7 +222,7 @@ impl TypeEnv {
             // directly, so formulas take this arm instead of the
             // generic schema walk below.
             if let Proposition::Formula(formula) = proposition {
-                Self::infer_formula(&mut ctx, formula, &mut signed)?;
+                Self::infer_formula(&mut ctx, formula, &mut signed, slots)?;
                 Self::settle_signed(&mut ctx, &signed)?;
                 Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
                 continue;
@@ -195,7 +231,7 @@ impl TypeEnv {
             let schema = premise.schema();
             let params = premise.parameters();
 
-            for (slot_name, field) in schema.iter() {
+            for (slot_name, field) in slots.of(schema.iter()) {
                 let Some((param, shape)) = params.slot(slot_name) else {
                     continue;
                 };
@@ -742,11 +778,12 @@ impl TypeEnv {
         ctx: &mut Context,
         formula: &FormulaQuery,
         signed: &mut Vec<SignedImage>,
+        slots: Slots,
     ) -> Result<(), InferenceError> {
         let params = formula.parameters();
         let mut schemes: HashMap<String, VarId> = HashMap::new();
 
-        for (slot_name, cell) in formula.cells().iter() {
+        for (slot_name, cell) in slots.of(formula.cells().iter()) {
             let Some(param) = params.get(slot_name) else {
                 continue;
             };
@@ -947,6 +984,41 @@ mod tests {
         Environment, Parameters, Proposition, Term, Value, the,
     };
     use std::slice;
+
+    /// A sum of `1.5` that makes text conflicts whichever slot is read
+    /// first, and says another number type by which one was. The refusal
+    /// is that of the slots by name, whatever order this process holds
+    /// the formula's cells in.
+    #[dialog_common::test]
+    fn it_says_one_conflict_of_a_formula_in_every_process() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("b"));
+        parameters.insert("with".to_string(), Term::Constant(Value::from(1.5)));
+        parameters.insert("is".to_string(), Term::<Any>::var("n"));
+        let text = Premise::from(AttributeQuery::new(
+            Term::from(the!("c/t")),
+            Term::<Entity>::var("this"),
+            Term::<String>::var("n").into(),
+            Term::blank(),
+            Some(Cardinality::One),
+        ));
+        let sum = Premise::Assert(Proposition::Formula(Sum::apply(parameters)?.into()));
+        let expected = format!(
+            "constraint conflict between {:?} and {:?}",
+            Primitive::NUMERIC,
+            Primitive::singleton(ValueType::String)
+        );
+        let refused = TypeEnv::infer(&[text, sum]);
+        assert!(
+            matches!(
+                &refused,
+                Err(InferenceError::Conflict { variable, reason })
+                    if variable == "n" && *reason == expected
+            ),
+            "{refused:?}"
+        );
+        Ok(())
+    }
 
     /// Helper: an optional (set-widening) binding for `?name`, a
     /// `OptionalAttributeQuery` left-join whose schema admits `Nothing` for the

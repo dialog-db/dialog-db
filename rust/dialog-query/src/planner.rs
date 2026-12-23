@@ -125,6 +125,12 @@ impl Planner {
         let mut steps = vec![];
         let mut cost = 0;
         let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), subjects);
+        // What each remaining negation was found to be, its cost or, inside,
+        // `None` where it is not feasible, until something more is bound. A
+        // negation binds nothing and has no range, so its verdict is of the
+        // bound set alone, and a rule of many is planned without asking
+        // each of them again after each of them.
+        let mut asked: Vec<Option<Option<usize>>> = vec![None; remaining.len()];
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
@@ -133,6 +139,22 @@ impl Planner {
             // premise's own estimate over the bound variables.
             let mut best: Option<(usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
+                if matches!(premise, Premise::Unless(_)) {
+                    let verdict = *asked[index].get_or_insert_with(|| {
+                        premise
+                            .feasible(&bound)
+                            .is_ok()
+                            .then(|| premise.estimate(&bound).unwrap_or(usize::MAX))
+                    });
+                    // It lets no filter run, so it is taken over another
+                    // premise only where it costs less.
+                    if let Some(cost) = verdict
+                        && best.as_ref().is_none_or(|(least, _, _)| cost < *least)
+                    {
+                        best = Some((cost, index, Environment::new()));
+                    }
+                    continue;
+                }
                 let Ok(binds) = premise.feasible(&bound) else {
                     continue;
                 };
@@ -175,6 +197,10 @@ impl Planner {
             };
 
             let premise = remaining.remove(index);
+            asked.remove(index);
+            if !binds.is_empty() {
+                asked.fill(None);
+            }
             // The variables already bound when this step runs, before
             // it contributes its own binds.
             let step_env = bound.clone();
@@ -389,6 +415,9 @@ fn enabled_filters(
     bound: &Environment,
     binds: &Environment,
 ) -> usize {
+    if binds.is_empty() {
+        return 0;
+    }
     remaining
         .iter()
         .enumerate()
@@ -993,8 +1022,10 @@ mod plan_ordering {
     use crate::optional::OptionalAttributeQuery;
     use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
+    use crate::types::Any;
     use crate::{
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
+        Value,
     };
     use dialog_corpus::Entity;
     use std::collections::BTreeSet;
@@ -1191,6 +1222,75 @@ mod plan_ordering {
         );
         assert_eq!(order[0], "scan");
         assert_eq!(order[1], "scan");
+    }
+
+    /// Each step takes the cheapest premise feasible where it runs, the
+    /// first listed of those alike, with many negations among them bound at
+    /// different steps: what is found of a negation at one step stands for
+    /// the next only while nothing more is bound. Asked of each premise
+    /// afresh at each step, the plan is the one the planner gives.
+    #[dialog_common::test]
+    fn it_takes_the_cheapest_feasible_premise_among_many_negations() {
+        let read = |relation, of: &str, is: Term<Any>| {
+            Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(relation),
+                Term::var(of),
+                is,
+                Term::blank(),
+                Some(Cardinality::One),
+            )))
+        };
+        let friend = |of: &str, is: &str| {
+            Premise::Assert(read(
+                the!("person/friend"),
+                of,
+                Term::<Entity>::var(is).into(),
+            ))
+        };
+        let without = |of: &str, name: &str| {
+            Premise::Unless(Negation(read(
+                the!("person/name"),
+                of,
+                Term::Constant(Value::from(name.to_string())),
+            )))
+        };
+        let premises = vec![
+            without("c", "1"),
+            without("b", "2"),
+            friend("b", "c"),
+            without("a", "3"),
+            friend("a", "b"),
+            without("c", "4"),
+            without("b", "5"),
+            friend("c", "d"),
+            without("d", "6"),
+        ];
+        let plan = Planner::from(premises.clone())
+            .plan(&Environment::new())
+            .expect("it plans");
+
+        let mut remaining = premises;
+        let mut bound = Environment::new();
+        for step in &plan.steps {
+            let mut best: Option<(usize, usize, Environment)> = None;
+            for (index, premise) in remaining.iter().enumerate() {
+                let Ok(binds) = premise.feasible(&bound) else {
+                    continue;
+                };
+                let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
+                if best.as_ref().is_none_or(|(least, _, _)| cost < *least) {
+                    best = Some((cost, index, binds));
+                }
+            }
+            let (cost, index, binds) = best.expect("a feasible premise");
+            assert_eq!(step.header().cost, cost, "{step:?}");
+            assert_eq!(
+                step.as_premise().to_string(),
+                remaining.remove(index).to_string()
+            );
+            bound.extend(&binds);
+        }
+        assert!(remaining.is_empty(), "{remaining:?}");
     }
 
     /// The greedy planner orders the cheaper premise first: a scan with

@@ -1320,6 +1320,16 @@ impl Durables {
         self.pinned.read().clone()
     }
 
+    /// Move `pinned` to where the links of a chain left the layers,
+    /// `stood`.
+    pub(crate) fn settle(&self, pinned: &mut Pinned, stood: Vec<Stood>) {
+        for stood in stood {
+            if let Some(index) = self.layers.iter().position(|held| *held == stood.layer) {
+                pinned.settle(index, stood);
+            }
+        }
+    }
+
     /// Hold `pinned` as where the layers stand.
     pub(crate) fn set(&self, pinned: Pinned) {
         *self.pinned.write() = pinned;

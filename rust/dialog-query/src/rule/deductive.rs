@@ -31,8 +31,11 @@ pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
+use crate::rule::canonical::{
+    Canonical, Identity, canonicalize, canonicalize_writes, exact_writes,
+};
 use crate::rule::reference;
+use crate::rule::source::{self, SourceMap};
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
@@ -752,21 +755,12 @@ impl DeductiveRule {
             let deferred = match &analysis.canonical {
                 Some(_) => None,
                 None => {
-                    let canonical = match analysis.writes() {
-                        Some(writes) => canonicalize_writes(writes, &analysis.premises),
-                        None if analysis.reduce.is_empty() => canonicalize_writes(
-                            &Writes::of_concept(&analysis.conclusion, Polarity::Assert),
-                            &analysis.premises,
-                        ),
-                        None => {
-                            let reduce: Vec<(String, ReduceSpec)> = analysis
-                                .reduce
-                                .iter()
-                                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
-                                .collect();
-                            canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
-                        }
-                    }
+                    let canonical = spell(
+                        &analysis.conclusion,
+                        &analysis.premises,
+                        analysis.writes(),
+                        &analysis.reduce,
+                    )
                     .expect(DEFERRED);
                     Some(Arc::new(canonical.identity))
                 }
@@ -894,6 +888,23 @@ impl DeductiveRule {
         body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
     }
 
+    /// The rule's body in a canonical spelling that tells apart whatever
+    /// answers differently, encoded: what names something by what a rule
+    /// answers. The same bytes for every order of the premises, every
+    /// naming of the variables and either way of writing an equality.
+    ///
+    /// It is not what the identity hashes: an identity holds a number
+    /// constant of a premise as the value it is, so `1` and `1.0` spell
+    /// one rule, whose stored body ([`encode`](Self::encode)) keeps the
+    /// types it was written with, in the order they were written in where
+    /// nothing else tells two premises apart. A number a head writes is
+    /// the value it is here too. `None` for a folding rule, and for one
+    /// too symmetric to be labelled so.
+    pub fn exact_spelling(&self) -> Option<Vec<u8>> {
+        let spelling = self.canonical_spelling();
+        exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
+    }
+
     /// This rule's content-addressed identity: `rule:` and the base58 of
     /// the merkle reference of its canonical spelling (see
     /// [`reference`](crate::rule::reference)). A pure function of that
@@ -940,6 +951,72 @@ impl DeductiveRule {
         body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
             .map_err(body::BodyError::Undecodable)?;
         Ok(rule)
+    }
+
+    /// This rule's source map (see [`source`](crate::rule::source)): the
+    /// names a report about its stored body prints, as its author wrote
+    /// them, read from the rule as it was written ([`Authored`], or the
+    /// analysis where the written spelling is the working one) against the
+    /// canonical labelling of that spelling. The labelling is not kept: it
+    /// is taken again here, and only for a rule whose head names a layer
+    /// variable, the one name a report prints; it is checked to spell the
+    /// rule's identity, so the map names what the stored body holds.
+    /// `None` for every other rule, and for one decoded from a current
+    /// body, which holds no name as written.
+    ///
+    /// [`Authored`]: crate::rule::analyzer::Authored
+    pub fn source_map(&self) -> Option<SourceMap> {
+        let analysis = &*self.analysis;
+        let authored = analysis.authored.as_deref();
+        let writes = authored
+            .and_then(|authored| authored.writes.as_deref())
+            .or(analysis.writes());
+        let printed = source::printed(&analysis.conclusion, writes);
+        if printed.is_empty() {
+            return None;
+        }
+        let premises = authored.map_or(analysis.premises.as_slice(), |authored| {
+            authored.premises.as_slice()
+        });
+        let reduce = authored.map_or(analysis.reduce.as_slice(), |authored| {
+            authored.reduce.as_slice()
+        });
+        let canonical = spell(&analysis.conclusion, premises, writes, reduce).ok()?;
+        if canonical.identity != **self.canonical_spelling() {
+            return None;
+        }
+        SourceMap::of_labels(&canonical.labels, &printed)
+    }
+
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.canonical_spelling()
+    }
+}
+
+/// The canonical spelling of a rule concluding `conclusion` from
+/// `premises`, by `writes` or the folds of `reduce`: what a rule the
+/// engine writes for itself takes on first ask, and what a source map is
+/// read against.
+fn spell(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+    reduce: &[ReduceEntry],
+) -> Result<Canonical, TypeError> {
+    match writes {
+        Some(writes) => canonicalize_writes(writes, premises),
+        None if reduce.is_empty() => {
+            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
+        }
+        None => {
+            let reduce: Vec<(String, ReduceSpec)> = reduce
+                .iter()
+                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                .collect();
+            canonicalize(conclusion, premises, &reduce)
+        }
     }
 }
 
