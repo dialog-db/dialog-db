@@ -1203,4 +1203,6 @@ mod screen_tests {
 #[cfg(test)]
 mod changed_entry_tests;
 #[cfg(test)]
+mod model_tests;
+#[cfg(test)]
 mod shared_coverage_tests;

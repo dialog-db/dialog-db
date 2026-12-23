@@ -12,9 +12,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
-use dialog_corpus::{Cardinality, Changes, Selector, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::ConceptDescriptor;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,6 +32,8 @@ const FACTS: usize = 6;
 pub(crate) enum Step {
     /// A replica asserts these facts in one commit.
     Put(usize, Vec<usize>),
+    /// A replica writes a value to a cell of cardinality one.
+    Set(usize, usize, usize),
     /// A replica retracts a fact, when it holds it.
     Retract(usize, usize),
     /// A replica makes this many commits, each writing one fact again
@@ -45,6 +49,9 @@ use Step::*;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Seen {
     writes: BTreeSet<(usize, usize)>,
+    /// The writes to cells of cardinality one: the cell, the value and the
+    /// write's number.
+    cells: BTreeSet<(usize, usize, usize)>,
     covered: BTreeSet<usize>,
 }
 
@@ -55,6 +62,15 @@ impl Seen {
             .iter()
             .filter(|(_, write)| !self.covered.contains(write))
             .map(|(fact, _)| *fact)
+            .collect()
+    }
+
+    /// The values that stand in each cell of cardinality one, rivals and all.
+    fn cells(&self) -> BTreeSet<(usize, usize)> {
+        self.cells
+            .iter()
+            .filter(|(_, _, write)| !self.covered.contains(write))
+            .map(|(cell, value, _)| (*cell, *value))
             .collect()
     }
 
@@ -72,6 +88,7 @@ impl Seen {
     /// See all that `other` has.
     pub(crate) fn see(&mut self, other: &Self) {
         self.writes.extend(&other.writes);
+        self.cells.extend(&other.cells);
         self.covered.extend(&other.covered);
     }
 }
@@ -96,7 +113,7 @@ impl Draw {
     }
 
     /// `length` steps over `replicas` replicas.
-    fn program(&mut self, replicas: usize, length: usize, bursts: bool) -> Vec<Step> {
+    fn program(&mut self, replicas: usize, length: usize, bursts: bool, cells: bool) -> Vec<Step> {
         (0..length)
             .map(|_| {
                 let at = self.below(replicas);
@@ -104,6 +121,7 @@ impl Draw {
                     0..=4 => Pull(at, (at + 1 + self.below(replicas - 1)) % replicas),
                     5 | 6 => Retract(at, self.below(FACTS)),
                     7 if bursts => Burst(at, 12),
+                    8 | 9 if cells => Set(at, self.below(3), self.below(3)),
                     _ => Put(at, self.facts()),
                 }
             })
@@ -171,6 +189,10 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
                 self.commit(*at, changes).await?;
                 *at
             }
+            Set(at, cell, value) => {
+                self.set(*at, *cell, *value).await?;
+                *at
+            }
             Burst(at, count) => {
                 for index in 0..*count {
                     let mut changes = Changes::new();
@@ -212,6 +234,11 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
             }
         };
         let (held, standing) = (self.held(at).await?, self.seen[at].standing());
+        let (cells, expected) = (self.cells(at).await?, self.seen[at].cells());
+        ensure!(
+            cells == expected,
+            "{step:?}: replica {at} holds the cells {cells:?} and should hold {expected:?}"
+        );
         ensure!(
             held == standing,
             "{step:?}: replica {at} holds {held:?} and should hold {standing:?}"
@@ -219,11 +246,50 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
         Ok(())
     }
 
-    /// The facts the replica `at` answers.
-    async fn held(&self, at: usize) -> Result<BTreeSet<usize>> {
+    /// Write `value` to `cell`, of cardinality one, on the replica `at`. The
+    /// write succeeds the one value a read elects, and writes nothing when
+    /// that is `value`: which one it is, the model takes from the replica.
+    async fn set(&mut self, at: usize, cell: usize, value: usize) -> Result<()> {
+        let (head, before) = (self.branches[at].revision(), self.cells(at).await?);
+        let mut changes = Changes::new();
+        changes.associate(
+            "test/cell".parse()?,
+            format!("id:{cell}").parse()?,
+            Value::String(value.to_string()),
+            Cardinality::One,
+        );
+        self.commit(at, changes).await?;
+        if self.branches[at].revision() == head {
+            return Ok(());
+        }
+        let after = self.cells(at).await?;
+        let gone: Vec<_> = before.difference(&after).copied().collect();
+        ensure!(gone.len() <= 1, "one write withdrew {gone:?}");
+        let seen = &mut self.seen[at];
+        let covered = seen
+            .cells
+            .iter()
+            .filter(|(cell, value, _)| gone.contains(&(*cell, *value)));
+        seen.covered.extend(covered.map(|(_, _, write)| *write));
+        seen.cells.insert((cell, value, self.writes));
+        self.writes += 1;
+        Ok(())
+    }
+
+    /// Every value the replica `at` holds in the cells of cardinality one.
+    async fn cells(&self, at: usize) -> Result<BTreeSet<(usize, usize)>> {
+        let mut cells = BTreeSet::new();
+        for (of, is) in self.claims(at, "test/cell").await? {
+            cells.insert((of.trim_start_matches("id:").parse()?, is.parse()?));
+        }
+        Ok(cells)
+    }
+
+    /// The entity and value of every claim of `the` on the replica `at`.
+    async fn claims(&self, at: usize, the: &str) -> Result<Vec<(String, String)>> {
         let claims = self.branches[at]
             .claims()
-            .select(Selector::new().the("test/fact".parse()?))
+            .select(Selector::new().the(the.parse()?))
             .to_owned()
             .perform(self.session)
             .await?;
@@ -231,10 +297,16 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
         facts
             .into_iter()
             .map(|fact| match fact.is {
-                Value::String(fact) => Ok(fact.parse()?),
-                other => Err(anyhow::anyhow!("a fact of {other:?}")),
+                Value::String(is) => Ok((fact.of.to_string(), is)),
+                other => Err(anyhow::anyhow!("a claim of {other:?}")),
             })
             .collect()
+    }
+
+    /// The facts the replica `at` answers.
+    async fn held(&self, at: usize) -> Result<BTreeSet<usize>> {
+        let claims = self.claims(at, "test/fact").await?;
+        claims.into_iter().map(|(_, is)| Ok(is.parse()?)).collect()
     }
 
     /// Every replica pulls every other until none moves: then all stand at
@@ -327,21 +399,154 @@ async fn it_holds_what_it_has_seen_after_any_pulls() -> Result<()> {
     let peer = test_session_with_peer().await;
     // The programs found to fail before, by the seed they are drawn from.
     for (seed, count, length) in [(112, 3, 12), (126, 3, 12), (20913, 4, 30), (20959, 4, 30)] {
-        let steps = Draw(seed).program(count, length, false);
+        let steps = Draw(seed).program(count, length, false, false);
         run(&peer, count, &steps).await?;
     }
     for seed in 0..60 {
-        let steps = Draw(seed).program(3 + seed as usize % 2, 24, false);
+        let steps = Draw(seed).program(3 + seed as usize % 2, 24, false, seed % 4 > 1);
         run(&peer, 3 + seed as usize % 2, &steps).await?;
     }
     for seed in 0..6 {
-        run(&peer, 3, &Draw(1000 + seed).program(3, 16, true)).await?;
+        run(&peer, 3, &Draw(1000 + seed).program(3, 16, true, true)).await?;
+    }
+    Ok(())
+}
+
+/// Two replicas write one value to a cell of cardinality one, each by itself,
+/// and sync through replica 2: the cell held one write of both, and emptied.
+fn one_value_written_apart() -> Vec<Step> {
+    let mut steps = vec![
+        Set(0, 0, 1),
+        Pull(2, 0),
+        Set(1, 0, 1),
+        Pull(1, 2),
+        Pull(2, 1),
+    ];
+    steps.extend(vec![Put(0, vec![4]); 3]);
+    steps.extend([Pull(0, 2), Pull(2, 0)]);
+    steps.extend(vec![Put(1, vec![5]); 9]);
+    steps.push(Pull(1, 2));
+    steps
+}
+
+/// Cardinality one is no protection: a cell keeps the value two replicas
+/// wrote, and the rivals beside it.
+#[dialog_common::test]
+async fn it_keeps_a_value_of_cardinality_one_two_replicas_wrote() -> Result<()> {
+    let peer = test_session_with_peer().await;
+    run(&peer, 3, &one_value_written_apart()).await?;
+    // Programs found to lose a rival value before, by their seeds.
+    for seed in [625, 1021, 1116, 1142, 1764] {
+        let steps = Draw(seed).program(3, 30, false, true);
+        run(&peer, 3, &steps).await?;
+    }
+    Ok(())
+}
+
+/// Every fact `branch` holds of `entity`.
+async fn facts_of<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    entity: Entity,
+) -> Result<BTreeSet<String>> {
+    let claims = branch
+        .claims()
+        .select(Selector::new().of(entity))
+        .to_owned()
+        .perform(session)
+        .await?;
+    let facts: Vec<_> = claims.try_collect().await?;
+    Ok(facts
+        .into_iter()
+        .map(|fact| format!("{} = {:?}", fact.the, fact.is))
+        .collect())
+}
+
+/// A record and a rule saved twice, one field changed: a replica that saves
+/// writes every many-valued fact again. All of both stands on every replica.
+#[dialog_common::test]
+async fn it_keeps_a_record_and_a_rule_saved_again() -> Result<()> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "name": { "the": "person/label", "as": "Text" } } },
+        "when": [{
+            "assert": { "with": { "name": { "the": "person/name", "as": "Text" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "name": { "?": { "name": "name" } }
+            }
+        }]
+    }))?;
+    let rule = rule.compile()?;
+    let person: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+        "with": {
+            "name": { "the": "person/name", "as": "Text" },
+            "tag": { "the": "person/tag", "as": "Text", "cardinality": "many" }
+        }
+    }))?;
+    let save = |name: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        rule.clone().assert(&mut changes);
+        person
+            .edit("id:person".parse()?)
+            .with("name", name.to_string())
+            .with("tag", "friend".to_string())
+            .build()?
+            .assert(&mut changes);
+        Ok(changes)
+    };
+    let (session, peer) = test_session_with_peer().await;
+    // Replica 2 stands for the remote the other two sync with.
+    let mut replicas = Replicas::open(&session, &peer, 3).await?;
+    let steps = [
+        vec![Pull(2, 0), Pull(1, 2)],
+        vec![
+            Pull(2, 0),
+            Put(1, vec![0]),
+            Put(1, vec![1]),
+            Put(1, vec![2]),
+        ],
+        vec![Pull(1, 2), Pull(2, 1)],
+    ];
+    replicas.commit(0, save("Ann")?).await?;
+    let installed = facts_of(&replicas.branches[0], &session, rule.this()).await?;
+    assert!(!installed.is_empty(), "the rule is stored");
+    for step in &steps[0] {
+        replicas.step(step).await?;
+    }
+    replicas.commit(0, save("Anna")?).await?;
+    for step in steps[1..].iter().flatten() {
+        replicas.step(step).await?;
+    }
+    for fact in [3, 4, 5, 3, 4, 5, 3, 4, 5] {
+        replicas.step(&Put(0, vec![fact])).await?;
+    }
+    replicas.step(&Pull(0, 2)).await?;
+    replicas.close().await?;
+    let saved = BTreeSet::from([
+        "person/name = String(\"Anna\")".to_string(),
+        "person/tag = String(\"friend\")".to_string(),
+    ]);
+    for branch in &replicas.branches {
+        let rule = facts_of(branch, &session, rule.this()).await?;
+        assert_eq!(
+            rule,
+            installed,
+            "every fact of the rule on {}",
+            branch.name()
+        );
+        let person = facts_of(branch, &session, "id:person".parse()?).await?;
+        assert_eq!(
+            person,
+            saved,
+            "every fact of the record on {}",
+            branch.name()
+        );
     }
     Ok(())
 }
 
 /// The programs above on the filesystem provider. A wasm build has no
-/// filesystem: there the three tests above run them on the volatile one.
+/// filesystem: there the tests above run them on the volatile one.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_holds_what_it_has_seen_on_the_filesystem() -> Result<()> {
@@ -350,7 +555,7 @@ async fn it_holds_what_it_has_seen_on_the_filesystem() -> Result<()> {
     run(&peer, 3, &nine()).await?;
     run(&peer, 3, &retracted_apart()).await?;
     for seed in 0..12 {
-        run(&peer, 4, &Draw(seed).program(4, 24, false)).await?;
+        run(&peer, 4, &Draw(seed).program(4, 24, false, true)).await?;
     }
     Ok(())
 }
