@@ -36,6 +36,10 @@ What this changes for you:
 - A recursion that counts to a bound above 1,000 about one thing is still
   refused where it is read afresh. A subscription that carries it on may
   answer it.
+- A subscription to such a count no longer hangs when a commit, or a peer,
+  replaces the bound with a far larger one. It counted on to the new bound,
+  however far; it is now refused where a fresh read is, and answers again once
+  the bound is lowered.
 - `concept::query::fixpoint::MAX_ROUNDS` is gone. The limit is
   `concept::query::growth::MAX_REVISITS`.
 

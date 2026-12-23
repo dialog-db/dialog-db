@@ -316,6 +316,13 @@ impl InMemoryAnswerTable {
         answers(self.delta.get(concept))
     }
 
+    /// Whether the total holds the row of `key` ([`row_key`]).
+    fn holds(&self, concept: &Entity, key: &[u8]) -> bool {
+        self.total
+            .get(concept)
+            .is_some_and(|rows| rows.contains_key(key))
+    }
+
     /// Remove a row from the total (DRed's over-delete step), wherever it
     /// lies. Between evaluations the delta and staging areas are drained,
     /// so the total is the only place a retained row lives.
@@ -1317,7 +1324,7 @@ where
                 // every occurrence: a round reads the tables the previous
                 // round left either way, and they are borrowed while it
                 // fires.
-                let mut derived = Vec::new();
+                let mut derived = Vec::with_capacity(split.occurrences.len());
                 // One occurrence alone reads the delta, and no total. The
                 // totals grow with the rounds, so a long recursion would
                 // gather every row it holds once for each of its rounds.
@@ -1337,7 +1344,7 @@ where
                     if delta.is_empty() {
                         continue;
                     }
-                    let fired = fire_occurrence(
+                    let mut rows = fire_occurrence(
                         member,
                         split,
                         delta_index,
@@ -1348,27 +1355,34 @@ where
                         descent,
                     )
                     .await?;
-                    for (index, answer, mut places) in fired {
-                        let from = growth.as_ref().map(|growth| {
-                            let row = &delta[index].row;
-                            places.push(Some(growth.followed.place(&read, row)));
-                            growth.key(&read, row)
-                        });
-                        derived.push((from, answer, places));
-                    }
+                    let from: Option<Vec<_>> = growth.as_ref().map(|growth| {
+                        rows.iter_mut()
+                            .map(|(index, _, places)| {
+                                let row = &delta[*index].row;
+                                places.push(Some(growth.followed.place(&read, row)));
+                                growth.key(&read, row)
+                            })
+                            .collect()
+                    });
+                    derived.push((from, rows));
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
-                for (from, answer, places) in derived {
-                    let row = growth.as_mut().map(|growth| {
-                        let place = growth.followed.place(&node, &answer.row);
-                        for from in places {
-                            growth.followed.ways.lead(from, place.clone());
+                for (from, rows) in derived {
+                    let mut from = from.into_iter().flatten();
+                    for (_, answer, places) in rows {
+                        let row = growth.as_mut().map(|growth| {
+                            let place = growth.followed.place(&node, &answer.row);
+                            for from in places {
+                                growth.followed.ways.lead(from, place.clone());
+                            }
+                            growth.key(&node, &answer.row)
+                        });
+                        let staged = table.insert(&node, answer);
+                        if let (Some(growth), Some(row), Some(from)) =
+                            (&mut growth, row, from.next())
+                        {
+                            growth.derivations.derived(row, &from, staged);
                         }
-                        growth.key(&node, &answer.row)
-                    });
-                    let staged = table.insert(&node, answer);
-                    if let (Some(growth), Some(row), Some(from)) = (&mut growth, row, from) {
-                        growth.derivations.derived(row, &from, staged);
                     }
                 }
             }
@@ -1385,7 +1399,8 @@ type Fired = (usize, Answer, Vec<Option<RowKey>>);
 
 /// Fire `split` once per row of `delta` standing in its `delta_index`th
 /// recursive occurrence, returning the rows it derives, each with the
-/// index of the row it was derived from. The row is bound first; the rest of the body joins through [`join_rest`].
+/// index of the row it was derived from. The row is bound first; the rest
+/// of the body joins through [`join_rest`].
 #[allow(clippy::too_many_arguments)]
 async fn fire_occurrence<'a, Env>(
     member: &Member,
@@ -2229,7 +2244,10 @@ where
                             let known = suspects
                                 .get(&entity)
                                 .is_some_and(|rows| rows.contains_key(&key));
-                            if !known {
+                            // A row the table does not hold, which the facts
+                            // as they are now derive, loses no support. There
+                            // may be no end of those.
+                            if !known && table.holds(&entity, &key) {
                                 suspects
                                     .entry(entity.clone())
                                     .or_default()

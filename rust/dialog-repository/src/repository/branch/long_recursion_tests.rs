@@ -95,6 +95,24 @@ fn counting() -> Vec<Json> {
     ]
 }
 
+/// A count of the start that goes up to what the start holds as its most.
+fn counting_to_most() -> Vec<Json> {
+    vec![
+        rule("l/count", "a", "s", vec![read("l/start", "a", "s")]),
+        rule(
+            "l/count",
+            "a",
+            "n",
+            vec![
+                read("l/count", "a", "m"),
+                read("l/most", "a", "most"),
+                json!({ "assert": "<", "where": { "of": var("m"), "with": var("most") } }),
+                more("m", "n"),
+            ],
+        ),
+    ]
+}
+
 fn link(at: usize) -> Entity {
     format!("link:{at}").parse().expect("an entity")
 }
@@ -288,6 +306,53 @@ async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// A count kept live, whose most a commit raises past where it is stopped,
+/// is answered as one read afresh is, without the rule that counts, and not
+/// followed on: working out which rows lost the most they were counted under
+/// stays among the rows held. It counts again once the most is lowered.
+async fn raised_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let most = |most: u128| -> Result<Changes> {
+        let mut facts = Changes::new();
+        let is = Value::UnsignedInt(most);
+        facts.associate("l/most".parse()?, link(0), is, Cardinality::Many);
+        Ok(facts)
+    };
+    arrive(&branch, session, chain(counting_to_most(), 0)?).await?;
+    arrive(&branch, session, most(10)?).await?;
+    branch.refresh(session).await?;
+    let mut subscription = branch.subscribe(asking("l/count")?);
+    let first = subscription.poll(session).await?.expect("an answer");
+    assert_eq!(rows(&first.asserted).len(), 11);
+
+    for (before, after) in [(10, 1_000_000_000), (1_000_000_000, 20)] {
+        branch
+            .transaction()
+            .retract(most(before)?)
+            .assert(most(after)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let selected = branch
+            .query()
+            .select(asking("l/count")?)
+            .perform(session)
+            .try_vec()
+            .await?;
+        let live = subscription.poll(session).await?.expect("an answer");
+        let (counted, asserted, retracted) = match after {
+            20 => (21, 20, 0),
+            _ => (1, 0, 10),
+        };
+        assert_eq!(rows(&selected).len(), counted, "{after}");
+        assert_eq!(rows(&live.asserted).len(), asserted, "{after}");
+        assert_eq!(rows(&live.retracted).len(), retracted, "{after}");
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_follows_a_chain_of_any_length_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -320,4 +385,21 @@ async fn it_stops_a_recursion_without_end_on_a_filesystem_branch() -> Result<()>
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     endless_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_stops_a_live_count_raised_past_its_end_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    raised_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_stops_a_live_count_raised_past_its_end_on_a_volatile_branch` pins
+/// the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stops_a_live_count_raised_past_its_end_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    raised_scenario(&session, &peer).await
 }
