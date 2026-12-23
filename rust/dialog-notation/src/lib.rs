@@ -386,6 +386,7 @@ impl Error {
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
@@ -434,6 +435,20 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        // Where the claim takes some of the values read, they are read by a
+        // claim of its type over the attribute they are read from. The
+        // fact written is not named as a premise: an effect that reads what
+        // it retracts takes away what is asserted there later (#1339).
+        if !self.folds
+            && let Some(why) = self.shares()
+        {
+            return format!(
+                "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
+                 read {} through a claim of `{}` over the attribute it is read from, or declare \
+                 the claim's type",
+                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
+            );
+        }
         match self.folds {
             false => format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \
@@ -460,8 +475,49 @@ impl Mistyped {
         }
     }
 
+    /// Why a value of the type read need not be of the claim's, where some
+    /// are: of a listing, a `keyword` and an `entity`, which share values.
+    /// Of two listings, the cases the claim does not list. None where no
+    /// value is of both.
+    fn shares(&self) -> Option<String> {
+        let entity = |word: &str| matches!(word, "entity" | "keyword");
+        let cases = |form: &str| -> Option<Vec<String>> {
+            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
+            Some(cases.split_whitespace().map(str::to_string).collect())
+        };
+        match (cases(&self.bound), cases(&self.declared)) {
+            (Some(read), Some(listed)) => {
+                if !read.iter().any(|case| listed.contains(case)) {
+                    return None;
+                }
+                // Each case once, in the order the listing read has them.
+                let mut other: Vec<String> = Vec::new();
+                for case in read.iter().filter(|case| !listed.contains(case)) {
+                    let case = format!("`{case}`");
+                    if !other.contains(&case) {
+                        other.push(case);
+                    }
+                }
+                Some(format!(
+                    "the claim does not list {}, which a value read so may be",
+                    other.join(", ")
+                ))
+            }
+            (None, Some(_)) if entity(&self.bound) => {
+                Some("a value read so need not be a case the claim lists".to_string())
+            }
+            (None, None) if entity(&self.bound) && entity(&self.declared) => {
+                Some(format!("a value read so need not be {}", self.a_declared()))
+            }
+            _ => None,
+        }
+    }
+
     /// [`why`](Self::why), said of a fold: what the select would answer.
     fn fold_why(&self) -> String {
+        if let Some(why) = self.shares() {
+            return why;
+        }
         let number = |word: &str| crate::phase::claim::number(word);
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value bound so is not {}", self.a_declared()),
@@ -476,8 +532,12 @@ impl Mistyped {
     /// Why the value does not fit: of two kinds, no value of one is of
     /// the other, so the rule would conclude nothing; of two number
     /// types, which share values (`5` is a natural and an integer), a
-    /// value read so is not of the claim's type, though some are.
+    /// value read so is not of the claim's type, though some are; and so of
+    /// two types of an entity ([`shares`](Self::shares)).
     fn why(&self) -> String {
+        if let Some(why) = self.shares() {
+            return why;
+        }
         let number = |word: &str| crate::phase::claim::number(word);
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value read so is not {}", self.a_declared()),
@@ -928,6 +988,16 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
+    /// A member of a concept that its premises read by listings with no
+    /// case in common, so that it can hold no value: the head as written,
+    /// the member, and the listings, in one order whatever order the
+    /// premises are in.
+    #[error(
+        "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
+         is no such value and the concept would hold nothing",
+        read = .2.join(" and as ")
+    )]
+    Disjoint(String, String, Vec<String>),
     /// A claim that would take the place of a claim of its name and value
     /// naming another attribute, declared by an earlier document or
     /// earlier in this one, or inferred by a concept: the claim as
