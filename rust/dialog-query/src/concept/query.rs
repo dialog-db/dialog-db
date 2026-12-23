@@ -2592,7 +2592,7 @@ impl ConceptQuery {
         }
         let rows = Box::pin(relation.relation(
             rules,
-            Arc::default(),
+            fixpoint::Folded::none(),
             Some(ranking),
             selection,
             env,
