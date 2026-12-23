@@ -19,6 +19,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -1597,6 +1598,122 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
             );
         }
     }
+    Ok(())
+}
+
+/// What a kept recursion's table can hold beyond a fresh one's shows in no
+/// answer: a fact asserted again in a second layer leaves the place of its
+/// older copy, and a session's fact stands as it did when it was read,
+/// though commits after it move its standing on. Every read is asked after
+/// every write, kept and afresh: of the recursion, of the one value elected
+/// of it by standing, of the layer a definition over it is placed in, and of
+/// what each leaves out.
+#[dialog_common::test]
+async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> Result<()> {
+    const PROGRAM: &str = "(claim (:n/w* text) :app.n/w)
+(claim (:n/v* text) :app.n/v)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* text) :demo.h/r)
+(claim (:h/d* text) :demo.h/d)
+(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
+(deduce (?t :h/r* ?x) (?t :n/v* ?x :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    const SELECTS: [&str; 4] = [
+        "(select (?t :h/r* ?x))",
+        "(select (?t :h/r* ?x :in ?l))",
+        "(select (?t :h/d* ?x :in ?l))",
+        "(select (?t :c/d* {:x ?x :l ?l}))",
+    ];
+    let mut replica = Replica::open(PROGRAM).await?;
+    replica
+        .write("(assert (n:2 :n/next* n:1)) (assert (n:3 :n/next* n:2))")
+        .await?;
+    let mut kept = Vec::new();
+    for select in SELECTS {
+        kept.push(Kept::open(&replica, select).await?);
+    }
+    // The recursion read as one value a subject, which notation refuses
+    // beside its claim: elected of the kept table's rows.
+    let one = {
+        let checked = check(&mut replica.analyzer.clone(), SELECTS[0]);
+        let mut query = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Query(query) => Some(query.select.clone()),
+                _ => None,
+            })
+            .context("a query")?;
+        let mut shape = serde_json::to_value(&query.predicate)?;
+        for field in shape["with"]
+            .as_object_mut()
+            .context("fields")?
+            .values_mut()
+        {
+            field["cardinality"] = "one".into();
+        }
+        query.predicate = serde_json::from_value(shape)?;
+        query
+    };
+    let said = |rows: &[ConceptConclusion]| {
+        let mut said: Vec<String> = rows
+            .iter()
+            .map(|row| format!("{} {:?}", row.entity(), row.view("r")))
+            .collect();
+        said.sort();
+        said
+    };
+    let mut elected = replica.stack.subscription(one.clone());
+    elected.poll(&replica.operator).await?;
+    let mut wrong = Vec::new();
+    for write in [
+        // A session's fact, then newer commits of another value beside it,
+        // of the entity and of what it reaches.
+        "(assert (n:1 :n/w* \"v1\" :in :session))",
+        "(assert (n:1 :n/v* \"v2\"))",
+        "(assert (n:9 :n/w* \"v1\"))",
+        "(assert (n:9 :n/w* \"v2\"))",
+        "(assert (n:2 :n/v* \"v3\"))",
+        "(assert (n:9 :n/w* \"v3\"))",
+        "(assert (n:1 :n/v* \"v4\" :in :session))",
+        "(assert (n:3 :n/w* \"v5\"))",
+        "(retract (n:1 :n/v* \"v4\" :in :session))",
+        // One fact in a second layer, a third, and out of them again.
+        "(assert (n:4 :n/w* \"v1\" :in memory:b))",
+        "(assert (n:4 :n/w* \"v2\"))",
+        "(assert (n:4 :n/w* \"v1\"))",
+        "(assert (n:4 :n/w* \"v1\" :in :session))",
+        "(assert (n:5 :n/next* n:4 :in memory:b))",
+        "(retract (n:4 :n/w* \"v1\"))",
+        "(retract (n:4 :n/w* \"v1\" :in :session))",
+        "(retract (n:1 :n/w* \"v1\" :in :session))",
+    ] {
+        replica.write(write).await?;
+        elected.poll(&replica.operator).await?;
+        let mut fresh = replica.stack.subscription(one.clone());
+        fresh.poll(&replica.operator).await?;
+        if said(elected.results()) != said(fresh.results()) {
+            wrong.push(format!(
+                "{write}: elected of the kept {:?}, of a fresh one {:?}",
+                said(elected.results()),
+                said(fresh.results())
+            ));
+        }
+        for kept in &mut kept {
+            kept.poll(&replica).await?;
+            let (rows, warned) = replica.warned(&kept.select).await?;
+            let left = kept.standing.left_out();
+            if kept.held != rows || left.len() != warned.len() {
+                wrong.push(format!(
+                    "{write}: {}: kept {:?} without {left:?}, fresh {rows:?} without {warned:?}",
+                    kept.select, kept.held
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 

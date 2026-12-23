@@ -378,9 +378,6 @@ fn merge_parameters(
             }
         }
 
-        let held = user_param
-            .name()
-            .and_then(|name| merged.bound_standing(name));
         // The slot moves over as it is: a binding a scan made in place
         // stays in place in the caller's row.
         match merged.bind_slot_of(user_param, result, param_name) {
@@ -393,7 +390,7 @@ fn merge_parameters(
                 if let Some(name) = user_param.shared_name()
                     && let Some(standing) = result.standing_of(param_name)
                 {
-                    merged.cite_joined(name, held, standing);
+                    merged.cite_variable_standing(name, standing);
                 }
             }
             Err(error) => {
@@ -1090,7 +1087,12 @@ impl ConceptQuery {
                 // never runs.
                 let table = match rules.continuation() {
                     Some(continuation) => {
-                        Box::pin(continuation.rows(&app.predicate, analysis, env, &descent)).await?
+                        let elects = app
+                            .predicate
+                            .attribute_field()
+                            .is_some_and(|(_, field)| Election::of(field).elects());
+                        Box::pin(continuation.rows(&app.predicate, elects, analysis, env, &descent))
+                            .await?
                     }
                     None => {
                         Box::pin(fixpoint::evaluate_within(&app.predicate, analysis, env, &descent))
@@ -1781,7 +1783,7 @@ impl ConceptQuery {
                                         let unbound = unbound && spelled.is_none();
                                         let placed = match within_layer(in_layer, &spelled, row) {
                                             Some(layer) => Ok(primary_as_none(Some(layer))),
-                                            None => candidate_layer(spelled, row.layers_read(), asks_layer),
+                                            None => candidate_layer(spelled, row.layers().as_slice(), asks_layer),
                                         };
                                         let layer = placed.as_ref().ok().copied().flatten();
                                         lie_in(&mut standing, layer);
@@ -1803,7 +1805,7 @@ impl ConceptQuery {
                                         let rule = head
         .and_then(|at| planned.planned().nth(at))
         .and_then(DeductiveRule::source_identity);
-                                        let unplaced = unplaced(rule, relation_name(), row.layers_read());
+                                        let unplaced = unplaced(rule, relation_name(), row.layers().as_slice());
                                         match unbound {
                                             true => nowhere.push((candidate, unplaced)),
                                             false => {
@@ -1851,7 +1853,7 @@ impl ConceptQuery {
                                                 unbound &= spelled.is_none();
                                                 let placed = match within_layer(in_layer, &spelled, &row) {
                                                     Some(layer) => Ok(primary_as_none(Some(layer))),
-                                                    None => candidate_layer(spelled, row.layers_read(), asks_layer),
+                                                    None => candidate_layer(spelled, row.layers().as_slice(), asks_layer),
                                                 };
                                                 lie_in(&mut standing, placed.as_ref().ok().copied().flatten());
                                                 placed
@@ -1861,7 +1863,7 @@ impl ConceptQuery {
                                             let rule = head
         .and_then(|at| planned.planned().nth(at))
         .and_then(DeductiveRule::source_identity);
-                                            unplaced(rule, relation_name(), row.layers_read())
+                                            unplaced(rule, relation_name(), row.layers().as_slice())
                                         });
                                         let candidate = Candidate {
                                             entity: encode_value_owned(&this),
@@ -2793,7 +2795,7 @@ fn merge_candidate(
             .get(ConceptDescriptor::VALUE)
             .and_then(|term| term.shared_name()),
     ) {
-        merged.cite_joined(name, input.bound_standing(name), standing);
+        merged.cite_variable_standing(name, standing);
     }
     Ok(Some(merged))
 }
@@ -2886,7 +2888,7 @@ const ASKED: char = '~';
 
 /// The layer a deduced fact lies in: the layer its write spells, and
 /// when the write spells none, the one layer it was read from beside the
-/// primary (`read`, [`Match::layers_read`]); the primary when it was read
+/// primary (`read`, [`Match::layers`]); the primary when it was read
 /// from no other. `None` is the primary.
 ///
 /// A deduction holds only where every fact it cites is visible, so it
@@ -3335,8 +3337,8 @@ trait Derived {
 impl Derived for Candidate {
     fn layers_read(&self) -> Layers {
         let mut layers = match &self.source {
-            Source::Owned(row) => row.layers().clone(),
-            Source::Shared(rows, index) => rows[*index].layers().clone(),
+            Source::Owned(row) => row.layers(),
+            Source::Shared(rows, index) => rows[*index].layers(),
             Source::Folded(layers) => layers.clone(),
         };
         layers.add(self.layer);
@@ -3346,7 +3348,7 @@ impl Derived for Candidate {
 
 impl Derived for (Match, Arc<Match>) {
     fn layers_read(&self) -> Layers {
-        self.0.layers().clone()
+        self.0.layers()
     }
 }
 
@@ -3681,7 +3683,7 @@ where
             Some(Folded {
                 row,
                 standing: chosen(matched),
-                layers: matched.layers().clone(),
+                layers: matched.layers(),
                 rule: rule.source_identity(),
             })
         })

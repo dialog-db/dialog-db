@@ -71,6 +71,7 @@ use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
 use futures_util::TryStreamExt;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -133,19 +134,23 @@ impl Answer {
         self.layers == other.layers || (self.layers.are_several() && other.layers.are_several())
     }
 
+    /// Whether a row derived from this one could differ for `derived`,
+    /// another derivation of it that [`lies_with`](Self::lies_with) this:
+    /// one newer, or read from a layer this was not.
+    fn gains(&self, derived: &Answer) -> bool {
+        derived.standing > self.standing || !self.layers.cover(&derived.layers)
+    }
+
     /// Add `derived`, another derivation of this row that
     /// [`lies_with`](Self::lies_with) this one: the row stands as the newer,
     /// and was read from the layers of, and displaces what is displaced by,
-    /// either. Whether a row derived from this one could differ for it.
-    fn take(&mut self, derived: Answer) -> bool {
-        let read = self.layers.clone();
+    /// either.
+    fn take(&mut self, derived: Answer) {
         self.layers.adopt(&derived.layers);
-        let newer = derived.standing > self.standing;
-        if newer {
+        if derived.standing > self.standing {
             self.standing = derived.standing;
         }
         self.displaced.extend(derived.displaced);
-        newer || read != self.layers
     }
 }
 
@@ -197,14 +202,17 @@ pub trait AnswerTable {
 /// an older row; and its place follows from its premises' places alone,
 /// save that two unlike layers give no one layer, which stays so whatever
 /// joins it. This needs a variable several premises bind to stand as the
-/// newest of them whichever is joined last ([`Match::cite_joined`]).
+/// newest of them whichever is joined last (`Match::cite_variable_standing`).
 ///
 /// A kept table can hold a place, or an older standing, that one built anew
 /// does not, in two cases no change names: a fact asserted again in a second
 /// layer is read as its newest copy only, and the standing of a session's
-/// fact moves with the commits after it. No answer shows it: a table is kept
-/// only for a read of the recursion itself, which answers rows and not where
-/// they lie, and a definition that reads the recursion builds its own.
+/// fact moves with the commits after it. Both take a layer beside the
+/// primary. The rows are the same, and a read of the recursion answers rows
+/// and not where they lie, while a definition that reads the recursion
+/// builds its own table. A read that elects one value of the rows does
+/// compare standings, so it does not carry such a table on
+/// ([`Continuation::rows`]).
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
     /// Whether the last round derived a row no round before it had.
@@ -215,16 +223,53 @@ pub struct InMemoryAnswerTable {
 }
 
 /// The rows of each concept, by [`row_key`], each once for each place it
-/// lies.
-type Rows = HashMap<Entity, BTreeMap<Vec<u8>, Vec<Answer>>>;
+/// lies. A component is a few concepts, so finding one by order costs a
+/// comparison or two where a hash reads its whole name.
+type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Places>>;
+
+/// A row, once for each place it lies: nearly always one, held in place.
+#[derive(Debug, Clone)]
+struct Places {
+    first: Answer,
+    others: Vec<Answer>,
+}
+
+impl Places {
+    fn of(first: Answer) -> Self {
+        Places {
+            first,
+            others: Vec::new(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Answer> {
+        iter::once(&self.first).chain(&self.others)
+    }
+
+    /// The derivation held that lies where `answer` does.
+    fn beside(&mut self, answer: &Answer) -> Option<&mut Answer> {
+        iter::once(&mut self.first)
+            .chain(&mut self.others)
+            .find(|held| held.lies_with(answer))
+    }
+}
+
+/// Every answer `rows` hold, once for each place.
+fn answers(rows: Option<&BTreeMap<Vec<u8>, Places>>) -> Vec<&Answer> {
+    let mut answers = Vec::with_capacity(rows.map_or(0, BTreeMap::len));
+    for places in rows.into_iter().flat_map(BTreeMap::values) {
+        answers.push(&places.first);
+        answers.extend(&places.others);
+    }
+    answers
+}
 
 /// The derivation a row held in `places` stands by
 /// ([`Answer::supersedes`]), displacing what any of them does.
-fn stands_by(places: &[Answer]) -> Option<Answer> {
-    let mut places = places.iter();
-    let mut chosen = places.next()?;
+fn stands_by(places: &Places) -> Answer {
+    let mut chosen = &places.first;
     let mut displaced = Vec::new();
-    for place in places {
+    for place in &places.others {
         let other = match place.supersedes(chosen) {
             true => mem::replace(&mut chosen, place),
             false => place,
@@ -235,7 +280,7 @@ fn stands_by(places: &[Answer]) -> Option<Answer> {
     for others in displaced {
         answer.displaced.extend(others.iter().cloned());
     }
-    Some(answer)
+    answer
 }
 
 /// The identity of a row: each operand's name and value's
@@ -264,18 +309,21 @@ impl InMemoryAnswerTable {
     /// Every row derived for the concept so far, once for each place it
     /// lies: what a rule reading the concept joins with.
     fn total_rows(&self, concept: &Entity) -> Vec<&Answer> {
-        self.total
-            .get(concept)
-            .map(|rows| rows.values().flatten().collect())
-            .unwrap_or_default()
+        answers(self.total.get(concept))
     }
 
     /// [`total_rows`](Self::total_rows) of the previous round.
     fn delta_rows(&self, concept: &Entity) -> Vec<&Answer> {
-        self.delta
-            .get(concept)
-            .map(|rows| rows.values().flatten().collect())
-            .unwrap_or_default()
+        answers(self.delta.get(concept))
+    }
+
+    /// Whether every row was read from the primary alone.
+    fn is_of_primary(&self) -> bool {
+        self.total
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(Places::iter)
+            .all(|answer| answer.layers.as_slice().is_empty())
     }
 
     /// Remove a row from the total (DRed's over-delete step), wherever it
@@ -295,31 +343,29 @@ impl AnswerTable for InMemoryAnswerTable {
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key))
-            .and_then(|places| places.iter_mut().find(|known| known.lies_with(&answer)));
+            .and_then(|places| places.beside(&answer));
         if let Some(known) = known {
-            let mut raised = known.clone();
-            if !raised.take(answer) {
-                *known = raised;
+            if !known.gains(&answer) {
+                known.displaced.extend(answer.displaced);
                 return false;
             }
+            let mut raised = known.clone();
+            raised.take(answer);
             answer = raised;
         }
-        let staged = self
-            .staged
-            .entry(concept.clone())
-            .or_default()
-            .entry(key)
-            .or_default();
-        match staged.iter_mut().find(|staged| staged.lies_with(&answer)) {
-            Some(staged) => {
-                staged.take(answer);
-                false
+        match self.staged.entry(concept.clone()).or_default().entry(key) {
+            Entry::Vacant(row) => {
+                row.insert(Places::of(answer));
             }
-            None => {
-                staged.push(answer);
-                true
-            }
+            Entry::Occupied(mut row) => match row.get_mut().beside(&answer) {
+                Some(staged) => {
+                    staged.take(answer);
+                    return false;
+                }
+                None => row.get_mut().others.push(answer),
+            },
         }
+        true
     }
 
     fn advance(&mut self) -> bool {
@@ -328,12 +374,18 @@ impl AnswerTable for InMemoryAnswerTable {
         for (concept, rows) in &self.delta {
             let total = self.total.entry(concept.clone()).or_default();
             for (key, raised) in rows {
-                let places = total.entry(key.clone()).or_default();
-                self.grew |= places.is_empty();
-                for answer in raised {
-                    match places.iter_mut().find(|known| known.lies_with(answer)) {
-                        Some(known) => *known = answer.clone(),
-                        None => places.push(answer.clone()),
+                match total.entry(key.clone()) {
+                    Entry::Vacant(row) => {
+                        self.grew = true;
+                        row.insert(raised.clone());
+                    }
+                    Entry::Occupied(mut row) => {
+                        for answer in raised.iter() {
+                            match row.get_mut().beside(answer) {
+                                Some(known) => *known = answer.clone(),
+                                None => row.get_mut().others.push(answer.clone()),
+                            }
+                        }
                     }
                 }
             }
@@ -344,14 +396,14 @@ impl AnswerTable for InMemoryAnswerTable {
     fn total(&self, concept: &Entity) -> Vec<Answer> {
         self.total
             .get(concept)
-            .map(|rows| rows.values().filter_map(|row| stands_by(row)).collect())
+            .map(|rows| rows.values().map(stands_by).collect())
             .unwrap_or_default()
     }
 
     fn delta(&self, concept: &Entity) -> Vec<Answer> {
         self.delta
             .get(concept)
-            .map(|rows| rows.values().filter_map(|row| stands_by(row)).collect())
+            .map(|rows| rows.values().map(stands_by).collect())
             .unwrap_or_default()
     }
 }
@@ -707,12 +759,7 @@ pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
         if !row.contains_key(param) {
             continue;
         }
-        if matched
-            .standing_of(name)
-            .is_none_or(|held| held < *standing)
-        {
-            matched.cite_variable_standing(name, standing.clone());
-        }
+        matched.cite_variable_standing(name, standing.clone());
     }
 }
 
@@ -1035,7 +1082,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
     project_complete(&member.descriptor, matched).map(|row| Answer {
         row,
         standing: standing_of(&member.descriptor, matched),
-        layers: matched.layers().clone(),
+        layers: matched.layers(),
         displaced: displaced_by(member, split, matched),
     })
 }
@@ -1075,7 +1122,7 @@ where
                 // every occurrence: a round reads the tables the previous
                 // round left either way, and they are borrowed while it
                 // fires.
-                let mut derived = Vec::new();
+                let mut derived: Vec<Vec<Answer>> = Vec::with_capacity(split.occurrences.len());
                 let totals: Vec<Vec<&Answer>> = split
                     .occurrences
                     .iter()
@@ -1090,13 +1137,13 @@ where
                     if delta.is_empty() {
                         continue;
                     }
-                    derived.extend(
+                    derived.push(
                         fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
                             .await?,
                     );
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
-                for answer in derived {
+                for answer in derived.into_iter().flatten() {
                     table.insert(&node, answer);
                 }
             }
@@ -1121,7 +1168,8 @@ where
     Env: crate::Scope<'a>,
 {
     let leading = &split.occurrences[delta_index];
-    let mut derived = Vec::new();
+    // A row of the delta most often derives one.
+    let mut derived = Vec::with_capacity(delta.len());
     // The order of stages is the same for every delta row, so the first
     // row settles them and the rest replay; only it reads the premises.
     let mut stages: Vec<Stage> = Vec::new();
@@ -1216,7 +1264,7 @@ where
                     project(&member.descriptor, &matched),
                     standing_of(&member.descriptor, &matched),
                 );
-                answer.layers = matched.layers().clone();
+                answer.layers = matched.layers();
                 table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
             }
         }
@@ -1956,10 +2004,13 @@ impl Continuation {
     /// The queried concept's fixpoint rows, reusing the retained
     /// table when possible. The table is taken out of the handle
     /// for the duration (an error mid-evaluation leaves the handle
-    /// empty, so the next evaluation rebuilds).
+    /// empty, so the next evaluation rebuilds). `elects` says that one
+    /// value is elected of the rows, by their standings: a table with rows
+    /// of a layer is then built anew, since theirs may have moved.
     pub(crate) async fn rows<'a, Env>(
         &self,
         root: &ConceptDescriptor,
+        elects: bool,
         analysis: &ProgramAnalysis,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -1968,6 +2019,7 @@ impl Continuation {
         Env: crate::Scope<'a>,
     {
         let prior = self.table.lock().expect("fixpoint table lock").take();
+        let prior = prior.filter(|table| !elects || table.is_of_primary());
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {

@@ -1,6 +1,6 @@
 use futures_util::stream::once;
 use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use std::{iter, mem};
 
 use crate::Claim;
@@ -144,13 +144,10 @@ pub struct Match {
     // https://github.com/dialog-db/dialog-db/pull/221 claims can be stored
     // directly as Value::Record in bindings, eliminating this separate list.
     claims: Vec<(Arc<str>, Cited)>,
-    /// The standing of the fact that bound each cited variable.
+    /// The standing of the fact that bound each cited variable, and with it
+    /// the layer the fact lies in. A layer the row was read from that no
+    /// citation says stands under no variable ([`READ`]).
     standings: Vec<(Arc<str>, Standing)>,
-    /// Every layer this row was read from, itself or through the rows it
-    /// was deduced from. Held beside the citations, which are kept by
-    /// variable name: a nested scope's names are its own, so two of them
-    /// can be one name, and a citation lost to that must lose no layer.
-    layers: Layers,
     /// The bindings and claims this row extends, shared with every other
     /// row extending the same ones.
     frame: Option<Arc<Frame>>,
@@ -162,6 +159,14 @@ pub struct Match {
     /// shared, not copied, by every row derived in the scope.
     caller: Option<Arc<Match>>,
 }
+
+/// The name a row's standings hold what no variable of it cites under: the
+/// newest fact a nested scope's row was derived from, since that scope's
+/// variables are its own and two of them can share a name, and a layer read
+/// that no citation says, as a standing of no version. Held there and not
+/// on the row, which nearly every row, read from the primary alone, would
+/// grow by.
+static READ: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(""));
 
 /// The bindings and claims a row extends: frozen by [`Match::share`],
 /// and shared by every row derived from it after.
@@ -346,44 +351,50 @@ impl Match {
     /// against stored rows. `None` for a row citing nothing.
     pub fn standing(&self) -> Option<Standing> {
         self.standings()
+            .filter(|(name, standing)| !name.is_empty() || standing.version.is_some())
             .map(|(_, standing)| standing)
             .max()
             .cloned()
     }
 
-    /// The layers this row was read from but the primary, each once: what
-    /// a conclusion drawn from the row is visible where.
-    pub(crate) fn layers_read(&self) -> &[LayerId] {
-        self.layers.as_slice()
-    }
-
-    /// [`layers_read`](Self::layers_read), as a row derived from this one
-    /// keeps them.
-    pub(crate) fn layers(&self) -> &Layers {
-        &self.layers
+    /// The layers this row was read from but the primary, each once, itself
+    /// or through the rows it was deduced from: what a conclusion drawn from
+    /// the row is visible where.
+    pub(crate) fn layers(&self) -> Layers {
+        let mut layers = Layers::default();
+        for (_, standing) in self.standings() {
+            layers.add(standing.layer);
+        }
+        layers
     }
 
     /// Record that this row was read from every layer of `layers`.
     pub(crate) fn read_from_each(&mut self, layers: &Layers) {
-        self.layers.adopt(layers);
+        for layer in layers.as_slice() {
+            self.read_from(Some(*layer));
+        }
     }
 
     /// Record that this row was read from `layer`, `None` for the primary
     /// or a read with no layer said.
+    #[inline]
     pub(crate) fn read_from(&mut self, layer: Option<LayerId>) {
-        self.layers.add(layer);
+        if let Some(layer) = layer.filter(|layer| !layer.is_primary()) {
+            self.hold_layer(layer);
+        }
     }
 
-    /// Adopt every layer `other` was read from, and every standing it
-    /// cites for a variable this row cites none for. Nothing is collected: each of `other`'s entries is
-    /// checked against this row as it stands, so the first entry for a
-    /// name wins, as it does when `other` is read.
-    fn adopt_standings(&mut self, other: &Match) {
-        self.layers.adopt(&other.layers);
-        for (name, standing) in other.standings() {
-            if self.standing_entry(name).is_none() {
-                self.standings.push((name.clone(), standing.clone()));
-            }
+    /// Hold `layer` under no variable, unless a standing says it.
+    fn hold_layer(&mut self, layer: LayerId) {
+        if !self
+            .standings()
+            .any(|(_, standing)| standing.layer == Some(layer))
+        {
+            let read = Standing {
+                layer: Some(layer),
+                ..Standing::new(None)
+            };
+            self.standings.push((READ.clone(), read));
         }
     }
 
@@ -394,16 +405,24 @@ impl Match {
             .map(|(_, standing)| standing)
     }
 
-    /// Adopt every claim and standing `other` cites that this row does
-    /// not: a result leaving a nested scope keeps the facts it was
-    /// derived from, so the row it merges into stands as they do.
+    /// Adopt what `other`, a result leaving a nested scope, was derived
+    /// from: every claim it cites that this row does not, every layer, and
+    /// the newest standing, so the row it merges into stands as it does. It
+    /// is held under no variable, as the scope's are not this row's.
     pub(crate) fn adopt_citations(&mut self, other: &Match) {
         for (name, claim) in other.claims() {
             if !self.cites(name) {
                 self.claims.push((name.clone(), claim.clone()));
             }
         }
-        self.adopt_standings(other);
+        if let Some(newest) = other.standing()
+            && self.standing().is_none_or(|held| held < newest)
+        {
+            self.standings.push((READ.clone(), newest));
+        }
+        for (_, standing) in other.standings() {
+            self.read_from(standing.layer);
+        }
     }
 
     /// Record the standing of the fact cited for `term`.
@@ -416,44 +435,25 @@ impl Match {
         }
     }
 
-    /// Record that `variable` was bound from a fact of `standing`, so
+    /// Record that a premise bound `variable` from a fact of `standing`, so
     /// a value derived from it stands as that fact does, and that the row
-    /// was read from the layer the fact lies in.
+    /// was read from the layer the fact lies in. A variable several premises
+    /// bind stands as the newest of their facts, so its standing does not
+    /// depend on the order they are joined in.
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
-        self.layers.add(standing.layer);
-        match self.standings.iter_mut().find(|(held, _)| held == variable) {
-            Some((_, slot)) => *slot = standing,
+        match self.standing_entry(variable) {
             None => self.standings.push((variable.clone(), standing)),
-        }
-    }
-
-    /// The standing `variable` cites as a bound variable of this row:
-    /// what a premise about to bind it again is ranked against. `None`
-    /// when the row does not bind it, though a nested scope's variable of
-    /// that name may have left a citation.
-    pub(crate) fn bound_standing(&self, variable: &str) -> Option<Standing> {
-        self.standing_entry(variable)
-            .filter(|_| self.find_slot(variable).is_some())
-            .cloned()
-    }
-
-    /// Record that a premise bound `variable` from a fact of `standing`,
-    /// where `held` is what the row cited for it before
-    /// ([`bound_standing`](Self::bound_standing)). A variable several
-    /// premises bind stands as the newest of their facts, so its standing
-    /// does not depend on the order they are joined in. Each layer was
-    /// read either way.
-    pub(crate) fn cite_joined(
-        &mut self,
-        variable: &Arc<str>,
-        held: Option<Standing>,
-        standing: Standing,
-    ) {
-        match held {
-            Some(held) if held >= standing => self.layers.add(standing.layer),
-            // Only what was held says the standing is not the newer: a
-            // nested scope's citation of the name counts for nothing.
-            _ => self.cite_variable_standing(variable, standing),
+            Some(held) if *held >= standing => self.read_from(standing.layer),
+            Some(held) => {
+                let layer = held.layer;
+                match self.standings.iter_mut().find(|(held, _)| held == variable) {
+                    Some((_, slot)) => *slot = standing,
+                    // Cited on a frame, which other rows share: the row's
+                    // own is what it sees.
+                    None => self.standings.push((variable.clone(), standing)),
+                }
+                self.read_from(layer);
+            }
         }
     }
 
@@ -608,19 +608,6 @@ impl Match {
                 ..Frame::default()
             }));
         }
-        // A variable both rows bind stands as the newer of the two facts.
-        // Read before the bindings are merged, which is when a name says
-        // which of the rows binds it.
-        let newer: Vec<(Arc<str>, Standing)> = other
-            .standings()
-            .filter(|(name, standing)| {
-                self.standing_entry(name)
-                    .is_some_and(|held| held < standing)
-                    && self.find_slot(name).is_some()
-                    && other.bound_standing(name).as_ref() == Some(standing)
-            })
-            .cloned()
-            .collect();
         self.bindings.reserve(other.bindings.len());
         for (name, slot) in other.all_bindings() {
             let narrower = match self.find_slot(name) {
@@ -646,9 +633,9 @@ impl Match {
                 self.claims.push((name.clone(), claim.clone()));
             }
         }
-        self.adopt_standings(other);
-        for (name, standing) in newer {
-            self.cite_variable_standing(&name, standing);
+        // Two rows of one scope: a variable both bind stands as the newer.
+        for (name, standing) in other.standings() {
+            self.cite_variable_standing(name, standing.clone());
         }
         if self.caller.is_none() {
             self.caller = other.caller.clone();
@@ -1105,36 +1092,42 @@ mod tests {
     }
 
     /// A variable two premises bind stands as the newer of their facts,
-    /// whichever is joined last, one row at a time or two rows at once, and
-    /// the row was read from the layers of both. A citation left under the
-    /// name by a nested scope is not one of them.
+    /// whichever is joined last, one row at a time or two rows at once, on
+    /// the row or on a frame it shares, and the row was read from the layers
+    /// of both. A nested scope's variable of the name is not one of them,
+    /// though the row stands as new as what the scope read.
     #[dialog_common::test]
     fn a_variable_two_premises_bind_stands_as_the_newer() {
         let name: Arc<str> = Arc::from("x");
         let layer: Entity = "memory:b".parse().expect("an entity");
         let old = Standing::new(Some((Edition::from(1), [1; 32]))).within(Some(&layer));
         let new = Standing::new(Some((Edition::from(2), [0; 32])));
-        let bound = |standing: &Standing| {
+        let citing = |standing: &Standing| {
             let mut row = Match::new();
-            row.bind(&Term::<Any>::var("x"), Value::SignedInt(1))
-                .expect("binds");
-            row.cite_joined(&name, None, standing.clone());
+            row.cite_variable_standing(&name, standing.clone());
             row
         };
         for (first, second) in [(&old, &new), (&new, &old)] {
-            let mut row = bound(first);
-            let held = row.bound_standing(&name);
-            row.cite_joined(&name, held, second.clone());
-            let combined = bound(first).combine(&bound(second)).expect("joins");
-            for row in [row, combined] {
+            let mut row = citing(first);
+            row.cite_variable_standing(&name, second.clone());
+            let mut framed = citing(first);
+            framed.share();
+            framed.cite_variable_standing(&name, second.clone());
+            let combined = citing(first).combine(&citing(second)).expect("joins");
+            for row in [row, framed, combined] {
                 assert_eq!(row.standing_of(&name).as_ref(), Some(&new));
-                assert_eq!(row.layers_read().len(), 1);
+                assert_eq!(row.layers().as_slice(), [LayerId::of(&layer)]);
             }
         }
 
-        let mut nested = Match::new();
-        nested.cite_variable_standing(&name, new);
-        assert_eq!(nested.bound_standing(&name), None);
+        let mut caller = citing(&old);
+        caller.adopt_citations(&citing(&new));
+        assert_eq!(caller.standing_of(&name).as_ref(), Some(&old));
+        assert_eq!(caller.standing().as_ref(), Some(&new));
+
+        let mut unversioned = Match::new();
+        unversioned.read_from(Some(LayerId::of(&layer)));
+        assert_eq!(unversioned.standing(), None);
     }
 
     /// A variable bound to one number in two types, in either order,

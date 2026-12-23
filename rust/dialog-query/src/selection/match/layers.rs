@@ -51,6 +51,14 @@ impl Layers {
         matches!(self.0, Held::Several(_))
     }
 
+    /// Whether every layer of `other` is one of these.
+    pub(crate) fn cover(&self, other: &Layers) -> bool {
+        other
+            .as_slice()
+            .iter()
+            .all(|layer| self.as_slice().contains(layer))
+    }
+
     pub(crate) fn as_slice(&self) -> &[LayerId] {
         match &self.0 {
             Held::None => &[],
@@ -121,12 +129,17 @@ mod tests {
         row.cite_variable_standing(&name, Standing::new(None).within(Some(&three)));
         row.read_from(Some(LayerId::of(&memory_layer())));
         let row = row.combine(&citing(&one)).expect("the rows agree");
-        let mut read: Vec<Entity> = row.layers_read().iter().map(|id| id.entity()).collect();
+        let mut read: Vec<Entity> = row
+            .layers()
+            .as_slice()
+            .iter()
+            .map(|id| id.entity())
+            .collect();
         read.sort();
         let mut expected = vec![one, two, three];
         expected.sort();
         assert_eq!(read, expected);
-        assert!(citing(&memory_layer()).layers_read().is_empty());
+        assert!(citing(&memory_layer()).layers().as_slice().is_empty());
         Ok(())
     }
 }

@@ -644,7 +644,7 @@ impl Table {
                         .input
                         .name()
                         .and_then(|variable| row.standing_of(variable));
-                    column.push((value, standing, row.layers().clone()));
+                    column.push((value, standing, row.layers()));
                 }
                 Binding::Absent => {}
             }

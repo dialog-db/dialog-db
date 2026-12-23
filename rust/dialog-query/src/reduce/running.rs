@@ -184,7 +184,7 @@ impl Running {
                         .input
                         .name()
                         .and_then(|variable| row.standing_of(variable));
-                    (value, standing, row.layers().clone())
+                    (value, standing, row.layers())
                 }
                 // An absent input is skipped by every fold.
                 Ok(Binding::Absent) => continue,
@@ -504,8 +504,8 @@ mod tests {
                         let whole = reduce.clone().fold_rows(&rows);
                         if let (Some(row), Ok(whole)) = (value.finish(&reduce)?, whole) {
                             assert_eq!(
-                                row.layers_read(),
-                                whole[0].layers_read(),
+                                row.layers().as_slice(),
+                                whole[0].layers().as_slice(),
                                 "{aggregator}, step {step}: the layers of the row chosen"
                             );
                         }
