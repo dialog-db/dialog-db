@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value under cardinality many is one
+entry that holds both writes. A merge took an entry the other side had
+changed as one it had removed, and passed on only the writes the receiver
+had not seen. A write both sides held was dropped that way, and a later merge
+could drop the fact, on every replica and for good. Two replicas and one
+remote were enough.
+
+A second fault undid a retraction. When one pull brought two retractions of
+a fact, each covering some of its writes, the second was worked out from the
+entry as it stood before the first, and the fact could stay or come back.
+
+What this changes for you:
+
+- A fact stands until a retraction that has seen all its writes arrives, in
+  whichever order replicas pull. No API changes.
+- An entry that lost a write to the first fault stays as it is: nothing is
+  repaired. A fact already lost is not brought back by the upgrade. Assert
+  it again.
+- Every replica that merges needs this release. One that still runs an older
+  one can drop a fact as before, and the others take that over.
+
+Why: only a retraction may take a fact away, and only a new write may bring
+it back.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  An older release reads what this one writes, and there is nothing to run.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
