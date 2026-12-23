@@ -2428,18 +2428,62 @@ fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
     None
 }
 
+/// The variables that each keyed spread, `... {?k ROW}`, introduces with
+/// the entry whose key it names: `?k` and `?t` of `(?l :list/item {?k
+/// ?t})`. Each of its rows is one entry, whatever else shows about them.
+///
+/// Where a spread inside it names a key of the same entry, a collection
+/// keyed twice, what the entry holds is that spread's, and only the key is
+/// this one's.
+fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Vec<String>> {
+    let keys: Vec<Option<String>> = (0..parts.len())
+        .map(|at| {
+            let (_, key) = spread::parts(&written[at]).filter(|_| at > 0)?;
+            key.map(ToString::to_string)
+        })
+        .collect();
+    let entries: Vec<(Vec<String>, Vec<String>)> = premises.iter().filter_map(entry).collect();
+    (0..parts.len())
+        .map(|at| {
+            let Some(key) = &keys[at] else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            for (held, named) in &entries {
+                if named != std::slice::from_ref(key) {
+                    continue;
+                }
+                found.push(key.clone());
+                let inside = (0..parts.len()).any(|other| {
+                    above(parts, at, other)
+                        && keys[other].as_ref().is_some_and(|key| held.contains(key))
+                });
+                if !inside {
+                    found.extend(held.iter().cloned());
+                }
+            }
+            found
+        })
+        .collect()
+}
+
 /// Give out `premises` among `parts`, and tell each part's rows apart and
 /// order them (`design/views/differential-subscriptions.md`, §3.1).
 ///
 /// Each variable is of one part, or of several beside each other:
 ///
 /// - the subject's are the root's, and what a part's row shows is that
-///   part's, the outermost where a row shows what a row above it shows;
+///   part's, the outermost where a row shows what a row above it shows.
+///   What a keyed spread's entry introduces counts as shown by its row
+///   ([`introduced`]);
 /// - any other is of the part whose shown variables it is fewest premises
 ///   from, the outermost on a line where two are as near: an outer row
 ///   joins its inner rows on it, so the outer reads it once and the inner
 ///   rows take it fixed. It is of each of several beside each other as
-///   near; one nothing reaches is the root's.
+///   near; one nothing reaches is the root's. A row known to
+///   be of one thing, the root's of a subject and a keyed spread's of an
+///   entry, takes none which that does not determine where a repeat inside
+///   it reaches it.
 ///
 /// So `(?l :list/board ?b) (?l :list/name ?ln)` puts `?l` with the lists
 /// that show `?ln`, and `(?b :board/owner ?o) (?o :user/name ?n)` puts
@@ -2473,8 +2517,9 @@ fn assign(
         of.insert(name, BTreeSet::from([0]));
     }
     let mut shown: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
+    let introduced = introduced(parts, written, premises);
     for (at, part) in parts.iter().enumerate() {
-        for name in &part.holes {
+        for name in part.holes.iter().chain(&introduced[at]) {
             // A variable a row above shows is that row's; one a row
             // beside shows is of both.
             let beside = match of.get(name) {
@@ -2495,6 +2540,19 @@ fn assign(
         .enumerate()
         .map(|(at, from)| reach(at, from, &read, &fixed))
         .collect();
+    // What one row of a part holds one of, where it is known what the row
+    // is of: the root's a subject, a keyed spread's an entry.
+    let settled: Vec<Option<BTreeSet<String>>> = (0..parts.len())
+        .map(|at| {
+            if at > 0 && introduced[at].is_empty() {
+                return None;
+            }
+            let line = (0..parts.len()).filter(|part| above(parts, *part, at));
+            let known = line.flat_map(|part| shown[part].iter().cloned());
+            let known = known.chain(names(subject)).collect();
+            Some(determined(&known, premises, functional))
+        })
+        .collect();
     let mut every: Vec<String> = Vec::new();
     for names in &read {
         for name in names {
@@ -2507,15 +2565,33 @@ fn assign(
         if of.contains_key(name) {
             continue;
         }
-        let Some(least) = near.iter().filter_map(|far| far.get(name)).min() else {
+        // A row of one subject, or of one entry, does not range over what
+        // that leaves open: a repeat inside it that reaches the variable
+        // does, however near it is to what the row shows.
+        let reached: Vec<(usize, usize)> = near
+            .iter()
+            .enumerate()
+            .filter_map(|(at, far)| Some((at, *far.get(name)?)))
+            .collect();
+        let left: Vec<(usize, usize)> = reached
+            .iter()
+            .copied()
+            .filter(|(at, _)| {
+                let open = settled[*at]
+                    .as_ref()
+                    .is_some_and(|settled| !settled.contains(name));
+                let inside = |other: usize| other != *at && above(parts, *at, other);
+                !(open && reached.iter().any(|(other, _)| inside(*other)))
+            })
+            .collect();
+        let Some(least) = left.iter().map(|(_, far)| *far).min() else {
             of.insert(name.clone(), BTreeSet::from([0]));
             continue;
         };
-        let parts_of: BTreeSet<usize> = near
+        let parts_of: BTreeSet<usize> = left
             .iter()
-            .enumerate()
-            .filter(|(_, far)| far.get(name) == Some(least))
-            .map(|(at, _)| at)
+            .filter(|(_, far)| *far == least)
+            .map(|(at, _)| *at)
             .collect();
         of.insert(name.clone(), outermost(parts, &parts_of));
     }

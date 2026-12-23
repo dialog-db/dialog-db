@@ -1944,3 +1944,271 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     );
     Ok(())
 }
+
+/// A page that shows a channel, and the channel's messages: in a log by
+/// key, and as a set.
+const CHANNELS: &str = r#"
+    (claim (:page/shows entity) {:the :xyz.page/shows :cardinality :one})
+    (claim (:page/title text) {:the :xyz.page/title :cardinality :one})
+    (claim (:page/room {text entity}) {:the :xyz.page.room :cardinality :one})
+    (claim (:room/name text) {:the :xyz.room/name :cardinality :one})
+    (claim (:room/log {text entity}) {:the :xyz.room.log :cardinality :one})
+    (claim (:room/message* entity) :xyz.room/message)
+    (claim (:message/text text) {:the :xyz.message/text :cardinality :one})
+    (claim (:message/by entity) {:the :xyz.message/by :cardinality :one})
+    (claim (:message/tag* text) :xyz.message/tag)
+    (claim (:page/view {:html any}) {:the :xyz.page/view})"#;
+
+/// A branch with two rooms on a page, the second empty, and the first
+/// shown: its log holds "two", "one" and "two" by key.
+async fn rooms() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, CHANNELS).await?;
+    for fact in [
+        r#"(page:1 :page/shows room:1 :page/title "Home")"#,
+        r#"(page:1 :page/room {"a" room:1})"#,
+        r#"(page:1 :page/room {"b" room:2})"#,
+        r#"(room:1 :room/name "general")"#,
+        r#"(room:2 :room/name "empty")"#,
+        r#"(room:1 :room/log {"b" message:1})"#,
+        r#"(room:1 :room/log {"a" message:2})"#,
+        r#"(room:1 :room/log {"c" message:3})"#,
+        r#"(room:1 :room/message* message:1)"#,
+        r#"(room:1 :room/message* message:2)"#,
+        r#"(room:1 :room/message* message:3)"#,
+        r#"(message:1 :message/text "one" :message/by person:1)"#,
+        r#"(message:2 :message/text "two" :message/by person:2)"#,
+        r#"(message:3 :message/text "two" :message/by person:2)"#,
+        r#"(message:1 :message/tag* "x")"#,
+        r#"(message:1 :message/tag* "y")"#,
+        r#"(person:1 :room/name "Ann")"#,
+        r#"(person:2 :room/name "Bob")"#,
+    ] {
+        write(&mut notebook, &format!("(assert {fact})")).await?;
+    }
+    Ok(notebook)
+}
+
+/// The select of the page's view, and the view whose body is `premises`.
+const ROOMS: &str = "(select (page:1 :page/view {:html ?view}))";
+
+fn room_view(premises: &[&str]) -> String {
+    format!("(view/html (?p :page/view ?view) {})", premises.join(" "))
+}
+
+/// The page of the view whose body is `premises`, drawn once.
+async fn room_page(notebook: &Notebook, premises: &[&str]) -> Result<Page> {
+    let mut page = Page::new(notebook, &[CHANNELS, &room_view(premises)], ROOMS)?;
+    page.step(notebook).await?;
+    Ok(page)
+}
+
+/// `items` in every order.
+fn orders<'t>(items: &[&'t str]) -> Vec<Vec<&'t str>> {
+    let Some((first, rest)) = items.split_first() else {
+        return vec![Vec::new()];
+    };
+    orders(rest)
+        .into_iter()
+        .flat_map(|order| {
+            (0..=order.len()).map(move |at| {
+                let mut order = order.clone();
+                order.insert(at, first);
+                order
+            })
+        })
+        .collect()
+}
+
+/// A view that shows an entity and spreads that entity's keyed collection
+/// draws one row for each entry, by the key, in whatever order its
+/// premises stand, and whether or not a row shows what its entry holds.
+#[dialog_common::test]
+async fn it_spreads_a_keyed_collection_of_an_entity_it_shows() -> Result<()> {
+    let notebook = rooms().await?;
+    for (value, expected) in [
+        (
+            "(?view = [:ul {:of ?c} ... {?k [:li ?x]}])",
+            r#"<ul of="room:1"><li>two</li><li>one</li><li>two</li></ul>"#,
+        ),
+        (
+            "(?view = [:ul {:of ?c} ... {?k [:li {:data-m ?m} ?x]}])",
+            r#"<ul of="room:1"><li data-m="message:2">two</li><li data-m="message:1">one</li><li data-m="message:3">two</li></ul>"#,
+        ),
+    ] {
+        let premises = [
+            "(?p :page/shows ?c)",
+            "(?c :room/log {?k ?m})",
+            "(?m :message/text ?x)",
+            value,
+        ];
+        for order in orders(&premises) {
+            let page = room_page(&notebook, &order).await?;
+            assert_eq!(page.html(), expected, "{order:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Such a view is kept as its entries come, move and go. Each step is
+/// compared with the view drawn afresh ([`Page::step`]).
+#[dialog_common::test]
+async fn it_keeps_a_spread_of_an_entity_it_shows() -> Result<()> {
+    let mut notebook = rooms().await?;
+    let mut page = room_page(
+        &notebook,
+        &[
+            "(?p :page/shows ?c)",
+            "(?c :room/log {?k ?m})",
+            "(?m :message/text ?x)",
+            "(?view = [:ul {:of ?c} ... {?k [:li ?x]}])",
+        ],
+    )
+    .await?;
+    for (document, expected) in [
+        (
+            r#"(assert (message:4 :message/text "four")) (assert (room:1 :room/log {"aa" message:4}))"#,
+            r#"<ul of="room:1"><li>two</li><li>four</li><li>one</li><li>two</li></ul>"#,
+        ),
+        (
+            r#"(retract (room:1 :room/log {"a" message:2}))"#,
+            r#"<ul of="room:1"><li>four</li><li>one</li><li>two</li></ul>"#,
+        ),
+        (
+            r#"(assert (message:1 :message/text "uno"))"#,
+            r#"<ul of="room:1"><li>four</li><li>uno</li><li>two</li></ul>"#,
+        ),
+        (
+            r#"(assert (page:1 :page/shows room:2))"#,
+            r#"<ul of="room:2"></ul>"#,
+        ),
+    ] {
+        write(&mut notebook, document).await?;
+        page.step(&notebook).await?;
+        assert_eq!(page.html(), expected, "after {document}");
+    }
+    Ok(())
+}
+
+/// A set of what an entity the view shows holds draws every row of it,
+/// also where a row shows only what is further away. The root has one row,
+/// so a variable that it took and its subject leaves open showed one of
+/// them alone.
+#[dialog_common::test]
+async fn it_spreads_every_row_of_a_set_of_an_entity_it_shows() -> Result<()> {
+    let notebook = rooms().await?;
+    for (premises, expected) in [
+        (
+            vec!["(?c :room/message* ?m)", "(?m :message/text ?x)"],
+            r#"<ul of="room:1"><li>one</li><li>two</li><li>two</li></ul>"#,
+        ),
+        (
+            vec!["(?c :room/log {?k ?m})", "(?m :message/text ?x)"],
+            r#"<ul of="room:1"><li>one</li><li>two</li><li>two</li></ul>"#,
+        ),
+        (
+            vec![
+                "(?c :room/message* ?m)",
+                "(?m :message/by ?a)",
+                "(?a :room/name ?x)",
+            ],
+            r#"<ul of="room:1"><li>Ann</li><li>Bob</li><li>Bob</li></ul>"#,
+        ),
+    ] {
+        let mut body = vec!["(?p :page/shows ?c)"];
+        body.extend(premises);
+        body.push("(?view = [:ul {:of ?c} ... #{[:li ?x]}])");
+        let page = room_page(&notebook, &body).await?;
+        assert_eq!(page.html(), expected, "{body:?}");
+    }
+    Ok(())
+}
+
+/// The same a level down: an entry's row that shows what the entry holds
+/// is one row, with what a spread inside it finds, and with none.
+#[dialog_common::test]
+async fn it_spreads_what_the_entity_of_an_entry_holds() -> Result<()> {
+    let notebook = rooms().await?;
+    for (inner, spread, items) in [
+        (
+            "(?c :room/log {?k ?m})",
+            "... {?k [:li ?x]}",
+            "<li>two</li><li>one</li><li>two</li>",
+        ),
+        (
+            "(?c :room/message* ?m)",
+            "... #{[:li ?x]}",
+            "<li>one</li><li>two</li><li>two</li>",
+        ),
+    ] {
+        for (shown, first, second) in [
+            (" {:of ?c}", r#" of="room:1""#, r#" of="room:2""#),
+            ("", "", ""),
+        ] {
+            let value = format!("(?view = [:div ... {{?r [:ul{shown} ?n {spread}]}}])");
+            let body = [
+                "(?p :page/title _)",
+                "(?p :page/room {?r ?c})",
+                "(?c :room/name ?n)",
+                inner,
+                "(?m :message/text ?x)",
+                &value,
+            ];
+            let page = room_page(&notebook, &body).await?;
+            assert_eq!(
+                page.html(),
+                format!("<div><ul{first}>general{items}</ul><ul{second}>empty</ul></div>"),
+                "{body:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A spread inside an entry's row reads what the entry's message holds,
+/// though the row itself shows nothing of the message.
+#[dialog_common::test]
+async fn it_spreads_inside_a_row_that_shows_nothing_of_its_entry() -> Result<()> {
+    let notebook = rooms().await?;
+    let page = room_page(
+        &notebook,
+        &[
+            "(?p :page/shows ?c)",
+            "(?c :room/log {?k ?m})",
+            "(?m :message/tag* ?tag)",
+            "(?view = [:ul {:of ?c} ... {?k [:li ... #{[:b ?tag]}]}])",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        page.html(),
+        r#"<ul of="room:1"><li></li><li><b>x</b><b>y</b></li><li></li></ul>"#
+    );
+    Ok(())
+}
+
+/// A key that no entry a row reads is under is refused as before, and the
+/// refusal names that key; a spread of the one message its row is of is
+/// refused at that spread, not at the row.
+#[dialog_common::test]
+fn it_refuses_a_spread_under_an_entity_it_shows_where_it_is_wrong() {
+    let refused = |value: &str| {
+        let view = room_view(&[
+            "(?p :page/shows ?c)",
+            "(?c :room/log {?k ?m})",
+            "(?m :message/text ?x)",
+            value,
+        ]);
+        refusal(&[CHANNELS, &view], ROOMS)
+    };
+    let error = refused("(?view = [:ul {:of ?c} ... {?x [:li ?m]}])");
+    assert!(
+        matches!(&error, Error::Shape(ShapeError::Unkeyed(_, key)) if key == "x"),
+        "{error:?}"
+    );
+    let error = refused("(?view = [:ul {:of ?c} ... {?k [:li ?x ... #{[:b ?m]}]}])");
+    assert!(
+        matches!(&error, Error::Shape(ShapeError::Unread(spread)) if spread == "... #{[:b ?m]}"),
+        "{error:?}"
+    );
+}

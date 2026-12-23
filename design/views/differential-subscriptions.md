@@ -160,7 +160,9 @@ written.
 1. The subject's variables are the root's. What a part's row shows is
    that part's; where a row shows what a row above it shows, the
    variable is the one above's, and where two rows beside each other
-   show it, it is of both.
+   show it, it is of both. What a keyed spread's entry introduces, the
+   key `?k` and the `?m` of `(?c :c/log {?k ?m})` for `... {?k ROW}`,
+   counts as shown by that row, whether or not the row writes it (#1362).
 2. Any other variable is of the part whose shown variables it is fewest
    premises from, never going through a variable of another part. Where
    two parts on one line are as near, it is the outer one's: the outer
@@ -168,6 +170,12 @@ written.
    keeps its channel `?c` at the root, though the lines read it too).
    Where parts beside each other are as near, it is of each. One nothing
    reaches is the root's.
+   A row known to be of one thing takes none that the thing leaves open
+   where a repeat inside it reaches the variable, however near (#1362):
+   the root's row is of its subject, and a keyed spread's of its entry.
+   So `[:ul {:of ?c} ... #{[:li ?x]}]` over `(?c :c/has* ?m) (?m :m/text
+   ?x)` gives `?m` to the items; at the root, one row a subject, it would
+   show one of them alone.
 3. A premise is read by the innermost part of its variables, and so
    stands in that part's level query and every level below it. Where its
    variables are of several parts beside each other it is read by each,

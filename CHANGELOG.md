@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view that shows an entity spreads all that the entity holds
+
+[#1362](https://github.com/dialog-db/dialog-db/issues/1362).
+
+In `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
+?x)`, the message `?m` belongs to the item, not to the list that shows `?c`.
+A keyed spread's row holds the key it names and what stands at it, and the
+view's root holds only what its subject determines.
+
+What this changes for you:
+
+- The view above is accepted. It was refused with a message that said `?k`
+  is not the key of an entry, which it is.
+- **A set draws every row.** `... #{[:li ?x]}` over `(?c :c/has* ?m) (?m
+  :m/text ?x)`, with `?c` shown outside the set, was accepted and drew one
+  item, whatever the entity held.
+- A row of a keyed spread that shows its entity and spreads a set of what
+  the entity holds is drawn once, with all of them, and is drawn with none.
+  It was drawn once for each, and left out where there were none.
+
+Why: a variable that nothing shows went to the part of the view it was
+fewest premises from, and to the outer part in a tie, also where that part
+has a single row and could hold one value of many.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
