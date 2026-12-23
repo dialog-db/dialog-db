@@ -698,6 +698,11 @@ Built that day: bindings shared, and `...` with the form after it as one node (b
 - It breaks a stored pattern or template with a rest: the tree differs, so the identity does, and an old value with a bare `...` among its parts is no longer read as a rest. No migration is written and nothing sets an old value aside. Whether any such value is stored anywhere yet is not known to the agent; no release holds a rule about syntax as a value.
 - Not verified: the browser build, performance after the second part, other crates.
 
+Irakli, that day, asked whether `...` as one node only after a backtick is acceptable or must hold everywhere: "Everywhere".
+- So the reader gives `...` and the form after it one node wherever it reads them: premises, claims, view markup, the engine's patterns of values. The special case after a backtick goes.
+- It moves the identity of every form that holds a `...` outside a backtick. Which fixture forms, and whether any released version stores such a form, the session that built the first reading was asked to report, with the record of identities written anew only as a commit of its own.
+- Left to that session and marked to confirm: what a `...` with nothing after it reads as, whether `...` among a map's entries stays a key, and whether the node keeps the shape `(... form)`.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
