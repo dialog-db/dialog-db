@@ -13,19 +13,20 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::query::Output as _;
+use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::statement::derives_entities;
 use dialog_query::rule::{DeduceDescriptor, body::WRITES_FORMAT};
 use dialog_query::types::Any;
 use dialog_query::{
-    ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError, the,
+    AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise,
+    Proposition, Term, TypeError, the,
 };
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Branch, CommitError, RuleError};
+use crate::{Branch, CommitError, RuleError, session_layer};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -429,6 +430,150 @@ async fn subscribed_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// What `rule` concludes on two layers, each row with the layer it lies
+/// in, sorted. The primary holds [`seeded`]'s facts and the session holds
+/// `x/n`, `x/s` and `x/which` of `id:a` as the primary does, `x/s` of it
+/// once more with another value, and `x/s` of `id:b`.
+async fn in_each_layer<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rule: DeductiveRule,
+) -> Result<Vec<String>> {
+    let branch = seeded(session, peer).await?;
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    let fact = |the: &str, of: &str, is: Value| -> Result<_> {
+        Ok(AttributeStatement {
+            the: dialog_query::Relation::from(the.parse::<Relation>()?),
+            of: of.parse()?,
+            is,
+            cardinality: Some(Cardinality::Many),
+        }
+        .at(session_layer()))
+    };
+    stack
+        .transaction()
+        .assert(fact("x/n", "id:a", Value::UnsignedInt(1))?)
+        .assert(fact("x/s", "id:a", Value::String("one".into()))?)
+        .assert(fact("x/s", "id:a", Value::String("two".into()))?)
+        .assert(fact("x/s", "id:b", Value::String("two".into()))?)
+        .assert(fact("x/which", "id:a", Value::Symbol("x/s".parse()?))?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "value": { "the": "z/u", "cardinality": "many", "in": var("where") } }
+    }))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "value", "where"] {
+        terms.insert(name.to_string(), Term::<Any>::var(name));
+    }
+    let read = Premise::Assert(Proposition::Concept(ConceptQuery { predicate, terms }));
+    let rows = stack
+        .query()
+        .select(PremiseQuery::new(vec![read], ["this", "value", "where"])?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut listed: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{:?} {:?} {:?}",
+                row.get("this"),
+                row.get("value"),
+                row.get("where")
+            )
+        })
+        .collect();
+    listed.sort();
+    Ok(listed)
+}
+
+/// `premise`, a read of [`field`] or [`anything`], reading every layer, as
+/// a member written `:in _`.
+fn across_layers(mut premise: Json) -> Json {
+    let every = json!({ "?": {} });
+    match premise["assert"].get("with").is_some() {
+        true => premise["assert"]["with"]["value"]["in"] = every,
+        false => premise["where"]["in"] = every,
+    }
+    premise
+}
+
+/// Read in each layer, a rule whose relation a premise names answers the
+/// rows the rule with that relation written out does, each once in each
+/// layer it lies in, in every order of the premises. Of premises that each
+/// read every layer, several answer once for each layer (`:in _`, #1139),
+/// and the one under the variable relation has nothing to look up by until
+/// another has run.
+async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let n = || field("x/n", "integer:", "n");
+    let which = || field("x/which", "symbol:", "r");
+    let written = || json!({ "symbol:": "x/s" });
+    let mut failed = Vec::new();
+    for (name, beside, across) in [
+        ("one other", vec![which()], false),
+        ("two others", vec![which(), n()], false),
+        ("one other, across", vec![which()], true),
+        ("two others, across", vec![which(), n()], true),
+    ] {
+        let with = |the: Json| -> Vec<Json> {
+            let mut premises = beside.clone();
+            premises.push(anything(the, "many", json!({})));
+            match across {
+                true => premises.into_iter().map(across_layers).collect(),
+                false => premises,
+            }
+        };
+        let rule = compile(concluding(with(written())))?;
+        let expected = in_each_layer(session, peer, rule).await?;
+        assert!(expected.len() > 2, "{name}: {expected:?}");
+        for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
+            let rows = in_each_layer(session, peer, compile(concluding(when))?).await;
+            if !matches!(&rows, Ok(rows) if *rows == expected) {
+                failed.push(format!("{name}, order {at}: {rows:?}, not {expected:?}"));
+            }
+        }
+    }
+    // Under a relation nothing names, beside one other read, it answers
+    // what it does under each relation the entity has.
+    for across in [false, true] {
+        let with = |the: Json| -> Vec<Json> {
+            let premises = vec![n(), anything(the, "many", json!({}))];
+            match across {
+                true => premises.into_iter().map(across_layers).collect(),
+                false => premises,
+            }
+        };
+        let mut expected = Vec::new();
+        for the in ["x/n", "x/s", "x/which"] {
+            let rule = compile(concluding(with(json!({ "symbol:": the }))))?;
+            expected.extend(in_each_layer(session, peer, rule).await?);
+        }
+        expected.sort();
+        for (at, when) in orders(&with(var("r"))).into_iter().enumerate() {
+            let rows = in_each_layer(session, peer, compile(concluding(when))?).await;
+            if !matches!(&rows, Ok(rows) if *rows == expected) {
+                failed.push(format!(
+                    "any, across {across}, order {at}: {rows:?}, not {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -447,6 +592,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 unconstrained_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_answers_in_each_layer_as_the_relation_written_out_does() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                layered_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]
