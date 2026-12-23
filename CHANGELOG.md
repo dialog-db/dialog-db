@@ -112,17 +112,28 @@ where another premise read the same variable as one that may be missing,
 `(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
 then answered for a subject whose record does not hold what the premise asks.
 Now only a record a rule builds leaves out a member that is missing; one it
-reads has to hold the member, in whichever order the premises stand.
+reads has to hold the member, in whichever order the premises stand and
+however the record is reached: by a variable, inside another record or a
+list, or through a chain of `=`.
 
 What this changes for you:
 
 - **Results differ**: a rule with such a pair of premises no longer answers
   for a subject whose record lacks the member. With `(text ?y)` in the record
   it left the subject out before as well.
-- A record that is built, the head's or one a variable is set equal to, still
-  leaves out a member that is missing. For a rule that means "the record, with
-  or without the member", read the member as one that may be missing:
-  `{:y (option ?y)}`.
+- **A record that is built and then looked up** is read too.
+  `(?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y}) (?t :todo/raw ?r)` found
+  the subject with no flag whose `:todo/raw` is `{:x ?x}`, and no longer does,
+  as `(?t :todo/raw {:x ?x :y ?y})` does not. A record looked up by a
+  concept's field is the same.
+- A record that is only built, the head's or one a variable is set equal to,
+  still leaves out a member that is missing. For a rule that means "the record,
+  with or without the member", read the member as one that may be missing:
+  `{:y (option (text ?y))}` in a record of type `any`, `{:y (option ?y)}` in a
+  concept's.
+- A rule that concludes `?y` itself, or `(max ?y)`, beside such a pair of
+  premises is accepted. It was refused as one whose value only an optional
+  premise binds.
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
