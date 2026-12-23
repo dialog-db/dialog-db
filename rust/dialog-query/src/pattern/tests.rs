@@ -330,6 +330,141 @@ fn it_is_the_value_once_its_variables_are_bound() {
     );
 }
 
+/// A list pattern with items after its run takes a list apart from both
+/// ends: its first items, its last, and the run what stands between,
+/// which may be nothing. A list shorter than the first and the last
+/// together is not matched, and an item is never taken twice.
+#[dialog_common::test]
+fn it_takes_the_last_items_of_a_list_and_the_run_between() {
+    let list: Value = Composite::list([text("a"), text("b"), text("c"), text("d")])
+        .expect("a list")
+        .into();
+    let ends = |first: &[&str], run: Term<Any>, last: &[&str]| {
+        Pattern::List(
+            ListPattern::new(first.iter().map(|name| var(name)))
+                .with_run(run)
+                .with_after(last.iter().map(|name| var(name))),
+        )
+    };
+    let row = unify(&ends(&["first"], Term::var("between"), &["last"]), &list).expect("matches");
+    assert_eq!(row.value_of("first"), Some(&text("a")));
+    assert_eq!(row.value_of("last"), Some(&text("d")));
+    assert_eq!(
+        row.value_of("between"),
+        Some(
+            &Composite::list([text("b"), text("c")])
+                .expect("a list")
+                .into()
+        )
+    );
+    // The run takes nothing where the first and the last are the list.
+    let row = unify(&ends(&["a", "b"], Term::var("between"), &["c", "d"]), &list).expect("matches");
+    assert_eq!(row.value_of("c"), Some(&text("c")));
+    assert_eq!(row.value_of("d"), Some(&text("d")));
+    assert_eq!(
+        row.value_of("between"),
+        Some(&Composite::list(Vec::<Value>::new()).expect("a list").into())
+    );
+    // A blank run passes over what stands between.
+    let row = unify(&ends(&[], Term::blank(), &["before", "last"]), &list).expect("matches");
+    assert_eq!(row.value_of("before"), Some(&text("c")));
+    assert_eq!(row.value_of("last"), Some(&text("d")));
+    // Five items are asked of a list of four: no item is taken twice.
+    assert!(unify(&ends(&["a", "b", "c"], Term::blank(), &["y", "z"]), &list).is_none());
+    // A constant among the last items is matched as one anywhere is.
+    let ends_with = |last: &str| {
+        Pattern::List(
+            ListPattern::new([])
+                .with_run(Term::var("before"))
+                .with_after([Pattern::Term(Term::Constant(text(last)))]),
+        )
+    };
+    assert!(unify(&ends_with("d"), &list).is_some());
+    assert!(unify(&ends_with("c"), &list).is_none());
+    // A variable bound before is compared, as one among the first is.
+    let twice = ends(&["x"], Term::blank(), &["x"]);
+    assert!(unify(&twice, &list).is_none());
+    let same: Value = Composite::list([text("a"), text("b"), text("a")])
+        .expect("a list")
+        .into();
+    assert!(unify(&twice, &same).is_some());
+}
+
+/// A list pattern with items after its run builds the list of its first
+/// items, the run's, then its last, and what it builds it matches. A
+/// blank run cannot be built.
+#[dialog_common::test]
+fn it_builds_a_list_that_ends_with_its_last_items() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_run(Term::var("between"))
+            .with_after([var("last")]),
+    );
+    let mut row = Match::new();
+    row.bind(&Term::var("first"), text("a")).expect("binds");
+    row.bind(&Term::var("last"), text("d")).expect("binds");
+    assert_eq!(pattern.build(&row), None, "the run has no value yet");
+    row.bind(
+        &Term::var("between"),
+        Composite::list([text("b"), text("c")])
+            .expect("a list")
+            .into(),
+    )
+    .expect("binds");
+    let built = pattern.build(&row).expect("is built");
+    assert_eq!(
+        built,
+        Composite::list([text("a"), text("b"), text("c"), text("d")])
+            .expect("a list")
+            .into()
+    );
+    let again = unify(&pattern, &built).expect("matches what it built");
+    assert_eq!(again.value_of("last"), Some(&text("d")));
+    let blank = Pattern::List(ListPattern::new([var("first")]).with_after([var("last")]));
+    assert_eq!(blank.build(&row), None);
+    assert_eq!(pattern.to_string(), "[?first, ...?between, ?last]");
+}
+
+/// The last items of a list pattern are written under `after`, beside
+/// what takes the rest, and a pattern with none is written as it was
+/// before a list pattern had any. `after` is refused beside a map,
+/// without a run, and where it holds nothing.
+#[dialog_common::test]
+fn it_writes_the_last_items_of_a_list_under_after() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_run(Term::var("between"))
+            .with_after([var("last")]),
+    );
+    assert_eq!(
+        serde_json::to_value(&pattern).expect("is written"),
+        serde_json::json!({ "match": {
+            "list": [{ "?": { "name": "first" } }],
+            "...": { "?": { "name": "between" } },
+            "after": [{ "?": { "name": "last" } }]
+        } })
+    );
+    let plain = Pattern::List(ListPattern::new([var("first")]).with_run(Term::var("more")));
+    assert_eq!(
+        serde_json::to_value(&plain).expect("is written"),
+        serde_json::json!({ "match": {
+            "list": [{ "?": { "name": "first" } }],
+            "...": { "?": { "name": "more" } }
+        } })
+    );
+    for refused in [
+        serde_json::json!({ "match": { "map": [], "...": { "?": {} }, "after": [{ "?": {} }] } }),
+        serde_json::json!({ "match": { "list": [], "after": [{ "?": {} }] } }),
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "after": [] } }),
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "after": 1 } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Pattern>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 /// A pattern that holds a blank is not a value, and neither is one
 /// whose rest holds a key it names or is not a map.
 #[dialog_common::test]
@@ -634,6 +769,23 @@ fn it_reads_back_every_pattern_it_writes() {
         Pattern::List(ListPattern::new([var("first")]).with_run(Term::Constant(
             Composite::list([text("z")]).expect("a list").into(),
         ))),
+        // Items after the run: after a named one, after a blank one, and
+        // a list inside them.
+        Pattern::List(
+            ListPattern::new([var("first")])
+                .with_run(Term::var("between"))
+                .with_after([var("last")]),
+        ),
+        Pattern::List(ListPattern::new([]).with_after([var("before"), var("last")])),
+        Pattern::List(
+            ListPattern::new([])
+                .with_run(Term::var("r"))
+                .with_after([Pattern::List(
+                    ListPattern::new([])
+                        .with_run(Term::blank())
+                        .with_after([var("z")]),
+                )]),
+        ),
     ];
     for pattern in patterns {
         let json = serde_json::to_value(&pattern).expect("is written");

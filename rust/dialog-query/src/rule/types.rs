@@ -648,7 +648,11 @@ impl TypeEnv {
                 for part in list.items() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                Self::infer_remainder(ctx, list.run(), records, leaf)?;
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
             }
         }
     }

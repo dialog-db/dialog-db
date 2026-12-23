@@ -79,15 +79,28 @@ pub struct MapPattern {
     rest: Option<Box<Term<Any>>>,
 }
 
-/// A list pattern: a pattern for each of its first items, and what the
-/// items after them are bound to.
+/// A list pattern: a pattern for each of its first items, what the
+/// items after them are bound to, and a pattern for each of its last
+/// items, after those.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ListPattern {
     /// The first items, in order.
     items: Vec<Pattern>,
-    /// What the items after them are bound to, as a list. `None` when
-    /// the list holds no other item.
-    run: Option<Box<Term<Any>>>,
+    /// What takes the items after them, and the last items after those.
+    /// `None` when the list holds no other item. Boxed, so that a
+    /// pattern is no larger than the term its leaf is.
+    run: Option<Box<Run>>,
+}
+
+/// What takes the items of a list after its first, and the last items,
+/// which stand after those.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Run {
+    /// What the items between the first and the last are bound to, as a
+    /// list.
+    taken: Term<Any>,
+    /// The last items, in order: the list ends with them.
+    after: Vec<Pattern>,
 }
 
 /// Why a map pattern cannot be built.
@@ -182,7 +195,25 @@ impl ListPattern {
     /// This pattern with the items after its own bound to `run`, as a
     /// list. A blank takes them and binds nothing.
     pub fn with_run(mut self, run: Term<Any>) -> Self {
-        self.run = Some(Box::new(run));
+        let after = self.run.take().map(|run| run.after).unwrap_or_default();
+        self.run = Some(Box::new(Run { taken: run, after }));
+        self
+    }
+
+    /// This pattern with `after` for the last items of the list, after
+    /// the ones its run takes: `[?first ... ?between ?last]`. The run
+    /// takes what stands between the first items and these, however
+    /// many, so a list shorter than the first and the last together is
+    /// not matched. A pattern given no run takes them under a blank.
+    pub fn with_after(mut self, after: impl IntoIterator<Item = Pattern>) -> Self {
+        let taken = match self.run.take() {
+            Some(run) => run.taken,
+            None => Term::blank(),
+        };
+        self.run = Some(Box::new(Run {
+            taken,
+            after: after.into_iter().collect(),
+        }));
         self
     }
 
@@ -193,7 +224,13 @@ impl ListPattern {
 
     /// What the items after the first are bound to.
     pub fn run(&self) -> Option<&Term<Any>> {
-        self.run.as_deref()
+        self.run.as_deref().map(|run| &run.taken)
+    }
+
+    /// The last items, in order, which stand after the ones the run
+    /// takes. None where the pattern has no run.
+    pub fn after(&self) -> &[Pattern] {
+        self.run.as_deref().map_or(&[], |run| &run.after)
     }
 }
 
@@ -277,7 +314,10 @@ impl Pattern {
                 for pattern in &list.items {
                     pattern.collect(terms);
                 }
-                terms.extend(list.run.as_deref());
+                terms.extend(list.run());
+                for pattern in list.after() {
+                    pattern.collect(terms);
+                }
             }
         }
     }
@@ -350,7 +390,12 @@ impl Pattern {
             }),
             Pattern::List(list) => Pattern::List(ListPattern {
                 items: list.items.iter().map(|item| item.map_terms(f)).collect(),
-                run: list.run.as_deref().map(|run| Box::new(f(run))),
+                run: list.run.as_deref().map(|run| {
+                    Box::new(Run {
+                        taken: f(&run.taken),
+                        after: run.after.iter().map(|item| item.map_terms(f)).collect(),
+                    })
+                }),
             }),
         }
     }
@@ -441,7 +486,8 @@ impl Pattern {
             }
             Pattern::List(list) => {
                 list.items.iter().all(|pattern| pattern.built_by(row))
-                    && list.run.as_deref().is_none_or(bound)
+                    && list.run().is_none_or(bound)
+                    && list.after().iter().all(|pattern| pattern.built_by(row))
             }
         }
     }
@@ -484,7 +530,7 @@ impl Pattern {
                 for pattern in &list.items {
                     items.push(pattern.draft(row)?);
                 }
-                if let Some(run) = list.run.as_deref() {
+                if let Some(run) = list.run() {
                     let Value::Composite(others) = Self::leaf(run, row)? else {
                         return None;
                     };
@@ -492,6 +538,9 @@ impl Pattern {
                         return None;
                     }
                     items.extend(others.items().map(CompositePart::Value));
+                }
+                for pattern in list.after() {
+                    items.push(pattern.draft(row)?);
                 }
                 CompositeDraft::list(items).ok().map(CompositePart::Draft)
             }
@@ -615,8 +664,9 @@ impl Pattern {
             }
             (Pattern::List(pattern), CompositeKind::List) => {
                 let named = pattern.items.len();
+                let last = pattern.after();
                 let held = composite.len();
-                if held < named || (pattern.run.is_none() && held != named) {
+                if held < named + last.len() || (pattern.run.is_none() && held != named) {
                     return Ok(false);
                 }
                 // Items are decoded as they are reached, so only the ones
@@ -630,16 +680,38 @@ impl Pattern {
                         return Ok(false);
                     }
                 }
-                match pattern.run.as_deref() {
-                    None | Some(Term::Variable { name: None, .. }) => Ok(true),
+                // The run takes what stands between the first items and
+                // the last, which the list ends with.
+                let between = held - named - last.len();
+                match pattern.run() {
+                    None => return Ok(true),
+                    Some(Term::Variable { name: None, .. }) if last.is_empty() => {
+                        return Ok(true);
+                    }
+                    Some(Term::Variable { name: None, .. }) => {
+                        if between > 0 {
+                            items.nth(between - 1);
+                        }
+                    }
                     Some(run) => {
                         // Items read out of a list make a list, as above.
-                        let Ok(others) = Composite::list(items) else {
+                        let Ok(others) = Composite::list(items.by_ref().take(between)) else {
                             return Ok(false);
                         };
-                        Ok(unify_leaf(run, &Value::Composite(others), row))
+                        if !unify_leaf(run, &Value::Composite(others), row) {
+                            return Ok(false);
+                        }
                     }
                 }
+                for part in last {
+                    let Some(item) = items.next() else {
+                        return Ok(false);
+                    };
+                    if !part.take_apart(&item, row)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
             _ => Ok(false),
         }
@@ -773,7 +845,10 @@ impl fmt::Display for Pattern {
                     }
                     write!(f, "{pattern}")?;
                 }
-                rest(list.items.is_empty(), list.run.as_deref(), f)?;
+                rest(list.items.is_empty(), list.run(), f)?;
+                for pattern in list.after() {
+                    write!(f, ", {pattern}")?;
+                }
                 write!(f, "]")
             }
         }
@@ -836,6 +911,10 @@ const MAP: &str = "map";
 const LIST: &str = "list";
 /// The key what takes the rest of a map or of a list is written under.
 const REST: &str = "...";
+/// The key the last items of a list pattern, which stand after what
+/// takes the rest, are written under. A pattern with none is written
+/// without it, as it was before a list pattern had any.
+const AFTER: &str = "after";
 
 /// A pattern as it is written under `match`.
 struct Within<'a>(&'a Pattern);
@@ -848,8 +927,8 @@ struct Leaf<'a>(&'a Term<Any>);
 /// A map pattern's entries, each a pair of a key and a pattern.
 struct Entries<'a>(&'a MapPattern);
 
-/// A list pattern's items.
-struct Items<'a>(&'a ListPattern);
+/// Items of a list pattern, its first or its last.
+struct Items<'a>(&'a [Pattern]);
 
 impl serde::Serialize for Within<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -859,14 +938,23 @@ impl serde::Serialize for Within<'_> {
             Pattern::Map(map) => map.rest(),
             Pattern::List(list) => list.run(),
         };
-        let mut written = serializer.serialize_map(Some(1 + usize::from(rest.is_some())))?;
+        let after = match self.0 {
+            Pattern::List(list) => list.after(),
+            _ => &[],
+        };
+        let mut written = serializer.serialize_map(Some(
+            1 + usize::from(rest.is_some()) + usize::from(!after.is_empty()),
+        ))?;
         match self.0 {
             Pattern::Map(map) => written.serialize_entry(MAP, &Entries(map))?,
-            Pattern::List(list) => written.serialize_entry(LIST, &Items(list))?,
+            Pattern::List(list) => written.serialize_entry(LIST, &Items(list.items()))?,
             Pattern::Term(_) => {}
         }
         if let Some(rest) = rest {
             written.serialize_entry(REST, &Leaf(rest))?;
+        }
+        if !after.is_empty() {
+            written.serialize_entry(AFTER, &Items(after))?;
         }
         written.end()
     }
@@ -886,8 +974,8 @@ impl serde::Serialize for Entries<'_> {
 impl serde::Serialize for Items<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
-        let mut written = serializer.serialize_seq(Some(self.0.items().len()))?;
-        for pattern in self.0.items() {
+        let mut written = serializer.serialize_seq(Some(self.0.len()))?;
+        for pattern in self.0 {
             written.serialize_element(&Within(pattern))?;
         }
         written.end()
@@ -976,6 +1064,28 @@ impl Pattern {
         };
         let parts = shape.remove(kind).unwrap_or_default();
         let rest = shape.remove(REST).map(Pattern::rest).transpose()?;
+        // The last items of a list stand after what takes its rest, so
+        // only beside a list that says what does.
+        let after = match shape.remove(AFTER) {
+            None => None,
+            Some(_) if kind != LIST => {
+                return Err(format!("`{AFTER}` stands beside `{kind}`"));
+            }
+            Some(_) if rest.is_none() => {
+                return Err(format!("`{AFTER}` stands beside `{kind}` without `{REST}`"));
+            }
+            Some(serde_json::Value::Array(after)) if !after.is_empty() => Some(
+                after
+                    .into_iter()
+                    .map(Pattern::within)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(after) => {
+                return Err(format!(
+                    "under `{AFTER}` stands a list of at least one pattern, not {after}"
+                ));
+            }
+        };
         if let Some(other) = shape.keys().next() {
             return Err(format!("`{other}` stands beside `{kind}`"));
         }
@@ -989,8 +1099,12 @@ impl Pattern {
                     .map(Pattern::within)
                     .collect::<Result<Vec<_>, _>>()?,
             );
-            return Ok(match rest {
+            let list = match rest {
                 Some(run) => list.with_run(run),
+                None => list,
+            };
+            return Ok(match after {
+                Some(after) => list.with_after(after),
                 None => list,
             }
             .into());

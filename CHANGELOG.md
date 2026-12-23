@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### A list pattern says the last items of a list
+
+A list pattern (`dialog-query`, `ListPattern`) may name items after its run:
+`[?first ... ?between ?last]` matches a list that starts with its first items
+and ends with its last ones, and binds the ones between to the run, as a
+list, the empty list where there are none. Built, it is the list of the
+first, the run's and the last, in that order. Before, a run stood last and a
+pattern could not say how a list ends.
+
+What this changes for you:
+
+- New: `ListPattern::with_after` and `ListPattern::after`. A pattern with
+  last items and no run named takes the items between with a blank run.
+- The notation reads items after `... ?run` in a list pattern, where it
+  refused them ("`...` stands after the items of a list"). A second `...` in
+  one list is refused.
+- A `select` that names several relations of one entity read a list pattern
+  only as far as its `... ?run` and matched whatever followed, without
+  saying so. It now reads the items after the run as the last of the list.
+- A rule whose pattern names last items stores them under `after` beside
+  `...` in the pattern's wire form, and the rule's identity covers them. A
+  pattern with none is stored, and named, as before.
+
+Why: a rule over a path, a call or any list whose end matters had no way to
+read it short of a formula for each length.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every rule stored before reads and is
+  named as it was. A rule that names last items is new on the wire: a
+  release before this one does not decode its pattern, and sets the rule
+  aside as it does any rule it cannot read.
+
 ### A query layer keeps the store its queries read its changes from
 
 A `QueryLayer` (`dialog-repository`) with changes of its own (`with`, `join`)

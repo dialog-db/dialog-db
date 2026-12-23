@@ -380,3 +380,121 @@ async fn a_typed_member_of_a_record_pattern_takes_only_its_type() -> anyhow::Res
     }
     Ok(())
 }
+
+fn list_of(items: &[&str]) -> Value {
+    Value::Composite(
+        Composite::list(items.iter().map(|item| Value::String((*item).into()))).expect("a list"),
+    )
+}
+
+/// A read whose value is a list pattern with items after its run takes
+/// the last items of each list it reads, and what stands between: the
+/// leaf of a path and the folders above it. A list too short to hold the
+/// first and the last items is passed over.
+#[dialog_common::test]
+async fn a_read_takes_the_last_items_of_a_list() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let deep = Entity::new()?;
+    let flat = Entity::new()?;
+    let bare = Entity::new()?;
+    assert_claims(
+        &branch,
+        &operator,
+        vec![
+            (
+                "app/path",
+                deep.clone(),
+                list_of(&["home", "notes", "2026", "plan.md"]),
+            ),
+            ("app/path", flat.clone(), list_of(&["home", "todo.md"])),
+            ("app/path", bare.clone(), list_of(&["home"])),
+        ],
+    )
+    .await?;
+    let read = |the: &str, value: &str| {
+        json!({
+            "deduce": [{ "attribute": { "the": the }, "of": var("x"), "is": var(value) }],
+            "when": [{
+                "assert": { "the": { "symbol:": "app/path" }, "cardinality": "many" },
+                "where": {
+                    "of": var("x"),
+                    "is": { "match": {
+                        "list": [text("home")],
+                        "...": var("folders"),
+                        "after": [var("leaf")]
+                    } }
+                }
+            }]
+        })
+    };
+    assert_eq!(
+        concluded(&branch, &operator, read("app/leaf", "leaf"), "app/leaf").await?,
+        {
+            let mut leaves = vec![
+                (deep.clone(), Value::String("plan.md".into())),
+                (flat.clone(), Value::String("todo.md".into())),
+            ];
+            leaves.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+            leaves
+        }
+    );
+    assert_eq!(
+        concluded(
+            &branch,
+            &operator,
+            read("app/folders", "folders"),
+            "app/folders"
+        )
+        .await?,
+        {
+            let mut folders = vec![(deep, list_of(&["notes", "2026"])), (flat, list_of(&[]))];
+            folders.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+            folders
+        }
+    );
+    Ok(())
+}
+
+/// A rule builds a list by a pattern with items after its run: the
+/// folders it read, then a file name it read elsewhere.
+#[dialog_common::test]
+async fn a_write_builds_a_list_that_ends_with_its_last_items() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let file = Entity::new()?;
+    assert_claims(
+        &branch,
+        &operator,
+        vec![
+            ("app/folders", file.clone(), list_of(&["notes", "2026"])),
+            ("app/name", file.clone(), Value::String("plan.md".into())),
+        ],
+    )
+    .await?;
+    let rule = json!({
+        "deduce": [{ "attribute": { "the": "app/path" }, "of": var("x"), "is": var("path") }],
+        "when": [
+            { "assert": { "the": { "symbol:": "app/folders" }, "cardinality": "many" },
+              "where": { "of": var("x"), "is": var("folders") } },
+            { "assert": { "the": { "symbol:": "app/name" }, "cardinality": "many" },
+              "where": { "of": var("x"), "is": var("name") } },
+            { "assert": "==",
+              "where": {
+                  "this": var("path"),
+                  "is": { "match": {
+                      "list": [text("home")],
+                      "...": var("folders"),
+                      "after": [var("name")]
+                  } }
+              } }
+        ]
+    });
+    assert_eq!(
+        concluded(&branch, &operator, rule, "app/path").await?,
+        vec![(file, list_of(&["home", "notes", "2026", "plan.md"]))]
+    );
+    Ok(())
+}

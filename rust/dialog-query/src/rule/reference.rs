@@ -363,6 +363,11 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
             if let Some(run) = list.run() {
                 shape.push((text("run"), term_reference(run)?));
             }
+            // The last items, written only where there are some, so
+            // that a pattern with none is named as it was before.
+            if !list.after().is_empty() {
+                shape.push((text("after"), parts(list.after())?));
+            }
             Type::MAP.map(shape)
         }
     })
