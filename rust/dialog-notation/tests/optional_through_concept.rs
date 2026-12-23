@@ -104,6 +104,116 @@ async fn it_leaves_out_a_row_missing_a_field_the_body_requires() -> Result<()> {
     Ok(())
 }
 
+/// A head that leaves the field out keeps the row where it is missing, as
+/// the direct read does: the read of the field is there, and requires
+/// nothing. `_` in its place requires it.
+#[dialog_common::test]
+async fn it_keeps_a_row_missing_a_field_the_head_leaves_out() -> Result<()> {
+    let all = [
+        r#"(t:1 :c/read {:x "with"})"#,
+        r#"(t:2 :c/read {:x "without"})"#,
+    ];
+    for (concept, expected) in [
+        (
+            "(concept (?t :c/read {:x ?x}) (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+            &all[..],
+        ),
+        (
+            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))",
+            &all,
+        ),
+        (
+            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:y (option ?y)}) (?t :todo/title ?x))",
+            &all,
+        ),
+        (
+            "(concept (?t :c/mid {:x ?x}) (?t :c/opt {:x ?x :y (option ?y)}))
+             (concept (?t :c/read {:x ?x}) (?t :c/mid {:x ?x}))",
+            &all,
+        ),
+        (
+            "(concept (?t :c/read {:x ?x}) (?t :c/opt {:x ?x :y _}))",
+            &all[..1],
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        notebook.submit(TODOS).await?;
+        notebook.submit(concept).await?;
+        let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+        rows.sort();
+        assert_eq!(rows, expected, "{concept}");
+    }
+    Ok(())
+}
+
+/// The same of a relation a rule derives, of a record an `any` relation
+/// holds, and of what an effect writes.
+#[dialog_common::test]
+async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DEFINED).await?;
+    notebook.submit(TODOS).await?;
+    notebook
+        .submit(
+            r#"(claim (:todo/raw any) :app.todo/raw)
+             (claim (:todo/up text) :app.todo/up)
+             (claim (:todo/plain text) :app.todo/plain)
+             (claim (:todo/seen text) :app.todo/seen)
+             (assert (t:1 :todo/raw {:x "with" :y "f"}))
+             (assert (t:2 :todo/raw {:x "without"}))
+             (deduce (?t :todo/up ?x) (?t :c/opt {:x ?x :y (option ?y)}))
+             (deduce (?t :todo/plain (text ?x)) (?t :todo/raw {:x ?x :y (option (text ?y))}))
+             (effect (?t :todo/title ?x) :name :app/seen
+               (?t :c/opt {:x ?x :y (option ?y)})
+               (assert (?t :todo/seen ?x)))"#,
+        )
+        .await?;
+    for relation in [":todo/up", ":todo/plain", ":todo/seen"] {
+        let mut rows = notebook
+            .submit(&format!("(select (?t {relation} ?v))"))
+            .await?
+            .0;
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                format!(r#"(t:1 {relation} "with")"#),
+                format!(r#"(t:2 {relation} "without")"#)
+            ]
+        );
+    }
+    Ok(())
+}
+
+/// A second premise that reads the variable out of a record requires it,
+/// whichever of the two stands first, as beside a direct read.
+#[dialog_common::test]
+async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<()> {
+    let raw = "(?t :todo/raw {:y ?y})";
+    for optional in [
+        "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
+        "(?t :c/opt {:x ?x :y (option ?y)})",
+    ] {
+        for body in [format!("{optional} {raw}"), format!("{raw} {optional}")] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(DEFINED).await?;
+            notebook.submit(TODOS).await?;
+            notebook
+                .submit(&format!(
+                    r#"(claim (:todo/raw any) :app.todo/raw)
+                       (assert (t:1 :todo/raw {{:x "a" :y "f"}}))
+                       (assert (t:2 :todo/raw {{:x "b"}}))
+                       (concept (?t :c/read {{:x ?x :y ?y}}) {body})"#
+                ))
+                .await?;
+            let rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+            assert_eq!(rows, [WITH], "{body}");
+        }
+    }
+    Ok(())
+}
+
 /// The field may be missing inside a record of the record as well.
 #[dialog_common::test]
 async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
@@ -206,6 +316,41 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
             })
             .next_back();
         assert_eq!(last.as_deref(), Some(recorded), "{concept}");
+    }
+    Ok(())
+}
+
+/// An effect installed over facts writes for each of them, and once it is
+/// woken it writes for every subject, not the one that woke it alone: a
+/// row that this change keeps is written for an old fact at the first
+/// commit that wakes the effect.
+#[dialog_common::test]
+async fn it_writes_for_every_subject_once_an_effect_wakes() -> Result<()> {
+    const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
+    const SECOND: &str = r#"(t:2 :todo/seen {:x "without"})"#;
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DEFINED).await?;
+    notebook.submit(TODOS).await?;
+    let installed = r#"
+        (claim (:todo/seen any) :app.todo/seen)
+        (claim (:todo/other text) :app.todo/other)
+        (effect (?t :todo/title ?x) :name :app/seen
+          (?t :c/opt {:x ?x :y (option ?y)})
+          (assert (?t :todo/seen {:x ?x :y ?y})))"#;
+    let third = r#"(t:3 :todo/seen {:x "new"})"#;
+    for (submitted, expected) in [
+        (installed, &[FIRST, SECOND][..]),
+        (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
+        (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
+        (
+            r#"(assert (t:3 :todo/title "new"))"#,
+            &[FIRST, SECOND, third],
+        ),
+    ] {
+        notebook.submit(submitted).await?;
+        let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+        rows.sort();
+        assert_eq!(rows, expected, "{submitted}");
     }
     Ok(())
 }

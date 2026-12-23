@@ -109,5 +109,18 @@ async fn it_builds_a_record_without_a_missing_member() -> Result<()> {
         "(?s = ?r)",
     ];
     assert_eq!(answers("?s", &twice).await?, all);
+    let read = [
+        "(?t :todo/title ?x)",
+        "(?t :todo/raw {:y (option (text ?y))})",
+    ];
+    assert_eq!(
+        answers("{:x ?x :y ?y}", &read).await?,
+        [
+            FIRST,
+            r#"(t:2 :c/read {:x "b"})"#,
+            r#"(t:3 :c/read {:x "c" :y "f"})"#,
+            r#"(t:4 :c/read {:x "d"})"#,
+        ]
+    );
     Ok(())
 }

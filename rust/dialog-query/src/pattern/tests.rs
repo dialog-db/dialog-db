@@ -2515,6 +2515,30 @@ fn it_takes_apart_a_record_missing_an_optional_member() {
     );
 }
 
+/// A blank of a kind that may be absent matches a record with the member
+/// and one without it, as a variable of the kind does, and binds nothing. A
+/// blank of no type, or of one that is present, requires the member.
+#[dialog_common::test]
+fn it_takes_apart_a_record_missing_a_member_a_blank_stands_for() {
+    let with = map(&[("label", text("L2")), ("tag", text("z"))]);
+    let without = map(&[("label", text("M1"))]);
+    let pattern = |blank: Term<Any>| {
+        Pattern::Map(shape(&[
+            ("label", var("label")),
+            ("tag", Pattern::Term(blank)),
+        ]))
+    };
+    let optional = pattern(Term::<Option<String>>::blank().into());
+    for record in [&with, &without] {
+        assert!(unify(&optional, record).is_some(), "{record:?}");
+    }
+    for required in [Term::<Any>::blank(), Term::<String>::blank().into()] {
+        let required = pattern(required);
+        assert!(unify(&required, &with).is_some());
+        assert!(unify(&required, &without).is_none());
+    }
+}
+
 /// Two rows that differ only in an optional member being absent or
 /// present build two records, each its own value: neither is the other,
 /// and each is taken apart back into its own row.

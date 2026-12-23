@@ -33,7 +33,8 @@ What this changes for you:
 - A record that is built, the head's or one a variable is set equal to, still
   leaves out a member that is missing. For a rule that means "the record, with
   or without the member", read the member as one that may be missing:
-  `{:y (option ?y)}`.
+  `{:y (option (text ?y))}` in a record of type `any`, `{:y (option ?y)}` in a
+  concept's.
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
@@ -127,7 +128,8 @@ them were one decision written five times.
 - **Rules reading another concept's optional field** (#1364): nothing is
   rewritten, and no rule changes its identity. A stored rule answers the
   rows without the field once its replica runs this release; a replica on an
-  older one still leaves them out.
+  older one still leaves them out. The same way, a stored rule that reads a
+  member another premise may miss stops answering for the records without it.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -2702,6 +2704,12 @@ What this changes for you:
 - Such a concept, and a `deduce` that builds a record of the variable,
   answer more rows: those where the field is missing. `(option ?y)` in the
   head is no longer needed to keep them; it answers as before.
+- So does one whose head leaves `?y` out, `(concept (?t :c/outer {:x ?x}) …)`
+  or `(deduce (?t :todo/up ?x) …)` with the same body: it lost the rows as
+  well.
+- **An effect that reads a field so writes more facts.** One that is installed
+  already writes nothing on the upgrade. The next commit that wakes it writes
+  for every subject it now holds for, those stored before among them.
 - A body that requires the field, `(?t :c/opt {:y ?y})` or a second read of
   `?y`, still leaves the row out. So does a concept that folds it,
   `(max ?y)`.

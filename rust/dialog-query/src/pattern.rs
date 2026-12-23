@@ -354,13 +354,12 @@ impl Pattern {
         }
     }
 
-    /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// Whether this pattern, a member of a map, is a variable or a blank of
+    /// a kind that may be absent: a member the map may not hold. A rule that
+    /// uses the variable once holds a blank in its place.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
         }
     }
