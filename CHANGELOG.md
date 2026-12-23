@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), the first part of
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
 [#1311](https://github.com/dialog-db/dialog-db/issues/1311).
 
 A short name may be claimed over several attributes, each of a type, and a
