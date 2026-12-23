@@ -30,8 +30,10 @@
 //! their own, which hid one that #1315 added to a relation a rule away.
 //!
 //! **fact-0** commits one fact to a branch that has no layers and no stack.
+//! **stored-0**, **derived-0** and **chained-0** are the three reads over the
+//! same space: a primary with rules nothing reads, and no layer.
 //!
-//! One read runs over no layer at all: **few-n** reads a relation one rule
+//! One more read runs over no layer: **few-n** reads a relation one rule
 //! away in a space of one small relation, a chain of [`FEW_CHAIN`] rules
 //! over it and `n` rules nothing reads, all in the primary. Its whole tree
 //! is a root and a few leaves, so where the lookup of a rule and the rule's
@@ -281,6 +283,9 @@ impl Operation {
     /// The operations that read.
     const READS: [Self; 3] = [Self::Stored, Self::Derived, Self::Chained];
 
+    /// The operations over no layer.
+    const BARE: [Self; 4] = [Self::Plain, Self::Stored, Self::Derived, Self::Chained];
+
     fn label(self) -> &'static str {
         match self {
             Self::Open => "open",
@@ -387,8 +392,8 @@ enum Shape {
     /// As many durable layers under a primary with no rules, over which the
     /// reads run.
     Lean(usize),
-    /// What the layers' primary holds and no layer, over which one commit
-    /// runs.
+    /// What the layers' primary holds and no layer, over which the reads and
+    /// one commit run.
     Bare,
     /// No layer and as many rules nothing reads, over which one read runs.
     Few(usize),
@@ -419,7 +424,7 @@ async fn operations(
             ),
             Shape::Bare => (
                 fill(&site, 0, UNUSED_PRIMARY).await?,
-                [Operation::Plain].as_slice(),
+                Operation::BARE.as_slice(),
                 "0".to_string(),
             ),
             Shape::Few(unused) => (

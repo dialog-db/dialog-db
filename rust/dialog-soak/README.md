@@ -87,7 +87,8 @@ and repeatable.
   syncing (`open-n`, `stored-n`, `derived-n`, `chained-n`, `fact-n`,
   `rule-n`, `sync-n`), added up over four trees and, as `open-n#t`, the
   round trips over each. `fact-0` commits a fact to a branch with no
-  layer, and `stored-n-lean`, `derived-n-lean` and `chained-n-lean` read
+  layer, `stored-0`, `derived-0` and `chained-0` read one whose primary
+  holds the 200 rules, and `stored-n-lean`, `derived-n-lean` and `chained-n-lean` read
   where the primary holds no rules. `none` turns fetching
   ahead off everywhere else; here each phase also runs with it on
   (`stored-n-ahead`), since a change can shorten one and lengthen the
