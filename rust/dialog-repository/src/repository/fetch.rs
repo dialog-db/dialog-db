@@ -34,8 +34,8 @@ use std::sync::Arc;
 
 use std::task::{Context, Poll};
 
-use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use dialog_corpus::{Extent, FetchBudget, Likelihood, PreloadQueue, PreloadRequest};
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -57,8 +57,7 @@ type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + 'a>>;
 /// kept beside it so a driver that ends before the walk does can hand
 /// the description back to the queue.
 struct Job<'a> {
-    selector: Arc<Selector<Constrained>>,
-    likelihood: Likelihood,
+    request: Arc<PreloadRequest>,
     walk: FetchFuture<'a>,
 }
 
@@ -132,9 +131,10 @@ where
             if !likely_spare && !maybe_spare {
                 return started;
             }
-            let Some((selector, likelihood)) = self.queue.next(likely_spare, maybe_spare) else {
+            let Some(request) = self.queue.next(likely_spare, maybe_spare) else {
                 return started;
             };
+            let likelihood = request.likelihood;
             match likelihood {
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
@@ -145,20 +145,22 @@ where
                 .get_or_insert_with(|| Routes::of(self.env))
                 .clone();
             let env = self.env;
-            let selector = Arc::new(selector);
-            let walked = selector.clone();
+            let request = Arc::new(request);
+            let walked = request.clone();
             let future = async move {
-                for source in sources {
-                    // Warming is advisory: an error ends this source's
-                    // walk silently, and the demand read that actually
-                    // needs the data owns the failure.
-                    let _ = warm_source(source, &routes, env, &walked, likelihood).await;
-                }
+                // Every line is walked at once: a read needs the first row
+                // of each before it answers any.
+                // Warming is advisory: an error ends its source's walk
+                // silently, and the demand read that actually needs the
+                // data owns the failure.
+                let walks = sources
+                    .into_iter()
+                    .map(|source| warm_source(source, &routes, env, &walked));
+                join_all(walks).await;
                 likelihood
             };
             self.inflight.push(Job {
-                selector,
-                likelihood,
+                request,
                 walk: Box::pin(future),
             });
             started = true;
@@ -216,17 +218,10 @@ where
 impl<S> Drop for Driven<'_, S> {
     fn drop(&mut self) {
         for job in mem::take(&mut self.inflight) {
-            let Job {
-                selector,
-                likelihood,
-                walk,
-            } = job;
-            // The walk holds the other reference to the selector.
+            let Job { request, walk } = job;
+            // The walk holds the other reference to the request.
             drop(walk);
-            self.queue.preload(PreloadRequest {
-                selector: Arc::unwrap_or_clone(selector),
-                likelihood,
-            });
+            self.queue.preload(Arc::unwrap_or_clone(request));
         }
     }
 }
@@ -274,8 +269,7 @@ async fn warm_source(
     source: Source,
     routes: &Routes,
     env: &Erased,
-    selector: &Selector<Constrained>,
-    likelihood: Likelihood,
+    request: &PreloadRequest,
 ) -> Result<(), DialogSearchTreeError> {
     let view = source.as_view();
     let Some(root) = view.root() else {
@@ -292,11 +286,18 @@ async fn warm_source(
     drop(tracing::trace_span!("warm_walk"));
     let storage: &dyn TreeEnv = env;
     // Every load the walk performs is ranked at the hint's likelihood.
-    let tree = Index::at(view.subject(), NodeHash::from(root)).ranked(likelihood.into());
+    let tree = Index::at(view.subject(), NodeHash::from(root)).ranked(request.likelihood.into());
 
     let manifest = tree.manifest(&storage).await?;
-    let range = selector_range(selector, &manifest);
-    let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
+    let range = selector_range(&request.selector, &manifest);
+    let (first, last) = (
+        range.start().as_ref().to_vec(),
+        range.end().as_ref().to_vec(),
+    );
+    let scope = match request.extent {
+        Extent::Whole => vec![first..=last],
+        Extent::Edges => vec![first.clone()..=first, last.clone()..=last],
+    };
 
     let visits = tree.traverse_available_within(&storage, &scope);
     futures_util::pin_mut!(visits);
@@ -331,6 +332,8 @@ mod tests {
     use dialog_capability::Provider;
     use dialog_capability::{Capability, Subject};
     use dialog_common::{Held, Holdings, Holds};
+    use dialog_corpus::Selector;
+    use dialog_corpus::selector::Constrained;
     use dialog_corpus::tree::CorpusCache;
     use dialog_corpus::tree::CorpusExt as _;
     use dialog_corpus::{
@@ -488,6 +491,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("right/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -546,6 +550,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("right/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -656,6 +661,7 @@ mod tests {
             let listening = Provider::<Preload>::execute(
                 &env,
                 PreloadRequest {
+                    extent: Extent::Whole,
                     selector: selector(attribute),
                     likelihood: Likelihood::Likely,
                 },
@@ -816,6 +822,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("b/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -1261,6 +1268,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector(attribute),
                 likelihood: Likelihood::Likely,
             },

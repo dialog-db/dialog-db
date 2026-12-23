@@ -116,11 +116,24 @@ impl From<Likelihood> for dialog_common::Priority {
     }
 }
 
+/// How much of a selector's range a [`PreloadRequest`] wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Extent {
+    /// Every block of it: the reader is known to read it all.
+    Whole,
+    /// The blocks holding its first key and its last, which every reader
+    /// of the range starts from and its size is estimated by. A short
+    /// range lies in them.
+    Edges,
+}
+
 /// A hint that a selector's blocks should replicate ahead of demand.
 #[derive(Debug, Clone)]
 pub struct PreloadRequest {
     /// The selector whose backing blocks are wanted.
     pub selector: Selector<Constrained>,
+    /// How much of the selector's range is wanted.
+    pub extent: Extent,
     /// How the request ranks against other speculative work.
     pub likelihood: Likelihood,
 }
@@ -204,11 +217,12 @@ struct QueueState {
 }
 
 /// One rank's pending hints, in arrival order, with one entry per
-/// selector: a hint for a range already pending is not a second job.
+/// selector and extent: a hint for a range already pending is not a second
+/// job.
 #[derive(Debug, Default)]
 struct Rank {
-    order: VecDeque<Selector<Constrained>>,
-    pending: HashSet<Selector<Constrained>>,
+    order: VecDeque<(Selector<Constrained>, Extent)>,
+    pending: HashSet<(Selector<Constrained>, Extent)>,
 }
 
 impl Rank {
@@ -217,16 +231,16 @@ impl Rank {
     }
 
     /// Enqueue unless the selector is already pending.
-    fn push(&mut self, selector: Selector<Constrained>) {
-        if self.pending.insert(selector.clone()) {
-            self.order.push_back(selector);
+    fn push(&mut self, range: (Selector<Constrained>, Extent)) {
+        if self.pending.insert(range.clone()) {
+            self.order.push_back(range);
         }
     }
 
-    fn pop(&mut self) -> Option<Selector<Constrained>> {
-        let selector = self.order.pop_front()?;
-        self.pending.remove(&selector);
-        Some(selector)
+    fn pop(&mut self) -> Option<(Selector<Constrained>, Extent)> {
+        let range = self.order.pop_front()?;
+        self.pending.remove(&range);
+        Some(range)
     }
 }
 
@@ -297,7 +311,7 @@ impl PreloadQueue {
         if rank.len() >= PENDING_LIMIT {
             rank.pop();
         }
-        rank.push(request.selector);
+        rank.push((request.selector, request.extent));
         true
     }
 
@@ -309,17 +323,20 @@ impl PreloadQueue {
 
     /// Dequeue the next hint whose rank has spare capacity: `Likely`
     /// drains before `Maybe`.
-    pub fn next(
-        &self,
-        likely_spare: bool,
-        maybe_spare: bool,
-    ) -> Option<(Selector<Constrained>, Likelihood)> {
+    pub fn next(&self, likely_spare: bool, maybe_spare: bool) -> Option<PreloadRequest> {
         let mut state = self.state.lock();
-        if likely_spare && let Some(selector) = state.likely.pop() {
-            return Some((selector, Likelihood::Likely));
+        let request = |likelihood| {
+            move |(selector, extent)| PreloadRequest {
+                selector,
+                extent,
+                likelihood,
+            }
+        };
+        if likely_spare && let Some(range) = state.likely.pop() {
+            return Some(request(Likelihood::Likely)(range));
         }
-        if maybe_spare && let Some(selector) = state.maybe.pop() {
-            return Some((selector, Likelihood::Maybe));
+        if maybe_spare && let Some(range) = state.maybe.pop() {
+            return Some(request(Likelihood::Maybe)(range));
         }
         None
     }
@@ -339,6 +356,7 @@ mod tests {
     fn hint(attribute: &str, likelihood: Likelihood) -> PreloadRequest {
         PreloadRequest {
             selector: selector(attribute),
+            extent: Extent::Whole,
             likelihood,
         }
     }
@@ -351,14 +369,18 @@ mod tests {
         assert!(queue.preload(hint("a/b", Likelihood::Maybe)));
         assert!(queue.preload(hint("c/d", Likelihood::Likely)));
 
-        let (_, rank) = queue.next(true, true).expect("two hints pending");
-        assert_eq!(rank, Likelihood::Likely, "likely rank drains first");
+        let first = queue.next(true, true).expect("two hints pending");
+        assert_eq!(
+            first.likelihood,
+            Likelihood::Likely,
+            "likely rank drains first"
+        );
         assert!(
             queue.next(false, false).is_none(),
             "no capacity, no dequeue"
         );
-        let (_, rank) = queue.next(true, true).expect("one hint pending");
-        assert_eq!(rank, Likelihood::Maybe);
+        let second = queue.next(true, true).expect("one hint pending");
+        assert_eq!(second.likelihood, Likelihood::Maybe);
         assert!(queue.next(true, true).is_none());
     }
 
@@ -391,7 +413,7 @@ mod tests {
         assert!(queue.preload(hint("a/b", Likelihood::Maybe)));
         assert_eq!(queue.pending(), 2, "one per selector per rank");
 
-        let (first, _) = queue.next(true, false).expect("the likely hint");
+        let first = queue.next(true, false).expect("the likely hint").selector;
         assert_eq!(first, selector("a/b"));
         assert!(
             queue.next(true, false).is_none(),
@@ -414,7 +436,7 @@ mod tests {
             assert!(queue.preload(hint(&format!("later/attr{index}"), Likelihood::Likely)));
         }
         assert_eq!(queue.pending(), PENDING_LIMIT, "the rank stays bounded");
-        let (front, _) = queue.next(true, true).expect("hints pending");
+        let front = queue.next(true, true).expect("hints pending").selector;
         assert_eq!(
             front,
             selector("later/attr0"),

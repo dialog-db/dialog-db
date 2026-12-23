@@ -12,9 +12,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
-    sort_key,
+    Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, FactStream, FactView, LayerIndex,
+    Layered, Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -2676,6 +2676,29 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Hint the blocks that the facts of each relation `concept` reads
+    /// start and end in. They are read once the rules of the relations are
+    /// known, whatever those are, and so are asked for beside the rules
+    /// and not a round trip after them.
+    ///
+    /// For what the rules of a read reach. The read itself names its own
+    /// facts, by the entity or value it is bound to.
+    async fn foretell_edges(&self, concept: &ConceptDescriptor) {
+        for (_, field) in concept.with().iter() {
+            let Some(the) = field.the().attribute() else {
+                continue;
+            };
+            let hint = PreloadRequest {
+                selector: Selector::new().the(the),
+                extent: Extent::Edges,
+                likelihood: Likelihood::Likely,
+            };
+            if !Provider::<Preload>::execute(self, hint).await {
+                return;
+            }
+        }
+    }
+
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit indexing it: discovery
     /// alone, no body read. Cached per (key, head); a head move
@@ -4588,6 +4611,7 @@ impl<'a> QueryEnv<'a> {
             // Where several fail, the answer is the first concept's error,
             // not the first to arrive.
             let resolved = join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
+                self.foretell_edges(&descriptor).await;
                 // The analysis reads premises and never plans, so
                 // these bundles share the root's cache rather than
                 // allocating one each.

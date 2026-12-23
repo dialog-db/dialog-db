@@ -8,12 +8,16 @@ use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
+#[cfg(target_arch = "wasm32")]
+use std::time::Duration;
 
 use dialog_capability::{Command, Provider, Resume, Subject};
+#[cfg(target_arch = "wasm32")]
+use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
@@ -458,21 +462,74 @@ struct Rounds {
     /// The rounds answered.
     answered: u64,
     /// The fetches of the round not answered yet.
-    open: usize,
-    /// Those of them whose block has arrived.
-    arrived: usize,
+    open: Vec<Arc<InTransit>>,
+}
+
+impl Rounds {
+    /// Whether the block of every fetch of the round is here.
+    fn full(&self) -> bool {
+        self.open.iter().all(|fetch| fetch.here())
+    }
+}
+
+/// One fetch of a round, and what is known of its block.
+#[derive(Debug, Default)]
+struct InTransit {
+    /// The reader took the block and waits for the round.
+    taken: AtomicBool,
+    /// Something arrived for the fetch since it was last looked into. The
+    /// stream that started a fetch may leave it for a while to read
+    /// elsewhere first, and the block does not wait for that.
+    woken: AtomicBool,
+}
+
+impl InTransit {
+    fn here(&self) -> bool {
+        self.taken.load(Ordering::SeqCst) || self.woken.load(Ordering::SeqCst)
+    }
+}
+
+/// Wakes whoever polls a fetch, and notes that it was woken.
+struct Arrival {
+    fetch: Arc<InTransit>,
+    reader: Waker,
+}
+
+impl Wake for Arrival {
+    fn wake(self: Arc<Self>) {
+        self.fetch.woken.store(true, Ordering::SeqCst);
+        self.reader.wake_by_ref();
+    }
 }
 
 /// How often a full round is looked at again before it is answered: a
 /// fetch the work beside it issues meanwhile belongs to it. Polls, so
 /// what a slow machine does between two of them does not count.
+#[cfg(not(target_arch = "wasm32"))]
 const SETTLED: usize = 64;
+/// How often a full round is looked at again before it is answered. Each
+/// look waits for a turn of the browser's event loop, some milliseconds, so
+/// fewer of them give the work beside the round its time.
+#[cfg(target_arch = "wasm32")]
+const SETTLED: usize = 8;
+
+/// Let everything else run once before the round is looked at again.
+///
+/// In a browser a block arrives on the event loop, which does not turn
+/// while a task only yields: a round that did would wait for ever for the
+/// fetches beside it.
+async fn look_away() {
+    #[cfg(not(target_arch = "wasm32"))]
+    yield_once().await;
+    #[cfg(target_arch = "wasm32")]
+    sleep(Duration::ZERO).await;
+}
 
 /// One fetch of a round, taken out of it when it is dropped unanswered.
 struct InRound<'a> {
     rounds: &'a Mutex<Rounds>,
     round: u64,
-    arrived: bool,
+    fetch: Arc<InTransit>,
 }
 
 impl<'a> InRound<'a> {
@@ -481,40 +538,55 @@ impl<'a> InRound<'a> {
         if !state.held {
             return None;
         }
-        state.open += 1;
+        let fetch = Arc::new(InTransit::default());
+        state.open.push(fetch.clone());
         let round = state.answered;
         drop(state);
         Some(Self {
             rounds,
             round,
-            arrived: false,
+            fetch,
         })
     }
 
-    /// Wait until every fetch of the round has arrived and no other joins
-    /// it.
-    async fn answered(mut self) {
-        self.rounds.lock().arrived += 1;
-        self.arrived = true;
-        let (mut settled, mut full) = (0, 0);
+    /// Run the fetch, and give its answer once every fetch of the round
+    /// has arrived and no other joins it.
+    async fn answered<T>(self, answer: impl Future<Output = T>) -> T {
+        let mut answer = pin!(answer);
+        let output = poll_fn(|context| {
+            self.fetch.woken.store(false, Ordering::SeqCst);
+            let arrival = Waker::from(Arc::new(Arrival {
+                fetch: self.fetch.clone(),
+                reader: context.waker().clone(),
+            }));
+            answer.as_mut().poll(&mut Context::from_waker(&arrival))
+        })
+        .await;
+        self.fetch.taken.store(true, Ordering::SeqCst);
+        self.closed().await;
+        output
+    }
+
+    async fn closed(&self) {
+        let (mut settled, mut joined) = (0, 0);
         loop {
             {
                 let mut state = self.rounds.lock();
                 if state.answered != self.round {
                     return;
                 }
-                if state.arrived == state.open && state.open == full {
+                if state.full() && state.open.len() == joined {
                     settled += 1;
                 } else {
-                    (settled, full) = (0, state.open);
+                    (settled, joined) = (0, state.open.len());
                 }
                 if settled == SETTLED {
                     state.answered += 1;
-                    (state.open, state.arrived) = (0, 0);
+                    state.open.clear();
                     return;
                 }
             }
-            yield_once().await;
+            look_away().await;
         }
     }
 }
@@ -523,8 +595,7 @@ impl Drop for InRound<'_> {
     fn drop(&mut self) {
         let mut state = self.rounds.lock();
         if state.answered == self.round {
-            state.open -= 1;
-            state.arrived -= usize::from(self.arrived);
+            state.open.retain(|fetch| !Arc::ptr_eq(fetch, &self.fetch));
         }
     }
 }
@@ -766,10 +837,11 @@ impl<P> Counting<P> {
             true => InRound::open(&self.rounds),
             false => None,
         };
-        let output = self.inner.execute(input).await;
-        if let Some(round) = round {
-            round.answered().await;
-        }
+        let answer = self.inner.execute(input);
+        let output = match round {
+            Some(round) => round.answered(answer).await,
+            None => answer.await,
+        };
         gauge.lock().current -= 1;
         if name == type_name::<crate::Hydrate>()
             && let Some(Ok(Some(block))) =
