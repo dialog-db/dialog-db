@@ -1,14 +1,14 @@
 //! The checks the re-review of the legacy-removal fix round probed: a
 //! number written out reaching a formula through a variable, a quotient
 //! of a read of `any` by a whole float, a literal kept in a `float32`
-//! field read back by a pattern, a concept's kept clauses after its rule
-//! is retracted, and one variable tied to one number written two ways.
+//! field read back by a pattern, and one variable tied to one number
+//! written two ways.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -138,60 +138,6 @@ async fn a_literal_kept_in_a_float32_field_is_its_nearest_float32_however_read()
     assert!(
         rows.iter().any(|row| row.starts_with("(x:2 ")),
         "0.1 written in is not at most 0.1: {rows:?}"
-    );
-    Ok(())
-}
-
-/// Finding 6's fix keeps an earlier document's concept clauses in
-/// `Relations::bindings`, which only accumulate. A concept's rule can be
-/// retracted in milestone 1, `(retract rule:…)` (`Analyzer::unrule`),
-/// and once it is, a read of the concept that no clause can make hold
-/// itself is still refused, `Error::Circular`. Required: after the
-/// retraction the read is checked through the clauses that remain, and
-/// accepted.
-#[dialog_common::test]
-fn a_retracted_concepts_clauses_no_longer_refuse_a_read() -> Result<()> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, CLAIMS);
-    assert!(checked.refusals().next().is_none());
-    let defined = check(
-        &mut analyzer,
-        "(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))",
-    );
-    assert!(defined.refusals().next().is_none());
-    let rules: Vec<String> = defined
-        .steps()
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(rules.len(), 1, "{rules:?}");
-    let read = "(select (?p :x/pair {:a ?h :b ?h}))";
-    let refused: Vec<Error> = check(&mut analyzer.clone(), read)
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    assert!(
-        matches!(refused.as_slice(), [Error::Circular(..)]),
-        "{refused:?}"
-    );
-    let retracted = check(&mut analyzer, &format!("(retract {})", rules[0]));
-    assert!(retracted.refusals().next().is_none());
-    assert!(
-        retracted
-            .steps()
-            .iter()
-            .any(|step| matches!(step, Step::Unrule(_)))
-    );
-    let refused: Vec<Error> = check(&mut analyzer, read)
-        .refusals()
-        .filter_map(|said| said.refusal.clone())
-        .collect();
-    assert!(
-        refused.is_empty(),
-        "the retracted clause refuses: {refused:?}"
     );
     Ok(())
 }

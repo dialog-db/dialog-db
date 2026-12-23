@@ -242,7 +242,10 @@ fn read(
     let is = cell("is")?;
     Ok(vec![Premise::Fact(Box::new(Fact {
         layer: match cells.get("in") {
-            Some(layer) => term(layer)?,
+            Some(layer) => match term(layer)? {
+                Syntax::Blank => super::primitive::every(),
+                layer => layer,
+            },
             None => Syntax::Blank,
         },
         selector: selector(
@@ -547,7 +550,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             let mut cells = Map::new();
             cells.insert("of".into(), value(&fact.of)?);
             cells.insert("is".into(), value(is)?);
-            if fact.layer != Syntax::Blank {
+            if fact.layer == super::primitive::every() {
+                cells.insert("in".into(), value(&Syntax::Blank)?);
+            } else if fact.layer != Syntax::Blank {
                 cells.insert("in".into(), value(&fact.layer)?);
             }
             if let Some(deduced) = &fact.deduced {

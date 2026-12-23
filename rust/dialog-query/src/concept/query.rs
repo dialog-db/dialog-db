@@ -19,6 +19,7 @@ pub use rules::{ConceptRules, Exact, Installed};
 use std::fmt;
 
 use crate::attribute::The;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
@@ -32,9 +33,9 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::within::{LAYER, Within};
 use crate::rule::write::Elect;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
-use crate::selection::{Selection, Standing};
+use crate::selection::{Layers, Selection, Standing};
 use crate::selective::{Ranking, Selective};
-use crate::source::SelectRules;
+use crate::source::{LeaveOut, SelectRules, Unplaced};
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
@@ -52,7 +53,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
-use std::iter;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1095,7 +1095,8 @@ impl ConceptQuery {
                 // never runs.
                 let table = match rules.continuation() {
                     Some(continuation) => {
-                        Box::pin(continuation.rows(&app.predicate, analysis, env, &descent)).await?
+                        Box::pin(continuation.rows(&app.predicate, analysis, env, &descent))
+                            .await?
                     }
                     None => {
                         Box::pin(fixpoint::evaluate_within(&app.predicate, analysis, env, &descent))
@@ -1116,9 +1117,7 @@ impl ConceptQuery {
                     let mut matched = false;
                     for answer in table.iter() {
                         if let Some(mut merged) = exact_join(&input, &app.terms, &answer.row, unseeded_of(narrowing.as_deref()))? {
-                            if let Some(standing) = &answer.standing {
-                                fixpoint::cite(&mut merged, &app.terms, &answer.row, standing);
-                            }
+                            fixpoint::cite(&mut merged, &app.terms, answer);
                             matched = true;
                             yield merged;
                         }
@@ -1140,7 +1139,7 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+            let mut reduced: Vec<Folded> = Vec::new();
             for rule in rules.reducing() {
                 reduced.extend(reduce_rows(rule, &app.terms, env, &descent).await?);
             }
@@ -1239,7 +1238,8 @@ impl ConceptQuery {
                     let input = each?;
                     let mut matched = false;
                     for row in reduced.iter() {
-                        if let Some(merged) = exact_join(&input, &app.terms, &row.row, unseeded_of(exact.as_deref()))? {
+                        if let Some(mut merged) = exact_join(&input, &app.terms, &row.row, unseeded_of(exact.as_deref()))? {
+                            merged.read_from_each(&row.layers);
                             matched = true;
                             yield merged;
                         }
@@ -1265,7 +1265,16 @@ impl ConceptQuery {
                     .map_ok(move |input| {
                         let rows: Vec<Result<Match, EvaluationError>> = reduced
                             .iter()
-                            .filter_map(|row| exact_join(&input, &terms, &row.row, &unseeded).transpose())
+                            .filter_map(|row| {
+                                let joined = exact_join(&input, &terms, &row.row, &unseeded);
+                                let joined = joined.map(|joined| {
+                                    joined.map(|mut joined| {
+                                        joined.read_from_each(&row.layers);
+                                        joined
+                                    })
+                                });
+                                joined.transpose()
+                            })
                             .collect();
                         stream::iter(rows)
                     })
@@ -1684,7 +1693,7 @@ impl ConceptQuery {
     fn relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
-        reduced: Vec<fixpoint::Answer>,
+        reduced: Vec<Folded>,
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
@@ -1696,354 +1705,426 @@ impl ConceptQuery {
     {
         let app = self;
         try_stream! {
-            let mut rows = Box::pin(rows);
-            let Some(first) = rows.next().await else {
-                return;
-            };
-            let first = first?;
-            // The plan of the rules as they are, made when an input first
-            // reads them so: a read whose every input names a layer reads
-            // only the rules rewritten within it.
-            let mut stored: Option<Arc<Disjunction>> = None;
-            // The layer the field reads, and whether a read asks if a fact
-            // was deduced or its cause: a deduced candidate knows its
-            // layer, and is narrowed or bound by it as a stored one is by
-            // its scan. `None` for a read asking none of them, which
-            // narrows and binds nothing more than it did before layers.
-            let reads = Reads::of(&app);
-            let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
-            // A read naming a layer evaluates the rules within it, by a
-            // plan made when an input first asks for that layer, or for
-            // each ([`ConceptRules::within_layer`]).
-            let mut within: Vec<(Within, ConceptRules, Arc<Disjunction>)> = Vec::new();
-            // A value the rule joins with a read of another number type is
-            // read through the relation's own type, elected among as that
-            // type reads it, and kept where it is the caller's number
-            // ([`exact_number`]), as a scan of the relation keeps it.
-            let unseeded = unseeded_of(narrowing.as_deref()).to_vec();
-            let alone = narrowing.as_deref().is_some_and(ConceptNarrowing::reads_value_alone);
-            let widen = app.widens();
-            let lens = lens(&app.terms).filter(|_| !alone);
-            let declared = declared(&app.predicate);
-            let election = match app.predicate.attribute_field() {
-                Some((_, field)) => Election::of(field),
-                None => Election::plain(Cardinality::One),
-            };
-            let this_term = app.terms.get("this").cloned();
-            let key_operand = entry_key();
-            let key_term = app
-                .predicate
-                .attribute_field()
-                .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
-                .and_then(|_| app.terms.get(key_operand).cloned());
-            let relation_name = || {
-                app.predicate
-                    .attribute_field()
-                    .map(|(_, field)| field.the().to_string())
-                    .unwrap_or_default()
-            };
-            // Which conjunction of the plan reads the stored claims; each
-            // other is an installed head's, whose write may spell a layer.
-            let stored_first = rules.plans_implicit();
-            // A read of every candidate, or one picking among them itself,
-            // elects as it says and not as the relation does.
-            let mut electors = match ranking.is_none() && election.elects() {
-                true => Electors::of(&rules, [&declared, &lens]),
-                false => Electors::default(),
-            };
+                    let mut rows = Box::pin(rows);
+                    let Some(first) = rows.next().await else {
+                        return;
+                    };
+                    let first = first?;
+                    // The plan of the rules as they are, made when an input first
+                    // reads them so: a read whose every input names a layer reads
+                    // only the rules rewritten within it.
+                    let mut stored: Option<Arc<Disjunction>> = None;
+                    // The layer the field reads, and whether a read asks if a fact
+                    // was deduced or its cause: a deduced candidate knows its
+                    // layer, and is narrowed or bound by it as a stored one is by
+                    // its scan. `None` for a read asking none of them, which
+                    // narrows and binds nothing more than it did before layers.
+                    let reads = Reads::of(&app);
+                    let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
+                    // A read naming a layer evaluates the rules within it, by a
+                    // plan made when an input first asks for that layer, or for
+                    // each ([`ConceptRules::within_layer`]).
+                    let mut within: Vec<(Within, ConceptRules, Arc<Disjunction>)> = Vec::new();
+                    // A value the rule joins with a read of another number type is
+                    // read through the relation's own type, elected among as that
+                    // type reads it, and kept where it is the caller's number
+                    // ([`exact_number`]), as a scan of the relation keeps it.
+                    let unseeded = unseeded_of(narrowing.as_deref()).to_vec();
+                    let alone = narrowing.as_deref().is_some_and(ConceptNarrowing::reads_value_alone);
+                    let widen = app.widens();
+                    let lens = lens(&app.terms).filter(|_| !alone);
+                    let declared = declared(&app.predicate);
+                    let election = match app.predicate.attribute_field() {
+                        Some((_, field)) => Election::of(field),
+                        None => Election::plain(Cardinality::One),
+                    };
+                    let this_term = app.terms.get("this").cloned();
+                    let key_operand = entry_key();
+                    let key_term = app
+                        .predicate
+                        .attribute_field()
+                        .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
+                        .and_then(|_| app.terms.get(key_operand).cloned());
+                    let relation_name = || {
+                        app.predicate
+                            .attribute_field()
+                            .map(|(_, field)| field.the().to_string())
+                            .unwrap_or_default()
+                    };
+                    // Which conjunction of the plan reads the stored claims; each
+                    // other is an installed head's, whose write may spell a layer.
+                    let stored_first = rules.plans_implicit();
+                    // A read of every candidate, or one picking among them
+                    // itself, elects as it says and not as the relation does.
+                    let electors = match ranking.is_none() && election.elects() {
+                        true => Electors::of(&rules, [&declared, &lens]),
+                        false => Electors::default(),
+                    };
 
-            // The survivors of an election no input row informed: an input
-            // binding none of the query's variables asks the same question
-            // as every other such input, so it is answered once.
-            let mut unconditional: Option<Vec<Candidate>> = None;
+                    // The survivors of an election no input row informed: an input
+                    // binding none of the query's variables asks the same question
+                    // as every other such input, so it is answered once.
+                    let mut unconditional: Option<Vec<Candidate>> = None;
 
-            let rows = stream::once(async { Ok(first) }).chain(rows);
-            for await input in rows {
-                let input = input?;
-                let independent = app
-                    .terms
-                    .iter()
-                    .all(|(_, term)| term.name().is_none() || !input.contains(term));
-                if independent && let Some(survivors) = &unconditional {
-                    if survivors.is_empty() && widen {
-                        let row = widened(&input, &app.terms)?;
-                        if let Some(row) = row {
-                            yield row;
+                    let rows = stream::once(async { Ok(first) }).chain(rows);
+                    for await input in rows {
+                        let input = input?;
+                        let independent = app
+                            .terms
+                            .iter()
+                            .all(|(_, term)| term.name().is_none() || !input.contains(term));
+                        if independent && let Some(survivors) = &unconditional {
+                            if survivors.is_empty() && widen {
+                                let row = widened(&input, &app.terms)?;
+                                if let Some(row) = row {
+                                    yield row;
+                                }
+                                continue;
+                            }
+                            for candidate in survivors.clone() {
+                                if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
+                                    yield merged;
+                                }
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    for candidate in survivors.clone() {
-                        if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
-                            yield merged;
-                        }
-                    }
-                    continue;
-                }
-                // The entity the caller bound, if any: a constant, or a
-                // variable an earlier premise bound.
-                let entity: Option<Value> = match &this_term {
-                    Some(Term::Constant(value)) => Some(value.clone()),
-                    Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
-                        input.value_of(name).cloned()
-                    }
-                    _ => None,
-                };
-                // The key of the entry the caller asks for, if any: a
-                // head concluding the entry at another text key derives
-                // nothing for it, and its body is not evaluated.
-                let asked_key: Option<Value> = match &key_term {
-                    Some(Term::Constant(value)) => Some(value.clone()),
-                    Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
-                        input.value_of(name).cloned()
-                    }
-                    _ => None,
-                };
+                        // The entity the caller bound, if any: a constant, or a
+                        // variable an earlier premise bound.
+                        let entity: Option<Value> = match &this_term {
+                            Some(Term::Constant(value)) => Some(value.clone()),
+                            Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
+                                input.value_of(name).cloned()
+                            }
+                            _ => None,
+                        };
+                        // The key of the entry the caller asks for, if any: a
+                        // head concluding the entry at another text key derives
+                        // nothing for it, and its body is not evaluated.
+                        let asked_key: Option<Value> = match &key_term {
+                            Some(Term::Constant(value)) => Some(value.clone()),
+                            Some(term @ Term::Variable { name: Some(name), .. }) if input.contains(term) => {
+                                input.value_of(name).cloned()
+                            }
+                            _ => None,
+                        };
 
-                // What the read asks of this input's candidates: a read
-                // asking for one layer, or binding each, evaluates the
-                // rules within that layer.
-                let asked = reads.as_deref().map(|reads| reads.asked(&input));
-                let reading = asked.as_ref().and_then(|asked| match &asked.named {
-                    Some(layer) => Some(Within::Layer(layer.clone())),
-                    None => asked.by_layer.then_some(Within::Each),
-                });
-                let in_layer = reading.is_some();
-                let (planned, conjunctions) = match reading {
-                    Some(reading) => {
-                        let at = match within.iter().position(|(read, _, _)| *read == reading) {
-                            Some(at) => at,
+                        // What the read asks of this input's candidates: a read
+                        // asking for one layer, or binding each, evaluates the
+                        // rules within that layer.
+                        let asked = reads.as_deref().map(|reads| reads.asked(&input));
+                        let reading = asked.as_ref().and_then(|asked| match &asked.named {
+                            Some(layer) => Some(Within::Layer(layer.clone())),
+                            None if asked.by_place => Some(Within::Places),
+                            None => asked.by_layer.then_some(Within::Each),
+                        });
+                        let in_layer = !matches!(reading, None | Some(Within::Places));
+                        let (planned, conjunctions) = match reading {
+                            Some(reading) => {
+                                let at = match within.iter().position(|(read, _, _)| *read == reading) {
+                                    Some(at) => at,
+                                    None => {
+                                        let layered = rules.within_layer(&reading)?;
+                                        let plan = narrow_arc_disjunction(
+                                            layered.plan(&app.seeds(true), &input),
+                                            narrowing.as_deref(),
+                                        );
+                                        within.push((reading, layered, plan));
+                                        within.len() - 1
+                                    }
+                                };
+                                let (_, layered, plan) = &within[at];
+                                (layered, plan.conjunctions())
+                            }
                             None => {
-                                let layered = rules.within_layer(&reading)?;
-                                let plan = narrow_arc_disjunction(
-                                    layered.plan(&app.seeds(true), &input),
-                                    narrowing.as_deref(),
-                                );
-                                within.push((reading, layered, plan));
-                                within.len() - 1
+                                let plan = stored.get_or_insert_with(|| {
+                                    narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref())
+                                });
+                                (&rules, plan.conjunctions())
                             }
                         };
-                        let (_, layered, plan) = &within[at];
-                        (layered, plan.conjunctions())
-                    }
-                    None => {
-                        let plan = stored.get_or_insert_with(|| {
-                            narrow_arc_disjunction(rules.plan(&app.seeds(true), &input), narrowing.as_deref())
-                        });
-                        (&rules, plan.conjunctions())
-                    }
-                };
-                let mut candidates: Vec<Candidate> = Vec::new();
-                electors.ranks.clear();
-                for (index, conjunction) in conjunctions.into_iter().enumerate() {
-                    // The installed head this conjunction evaluates, if it
-                    // is not the stored scan's.
-                    let head = match (stored_first, index) {
-                        (true, 0) => None,
-                        (true, at) => Some(at - 1),
-                        (false, at) => Some(at),
-                    };
-                    match conjunction.steps.as_slice() {
-                        [Plan::Recall(_, recall)] => {
-                            if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
-                                && !key.same_number(asked)
+                        let mut candidates: Vec<Candidate> = Vec::new();
+                        // The deductions of this input that lie in no one layer,
+                        // which a read asking for the layer leaves out.
+                        let mut left_out: BTreeSet<Unplaced> = BTreeSet::new();
+                        // Those of them that hold within every layer all the same
+                        // (a body reading each layer), which are elected among
+                        // before they are left out.
+                        let mut nowhere: Vec<(Candidate, Unplaced)> = Vec::new();
+                        for (index, conjunction) in conjunctions.into_iter().enumerate() {
+                            // The installed head this conjunction evaluates, if it
+                            // is not the stored scan's.
+                            let head = match (stored_first, index) {
+                                (true, 0) => None,
+                                (true, at) => Some(at - 1),
+                                (false, at) => Some(at),
+                            };
+                            let unbound = head.is_some_and(|at| planned.unbound(at));
+                            match conjunction.steps.as_slice() {
+                                [Plan::Recall(_, recall)] => {
+                                    if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
+                                        && !key.same_number(asked)
+                                    {
+                                        continue;
+                                    }
+                                    // A head whose entity is a constant reads the
+                                    // free run, and keeps the rows of the entity
+                                    // asked for.
+                                    let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
+                                    let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                                    for (index, row) in shared.iter().enumerate() {
+                                        let read = |term: &Term<Any>| match row.lookup(term) {
+                                            Ok(Binding::Present(value)) => Some(value),
+                                            _ => None,
+                                        };
+                                        // A head is about an entity, and an
+                                        // entry's key is a text.
+                                        let Some(this @ Value::Entity(_)) = read(&recall.entity) else {
+                                            continue;
+                                        };
+                                        // A seeded run's rows are the entity's; only
+                                        // the free run of a constant entity is
+                                        // matched against the entity asked for.
+                                        if seeded.is_none()
+                                            && entity.as_ref().is_some_and(|asked| {
+                                                asked.identity_key() != this.identity_key()
+                                            })
+                                        {
+                                            continue;
+                                        }
+                                        let Some(value) = read(&recall.value) else { continue };
+                                        let key = match &recall.key {
+                                            Some(operand) => match read(operand) {
+                                                Some(key @ Value::String(_)) => Some(key),
+                                                _ => continue,
+                                            },
+                                            None => None,
+                                        };
+                                        let mut standing = recall
+                                            .value
+                                            .name()
+                                            .and_then(|name| row.standing_of(name))
+                                            .or_else(|| row.standing());
+                                        let spelled = spelled_layer(recall.layer.as_deref(), row);
+                                        let unbound = unbound && spelled.is_none();
+                                        let placed = match within_layer(in_layer, &spelled, row) {
+                                            Some(layer) => Ok(primary_as_none(Some(layer))),
+                                            None => candidate_layer(spelled, row.layers().as_slice(), asks_layer),
+                                        };
+                                        let layer = placed.as_ref().ok().copied().flatten();
+                                        lie_in(&mut standing, layer);
+                                        let source = Source::Shared(shared.clone(), index);
+                                        let candidate = Candidate {
+                                            entity: encode_value_owned(&this),
+                                            source: electors.ranked(head, key.as_ref(), &value, source),
+                                            this,
+                                            value,
+                                            key,
+                                            standing,
+                                            layer,
+                                            deduced: true,
+                                            unbound,
+                                        };
+                                        if placed.is_ok() {
+                                            candidates.push(candidate);
+                                            continue;
+                                        }
+                                        let rule = head
+        .and_then(|at| planned.planned().nth(at))
+        .and_then(DeductiveRule::source_identity);
+                                        let unplaced = unplaced(rule, relation_name(), row.layers().as_slice());
+                                        match unbound {
+                                            true => nowhere.push((candidate, unplaced)),
+                                            false => {
+                                                left_out.insert(unplaced);
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    // Seeded with the caller's entity only: its
+                                    // value is tested after the election.
+                                    let seed = app.seeds(true);
+                                    let mut scoped = extract_parameters(&input, &seed)
+                                        .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                                    scoped.share();
+                                    let results: Vec<Match> = conjunction
+                                        .clone()
+                                        .evaluate_within(scoped.seed(), env, descent.clone())
+                                        .try_collect()
+                                        .await?;
+                                    // The layer an installed head's write spells,
+                                    // looked up once for all its rows.
+                                    let write_layer = head
+                                        .and_then(|at| planned.planned().nth(at))
+                                        .and_then(DeductiveRule::write_layer);
+                                    for row in results {
+                                        let Some(this) = row.value_of("this").cloned() else { continue };
+                                        let Some(value) = row.value_of(ConceptDescriptor::VALUE).cloned() else {
+                                            continue;
+                                        };
+                                        let key = row.value_of(key_operand).cloned();
+                                        if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
+                                            continue;
+                                        }
+                                        let mut standing = row
+                                            .standing_of(ConceptDescriptor::VALUE)
+                                            .or_else(|| row.standing());
+                                        // The stored scan's row lies where its claim
+                                        // was read from; a head's, where its write
+                                        // says, or where what it cites lies.
+                                        let mut unbound = unbound;
+                                        let placed = match head {
+                                            None => Ok(standing
+                                                .as_ref()
+                                                .and_then(|standing| primary_as_none(standing.layer))),
+                                            Some(_) => {
+                                                let spelled = spelled_layer(write_layer, &row);
+                                                unbound &= spelled.is_none();
+                                                let placed = match within_layer(in_layer, &spelled, &row) {
+                                                    Some(layer) => Ok(primary_as_none(Some(layer))),
+                                                    None => candidate_layer(spelled, row.layers().as_slice(), asks_layer),
+                                                };
+                                                lie_in(&mut standing, placed.as_ref().ok().copied().flatten());
+                                                placed
+                                            }
+                                        };
+                                        let unplaced = placed.is_err().then(|| {
+                                            let rule = head
+        .and_then(|at| planned.planned().nth(at))
+        .and_then(DeductiveRule::source_identity);
+                                            unplaced(rule, relation_name(), row.layers().as_slice())
+                                        });
+                                        let source = Source::Owned(row);
+                                        let candidate = Candidate {
+                                            entity: encode_value_owned(&this),
+                                            source: electors.ranked(head, key.as_ref(), &value, source),
+                                            this,
+                                            value,
+                                            key,
+                                            standing,
+                                            layer: placed.ok().flatten(),
+                                            deduced: head.is_some(),
+                                            unbound,
+                                        };
+                                        match unplaced {
+                                            None => candidates.push(candidate),
+                                            Some(unplaced) if unbound => nowhere.push((candidate, unplaced)),
+                                            Some(unplaced) => {
+                                                left_out.insert(unplaced);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for folded in &reduced {
+                            let row = &folded.row;
+                            let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
+                                continue;
+                            };
+                            if let Some(bound) = &entity
+                                && bound != this
                             {
                                 continue;
                             }
-                            // A head whose entity is a constant reads the
-                            // free run, and keeps the rows of the entity
-                            // asked for.
-                            let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
-                            let shared = recall.rows_for_within(seeded, env, &descent).await?;
-                            for (index, row) in shared.iter().enumerate() {
-                                let read = |term: &Term<Any>| match row.lookup(term) {
-                                    Ok(Binding::Present(value)) => Some(value),
-                                    _ => None,
-                                };
-                                // A head is about an entity, and an
-                                // entry's key is a text.
-                                let Some(this @ Value::Entity(_)) = read(&recall.entity) else {
-                                    continue;
-                                };
-                                // A seeded run's rows are the entity's; only
-                                // the free run of a constant entity is
-                                // matched against the entity asked for.
-                                if seeded.is_none()
-                                    && entity.as_ref().is_some_and(|asked| {
-                                        asked.identity_key() != this.identity_key()
-                                    })
-                                {
-                                    continue;
-                                }
-                                let Some(value) = read(&recall.value) else { continue };
-                                let key = match &recall.key {
-                                    Some(operand) => match read(operand) {
-                                        Some(key @ Value::String(_)) => Some(key),
-                                        _ => continue,
-                                    },
-                                    None => None,
-                                };
-                                let mut standing = recall
-                                    .value
-                                    .name()
-                                    .and_then(|name| row.standing_of(name))
-                                    .or_else(|| row.standing());
-                                let spelled = spelled_layer(recall.layer.as_deref(), row);
-                                let layer = match within_layer(in_layer, &spelled, row) {
-                                    Some(layer) => primary_as_none(Some(layer)),
-                                    None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
-                                };
-                                lie_in(&mut standing, layer);
-                                electors.rank(head, key.as_ref(), &value);
-                                candidates.push(Candidate {
-                                    entity: encode_value_owned(&this),
-                                    this,
+                            // A fold lies where the row it chose does; one that
+                            // computed a value chose none, and lies in the primary.
+                            let read = folded.layers.as_slice();
+                            let Ok(layer) = candidate_layer(None, read, asks_layer) else {
+                                left_out.insert(unplaced(folded.rule.clone(), relation_name(), read));
+                                continue;
+                            };
+                            let mut standing = folded.standing.clone();
+                            lie_in(&mut standing, layer);
+                            candidates.push(Candidate {
+                                entity: encode_value_owned(this),
+                                this: this.clone(),
+                                value: value.clone(),
+                                key: row.get(key_operand).cloned(),
+                                // A fold that chose one of its inputs stands
+                                // as the fact it chose; one that computed a
+                                // value cites none, and stands below every
+                                // claim.
+                                standing,
+                                layer,
+                                deduced: true,
+                                unbound: false,
+                                source: electors.ranked(
+                                    None,
+                                    row.get(key_operand),
                                     value,
-                                    key,
-                                    standing,
-                                    layer,
-                                    deduced: true,
-                                    source: Source::Shared(shared.clone(), index),
-                                });
-                            }
+                                    Source::Folded(folded.layers.clone()),
+                                ),
+                            });
                         }
-                        _ => {
-                            // Seeded with the caller's entity only: its
-                            // value is tested after the election.
-                            let seed = app.seeds(true);
-                            let mut scoped = extract_parameters(&input, &seed)
-                                .map_err(|e| EvaluationError::Store(e.to_string()))?;
-                            scoped.share();
-                            let results: Vec<Match> = conjunction
-                                .clone()
-                                .evaluate_within(scoped.seed(), env, descent.clone())
-                                .try_collect()
-                                .await?;
-                            // The layer an installed head's write spells,
-                            // looked up once for all its rows.
-                            let write_layer = head
-                                .and_then(|at| planned.planned().nth(at))
-                                .and_then(DeductiveRule::write_layer);
-                            for row in results {
-                                let Some(this) = row.value_of("this").cloned() else { continue };
-                                let Some(value) = row.value_of(ConceptDescriptor::VALUE).cloned() else {
-                                    continue;
-                                };
-                                let key = row.value_of(key_operand).cloned();
-                                if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
-                                    continue;
-                                }
-                                let mut standing = row
-                                    .standing_of(ConceptDescriptor::VALUE)
-                                    .or_else(|| row.standing());
-                                // The stored scan's row lies where its claim
-                                // was read from; a head's, where its write
-                                // says, or where what it cites lies.
-                                let (standing, layer, deduced) = match head {
-                                    None => {
-                                        let layer = standing
-                                            .as_ref()
-                                            .and_then(|standing| primary_as_none(standing.layer));
-                                        (standing, layer, false)
-                                    }
-                                    Some(_) => {
-                                        let spelled = spelled_layer(write_layer, &row);
-                                        let layer = match within_layer(in_layer, &spelled, &row) {
-                                            Some(layer) => primary_as_none(Some(layer)),
-                                            None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
-                                        };
-                                        lie_in(&mut standing, layer);
-                                        (standing, layer, true)
-                                    }
-                                };
-                                electors.rank(head, key.as_ref(), &value);
-                                candidates.push(Candidate {
-                                    entity: encode_value_owned(&this),
-                                    this,
-                                    value,
-                                    key,
-                                    standing,
-                                    layer,
-                                    deduced,
-                                    source: Source::Owned(row),
-                                });
-                            }
+                        if let Some(kind) = &declared {
+                            candidates.retain_mut(|candidate| read_as(kind, &mut candidate.value));
+                            nowhere.retain_mut(|(candidate, _)| read_as(kind, &mut candidate.value));
                         }
-                    }
-                }
-                for folded in &reduced {
-                    let row = &folded.row;
-                    let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
-                        continue;
-                    };
-                    if let Some(bound) = &entity
-                        && bound != this
-                    {
-                        continue;
-                    }
-                    let layer = candidate_layer(
-                        None,
-                        iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
-                        asks_layer,
-                        &relation_name,
-                    )?;
-                    electors.rank(None, row.get(key_operand), value);
-                    candidates.push(Candidate {
-                        entity: encode_value_owned(this),
-                        this: this.clone(),
-                        value: value.clone(),
-                        key: row.get(key_operand).cloned(),
-                        // A fold that chose one of its inputs stands
-                        // as the fact it chose; one that computed a
-                        // value cites none, and stands below every
-                        // claim.
-                        standing: folded.standing.clone(),
-                        layer,
-                        deduced: true,
-                        source: Source::Folded,
-                    });
-                }
-                // Each candidate is read as the read's types read it, and a
-                // read narrowed to a layer, or to written or deduced
-                // facts, keeps the candidates it asks for before any is
-                // elected, as a scan of that layer reads that layer alone.
-                electors.retain(&mut candidates, |candidate| {
-                    declared.as_ref().is_none_or(|kind| read_as(kind, &mut candidate.value))
-                        && lens.as_ref().is_none_or(|kind| kind.reads(&candidate.value))
-                        && asked.as_ref().is_none_or(|asked| asked.admits(candidate))
-                });
-                let asked = asked.unwrap_or(Asked::NOTHING);
+                        if let Some(kind) = &lens {
+                            candidates.retain(|candidate| kind.reads(&candidate.value));
+                            nowhere.retain(|(candidate, _)| kind.reads(&candidate.value));
+                        }
+                        // A read narrowed to a layer, or to written or deduced
+                        // facts, keeps the candidates it asks for before any is
+                        // elected, as a scan of that layer reads that layer alone.
+                        let asked = match asked {
+                            Some(asked) => {
+                                candidates.retain(|candidate| asked.admits(candidate));
+                                nowhere.retain(|(candidate, _)| asked.admits(candidate));
+                                asked
+                            }
+                            None => Asked::NOTHING,
+                        };
 
-                // A field's pick keeps one candidate per entity, chosen
-                // among all of them; a plain read keeps what the
-                // cardinality keeps. A read binding the layer, or whether
-                // a fact was deduced, elects within each.
-                if asked.elects_apart() {
-                    for candidate in &mut candidates {
-                        let apart = asked.apart(candidate);
-                        candidate.entity = cell(&candidate.entity, &apart);
+                        // A field's pick keeps one candidate per entity, chosen
+                        // among all of them; a plain read keeps what the
+                        // cardinality keeps. A read binding the layer, or whether
+                        // a fact was deduced, elects within each.
+                        let elected = |candidates: Vec<Candidate>| match &ranking {
+                            Some(ranking) => Ok(pick(candidates, ranking)),
+                            None => elect(electors.elect(candidates)?, &election),
+                        };
+                        let chosen = |candidates: Vec<Candidate>| match asked.by_place {
+                            true => each_placed(candidates, &elected),
+                            false => elected(candidates),
+                        };
+                        // A deduction that holds within every layer competes in
+                        // each, wherever it is answered.
+                        let survivors = if !nowhere.is_empty() || candidates.iter().any(|each| each.unbound) {
+                            let among = Among { asked: &asked, chosen: &chosen };
+                            let (survivors, unanswered) = among.elect(candidates, nowhere)?;
+                            left_out.extend(unanswered);
+                            survivors
+                        } else {
+                            if asked.elects_apart() {
+                                for candidate in &mut candidates {
+                                    let apart = asked.apart(candidate);
+                                    candidate.entity = cell(&candidate.entity, &apart);
+                                }
+                            }
+                            chosen(candidates)?
+                        };
+                        if !left_out.is_empty() {
+                            Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
+                        }
+                        if independent {
+                            unconditional = Some(survivors.clone());
+                        }
+                        if survivors.is_empty() && widen {
+                            let row = widened(&input, &app.terms)?;
+                            if let Some(row) = row {
+                                yield row;
+                            }
+                            continue;
+                        }
+                        for candidate in survivors {
+                            if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
+                                yield merged;
+                            }
+                        }
                     }
                 }
-                let survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking),
-                    None => elect(electors.elect(candidates)?, &election)?,
-                };
-                if independent {
-                    unconditional = Some(survivors.clone());
-                }
-                if survivors.is_empty() && widen {
-                    let row = widened(&input, &app.terms)?;
-                    if let Some(row) = row {
-                        yield row;
-                    }
-                    continue;
-                }
-                for candidate in survivors {
-                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
-                        yield merged;
-                    }
-                }
-            }
-        }
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
@@ -2083,7 +2164,7 @@ impl ConceptQuery {
             // names the primary (decision A', taken by agents 2026-12-20,
             // to confirm), and must answer where it answered before. A
             // layer the read binds is still refused: no row holds one.
-            let asks = !(self.layer_free() || self.layer_constant())
+            let asks = !(self.layer_free() || self.layer_constant() || self.reads_by_place())
                 || self.terms.get(DEDUCED).is_some()
                 || self.terms.get(CAUSE).is_some()
                 || ranking.is_some();
@@ -2114,7 +2195,7 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+                let mut reduced: Vec<Folded> = Vec::new();
                 for rule in rules.reducing() {
                     reduced.extend(reduce_rows(rule, &self.terms, env, &reading).await?);
                 }
@@ -2148,6 +2229,13 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// Whether this query answers once for each place ([`by_place`]).
+    fn reads_by_place(&self) -> bool {
+        self.predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| field.descriptor().layer().is_some_and(by_place))
     }
 
     /// Whether this query reads its attribute in one layer a constant
@@ -2843,14 +2931,17 @@ fn merge_candidate(
     let Some(mut merged) = exact_join(input, terms, &row, unseeded)? else {
         return Ok(None);
     };
-    match &candidate.source {
+    match candidate.source.cited() {
         Source::Owned(source) => merged.adopt_citations(source),
         Source::Shared(rows, index) => merged.adopt_citations(&rows[*index]),
-        Source::Folded => {}
+        Source::Folded(layers) => merged.read_from_each(layers),
+        Source::Ranked(_) => {}
     }
+    merged.read_from(candidate.layer);
     // The value stands as the claim it was elected as, stored or derived,
     // so a fold over the caller's variable ranks it as that claim, as it
-    // ranks a value a scan bound.
+    // ranks a value a scan bound: the newer, where the caller's row has
+    // the variable from another claim.
     if let (Some(standing), Some(name)) = (
         candidate.standing,
         terms
@@ -2927,6 +3018,11 @@ struct Candidate {
     layer: Option<LayerId>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
+    /// Whether it holds within every layer, for a read binding each: a
+    /// deduction of a body that reads each layer
+    /// ([`ConceptRules::unbound`]), which its layer only says where to
+    /// answer.
+    unbound: bool,
     source: Source,
 }
 
@@ -2948,11 +3044,6 @@ struct Electors {
     named: Vec<(Elect, Entries)>,
     /// The elector each rule a plan holds names, in the plan's order.
     rules: Vec<Option<usize>>,
-    /// Of each candidate gathered, in their order, the elector ranking it
-    /// and what it is ranked by, taken before the reader's type rounds the
-    /// value. Empty where no rule names an elector. Kept beside the
-    /// candidates, which are no larger for it.
-    ranks: Vec<(Option<usize>, Option<Value>)>,
 }
 
 /// The entries of a relation an elector is named for.
@@ -3027,40 +3118,29 @@ impl Electors {
             .map(|(at, _)| at)
     }
 
-    /// Keep what the next candidate gathered is ranked by: `value`, at
-    /// `key`, given by the rule at `head` of the plan, or stored or folded
-    /// for `None`.
-    fn rank(&mut self, head: Option<usize>, key: Option<&Value>, value: &Value) {
+    /// `source`, of a candidate holding `value` at `key`, given by the rule
+    /// at `head` of the plan, or stored or folded for `None`, with what an
+    /// elector ranks it by.
+    fn ranked(
+        &self,
+        head: Option<usize>,
+        key: Option<&Value>,
+        value: &Value,
+        source: Source,
+    ) -> Source {
         if self.named.is_empty() {
-            return;
+            return source;
         }
         let mut over = self.over(key);
         let by = match (over.next(), over.next()) {
             (only, None) => only,
             _ => head.and_then(|at| self.rules.get(at).copied().flatten()),
         };
-        drop(over);
-        let rank = by.and_then(|at| self.named[at].0.rank(value));
-        self.ranks.push((by, rank));
-    }
-
-    /// Keep of `candidates` those `keeps` says, and their ranks.
-    fn retain(
-        &mut self,
-        candidates: &mut Vec<Candidate>,
-        mut keeps: impl FnMut(&mut Candidate) -> bool,
-    ) {
-        if self.named.is_empty() {
-            candidates.retain_mut(keeps);
-            return;
-        }
-        let mut ranks = mem::take(&mut self.ranks).into_iter();
-        candidates.retain_mut(|candidate| {
-            let rank = ranks.next();
-            let kept = keeps(candidate);
-            self.ranks.extend(rank.filter(|_| kept));
-            kept
-        });
+        let Some(by) = by else {
+            return source;
+        };
+        let rank = self.named[by].0.rank(value);
+        Source::Ranked(Box::new(Ranked { by, rank, source }))
     }
 
     /// Whether what `a` holds is elected by `elect` over what `b` holds,
@@ -3084,11 +3164,10 @@ impl Electors {
             return Ok(candidates);
         }
         let mut kept: Vec<Candidate> = Vec::new();
-        // Of each elector and cell, where its winner is kept, and its rank.
-        type Held<'a> = (usize, Option<&'a Value>);
-        let mut at: HashMap<(usize, Vec<u8>), Held<'_>> = HashMap::new();
-        for (candidate, (by, rank)) in candidates.into_iter().zip(&self.ranks) {
-            let Some(by) = by else {
+        // Of each elector and cell, where its winner is kept.
+        let mut at: HashMap<(usize, Vec<u8>), usize> = HashMap::new();
+        for candidate in candidates {
+            let Some(ranked) = candidate.source.rank() else {
                 kept.push(candidate);
                 continue;
             };
@@ -3096,21 +3175,27 @@ impl Electors {
                 Some(key) => encode_value(key)?,
                 None => Vec::new(),
             };
-            match at.entry((*by, cell(&candidate.entity, &key))) {
+            match at.entry((ranked.by, cell(&candidate.entity, &key))) {
                 hash_map::Entry::Vacant(entry) => {
-                    entry.insert((kept.len(), rank.as_ref()));
+                    entry.insert(kept.len());
                     kept.push(candidate);
                 }
-                hash_map::Entry::Occupied(mut entry) => {
-                    let (index, held) = entry.get_mut();
-                    let incumbent = &mut kept[*index];
+                hash_map::Entry::Occupied(entry) => {
+                    let incumbent = &mut kept[*entry.get()];
+                    let held = incumbent
+                        .source
+                        .rank()
+                        .and_then(|ranked| ranked.rank.as_ref());
                     if Self::elected(
-                        &self.named[*by].0,
-                        (rank.as_ref(), &candidate.value, candidate.standing.as_ref()),
-                        (*held, &incumbent.value, incumbent.standing.as_ref()),
+                        &self.named[ranked.by].0,
+                        (
+                            ranked.rank.as_ref(),
+                            &candidate.value,
+                            candidate.standing.as_ref(),
+                        ),
+                        (held, &incumbent.value, incumbent.standing.as_ref()),
                     ) {
                         *incumbent = candidate;
-                        *held = rank.as_ref();
                     }
                 }
             }
@@ -3133,9 +3218,9 @@ pub(crate) const CAUSE: &str = "~cause";
 const ASKED: char = '~';
 
 /// The layer a deduced fact lies in: the layer its write spells, and
-/// when the write spells none, the topmost layer among every fact it
-/// cites (`cited`, one entry per fact); the primary when it cites none
-/// outside it. `None` is the primary.
+/// when the write spells none, the one layer it was read from beside the
+/// primary (`read`, [`Match::layers`]); the primary when it was read
+/// from no other. `None` is the primary.
 ///
 /// A deduction holds only where every fact it cites is visible, so it
 /// lies in the layer nearest the reader among them, whichever fact is
@@ -3144,9 +3229,10 @@ const ASKED: char = '~';
 /// and a read through the stack sees it beside its layers. Two other
 /// layers (two session layers, a session layer and a channel, a durable
 /// layer and either) have no order between them, and a deduction citing
-/// both lies in neither: `Err` names the two. A premise under `unless`
-/// and a formula cite no fact; a premise that is itself deduced cites
-/// the facts it was deduced from, and the layer inferred for it.
+/// both lies in neither: `Err` names the first. A premise under `unless`
+/// and a formula cite no fact; a premise that is itself deduced was read
+/// from every layer its own deduction was, at any depth, and from the one
+/// it was read in.
 ///
 /// This is the supervising session's decision, recorded for the
 /// maintainer: it is this function alone. For a read naming a layer it is
@@ -3162,45 +3248,52 @@ const ASKED: char = '~';
 #[inline]
 pub(crate) fn deduced_layer(
     spelled: Option<Entity>,
-    cited: impl IntoIterator<Item = Option<LayerId>>,
-) -> Result<Option<LayerId>, (LayerId, LayerId)> {
+    read: &[LayerId],
+) -> Result<Option<LayerId>, LayerId> {
     if let Some(layer) = spelled {
         return Ok(primary_as_none(Some(LayerId::of(&layer))));
     }
-    let mut topmost: Option<LayerId> = None;
-    for layer in cited {
-        let Some(layer) = primary_as_none(layer) else {
-            continue;
-        };
-        match topmost {
-            None => topmost = Some(layer),
-            Some(known) if known == layer => {}
-            Some(known) => return Err((known, layer)),
-        }
+    match read {
+        [] => Ok(None),
+        [layer] => Ok(Some(*layer)),
+        [first, ..] => Err(*first),
     }
-    Ok(topmost)
 }
 
 /// [`deduced_layer`] for a candidate of a read: a deduction citing two
-/// layers with no order between them is refused when the read binds or
-/// narrows the layer (`asks_layer`), which no layer would answer
-/// truthfully, and otherwise lies in the first of them, which nothing
-/// reads.
+/// layers with no order between them lies in no layer a read binding or
+/// narrowing the layer (`asks_layer`) could answer truthfully, so it is no
+/// candidate of that read (`Err`), which leaves it out and says so
+/// ([`unplaced`]). For any other read it lies in the first of them, which
+/// nothing reads.
 #[inline]
 fn candidate_layer(
     spelled: Option<Entity>,
-    cited: impl IntoIterator<Item = Option<LayerId>>,
+    read: &[LayerId],
     asks_layer: bool,
-    relation: &dyn Fn() -> String,
-) -> Result<Option<LayerId>, EvaluationError> {
-    match deduced_layer(spelled, cited) {
+) -> Result<Option<LayerId>, NoOneLayer> {
+    match deduced_layer(spelled, read) {
         Ok(layer) => Ok(layer),
-        Err((first, _)) if !asks_layer => Ok(Some(first)),
-        Err((first, second)) => Err(EvaluationError::UnorderedLayers {
-            relation: relation(),
-            first: first.entity().to_string(),
-            second: second.entity().to_string(),
-        }),
+        Err(first) if !asks_layer => Ok(Some(first)),
+        Err(_) => Err(NoOneLayer),
+    }
+}
+
+/// A candidate citing layers with no order between them, for a read that
+/// asks for its layer.
+struct NoOneLayer;
+
+/// What a read reports of a candidate `read` from these layers, a deduction of `relation`
+/// by `rule` that lies in no one layer ([`NoOneLayer`]): every layer it
+/// cites, by name, so what is reported does not depend on the order its
+/// facts were read in.
+#[cold]
+fn unplaced(rule: Option<Entity>, relation: String, read: &[LayerId]) -> Unplaced {
+    let layers: BTreeSet<Entity> = read.iter().map(|layer| layer.entity()).collect();
+    Unplaced {
+        rule,
+        relation,
+        layers: layers.into_iter().collect(),
     }
 }
 
@@ -3248,6 +3341,8 @@ struct Reads {
     slot: Option<String>,
     /// The caller's term for that parameter.
     slot_term: Option<Term<Any>>,
+    /// Whether the field answers once for each place ([`by_place`]).
+    by_place: bool,
     /// The caller's term for whether a fact was deduced.
     deduced: Option<Term<Any>>,
     /// Whether the caller asks for each fact's cause.
@@ -3262,6 +3357,9 @@ impl Reads {
             .predicate
             .attribute_field()
             .and_then(|(_, field)| field.descriptor().layer().cloned());
+        // A read by place reads every layer, and asks for none.
+        let places = layer.as_ref().is_some_and(by_place);
+        let layer = layer.filter(|_| !places);
         let slot = layer
             .as_ref()
             .and_then(|layer| layer.name())
@@ -3276,11 +3374,12 @@ impl Reads {
         let asks = query.terms.keys().any(|name| name.starts_with(ASKED));
         let deduced = asks.then(|| query.terms.get(DEDUCED).cloned()).flatten();
         let cause = asks && query.terms.get(CAUSE).is_some();
-        (layer.is_some() || deduced.is_some() || cause).then(|| {
+        (layer.is_some() || places || deduced.is_some() || cause).then(|| {
             Box::new(Reads {
                 layer,
                 slot,
                 slot_term,
+                by_place: places,
                 deduced,
                 cause,
             })
@@ -3320,6 +3419,7 @@ impl Reads {
             layer,
             named,
             by_layer,
+            by_place: self.by_place,
             deduced,
             by_deduced,
         }
@@ -3349,6 +3449,9 @@ struct Asked {
     /// Whether the read binds each candidate's layer, and elects within
     /// each layer.
     by_layer: bool,
+    /// Whether the read answers what it keeps once for each place it lies
+    /// in ([`each_placed`]).
+    by_place: bool,
     /// Written facts only (`false`) or deduced facts only (`true`).
     deduced: Option<bool>,
     /// Whether the read binds whether each candidate was deduced, and
@@ -3363,6 +3466,7 @@ impl Asked {
         layer: None,
         named: None,
         by_layer: false,
+        by_place: false,
         deduced: None,
         by_deduced: false,
     };
@@ -3409,6 +3513,126 @@ impl Asked {
     }
 }
 
+/// An election within each layer among candidates some of which hold
+/// within every one: how a read binding the layer elects where a body
+/// reads every layer (`:in _`).
+struct Among<'a, F> {
+    asked: &'a Asked,
+    /// What one election keeps of its candidates.
+    chosen: &'a F,
+}
+
+impl<F> Among<'_, F>
+where
+    F: Fn(Vec<Candidate>) -> Result<Vec<Candidate>, EvaluationError>,
+{
+    /// The candidates answered, each in the layer it lies in, and what is
+    /// said of those that lie in none (`nowhere`).
+    ///
+    /// What holds within every layer competes in each, so a layer's
+    /// answer is the one a read naming the layer elects. It is answered
+    /// once, in the layer it lies in: a layer another layer's deduction
+    /// wins answers nothing for the cell. One that wins and lies in no
+    /// layer is left out, and nothing it beat answers in its place; it is
+    /// said where no other deduction of its value is answered in a layer.
+    fn elect(
+        &self,
+        candidates: Vec<Candidate>,
+        nowhere: Vec<(Candidate, Unplaced)>,
+    ) -> Result<(Vec<Candidate>, BTreeSet<Unplaced>), EvaluationError> {
+        #[derive(Default)]
+        struct Cell {
+            placed: Vec<Candidate>,
+            nowhere: Vec<(Candidate, Unplaced)>,
+        }
+        let keyed = |mut candidate: Candidate| {
+            if self.asked.by_deduced {
+                candidate.entity = cell(&candidate.entity, &[u8::from(candidate.deduced)]);
+            }
+            candidate
+        };
+        let mut cells: BTreeMap<Vec<u8>, Cell> = BTreeMap::new();
+        for candidate in candidates {
+            let candidate = keyed(candidate);
+            let cell = cells.entry(candidate.entity.clone()).or_default();
+            cell.placed.push(candidate);
+        }
+        for (candidate, unplaced) in nowhere {
+            let candidate = keyed(candidate);
+            let cell = cells.entry(candidate.entity.clone()).or_default();
+            cell.nowhere.push((candidate, unplaced));
+        }
+        let mut survivors = Vec::new();
+        let mut unanswered = BTreeSet::new();
+        for Cell { placed, nowhere } in cells.into_values() {
+            let everywhere: Vec<Candidate> = placed
+                .iter()
+                .filter(|candidate| candidate.unbound)
+                .chain(nowhere.iter().map(|(candidate, _)| candidate))
+                .cloned()
+                .collect();
+            let mut layers: Vec<Option<LayerId>> = Vec::new();
+            for candidate in &placed {
+                if !layers.contains(&candidate.layer) {
+                    layers.push(candidate.layer);
+                }
+            }
+            let mut answers = Vec::new();
+            for layer in layers {
+                let within = |candidate: &&Candidate| candidate.layer == layer;
+                let bound = placed.iter().filter(within).filter(|each| !each.unbound);
+                let won = self.won(bound.cloned().chain(everywhere.iter().cloned()).collect())?;
+                let mut answered = Vec::new();
+                for candidate in placed.iter().filter(within) {
+                    if won.contains(&distinct(candidate)?) {
+                        answered.push(candidate.clone());
+                    }
+                }
+                answers.extend((self.chosen)(answered)?);
+            }
+            if !nowhere.is_empty() {
+                let won = self.won(everywhere)?;
+                let placed: HashSet<Vec<u8>> =
+                    answers.iter().map(distinct).collect::<Result<_, _>>()?;
+                for (candidate, unplaced) in nowhere {
+                    let value = distinct(&candidate)?;
+                    if won.contains(&value) && !placed.contains(&value) {
+                        unanswered.insert(unplaced);
+                    }
+                }
+            }
+            survivors.append(&mut answers);
+        }
+        Ok((survivors, unanswered))
+    }
+
+    /// The values an election among `candidates` keeps, each with its key.
+    fn won(&self, candidates: Vec<Candidate>) -> Result<HashSet<Vec<u8>>, EvaluationError> {
+        (self.chosen)(candidates)?.iter().map(distinct).collect()
+    }
+}
+
+/// What tells `candidate`'s fact apart within its cell: its value, and a
+/// keyed collection's key.
+fn distinct(candidate: &Candidate) -> Result<Vec<u8>, EvaluationError> {
+    let key = match &candidate.key {
+        Some(key) => encode_value(key)?,
+        None => Vec::new(),
+    };
+    Ok(cell(&encode_value(&candidate.value)?, &key))
+}
+
+/// A row a reducing rule folded.
+struct Folded {
+    row: fixpoint::Row,
+    /// The standing of the input a selective fold chose.
+    standing: Option<Standing>,
+    /// The layers that input was read from.
+    layers: Layers,
+    /// The rule, for what a read reports of the row.
+    rule: Option<Entity>,
+}
+
 /// Where a candidate's citations live.
 #[derive(Clone)]
 enum Source {
@@ -3416,8 +3640,42 @@ enum Source {
     Owned(Match),
     /// A row of a source rule's remembered body, by index.
     Shared(Arc<Vec<Match>>, usize),
-    /// A fold's row, which cites nothing.
-    Folded,
+    /// A fold's row, which cites nothing: the layers the input it chose
+    /// was read from.
+    Folded(Layers),
+    /// Any of these, of a candidate an elector ranks ([`Electors`]). In a
+    /// box, so that a candidate is no larger where none does.
+    Ranked(Box<Ranked>),
+}
+
+/// What an elector ranks a candidate by.
+#[derive(Clone)]
+struct Ranked {
+    /// The elector, by its place in [`Electors::named`].
+    by: usize,
+    /// The rank, taken before the reader's type rounds the value: `None`
+    /// for a record without the member, which ranks below every other.
+    rank: Option<Value>,
+    /// Where the candidate's citations live.
+    source: Source,
+}
+
+impl Source {
+    /// Where the citations live, whatever ranks the candidate.
+    fn cited(&self) -> &Source {
+        match self {
+            Source::Ranked(ranked) => ranked.source.cited(),
+            source => source,
+        }
+    }
+
+    /// What an elector ranks the candidate by, where one does.
+    fn rank(&self) -> Option<&Ranked> {
+        match self {
+            Source::Ranked(ranked) => Some(ranked),
+            _ => None,
+        }
+    }
 }
 
 /// How an attribute concept read elects: under the field's
@@ -3443,6 +3701,62 @@ struct Entry<T> {
     carrier: T,
 }
 
+impl<T> Entry<T> {
+    /// What the entry carries, and its standing.
+    fn derived(&self) -> (&T, Option<&Standing>) {
+        (&self.carrier, self.standing.as_ref())
+    }
+}
+
+/// What an election keeps a candidate by, which says the layers it was
+/// read from: those of its row, and the one it lies in where the read
+/// placed it in one, which may be one of them.
+trait Derived {
+    fn layers_read(&self) -> Layers;
+}
+
+impl Derived for Candidate {
+    fn layers_read(&self) -> Layers {
+        let mut layers = match self.source.cited() {
+            Source::Owned(row) => row.layers(),
+            Source::Shared(rows, index) => rows[*index].layers(),
+            Source::Folded(layers) => layers.clone(),
+            Source::Ranked(_) => Layers::default(),
+        };
+        layers.add(self.layer);
+        layers
+    }
+}
+
+impl Derived for (Match, Arc<Match>) {
+    fn layers_read(&self) -> Layers {
+        self.0.layers()
+    }
+}
+
+impl Derived for fixpoint::Answer {
+    fn layers_read(&self) -> Layers {
+        self.layers.clone()
+    }
+}
+
+/// Whether `candidate` is kept over `incumbent`, two derivations of one
+/// value: the one of the greater standing, then by the layers they were
+/// read from ([`Layers::preference`]). What came first never decides.
+fn derives_over<T: Derived>(
+    candidate: (&T, Option<&Standing>),
+    incumbent: (&T, Option<&Standing>),
+) -> bool {
+    candidate
+        .1
+        .cmp(&incumbent.1)
+        .then_with(|| {
+            let layers = candidate.0.layers_read();
+            layers.preference(&incumbent.0.layers_read())
+        })
+        .is_gt()
+}
+
 /// What an election leaves of one entity's candidates: one under
 /// cardinality one, every distinct value under many.
 struct Resolved<T>(Vec<T>);
@@ -3465,18 +3779,30 @@ impl Election {
 
     /// Resolve one entity's candidates. Under many every distinct value
     /// is kept, a keyed collection every distinct (value, key) pair;
-    /// under one the newest.
-    fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
+    /// under one the newest. A value derived in several ways is kept as
+    /// one of them ([`derives_over`]).
+    fn resolve<T: Derived>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
         if !self.elects() {
-            let mut seen: HashSet<Vec<u8>> = HashSet::new();
-            let mut chosen = Vec::new();
+            let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
+            let mut chosen: Vec<Entry<T>> = Vec::new();
             for entry in entries {
-                let distinct = [encode_value(&entry.value)?, entry.identity].concat();
-                if seen.insert(distinct) {
-                    chosen.push(entry.carrier);
+                let distinct = [encode_value(&entry.value)?, entry.identity.clone()].concat();
+                match seen.entry(distinct) {
+                    hash_map::Entry::Vacant(first) => {
+                        first.insert(chosen.len());
+                        chosen.push(entry);
+                    }
+                    hash_map::Entry::Occupied(held) => {
+                        let held = &mut chosen[*held.get()];
+                        if derives_over(entry.derived(), held.derived()) {
+                            *held = entry;
+                        }
+                    }
                 }
             }
-            return Ok(Resolved(chosen));
+            return Ok(Resolved(
+                chosen.into_iter().map(|entry| entry.carrier).collect(),
+            ));
         }
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
@@ -3485,7 +3811,8 @@ impl Election {
                     if !Cardinality::newer(
                         (&entry.value, entry.standing.as_ref()),
                         (&incumbent.value, incumbent.standing.as_ref()),
-                    ) =>
+                    ) && !(entry.value == incumbent.value
+                        && derives_over(entry.derived(), incumbent.derived())) =>
                 {
                     incumbent
                 }
@@ -3591,7 +3918,12 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
                     &ranking.listed,
                     (&candidate.value, candidate.standing.as_ref()),
                     (&incumbent.value, incumbent.standing.as_ref()),
-                ) {
+                ) || (candidate.value == incumbent.value
+                    && derives_over(
+                        (&candidate, candidate.standing.as_ref()),
+                        (incumbent, incumbent.standing.as_ref()),
+                    ))
+                {
                     picked[index] = candidate;
                 }
             }
@@ -3602,6 +3934,52 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
         }
     }
     picked
+}
+
+/// What `elected` keeps of `candidates`, once for each place it lies in: a
+/// value deduced in several ways, once for each layer one of them was read
+/// from, and once for those read from several, which lie in no one layer.
+/// The election itself is across them all.
+fn each_placed(
+    candidates: Vec<Candidate>,
+    elected: &impl Fn(Vec<Candidate>) -> Result<Vec<Candidate>, EvaluationError>,
+) -> Result<Vec<Candidate>, EvaluationError> {
+    if candidates.len() < 2 {
+        return elected(candidates);
+    }
+    let fact = |candidate: &Candidate| -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&candidate.entity, &distinct(candidate)?))
+    };
+    let mut won: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    for candidate in elected(candidates.clone())? {
+        won.insert(fact(&candidate)?, Vec::new());
+    }
+    let mut kept: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let Some(places) = won.get_mut(&fact(&candidate)?) else {
+            continue;
+        };
+        let layers = candidate.layers_read();
+        match places
+            .iter()
+            .find(|at| kept[**at].layers_read().lie_with(&layers))
+        {
+            Some(&at) => {
+                let held = &kept[at];
+                if derives_over(
+                    (&candidate, candidate.standing.as_ref()),
+                    (held, held.standing.as_ref()),
+                ) {
+                    kept[at] = candidate;
+                }
+            }
+            None => {
+                places.push(kept.len());
+                kept.push(candidate);
+            }
+        }
+    }
+    Ok(kept)
 }
 
 /// The candidates that survive the attribute's election under the
@@ -3700,7 +4078,7 @@ async fn reduce_rows<'a, Env>(
     terms: &Parameters,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<fixpoint::Answer>, EvaluationError>
+) -> Result<Vec<Folded>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
@@ -3734,7 +4112,12 @@ where
         .iter()
         .filter_map(|matched| {
             let row = fixpoint::project_complete(rule.conclusion(), matched)?;
-            Some(fixpoint::Answer::new(row, chosen(matched)))
+            Some(Folded {
+                row,
+                standing: chosen(matched),
+                layers: matched.layers(),
+                rule: rule.source_identity(),
+            })
         })
         .collect())
 }
