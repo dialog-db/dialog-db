@@ -10,6 +10,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
@@ -17,19 +18,26 @@ use dialog_peer::{Peer, Session};
 use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
-struct Replica {
-    operator: Peer<VolatileSpace, Session>,
+struct Replica<E = Peer<VolatileSpace, Session>> {
+    operator: E,
     branch: Branch,
     stack: Stack,
     analyzer: Analyzer,
 }
 
 impl Replica {
-    /// A branch with the layers `memory:a` and `memory:b`, holding `text`.
+    /// A volatile replica holding `text` ([`over`](Replica::over)).
     async fn open(text: &str) -> Result<Self> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
+        Replica::over(operator, branch, text).await
+    }
+}
+
+impl<E: Writer> Replica<E> {
+    /// `branch` with the layers `memory:a` and `memory:b`, holding `text`.
+    async fn over(operator: E, branch: Branch, text: &str) -> Result<Self> {
         let declared = |name: &str| -> Result<LayerDeclaration> {
             Ok(LayerDeclaration::new(name.parse()?, LayerType::Branch))
         };
@@ -366,101 +374,254 @@ impl Rule {
     }
 }
 
-/// Generated definitions, each over those before it, with facts written to
-/// and taken from three layers: each definition answers a value in exactly
-/// the layers the facts say it can be deduced in, asked anew and kept
-/// current. A deduction read from two layers lies in neither.
+/// Three definitions, each of one or two rules over those before it.
+fn generated(random: &mut Random) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for (head, read) in [
+        ("h/i*", &["n/u*", "n/w*"][..]),
+        ("h/j*", &["n/u*", "h/i*", "h/i*"][..]),
+        ("h/k*", &["n/w*", "h/i*", "h/j*", "h/j*"][..]),
+    ] {
+        for _ in 0..1 + random.below(2) {
+            let mut some = |least: usize| -> Vec<&'static str> {
+                (0..least + random.below(2))
+                    .map(|_| read[random.below(read.len())])
+                    .collect()
+            };
+            rules.push(Rule {
+                head,
+                value: some(1),
+                beside: some(0),
+            });
+        }
+    }
+    rules
+}
+
+/// `rules` as a document.
+fn document(rules: &[Rule]) -> String {
+    let rules: Vec<String> = rules.iter().map(Rule::text).collect();
+    format!("{CLAIMS}\n{}\n{PLACED}", rules.join("\n"))
+}
+
+/// Facts written to and taken from three layers of `replica`, which holds
+/// `rules`: after each, a definition answers a value in exactly the layers
+/// the facts say it can be deduced in, asked anew and kept current. A
+/// deduction read from two layers lies in neither. The rows compared.
+async fn follows_the_facts<E: Writer>(
+    mut replica: Replica<E>,
+    rules: &[Rule],
+    random: &mut Random,
+) -> Result<usize> {
+    let text = document(rules);
+    let mut answered = 0;
+    let mut kept = Vec::new();
+    for relation in ["h/i*", "h/j*", "h/k*"] {
+        let mut standing = replica.keep(&each(relation))?;
+        standing.poll(&replica.operator).await?;
+        kept.push((relation, standing, Vec::new()));
+    }
+    let mut facts: BTreeSet<(&str, usize, usize)> = BTreeSet::new();
+    let mut written = Vec::new();
+    for _ in 0..7 {
+        let fact = (
+            ["n/u*", "n/w*"][random.below(2)],
+            random.below(2),
+            random.below(3),
+        );
+        let form = match facts.remove(&fact) {
+            true => "retract",
+            false => {
+                facts.insert(fact);
+                "assert"
+            }
+        };
+        let (relation, value, layer) = fact;
+        let write = format!("({form} (n:1 :{relation} {value} :in {}))", LAYERS[layer]);
+        replica.write(&write).await?;
+        written.push(write);
+        let mut model = Model::new();
+        for (relation, value, layer) in &facts {
+            let place: Place = Some(*layer)
+                .filter(|layer| *layer > 0)
+                .into_iter()
+                .collect();
+            model.entry((relation, *value)).or_default().insert(place);
+        }
+        for rule in rules {
+            for value in 0..2 {
+                let places = rule.places(&model, value);
+                if !places.is_empty() {
+                    model.entry((rule.head, value)).or_default().extend(places);
+                }
+            }
+        }
+        for (relation, standing, held) in &mut kept {
+            let mut expected = Vec::new();
+            for ((name, value), places) in &model {
+                for place in places.iter().filter(|_| name == relation) {
+                    match place.iter().collect::<Vec<_>>()[..] {
+                        [] => expected.push(row(relation, *value, LAYERS[0])),
+                        [layer] => expected.push(row(relation, *value, LAYERS[*layer])),
+                        _ => {}
+                    }
+                }
+            }
+            expected.sort();
+            answered += expected.len();
+            let said = format!("{relation}, after {written:?} over\n{text}");
+            assert_eq!(replica.rows(&each(relation)).await?, expected, "{said}");
+            if let Some(rows) = standing.poll(&replica.operator).await? {
+                *held = rows.iter().map(ToString::to_string).collect();
+                held.sort();
+            }
+            assert_eq!(*held, expected, "kept: {said}");
+        }
+    }
+    Ok(answered)
+}
+
+/// Generated definitions answer as the facts say ([`follows_the_facts`]).
 #[dialog_common::test]
 async fn it_answers_as_the_facts_say_over_generated_definitions() -> Result<()> {
     let mut random = Random(0x1298_0a5e);
     let mut answered = 0;
-    for program in 0..40 {
-        let mut rules = Vec::new();
-        for (head, read) in [
-            ("h/i*", &["n/u*", "n/w*"][..]),
-            ("h/j*", &["n/u*", "h/i*", "h/i*"][..]),
-            ("h/k*", &["n/w*", "h/i*", "h/j*", "h/j*"][..]),
-        ] {
-            for _ in 0..1 + random.below(2) {
-                let mut some = |least: usize| -> Vec<&'static str> {
-                    (0..least + random.below(2))
-                        .map(|_| read[random.below(read.len())])
-                        .collect()
-                };
-                rules.push(Rule {
-                    head,
-                    value: some(1),
-                    beside: some(0),
-                });
-            }
-        }
-        let text: Vec<String> = rules.iter().map(Rule::text).collect();
-        let text = text.join("\n");
-        let mut replica = Replica::open(&format!("{CLAIMS}\n{text}\n{PLACED}")).await?;
-        let mut kept = Vec::new();
-        for relation in ["h/i*", "h/j*", "h/k*"] {
-            let mut standing = replica.keep(&each(relation))?;
-            standing.poll(&replica.operator).await?;
-            kept.push((relation, standing, Vec::new()));
-        }
-        let mut facts: BTreeSet<(&str, usize, usize)> = BTreeSet::new();
-        let mut written = Vec::new();
-        for _ in 0..7 {
-            let fact = (
-                ["n/u*", "n/w*"][random.below(2)],
-                random.below(2),
-                random.below(3),
-            );
-            let form = match facts.remove(&fact) {
-                true => "retract",
-                false => {
-                    facts.insert(fact);
-                    "assert"
-                }
-            };
-            let (relation, value, layer) = fact;
-            let write = format!("({form} (n:1 :{relation} {value} :in {}))", LAYERS[layer]);
-            replica.write(&write).await?;
-            written.push(write);
-            let mut model = Model::new();
-            for (relation, value, layer) in &facts {
-                let place: Place = Some(*layer)
-                    .filter(|layer| *layer > 0)
-                    .into_iter()
-                    .collect();
-                model.entry((relation, *value)).or_default().insert(place);
-            }
-            for rule in &rules {
-                for value in 0..2 {
-                    let places = rule.places(&model, value);
-                    if !places.is_empty() {
-                        model.entry((rule.head, value)).or_default().extend(places);
-                    }
-                }
-            }
-            for (relation, standing, held) in &mut kept {
-                let mut expected = Vec::new();
-                for ((name, value), places) in &model {
-                    for place in places.iter().filter(|_| name == relation) {
-                        match place.iter().collect::<Vec<_>>()[..] {
-                            [] => expected.push(row(relation, *value, LAYERS[0])),
-                            [layer] => expected.push(row(relation, *value, LAYERS[*layer])),
-                            _ => {}
-                        }
-                    }
-                }
-                expected.sort();
-                answered += expected.len();
-                let said = format!("{relation}, program {program}, after {written:?} over\n{text}");
-                assert_eq!(replica.rows(&each(relation)).await?, expected, "{said}");
-                if let Some(rows) = standing.poll(&replica.operator).await? {
-                    *held = rows.iter().map(ToString::to_string).collect();
-                    held.sort();
-                }
-                assert_eq!(*held, expected, "kept: {said}");
-            }
-        }
+    for _ in 0..40 {
+        let rules = generated(&mut random);
+        let replica = Replica::open(&document(&rules)).await?;
+        answered += follows_the_facts(replica, &rules, &mut random).await?;
     }
     assert!(answered > 700, "{answered} rows were compared");
     Ok(())
+}
+
+/// The same on the filesystem provider, over fewer programs; the volatile
+/// case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_as_the_facts_say_on_the_filesystem() -> Result<()> {
+    let mut random = Random(0x0012_98f5);
+    let mut answered = 0;
+    for _ in 0..6 {
+        let rules = generated(&mut random);
+        let root = tempfile::tempdir()?;
+        let (operator, branch) = support::filesystem::branch(root.path()).await?;
+        let replica = Replica::over(operator, branch, &document(&rules)).await?;
+        answered += follows_the_facts(replica, &rules, &mut random).await?;
+    }
+    assert!(answered > 60, "{answered} rows were compared");
+    Ok(())
+}
+
+/// One recursion written four ways, `h/i0*` to `h/i3*`: its two rules, and
+/// the members of the one that recurs, in either order. `h/j*` and `h/k*`,
+/// each with the number, are definitions over it.
+fn recursive() -> String {
+    let mut text = format!("{CLAIMS}\n(claim (:n/next* entity) :app.n/next)");
+    for way in 0..4 {
+        for kind in ["i", "j", "k"] {
+            text += &format!("\n(claim (:h/{kind}{way}* natural) :demo.h/{kind}{way})");
+        }
+        let mut body = [
+            "(?t :n/next* ?u :in _)",
+            &format!("(?u :h/i{way}* ?x :in _)"),
+        ];
+        if way % 2 == 1 {
+            body.reverse();
+        }
+        let mut rules = [
+            format!("(deduce (?t :h/i{way}* ?x) (?t :n/u* ?x :in _))"),
+            format!("(deduce (?t :h/i{way}* ?x) {})", body.join(" ")),
+        ];
+        if way >= 2 {
+            rules.reverse();
+        }
+        text += &format!(
+            "\n{}
+(deduce (?t :h/j{way}* ?x) (?t :h/i{way}* ?x :in _))
+(deduce (?t :h/k{way}* ?x) (?t :h/j{way}* ?x :in _))
+(concept (?t :in/j{way}* {{:at ?l :x ?x}}) (?t :h/j{way}* ?x :in ?l))
+(concept (?t :in/k{way}* {{:at ?l :x ?x}}) (?t :h/k{way}* ?x :in ?l))",
+            rules.join("\n")
+        );
+    }
+    text
+}
+
+/// What a definition over a relation derived on a cycle of rules answers
+/// today (#1148): it is placed by one derivation of each row, though the
+/// fact beneath lies in two layers. A read of either layer answers it, and
+/// so does one of every layer, once. The layer it is placed in is the same
+/// however the rules and their members are ordered, in a definition over
+/// the definition, and in a read kept current. Which of the two it is, is
+/// not pinned: the facts are of one edition, told apart by the hashes of
+/// their versions.
+///
+/// This pins the gap, not a rule: once #1148 places such a row in each
+/// layer it lies in, both layers are answered here.
+async fn places_a_recursion_by_one_derivation<E: Writer>(
+    mut replica: Replica<E>,
+    order: [&str; 2],
+) -> Result<()> {
+    let mut kept = replica.keep(&each("h/j0*"))?;
+    kept.poll(&replica.operator).await?;
+    let mut held = Vec::new();
+    for layer in order {
+        replica
+            .write(&format!("(assert (n:1 :n/u* 7 :in {layer}))"))
+            .await?;
+        if let Some(rows) = kept.poll(&replica.operator).await? {
+            held = rows.iter().map(ToString::to_string).collect();
+        }
+    }
+    assert_eq!(held, replica.rows(&each("h/j0*")).await?, "kept: {order:?}");
+    let mut answers = BTreeSet::new();
+    for way in 0..4 {
+        for relation in [format!("h/j{way}*"), format!("h/k{way}*")] {
+            for layer in ["", ":in _", ":in memory:a", ":in memory:b"] {
+                let select = format!("(select (?t :{relation} ?x {layer}))");
+                let rows = replica.rows(&select).await?;
+                assert_eq!(rows, [format!("(n:1 :{relation} 7)")], "{layer}: {order:?}");
+            }
+            let rows = replica.rows(&each(&relation)).await?;
+            let head = relation.replace("h/", "in/");
+            answers.insert(
+                rows.iter()
+                    .map(|row| row.replace(&head, "read"))
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    assert_eq!(answers.len(), 1, "{order:?}: {answers:?}");
+    assert!(
+        answers.iter().all(|rows| rows.len() == 1),
+        "{order:?}: {answers:?}"
+    );
+    Ok(())
+}
+
+/// [`places_a_recursion_by_one_derivation`], whichever layer is written
+/// first.
+#[dialog_common::test]
+async fn it_places_a_recursive_row_by_one_derivation_until_1148() -> Result<()> {
+    for order in [["memory:a", "memory:b"], ["memory:b", "memory:a"]] {
+        let replica = Replica::open(&recursive()).await?;
+        places_a_recursion_by_one_derivation(replica, order).await?;
+    }
+    Ok(())
+}
+
+/// The same on the filesystem provider; the volatile case covers the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_places_a_recursive_row_by_one_derivation_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    let replica = Replica::over(operator, branch, &recursive()).await?;
+    places_a_recursion_by_one_derivation(replica, ["memory:a", "memory:b"]).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
 }
