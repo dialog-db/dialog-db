@@ -310,11 +310,18 @@ impl Rules {
         }
         // The words each lowered rule needs, by its place in `submitted`.
         let mut needed: HashMap<usize, Vec<String>> = HashMap::new();
+        // Each lowered rule as its core form, likewise.
+        let mut cores: HashMap<usize, String> = HashMap::new();
         for rule in &lowered {
             for (form, needs) in rule.rules.iter().zip(&rule.needs) {
                 let text = form.to_string();
                 let what = format!("the rule {}, which is the rule `{text}`,", rule.name);
                 needed.insert(submitted.len(), needs.clone());
+                if let Ok(steps) = prelude.steps(form)
+                    && let Some(last) = steps.last()
+                {
+                    cores.insert(submitted.len(), last.form.to_string());
+                }
                 submitted.push((text, what.into()));
             }
         }
@@ -338,7 +345,15 @@ impl Rules {
                 _ => 1,
             };
             origins.extend(std::iter::repeat_n(at, forms));
-            whole.push_str(text);
+            // A lowered rule is written head first, and the notation's
+            // own rule for `deduce` brings it to its core form each time
+            // a pass of the check asks what the form stands for. The
+            // document holds the core form that rule gives, which every
+            // pass takes as it is.
+            match cores.get(&at) {
+                Some(core) => whole.push_str(core),
+                None => whole.push_str(text),
+            }
             whole.push('\n');
         }
         let checked = check(&mut analyzer, &whole);
