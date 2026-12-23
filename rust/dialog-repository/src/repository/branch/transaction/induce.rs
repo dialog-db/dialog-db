@@ -636,7 +636,8 @@ where
         // in it is retracted and asserted at once, and holds afterwards
         // (the old value retracted, the new one asserted, and the two
         // coincide). The assertion of a claim the view holds is no news
-        // and wrote nothing; a `retract!` head's retraction of it is
+        // and wrote nothing, unless a newer one stands over it, when it is
+        // written again; a `retract!` head's retraction of it is
         // withdrawn here, once every candidate has fired, so the claim
         // keeps the row it had and the round leaves it unchanged. That is
         // also what lets an `assert!` rule and a `retract!` rule meeting
@@ -2566,14 +2567,18 @@ async fn emit_matches<'a>(
         }
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
-            let novel = is_novel_in(view, &instruction, Some(&layer)).await?
+            let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
+            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
+            // A held claim made the newest again is written again, and is
+            // asserted again all the same: no retraction in the round
+            // takes it out.
+            let novel = novel
                 || match &instruction {
                     Instruction::Assert(fact, cardinality) if cardinality.elects() => {
                         super::succession::succeeds_in(view, fact, &layer).await?
                     }
                     _ => false,
                 };
-            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
             if novel {
                 match instruction {
                     Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
@@ -2592,9 +2597,11 @@ async fn emit_matches<'a>(
         }
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
-                let novel = matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact))
-                    || is_novel(view, &instruction).await?;
+                let again =
+                    matches!(&instruction, Instruction::Assert(fact, _) if news.contains(fact));
+                let novel = !again && is_novel(view, &instruction).await?;
                 note_held_claim(held_claims, None, &instruction, novel, polarity);
+                let novel = novel || again;
                 if novel {
                     match instruction {
                         Instruction::Assert(a, policy) => {
@@ -2612,8 +2619,8 @@ async fn emit_matches<'a>(
 }
 
 /// Note in `held_claims` what a write of `polarity` says of a claim the
-/// round view holds: an assertion of it that is no news (`novel` false)
-/// reaffirms it, and a retraction of it that an assertion under one
+/// round view holds: an assertion of it (`novel` false), written again or
+/// not, reaffirms it, and a retraction of it that an assertion under one
 /// wrote, the claim a write under one succeeds, replaces it. Every other
 /// write says nothing of a held claim the round must weigh: a retracting
 /// write's retraction is what a reaffirmation withdraws (see

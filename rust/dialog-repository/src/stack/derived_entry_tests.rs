@@ -1209,6 +1209,234 @@ async fn it_settles_two_rules_writing_one_cell_on_the_filesystem() -> Result<()>
     settles_two_rules_writing_one_cell(filesystem_session_with_peer(root.path()).await?).await
 }
 
+/// A value one rule writes and another retracts in one round holds
+/// afterwards, whichever rule fires first (rules fire in the order of their
+/// identities, which `naming` varies): also where the layer holds the value
+/// already and the write makes it the newest again, over a newer claim of
+/// the layer or beside a row another layer holds.
+async fn keeps_a_held_value_written_and_retracted<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for layer in ["memory:", "memory:notes"] {
+        for (held, beside) in [
+            (&["w"][..], false),
+            (&["w"], true),
+            (&["w", "y"], false),
+            (&["w", "y"], true),
+        ] {
+            for naming in 0..6 {
+                let stack = holding(&peers, layer, held).await?;
+                if beside {
+                    stack.assert(tagged("w", "session:")?).perform(env).await?;
+                }
+                for (act, polarity, cardinality) in
+                    [("set", "assert!", "one"), ("unset", "retract!", "many")]
+                {
+                    let rule: InductiveRule = serde_json::from_value(json!({
+                        polarity: { "with": { "tag": {
+                            "the": "doc/tag", "as": "Text", "cardinality": cardinality, "in": layer
+                        } } },
+                        "when": [{
+                            "assert": { "with": {
+                                "text": { "the": format!("cmd.{act}/text{naming}"), "as": "Text" },
+                                "target": { "the": "cmd.write/target", "as": "Entity" }
+                            } },
+                            "where": {
+                                "this": var("command"),
+                                "text": var("tag"),
+                                "target": var("this")
+                            }
+                        }]
+                    }))?;
+                    stack.assert(rule).perform(env).await?;
+                }
+                let mut changes = command("w");
+                for act in ["set", "unset"] {
+                    AttributeStatement {
+                        the: Relation::from(
+                            format!("cmd.{act}/text{naming}").parse::<dialog_corpus::Relation>()?,
+                        ),
+                        of: entity("cmd:1"),
+                        is: Value::String("w".into()),
+                        cardinality: Some(Cardinality::One),
+                    }
+                    .assert(&mut changes);
+                }
+                let line = Line::Stack(stack.clone());
+                line.dispatch(env, changes).await?;
+                if beside {
+                    // What is left without the row beside it.
+                    let mut cleared = Changes::new();
+                    AttributeStatement {
+                        the: Relation::from(Cell::Attribute.relation()?),
+                        of: entity("doc:1"),
+                        is: Value::String("w".into()),
+                        cardinality: Some(Cardinality::Many),
+                    }
+                    .at(entity("session:"))
+                    .retract(&mut cleared);
+                    line.commit(env, cleared).await?;
+                }
+                assert_eq!(
+                    line.read(env, Cell::Attribute).await?,
+                    text("w"),
+                    "{layer} holding {held:?}, a row beside it {beside}, named {naming}"
+                );
+                assert_eq!(stack.set_aside(), []);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_held_value_written_and_retracted() -> Result<()> {
+    keeps_a_held_value_written_and_retracted(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_held_value_written_and_retracted_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    keeps_a_held_value_written_and_retracted(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A value [`rewrites_a_held_value_under_another_type`] writes: the command
+/// field it comes by, its type, and itself.
+type Written = (&'static str, &'static str, Value);
+
+/// A rule that writes `doc/tag` of a command's target into `layer` as what
+/// the command says under `field`, of type `kind`.
+fn mixing(
+    (field, kind): (&str, &str),
+    cardinality: Cardinality,
+    layer: &str,
+) -> Result<InductiveRule> {
+    let cardinality = match cardinality {
+        Cardinality::One => "one",
+        Cardinality::Many => "many",
+    };
+    let field = format!("cmd.{cardinality}/{field}");
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "tag": {
+            "the": "doc/tag", "as": kind, "cardinality": cardinality, "in": layer
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "value": { "the": field, "as": kind },
+                "target": { "the": "cmd.write/target", "as": "Entity" }
+            } },
+            "where": { "this": var("command"), "value": var("tag"), "target": var("this") }
+        }]
+    }))?)
+}
+
+/// A value the cell holds, written again by a rule, is the newest of every
+/// type and not of its own alone: the rule's write withdraws the other value
+/// of its type, and a read that names no type answers the value written, as
+/// where commits make the same writes.
+async fn rewrites_a_held_value_under_another_type<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let case = |name: &str| -> Written { ("case", "Entity", Value::Entity(entity(name))) };
+    let (one, many) = (Cardinality::One, Cardinality::Many);
+    let count = |n: u128| -> Written { ("count", "natural:", Value::UnsignedInt(n)) };
+    let flag: Written = ("flag", "Boolean", Value::Boolean(true));
+    let programs = [
+        vec![
+            (one, case("case:b")),
+            (one, count(5)),
+            (many, case("case:a")),
+            (one, case("case:b")),
+        ],
+        vec![
+            (one, case("case:a")),
+            (many, case("case:b")),
+            (many, flag),
+            (one, case("case:b")),
+            (one, case("case:a")),
+        ],
+    ];
+    for (layer, program) in ["memory:", "memory:notes"]
+        .into_iter()
+        .flat_map(|layer| programs.iter().map(move |program| (layer, program)))
+    {
+        for by_rule in [false, true] {
+            let stack = holding(&peers, layer, &[]).await?;
+            for (cardinality, (field, kind, _)) in program {
+                stack
+                    .assert(mixing((field, kind), *cardinality, layer)?)
+                    .perform(env)
+                    .await?;
+            }
+            let line = Line::Stack(stack.clone());
+            for (cardinality, (field, _, value)) in program {
+                let mut changes = Changes::new();
+                if by_rule {
+                    let name = match cardinality {
+                        Cardinality::One => "one",
+                        Cardinality::Many => "many",
+                    };
+                    for (the, is) in [
+                        (format!("cmd.{name}/{field}"), value.clone()),
+                        ("cmd.write/target".into(), Value::Entity(entity("doc:1"))),
+                    ] {
+                        AttributeStatement {
+                            the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+                            of: entity("cmd:1"),
+                            is,
+                            cardinality: Some(Cardinality::One),
+                        }
+                        .assert(&mut changes);
+                    }
+                    line.dispatch(env, changes).await?;
+                } else {
+                    AttributeStatement {
+                        the: Relation::from(Cell::Attribute.relation()?),
+                        of: entity("doc:1"),
+                        is: value.clone(),
+                        cardinality: Some(*cardinality),
+                    }
+                    .at(entity(layer))
+                    .assert(&mut changes);
+                    line.commit(env, changes).await?;
+                }
+            }
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::from(entity("doc:1")).into());
+            terms.insert("tag".into(), Term::var("tag"));
+            let read = ConceptQuery {
+                predicate: serde_json::from_value(json!({ "with": { "tag": {
+                    "the": "doc/tag", "cardinality": "one"
+                } } }))?,
+                terms,
+            };
+            let last = program.last().map(|(_, (_, _, value))| value.clone());
+            assert_eq!(
+                tags(stack.query().select(read).perform(env).try_vec().await?),
+                Vec::from_iter(last),
+                "{program:?} into {layer}, by a rule {by_rule}"
+            );
+            assert_eq!(stack.set_aside(), []);
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_rewrites_a_held_value_under_another_type() -> Result<()> {
+    rewrites_a_held_value_under_another_type(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_rewrites_a_held_value_under_another_type_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    rewrites_a_held_value_under_another_type(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// What `branch` answers for the one field `the` names, of `this`.
 async fn answers<S: PeerSpace>(
     branch: &Branch,
