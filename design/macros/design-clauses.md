@@ -659,6 +659,25 @@ Spiked that day: rules about syntax found by word on a replica that starts with 
 - A rule with no pattern that concludes an author's relation: found on demand as an ordinary rule is, but the compile cannot lay a stored ordinary rule over its query today, since the driver asks in memory on no branch. Not built.
 - Eleven decisions are left to him in the document's table.
 
+Irakli, that day, on replication and on what is stored (his words):
+- "Can you see how we use rules and concepts in tonk that predate this notation and exist in 0.5 which to my understanding replicate things on demand. Although we do want those definitions to fall in the same tree region so we'll often end up bringing more definitions once fetching some and avoid roundtrip for each."
+- "We also could explore creating separate index partition for definitions so we don't have to store everything in several layouts, but we should only consider this if it would make a real difference."
+- "I realize that peers could change rules and go behind dialog. prefix, but they can also retract and completely alter tree so I don't think there is real defense available besides not giving write access to untrusted peers. If you do see some I'd be curious, but this is probably broader subject not a syntax rule bound"
+- Of the rule stored as written: "I assume canonicalization if not we should discuss this"
+
+What the agent read for it (dialog at `875cc7f1`, the release 0.5.0 tonk pins; tonk's `rust/tonk-schema`; the fixture `rust/dialog-baseline/fixtures/tonk-team-schema.jsonl`):
+- A rule in 0.5 is found by one key: `dialog.rule/derives is = on:<attribute>`, a range in the order by value; its body is read by its entity, which is the hash of the body, and a reader checks the body against it. A cold lookup hints the whole of `dialog.rule/conclusion`, `/derives` and `/source` to be fetched ahead, with the comment "The region is small". So 0.5 does what he describes: demand by key, neighbours brought along.
+- The read of the whole `derives` index on a first derived read is not in 0.5. It is on `feat/notation-integration` (`gather_derivations`). The agent's line of that morning, that the engine already breaks his rule, was too strong: the hint is his design, and only that later read is at odds with it.
+- A concept in tonk is found by name: `id:<name>`, then `db.meta/name` to `concept:<hash>`, then every fact of that entity, one range.
+- Keys hold the entity, attribute and value as written, so `on:app.do/assert` sorts beside `on:app.do/retract` and `word:app/do` would sort beside `word:app/tag`: an index by word clusters by namespace. A body under `rule:<hash>` does not: it sorts by its hash among every rule.
+- The size of a real space's definitions, tonk-team: 284 concepts, 135 rules (115 inductive, 20 deductive), 89 marks of a transient concept; a rule about 1.1 to 1.3 KB as the fixture writes it.
+- An ordinary rule has a canonical spelling in the engine (`dialog-query/src/rule/canonical.rs`): variables renamed by structure, premises sorted, the identity a hash of that. The spike's proposal, the rule about syntax stored as its text as written, is not canonical in any sense.
+
+Taken from it, to confirm with him:
+- The rule about syntax is stored in a canonical form, not as written. Which of two is his to say: the form as the value the notation already keeps a form as (spacing, comments and the order of a map's keys gone; names of variables and order of premises kept), or the engine's sense (variables renamed, premises sorted), which needs a canonicalizer that reads a pattern and a template.
+- At the size of tonk-team the whole region of rules is small, and finding by word saves no request (the spike: none at 408 rules, 8 against 27 at 4,005). What finding by word buys now is that the driver is given few rules.
+- A separate partition for definitions is not considered: no measurement shows a difference.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
