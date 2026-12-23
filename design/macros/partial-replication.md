@@ -413,7 +413,7 @@ Checked:
   Either way three things are open. The survey needs to know whether a
   stored rule gathers (`lower.rs:387-388`), which nothing stored says. What a
   rule that gathers concludes "answers in a layer that depends on the
-  rule" (`lower.rs:1174-1175`, `engine.rs:288-292`); whether a stored one
+  rule" (`lower.rs:1175-1176`, `engine.rs:288-292`); whether a stored one
   does the same over the forms' memory is interim call 17. And the stored rule and the lowered ones must name the relation
   by one attribute, which holds only if both were compiled under the same
   claim.
