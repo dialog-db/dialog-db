@@ -1328,6 +1328,24 @@ impl From<&ConceptDescriptor> for DeductiveRule {
     }
 }
 
+impl DeductiveRule {
+    /// The implicit rule of the attribute concept `concept`, reading every
+    /// claim stored under the attribute where its field reads the one that
+    /// stands: what a relation that elects by what its candidates hold
+    /// takes from the store. It concludes `concept` as the implicit rule
+    /// does. `None` for any other concept.
+    pub(crate) fn gathering(concept: &ConceptDescriptor) -> Option<Self> {
+        let (_, field) = concept.attribute_field()?;
+        let every = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
+            field
+                .descriptor()
+                .clone()
+                .with_cardinality(Cardinality::Many),
+        ));
+        compile_concept::<Self>(concept.clone(), concept_premises(&every), Vec::new()).ok()
+    }
+}
+
 /// The variable a field that declares a selective aggregator reads its relation's
 /// claims into when rules derive the relation: the selecting rule folds
 /// it into the field.

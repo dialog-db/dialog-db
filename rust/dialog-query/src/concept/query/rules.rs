@@ -30,7 +30,7 @@ use crate::rule::deductive::within::Within;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
 /// rules aside: the newest rule of a cycle goes first, since the rules
@@ -92,6 +92,10 @@ pub struct ConceptRules {
     /// derives: that rule re-headed onto the concept, the exact
     /// evaluation while nothing is stored under those attributes.
     exact: Option<Arc<Exact>>,
+    /// The stored-facts branch of a relation some installed rule says the
+    /// elector of ([`DeductiveRule::gathering`]), made when first asked
+    /// for.
+    gathering: OnceLock<Option<DeductiveRule>>,
 }
 
 /// The one rule that derives every derived attribute of a selecting
@@ -148,7 +152,31 @@ impl ConceptRules {
             program: None,
             continuation: None,
             exact: None,
+            gathering: OnceLock::new(),
         }
+    }
+
+    /// The rule that reads the stored facts: the implicit rule, or, where
+    /// an installed rule says how the relation elects, the one reading
+    /// every stored claim of a cell, each a candidate, and not the one
+    /// that stands alone.
+    fn stored(&self) -> &DeductiveRule {
+        self.gathers().unwrap_or(&self.implicit)
+    }
+
+    /// The rule reading every stored claim, where some installed rule
+    /// names an elector.
+    fn gathers(&self) -> Option<&DeductiveRule> {
+        if !self
+            .installed
+            .iter()
+            .any(|rule| rule.write_elect().is_some())
+        {
+            return None;
+        }
+        self.gathering
+            .get_or_init(|| DeductiveRule::gathering(self.implicit.conclusion()))
+            .as_ref()
     }
 
     /// Attach the covering rule a selecting concept evaluates exactly by
@@ -297,7 +325,7 @@ impl ConceptRules {
     /// the descriptor) followed by the installed ones. This is the
     /// rule set the program-level dependency analysis walks.
     pub fn rules(&self) -> impl Iterator<Item = &DeductiveRule> {
-        iter::once(&self.implicit).chain(self.installed.iter())
+        iter::once(self.stored()).chain(self.installed.iter())
     }
 
     /// The installed *reducing* rules — those carrying a `reduce`
@@ -380,6 +408,7 @@ impl ConceptRules {
             program: self.program.clone(),
             continuation: self.continuation.clone(),
             exact: None,
+            gathering: self.gathering.clone(),
         })
     }
 
@@ -444,8 +473,8 @@ impl ConceptRules {
 
         let scope = adornment.into_environment(&operands);
         let plan_implicit = || match ranged {
-            Some(ranged) => self.implicit.plan_ranged(&scope, ranged),
-            None => self.implicit.plan(&scope),
+            Some(ranged) => self.stored().plan_ranged(&scope, ranged),
+            None => self.stored().plan(&scope),
         };
         // The implicit rule has no content-addressed identity to key the
         // shared cache by, so its plans are kept on its concept's
@@ -455,7 +484,7 @@ impl ConceptRules {
         // a small branch costs, so neither is planned twice. Reducing
         // rules never join the disjunction: their folded rows are
         // computed separately (see [`Self::reducing`]).
-        let implicit = if self.selecting {
+        let implicit = if self.selecting || self.gathers().is_some() {
             plan_implicit()
         } else {
             self.implicit

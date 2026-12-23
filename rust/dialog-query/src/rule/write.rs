@@ -124,8 +124,8 @@ pub struct Write {
 ///
 /// Values rank by their own order, whatever values a type lists, a record
 /// without the member below every one that has it, and a tie falls to the
-/// newest, as the ordinary election does. Of the facts stored in a cell,
-/// the one that stands is a candidate, as a read with no rule answers it.
+/// newest, as the ordinary election does. Every fact
+/// stored in a cell is a candidate too, in whichever layer.
 /// In a keyed collection a cell is the entity and the key, and a rule
 /// says it of the entry its write names, or of every entry where its key
 /// is a variable.

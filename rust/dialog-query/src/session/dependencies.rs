@@ -78,7 +78,7 @@ use crate::rule::statement::{Reach, on_entity};
 use crate::term::Term;
 use crate::types::{Any, Type};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::iter;
+use std::{iter, mem};
 
 /// Polarity of a dependency edge: whether the rule body references
 /// the concept positively (an ordinary premise), under `unless`,
@@ -694,6 +694,9 @@ pub struct ProgramAnalysis {
     /// The attribute concepts some rule derives, by entity: what an
     /// unregistered concept's selecting rule reads through.
     derived: HashSet<Entity>,
+    /// The entries kept off the cycle of the collection they are of (see
+    /// [`Entries`]), by the entity of the entry's relation.
+    apart: HashSet<Entity>,
 }
 
 /// The shape of a queried concept's dependency closure, as
@@ -813,9 +816,18 @@ struct Elected {
 /// nodes, only cycles through the collection's own rules fold it: a
 /// recursion of a plain relation `domain/key` alone never does, whichever
 /// read walks the graph.
+///
+/// One entry is kept apart from its collection there: one a rule says the
+/// elector of, which reads nothing that reaches the cycle. Which candidate
+/// it elects is known before the cycle is evaluated, so a rule on the cycle
+/// may read it, and reads it top-down as it reads any relation off the
+/// cycle. In the collection's node that read would be of a set the cycle
+/// is still deriving, and an elector arriving by a sync would set aside a
+/// rule that answered without it.
 struct Entries<'a> {
-    /// The collections analysed whole, by their node.
-    whole: &'a HashSet<Entity>,
+    /// The collections analysed whole, by their node, each with its
+    /// entries kept apart.
+    whole: &'a HashMap<Entity, HashSet<Entity>>,
     /// The entries some rule concludes at a text key, and whether some
     /// rule concludes entries at a key it binds, by the collection's node.
     concluded: HashMap<Entity, (BTreeSet<Entity>, bool)>,
@@ -846,7 +858,7 @@ impl Part {
 }
 
 impl<'a> Entries<'a> {
-    fn new(whole: &'a HashSet<Entity>) -> Self {
+    fn new(whole: &'a HashMap<Entity, HashSet<Entity>>) -> Self {
         Entries {
             whole,
             concluded: HashMap::new(),
@@ -861,7 +873,41 @@ impl<'a> Entries<'a> {
             return None;
         }
         let node = ProgramAnalysis::node(concept);
-        (!self.whole.contains(&node)).then_some(node)
+        (!self.whole.contains_key(&node)).then_some(node)
+    }
+
+    /// Whether `entry` of the collection `whole`, analysed whole, is kept
+    /// apart from it.
+    fn apart(&self, whole: &Entity, entry: &Entity) -> bool {
+        self.whole
+            .get(whole)
+            .is_some_and(|apart| apart.contains(entry))
+    }
+
+    /// The node `rule`, of the collection `node` analysed whole with some
+    /// entry kept apart, concludes: such an entry's own node, the any node
+    /// of a rule concluding entries at a key it binds, which every entry
+    /// kept apart reads, or the collection's.
+    fn concludes_beside(&mut self, node: &Entity, rule: &DeductiveRule) -> Node {
+        let key = rule.origin().and_then(|origin| origin.key.as_ref());
+        let entry = Self::entry(rule.conclusion(), key);
+        if entry.as_ref().is_some_and(|entry| !self.apart(node, entry)) {
+            return Node::Concept(node.clone());
+        }
+        let (entries, any) = self.concluded.entry(node.clone()).or_default();
+        match entry {
+            Some(entry) => {
+                entries.insert(entry.clone());
+                Node::Entry {
+                    collection: node.clone(),
+                    key: entry,
+                }
+            }
+            None => {
+                *any = true;
+                Node::Any(node.clone())
+            }
+        }
     }
 
     /// The relation entity of the entry of the keyed collection `concept`
@@ -880,6 +926,9 @@ impl<'a> Entries<'a> {
     /// A concept's `implicit` rule concludes `Node::Concept(node)`.
     fn concludes(&mut self, node: &Entity, rule: &DeductiveRule, implicit: bool) -> Node {
         let Some(whole) = self.collection(rule.conclusion()) else {
+            if !implicit && self.whole.get(node).is_some_and(|apart| !apart.is_empty()) {
+                return self.concludes_beside(node, rule);
+            }
             return Node::Concept(node.clone());
         };
         if implicit || whole != *node {
@@ -972,7 +1021,7 @@ impl<'a> Entries<'a> {
             // A relation with rules of its own runs them when read, and the
             // entry under its name is the same relation: it reads both.
             let own = own_rules.contains(&node);
-            if self.whole.contains(&whole) {
+            if self.whole.contains_key(&whole) && !self.apart(&whole, &node) {
                 if own {
                     out.push(read(node.clone(), Part::Whole));
                 }
@@ -987,8 +1036,15 @@ impl<'a> Entries<'a> {
                 return;
             }
         }
-        // A collection analysed whole is read at a text key as that entry.
+        // A collection analysed whole is read at a text key as that entry,
+        // by the entry's own node where it is kept apart.
         let part = Part::of(target, key);
+        if let Part::Entry(entry) = &part
+            && self.apart(&node, entry)
+        {
+            self.push_entry_reads(node, entry.clone(), polarity, out);
+            return;
+        }
         out.push(read(node, part));
     }
 
@@ -1024,15 +1080,14 @@ impl<'a> Entries<'a> {
     }
 
     /// The collections an entry, the any node or the node of which is in
-    /// `recursive`. Every collection already in `self.whole` has neither
-    /// entry nor any nodes and is absent from `self.concluded`, so each
-    /// non-empty result adds at least one new collection to fold and the
-    /// pass loop terminates.
+    /// `recursive`, and which are not analysed whole yet.
     fn on(&self, recursive: &HashSet<Node>) -> HashSet<Entity> {
         let mut folded = HashSet::new();
         for node in recursive {
             match node {
-                Node::Concept(entity) if self.concluded.contains_key(entity) => {
+                Node::Concept(entity)
+                    if self.concluded.contains_key(entity) && !self.whole.contains_key(entity) =>
+                {
                     folded.insert(entity.clone());
                 }
                 Node::Entry { collection, .. } | Node::Any(collection) => {
@@ -1209,6 +1264,27 @@ impl Graph {
         tests
     }
 
+    /// The collections of `whole` that keep an entry apart and have an
+    /// entry or any node in a component with the collection's own, each
+    /// with no entry to keep apart.
+    fn beside_their_whole(
+        &self,
+        whole: &HashMap<Entity, HashSet<Entity>>,
+    ) -> HashMap<Entity, HashSet<Entity>> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Entry { collection, .. } | Node::Any(collection) => {
+                    let own = self.index_of.get(&Node::Concept(collection.clone()))?;
+                    (whole.contains_key(collection)
+                        && self.component[self.index_of[node]] == self.component[*own])
+                        .then(|| (collection.clone(), HashSet::new()))
+                }
+                Node::Concept(_) => None,
+            })
+            .collect()
+    }
+
     /// The members, sorted, of the first component (by its least node)
     /// that reads itself through a negation, an optional read or an
     /// election.
@@ -1262,7 +1338,11 @@ impl ProgramAnalysis {
         // found on a cycle; that one is analysed whole from then on, and
         // the program again (see [`Entries`]). Each pass folds at least
         // one more collection, so the passes end.
-        let mut whole: HashSet<Entity> = HashSet::new();
+        // A collection analysed whole keeps apart the entries that elect
+        // off its cycle, and none once a pass finds one of them on it: a
+        // collection's entries kept apart are only ever taken back, so the
+        // passes still end.
+        let mut whole: HashMap<Entity, HashSet<Entity>> = HashMap::new();
         loop {
             match Self::analyze_entries(&bundles, &derived, &whole) {
                 Ok(analysis) => return analysis,
@@ -1273,13 +1353,14 @@ impl ProgramAnalysis {
 
     /// [`analyze_with`](Self::analyze_with), the keyed collections in
     /// `whole` analysed as one node each and every other one by its
-    /// entries; `Err` with the collections, not yet in `whole`, that the
-    /// pass found on a cycle once the rules it set aside are left out.
+    /// entries; `Err` with the collections to analyse whole, each with the
+    /// entries to keep apart, that the pass found on a cycle once the rules
+    /// it set aside are left out.
     fn analyze_entries(
         bundles: &[(&Entity, &ConceptRules)],
         derived: &HashSet<Entity>,
-        whole: &HashSet<Entity>,
-    ) -> Result<Self, HashSet<Entity>> {
+        whole: &HashMap<Entity, HashSet<Entity>>,
+    ) -> Result<Self, HashMap<Entity, HashSet<Entity>>> {
         // Each rule's edges, by the node it concludes. An installed rule
         // carries its identity, by which it can be quarantined; a
         // concept's implicit rule cannot be.
@@ -1429,8 +1510,19 @@ impl ProgramAnalysis {
         let mut quarantined: Vec<Quarantine> = unlike(bundles);
         // Then, one rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
+        let mut asked_apart = whole.values().all(HashSet::is_empty);
         let graph = loop {
             let graph = Graph::of(&rules, &selecting, &quarantined, &concluded);
+            // An entry kept apart that its collection's cycle reaches, and
+            // which reaches the cycle, is not off it: that collection
+            // keeps none apart. Asked before any rule is set aside, as the
+            // graph this pass draws would set aside more than either.
+            if !mem::replace(&mut asked_apart, true) {
+                let reached = graph.beside_their_whole(whole);
+                if !reached.is_empty() {
+                    return Err(reached);
+                }
+            }
             let Some(cycle) = graph.first_unstratified() else {
                 break graph;
             };
@@ -1522,7 +1614,7 @@ impl ProgramAnalysis {
             index_of,
             adjacency,
             component,
-            elected: _,
+            elected,
         } = graph;
 
         // A concept is recursive when its component has more than
@@ -1544,7 +1636,34 @@ impl ProgramAnalysis {
         if has_collections {
             let folded = entries.on(&recursive);
             if !folded.is_empty() {
-                return Err(folded);
+                // An entry that elects off every cycle is kept apart from
+                // its collection's.
+                let mut folds: HashMap<Entity, HashSet<Entity>> = folded
+                    .into_iter()
+                    .map(|collection| (collection, HashSet::new()))
+                    .collect();
+                for node in elected.keys().filter(|node| !recursive.contains(*node)) {
+                    if let Node::Entry { collection, key } = node
+                        && let Some(apart) = folds.get_mut(collection)
+                    {
+                        apart.insert(key.clone());
+                    }
+                }
+                return Err(folds);
+            }
+            // What is left of a cycle here is a collection's analysed whole,
+            // and no entry or any node of it: one that is keeps none apart.
+            let reached: HashMap<Entity, HashSet<Entity>> = recursive
+                .iter()
+                .filter_map(|node| match node {
+                    Node::Entry { collection, .. } | Node::Any(collection) => {
+                        Some((collection.clone(), HashSet::new()))
+                    }
+                    Node::Concept(_) => None,
+                })
+                .collect();
+            if !reached.is_empty() {
+                return Err(reached);
             }
         }
 
@@ -1578,7 +1697,7 @@ impl ProgramAnalysis {
         }
 
         // Every recursive node here is a `Node::Concept`: any recursive
-        // `Node::Entry` or `Node::Any` returned `Err(folded)` above.
+        // `Node::Entry` or `Node::Any` returned `Err` above.
         let recursive: HashSet<Entity> = recursive
             .into_iter()
             .filter_map(|node| match node {
@@ -1605,7 +1724,22 @@ impl ProgramAnalysis {
             quarantined,
             violations,
             derived: derived.clone(),
+            apart: whole.values().flatten().cloned().collect(),
         })
+    }
+
+    /// Whether `query` reads one entry of a keyed collection on a cycle,
+    /// by its text key, that is kept off the cycle (see [`Entries`]): such
+    /// a read is evaluated top-down, and not from the cycle's fixpoint.
+    pub(crate) fn reads_apart(&self, query: &ConceptQuery) -> bool {
+        if self.apart.is_empty() {
+            return false;
+        }
+        let key = query
+            .predicate
+            .attribute_field()
+            .and_then(|(name, _)| query.terms.get(&The::key_operand(name)));
+        Entries::entry(&query.predicate, key).is_some_and(|entry| self.apart.contains(&entry))
     }
 
     /// The rules set aside because each closed a cycle through an
@@ -1814,6 +1948,7 @@ impl ProgramAnalysis {
     /// layer.
     pub(crate) fn reads_cycle(&self, proposition: &Proposition) -> bool {
         let node = match proposition {
+            Proposition::Concept(query) if self.reads_apart(query) => None,
             Proposition::Concept(query) => Some(Self::node(&query.predicate)),
             Proposition::Attribute(read) => relation_node(read.the()),
             Proposition::OptionalAttribute(read) => relation_node(read.query().the()),
@@ -2175,7 +2310,7 @@ mod tests {
             "an entry is reported as its relation"
         );
 
-        let unfolded = HashSet::new();
+        let unfolded = HashMap::new();
         let mut entries = Entries::new(&unfolded);
         entries.concluded.insert(
             whole.clone(),
@@ -2219,7 +2354,7 @@ mod tests {
         // Once folded into `whole`, `Entries` creates no entry/any nodes
         // and records nothing in `concluded`, so `on()` returns empty and
         // the fold loop terminates.
-        let folded = HashSet::from([whole.clone()]);
+        let folded = HashMap::from([(whole.clone(), HashSet::new())]);
         let after_fold = Entries::new(&folded);
         assert!(after_fold.wholes().is_empty());
         assert!(

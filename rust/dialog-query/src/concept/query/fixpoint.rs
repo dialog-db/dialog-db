@@ -578,7 +578,7 @@ fn in_component(
         _ => return Ok(None),
     };
     let target = ProgramAnalysis::node(&query.predicate);
-    if !analysis.in_same_cycle(root, &target) {
+    if !analysis.in_same_cycle(root, &target) || analysis.reads_apart(&query) {
         return Ok(None);
     }
     if absence {

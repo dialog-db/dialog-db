@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
+use dialog_corpus::{Composite, Relation as CorpusRelation, Value};
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{DeductiveRule, Premise, Proposition};
+use dialog_query::{
+    AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Relation,
+};
 use dialog_remote_fs::simulation::{self, NetworkShape};
 use dialog_repository::Download;
 use serde_json::{Value as Json, json};
@@ -131,6 +134,29 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
             .perform(&site.operator)
             .await?;
     }
+    // Every subject has two records stored in the relation beside the
+    // derived ones, neither replacing the other, as two replicas leave
+    // them: a relation that elects reads both, and any other the one that
+    // stands.
+    let mut transaction = site.branch.transaction();
+    for subject in 0..entities {
+        for at in [1i128, 2] {
+            transaction = transaction.assert(AttributeStatement {
+                the: Relation::from(SINGLE.parse::<CorpusRelation>()?),
+                of: format!("bug:{subject}").parse()?,
+                is: Value::Composite(Composite::map([(
+                    Value::String("at".into()),
+                    Value::SignedInt(at),
+                )])?),
+                cardinality: Some(Cardinality::Many),
+            });
+        }
+    }
+    transaction
+        .commit()
+        .publish()
+        .perform(&site.operator)
+        .await?;
     site.branch
         .push()
         .perform(&site.operator)
