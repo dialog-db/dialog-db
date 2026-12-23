@@ -26,6 +26,7 @@ use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern;
 pub use crate::planner::Plan;
+use crate::planner::fit::Given;
 pub use crate::planner::{Conjunction, Planner};
 pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
@@ -488,9 +489,9 @@ impl DeductiveRule {
                     .iter()
                     .filter_map(|write| write.of.name())
                     .collect();
-                planner.plan_about(scope, &subjects, false)
+                planner.plan_about(scope, Given::Entities(&subjects), false)
             }
-            None => planner.plan_about(scope, &["this"], true),
+            None => planner.plan_about(scope, Given::Entities(&["this"]), true),
         };
         planned.expect("an analyzed rule is plannable by construction")
     }

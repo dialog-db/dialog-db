@@ -57,6 +57,7 @@ use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
 use crate::parameters::Parameters;
+use crate::planner::fit::Given;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -827,6 +828,17 @@ async fn join_rest<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    // What a table or a new fact binds is checked here, once, and not by
+    // each plan: a row holding what a slot of the body does not take
+    // matches nothing.
+    let types = &split.rule.analysis().types;
+    let fit = |partials: &mut Vec<Match>| {
+        if let Some(slots) = types.typed_slots() {
+            partials.retain(|row| slots.iter().all(|slot| slot.admits(row)));
+        }
+    };
+    fit(&mut partials);
+
     // Settled by an earlier row: replay. Every stage was settled then,
     // whatever that row derived, so nothing is left to decide here.
     if !stages.is_empty() {
@@ -834,7 +846,10 @@ where
             partials = match stage {
                 Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
                 Stage::Sibling(index) => {
-                    join_sibling(partials, &split.occurrences[*index], &totals[*index])
+                    let mut joined =
+                        join_sibling(partials, &split.occurrences[*index], &totals[*index]);
+                    fit(&mut joined);
+                    joined
                 }
             };
             if partials.is_empty() {
@@ -846,24 +861,14 @@ where
     // The first row from this scope settles every stage, even once it
     // has nothing left to join (a stage over no rows costs its plan and
     // nothing else), so the rows after it only replay.
-    let types = &split.rule.analysis().types;
     while !base.is_empty() || !siblings.is_empty() {
         let (ready, later): (Vec<Premise>, Vec<Premise>) = base
             .into_iter()
             .partition(|premise| premise.feasible(&scope).is_ok());
         base = later;
         if !ready.is_empty() {
-            // An occurrence joined so far bound the entity it reads by to
-            // one the table holds.
-            let subjects: Vec<&str> = split
-                .occurrences
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !siblings.contains(index))
-                .filter_map(|(_, occurrence)| occurrence.terms.get("this")?.name())
-                .collect();
             let plan = Planner::with_types(ready, types.clone())
-                .plan_about(&scope, &subjects, false)
+                .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
@@ -880,6 +885,7 @@ where
             let index = siblings.remove(connected.unwrap_or(0));
             let occurrence = &split.occurrences[index];
             partials = join_sibling(partials, occurrence, &totals[index]);
+            fit(&mut partials);
             add_terms(&mut scope, occurrence);
             stages.push(Stage::Sibling(index));
         } else {

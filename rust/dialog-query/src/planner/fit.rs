@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 /// A variable that stands in a slot taking values of one type and may hold
 /// another.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     /// The variable.
     variable: String,
@@ -105,19 +105,20 @@ fn shared(checks: Vec<Check>) -> Checks {
     (!checks.is_empty()).then(|| checks.into())
 }
 
-/// The variables in the slots of a body, each with the type its slot takes,
-/// where nothing in the body can bind one to a value of another type.
+/// The checks of the variables in the slots of a body, where nothing in the
+/// body can bind one to a value its slot does not take: only what the
+/// caller binds is left to check.
 ///
 /// Worked out once for a body, with its types, as a plan is made for every
 /// scope a rule is asked from. It is `None` unless every premise is of a
 /// kind known to bind its variables by type: a body that holds any other,
 /// or a form this does not know, is checked step by step ([`Fit`]).
-pub(crate) type Typed = Option<Vec<(String, ValueType)>>;
+pub(crate) type Typed = Option<Vec<Check>>;
 
 /// The slots of `premises` that hold values of their type whatever the body
 /// binds, where `types` are the types the body gives its variables.
 pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Typed {
-    let mut slots: Vec<(&str, ValueType)> = Vec::new();
+    let mut slots: Vec<Check> = Vec::new();
     for proposition in premises.iter().filter_map(positive) {
         if !matches!(
             proposition,
@@ -126,14 +127,19 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
             return None;
         }
         for slot in proposition.slots() {
-            let Some(name) = slot.variable else { continue };
+            let Some(check) = Check::of(&slot) else {
+                continue;
+            };
             if !proven(proposition, &slot) {
                 return None;
             }
-            match slots.iter().find(|(known, _)| *known == name) {
-                Some((_, needs)) if *needs != slot.needs => return None,
-                Some(_) => {}
-                None => slots.push((name, slot.needs)),
+            match slots
+                .iter_mut()
+                .find(|known| known.variable == check.variable)
+            {
+                Some(known) if known.needs != check.needs => return None,
+                Some(known) => known.subject |= check.subject,
+                None => slots.push(check),
             }
         }
     }
@@ -142,7 +148,7 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
     let fits = |name: &str, one: Option<ValueType>| {
         slots
             .iter()
-            .all(|(slot, needs)| *slot != name || one == Some(*needs))
+            .all(|slot| slot.variable != name || one == Some(slot.needs))
     };
     for proposition in premises.iter().filter_map(positive) {
         let fit = match proposition {
@@ -165,12 +171,18 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
             return None;
         }
     }
-    Some(
-        slots
-            .into_iter()
-            .map(|(name, needs)| (name.to_string(), needs))
-            .collect(),
-    )
+    Some(slots)
+}
+
+/// What a caller of a plan binds its variables to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Given<'a> {
+    /// These variables to entities, where it binds them, and any other to
+    /// any value.
+    Entities(&'a [&'a str]),
+    /// Every variable to a value that passes the checks of the body's
+    /// [`Typed`] slots, where there are such.
+    Fitting,
 }
 
 /// Tells which steps of a plan check what, step by step.
@@ -186,17 +198,22 @@ pub(crate) enum Fit {
 
 impl Fit {
     /// The start of a plan of premises whose slots are `typed`, in a scope
-    /// that binds what `bound` tells, `subjects` among it to entities.
-    pub(crate) fn of(typed: &Typed, bound: impl Fn(&str) -> bool, subjects: &[&str]) -> Self {
+    /// that binds what `bound` tells, to values as `given`.
+    pub(crate) fn of(typed: &Typed, bound: impl Fn(&str) -> bool, given: Given<'_>) -> Self {
+        let (subjects, fitting) = match given {
+            Given::Entities(subjects) => (subjects, false),
+            Given::Fitting => (&[][..], true),
+        };
         let entity = |name: &str| subjects.contains(&name) && bound(name);
         if let Some(slots) = typed
-            && slots
-                .iter()
-                .all(|(name, needs)| !bound(name) || (*needs == ValueType::Entity && entity(name)))
+            && slots.iter().all(|slot| {
+                let name = &slot.variable;
+                fitting || !bound(name) || (slot.needs == ValueType::Entity && entity(name))
+            })
         {
             let known = slots
                 .iter()
-                .any(|(name, needs)| name == "this" && *needs == ValueType::Entity);
+                .any(|slot| slot.variable == "this" && slot.needs == ValueType::Entity);
             return Fit::Typed {
                 open: !known && !entity("this"),
             };

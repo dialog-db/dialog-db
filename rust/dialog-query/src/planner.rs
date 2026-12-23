@@ -7,8 +7,8 @@ mod plan;
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::categorize;
-use fit::Fit;
 pub use fit::{Check, Checks};
+use fit::{Fit, Given};
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -90,17 +90,17 @@ impl Planner {
     /// premises have been ordered. Returns an error if some premise's
     /// prerequisites can never be satisfied by the others.
     pub fn plan(self, scope: &Environment) -> Result<Conjunction, TypeError> {
-        self.plan_about(scope, &[], false)
+        self.plan_about(scope, Given::Entities(&[]), false)
     }
 
-    /// [`plan`](Self::plan), where a scope that binds one of `subjects`
-    /// binds it to an entity. With `concludes`, the rows are also what a
-    /// rule concludes about `this`, and one that holds no entity there is
-    /// left out ([`Conjunction::checks`]).
+    /// [`plan`](Self::plan), where the scope binds its variables to values
+    /// as `given`. With `concludes`, the rows are also what a rule
+    /// concludes about `this`, and one that holds no entity there is left
+    /// out ([`Conjunction::checks`]).
     pub(crate) fn plan_about(
         mut self,
         scope: &Environment,
-        subjects: &[&str],
+        given: Given<'_>,
         concludes: bool,
     ) -> Result<Conjunction, TypeError> {
         // A concept premise that holds a map or a list of
@@ -124,7 +124,7 @@ impl Planner {
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
         let mut cost = 0;
-        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), subjects);
+        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         // What each remaining negation was found to be, its cost or, inside,
         // `None` where it is not feasible, until something more is bound. A
         // negation binds nothing and has no range, so its verdict is of the
