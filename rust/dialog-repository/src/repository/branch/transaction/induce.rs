@@ -1753,14 +1753,19 @@ async fn select<'a>(
     view: &QueryEnv<'a>,
     selector: Selector<Constrained>,
 ) -> Result<Vec<Fact>, CommitError> {
+    // A layer that does not read is named as every read of it names it.
+    let failed = |error| match error {
+        error @ DialogCorpusError::UnreadLayer { .. } => CommitError::Fact(error),
+        error => CommitError::Induction(format!("dispatch probe: {error}")),
+    };
     let stream = Provider::<Select<'_>>::execute(view, selector)
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))?;
+        .map_err(failed)?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))
+        .map_err(failed)
 }
 
 /// Where a firing writes what its matches derive, and how each match is
