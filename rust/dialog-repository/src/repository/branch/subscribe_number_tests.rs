@@ -223,35 +223,45 @@ async fn it_follows_a_number_written_out_whatever_type_spells_it() -> Result<()>
 }
 
 /// A relation that derives itself, a chain of entities each holding what
-/// the next does, over a `1.5` stored under its `natural` claim.
+/// the next does, over a number stored in another type than its claim's
+/// (#1299).
 #[dialog_common::test]
 async fn it_follows_a_number_a_recursive_relation_reads() -> Result<()> {
     let (first, last) = (Entity::new()?, Entity::new()?);
     let next = Value::Entity(last.clone());
-    let when = vec![
-        premise(
-            Spelled::Concept,
-            "chain/next",
-            "entity:",
-            "this",
-            variable("next"),
-        ),
-        premise(
-            Spelled::Concept,
-            "chain/value",
-            "natural:",
-            "next",
-            variable("value"),
-        ),
-    ];
-    follows(
-        rule("chain/value", "natural:", when)?,
-        select("chain/value", "natural:")?,
-        vec![fact(&the!("chain/next"), &first, next)],
-        fact(&the!("chain/value"), &last, Value::Float(1.5)),
-        &first,
-    )
-    .await
+    for (declared, stored) in [
+        ("natural:", Value::Float(1.5)),
+        ("integer:", Value::UnsignedInt(2)),
+        ("integer:", Value::Float(-1.5)),
+        ("float:", Value::UnsignedInt(2)),
+        ("float:", Value::SignedInt(-2)),
+    ] {
+        let when = vec![
+            premise(
+                Spelled::Concept,
+                "chain/next",
+                "entity:",
+                "this",
+                variable("next"),
+            ),
+            premise(
+                Spelled::Concept,
+                "chain/value",
+                declared,
+                "next",
+                variable("value"),
+            ),
+        ];
+        follows(
+            rule("chain/value", declared, when)?,
+            select("chain/value", declared)?,
+            vec![fact(&the!("chain/next"), &first, next.clone())],
+            fact(&the!("chain/value"), &last, stored),
+            &first,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The same chain, where an entity holds what the next does only if it is

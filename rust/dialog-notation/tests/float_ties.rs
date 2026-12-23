@@ -22,6 +22,7 @@ use session::Notebook;
 
 const CLAIMS: &str = r#"
 (claim (:a/f float) :xyz.a/f)
+(claim (:a/s float32) :xyz.a/s)
 (claim (:a/any any) :xyz.a/any)"#;
 
 /// The subjects of `rows`, each once.
@@ -530,5 +531,24 @@ async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Resu
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The exception, for as long as there are sized floats (#1211): a number
+/// written under `float32` finds each stored number whose nearest `float32`
+/// is that of the number written. Under `float` it finds itself alone.
+#[dialog_common::test]
+async fn it_finds_what_a_sized_float_reads_as_the_number_written() -> Result<()> {
+    let numbers = [("x:1", 0.1), ("x:2", f64::from(0.1f32)), ("x:3", 0.2)];
+    let mut facts = Vec::new();
+    for (of, number) in numbers {
+        facts.push(("xyz.a/s", of, Value::Float(number)));
+        facts.push(("xyz.a/f", of, Value::Float(number)));
+    }
+    let mut notebook = notebook(&facts).await?;
+    let (rows, _) = notebook.submit("(select (?p :a/s 0.1))").await?;
+    assert_eq!(subjects(&rows), set(&["x:1", "x:2"]));
+    let (rows, _) = notebook.submit("(select (?p :a/f 0.1))").await?;
+    assert_eq!(subjects(&rows), set(&["x:1"]));
     Ok(())
 }
