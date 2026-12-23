@@ -991,7 +991,9 @@ kind read. A subscription to a recursion is carried on from what changed,
 however many layers its rows are deduced from, and a retraction no longer
 reads the whole relation: on a chain of 990 it takes 6.6 ms, from 37.7.
 One case is evaluated anew at each change: a subscription from Rust to one
-value elected of a recursion, while a row of it lies outside the primary.
+value elected of a recursion, while a row of it lies outside the primary. It
+was carried on, and could keep the wrong value once commits followed a
+session's fact. Notation refuses that shape.
 
 A rule or a concept that reads such a definition `:in _` is placed by
 every layer the row it reads was read from, however many rules are
