@@ -938,6 +938,171 @@ async fn it_answers_alike_on_two_synced_peers(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Every order of `parts`.
+fn orders<'a>(parts: &[&'a str]) -> Vec<Vec<&'a str>> {
+    if parts.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut all = Vec::new();
+    for at in 0..parts.len() {
+        let mut rest = parts.to_vec();
+        let first = rest.remove(at);
+        for mut order in orders(&rest) {
+            order.insert(0, first);
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// Definitions whose members are all written `:in _`, over a link in the
+/// session, a natural in `memory:a`, one in the session and one in the
+/// primary, beside facts that name a layer.
+const PINNED: &str = "(claim (:g/link* entity) :app.g/link)
+(claim (:g/a* natural) :app.g/a)
+(claim (:g/s* natural) :app.g/s)
+(claim (:g/f* natural) :app.g/f)
+(claim (:g/m* natural) :app.g/m)
+(claim (:g/pick entity) :app.g/pick)
+(claim (:d/link* entity) :demo.d/link)
+(claim (:d/s* natural) :demo.d/s)
+(claim (:d/f* natural) :demo.d/f)
+(claim (:d/m* natural) :demo.d/m)
+(claim (:d/both* natural) :demo.d/both)
+(deduce (?x :d/link* ?y) (?x :g/link* ?y :in _))
+(deduce (?x :d/s* ?v) (?x :g/s* ?v :in _))
+(deduce (?x :d/f* ?v) (?x :g/f* ?v :in _))
+(deduce (?x :d/m* ?v) (?x :g/m* ?v :in _))
+(deduce (?x :d/both* ?v) (?x :d/link* ?y) (?y :g/a* ?v))";
+
+const PINNED_FACTS: &str = "(assert (e:4 :g/link* e:0 :in :session))
+(assert (e:0 :g/a* 4))
+(assert (e:4 :g/s* 5 :in :session))
+(assert (e:4 :g/f* 9 :in memory:a))
+(assert (e:4 :g/m* 6))
+(assert (e:4 :g/pick :memory))";
+
+/// A body, by its premises, that shares the layer `?l`: whether it answers a
+/// row, asked as a select, as a concept and as a deduction, in every order of
+/// its premises, live and anew.
+async fn answers(parts: &[&str], rows: bool) -> Result<Vec<String>> {
+    let mut wrong = Vec::new();
+    for order in orders(parts) {
+        let body = order.join(" ");
+        let mut replica = Replica::open(&format!(
+            "{PINNED}\n(claim (:o/seen* natural) :demo.o/seen)\n(concept (?x :o/held* {{:v ?v}}) {body})\n(deduce (?x :o/seen* ?v) {body})"
+        ))
+        .await?;
+        let selects = [
+            format!("(select {body})"),
+            format!("(select {})", body.replace("(?x", "(e:4")),
+            "(select (?x :o/held* {:v ?v}))".to_string(),
+            "(select (?x :o/seen* ?v))".to_string(),
+        ];
+        let mut kept = Vec::new();
+        for select in &selects {
+            let mut standing = replica.keep(select)?;
+            standing.poll(&replica.operator).await?;
+            kept.push((standing, false));
+        }
+        for fact in PINNED_FACTS.lines() {
+            replica.write(fact).await?;
+            for (standing, held) in &mut kept {
+                if let Some(rows) = standing.poll(&replica.operator).await? {
+                    *held = !rows.is_empty();
+                }
+            }
+        }
+        for (select, (_, held)) in selects.iter().zip(&kept) {
+            let anew = !replica.rows(select).await?.is_empty();
+            for (how, answered) in [("anew", anew), ("live", *held)] {
+                if answered != rows {
+                    wrong.push(format!("{how}: {select} in {body}"));
+                }
+            }
+        }
+    }
+    Ok(wrong)
+}
+
+/// A variable that another premise can bind to a layer is bound, for a
+/// definition that reads every layer, whichever premise runs first: the
+/// definition holds within the layer named (#1423).
+#[dialog_common::test]
+async fn it_answers_a_shared_layer_alike_however_a_read_is_written() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (parts, rows) in [
+        (&["(?x :g/pick ?l)", "(?x :d/f* ?v :in ?l)"][..], true),
+        (&["(?x :d/link* ?y :in ?l)", "(?y :g/a* ?v :in ?l)"], true),
+        (&["(?x :d/s* ?v :in ?l)", "(?x :g/f* ?w :in ?l)"], true),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/f* ?w :in ?l)",
+                "(?y :g/a* ?v :in ?l)",
+            ],
+            true,
+        ),
+    ] {
+        wrong.extend(answers(parts, rows).await?);
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// Definitions that read every layer and share one nothing else binds are
+/// placed by all the layers they were read from: in the one they have in
+/// common, or left out (#1423, the maintainer to confirm).
+#[dialog_common::test]
+async fn it_places_definitions_that_share_a_layer_by_all_they_read() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (parts, rows) in [
+        (
+            &["(?x :d/link* ?y :in ?l)", "(?x :d/s* ?v :in ?l)"][..],
+            true,
+        ),
+        (&["(?x :d/link* ?y :in ?l)", "(?x :d/m* ?v :in ?l)"], true),
+        (&["(?x :d/link* ?y :in ?l)", "(?x :d/f* ?v :in ?l)"], false),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/s* ?v :in ?l)",
+                "(?x :d/m* ?w :in ?l)",
+            ],
+            true,
+        ),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/s* ?v :in ?l)",
+                "(?x :d/f* ?w :in ?l)",
+            ],
+            false,
+        ),
+    ] {
+        wrong.extend(answers(parts, rows).await?);
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
+/// The definition of #1423, its subject named and not, in a layer free and
+/// named: it lies in the primary, where the fact beside the link does.
+#[dialog_common::test]
+async fn it_answers_a_definition_in_a_free_layer_its_subject_named_or_not() -> Result<()> {
+    let mut replica = Replica::open(PINNED).await?;
+    replica.write(PINNED_FACTS).await?;
+    for subject in ["?x", "e:4"] {
+        for (layer, rows) in [("?l", 1), (":memory", 1), ("_", 1), (":session", 0)] {
+            let select = format!("(select ({subject} :d/both* ?v :in {layer}))");
+            assert_eq!(replica.rows(&select).await?.len(), rows, "{select}");
+        }
+        let select = format!("(select ({subject} :d/link* ?y :in memory:none))");
+        assert_eq!(replica.rows(&select).await?.len(), 1, "{select}");
+    }
+    Ok(())
+}
+
 mod support {
     pub mod filesystem;
     #[cfg(feature = "integration-tests")]
