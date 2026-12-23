@@ -12,7 +12,7 @@
 //! maintainer picks one.
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
@@ -594,11 +594,12 @@ async fn it_retracts_a_rule_stored_in_an_earlier_format_on_a_filesystem_branch()
     retracts_a_rule_stored_in_an_earlier_format(&branch, &operator).await
 }
 
-/// Retracting an entity no rule is stored under is refused as
-/// `ApplyError::NotARule`, naming it: an entity of other facts, and a
-/// rule's entity once its rule is gone. The document it is in writes
-/// nothing, its other forms included.
-async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+/// Retracting an entity no rule is stored under takes nothing, and the
+/// report says so, `Did::NoRule`, naming it: an entity of other facts, one
+/// nothing is stored under, a rule's once its rule is gone, and one a
+/// peer left the indexes of a rule under with no body. What is stored
+/// under each stays, and the document's other forms are applied.
+async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
     let mut analyzer = installed(branch, operator, DEDUCE).await?;
     submit(
         &mut analyzer,
@@ -615,20 +616,41 @@ async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Re
         &format!("(retract {rule})"),
     )
     .await?;
+    let forged: Entity = "rule:forged".parse()?;
+    let mut changes = Changes::new();
+    changes.record(
+        "dialog.rule/reads".parse()?,
+        forged.clone(),
+        Value::Entity("on:xyz.todo/title".parse()?),
+        Cardinality::Many,
+    );
+    dialog_repository::helpers::arrive(branch, operator, changes).await?;
+    branch.refresh(operator).await?;
+    let indexed = stored(&mut analyzer, branch, operator, "rule:forged").await?;
+    assert_eq!(indexed.len(), 1, "{indexed:?}");
 
-    for gone in ["todo:1".to_string(), rule] {
-        let refused = submit(
+    for (at, gone) in ["todo:1", "rule:absent", &rule, "rule:forged"]
+        .into_iter()
+        .enumerate()
+    {
+        let entity: Entity = gone.parse()?;
+        let before = branch.revision();
+        let checked = check(&mut analyzer, &format!("(retract {gone})"));
+        let applied = apply(branch, &checked, operator).await?;
+        assert!(
+            matches!(applied.report.forms.as_slice(), [form]
+                if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),
+            "{gone}: {:?}",
+            applied.report.forms
+        );
+        assert_eq!(branch.revision(), before, "{gone}: nothing is written");
+        submit(
             &mut analyzer,
             branch,
             operator,
-            &format!(r#"(assert (todo:9 :todo/title "kept out")) (retract {gone})"#),
+            &format!(r#"(retract {gone}) (assert (todo:2{at} :todo/title "beside"))"#),
         )
-        .await;
-        let entity: Entity = gone.parse()?;
-        assert!(
-            matches!(&refused, Err(ApplyError::NotARule(named)) if *named == entity),
-            "{gone}: {refused:?}"
-        );
+        .await?;
     }
     assert_eq!(
         submit(
@@ -638,27 +660,38 @@ async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Re
             "(select (?t :todo/title ?x))"
         )
         .await?,
-        vec![r#"(todo:1 :todo/title "milk")"#],
-        "nothing of either document is written, and todo:1 is untouched"
+        vec![
+            r#"(todo:1 :todo/title "milk")"#,
+            r#"(todo:20 :todo/title "beside")"#,
+            r#"(todo:21 :todo/title "beside")"#,
+            r#"(todo:22 :todo/title "beside")"#,
+            r#"(todo:23 :todo/title "beside")"#,
+        ],
+        "todo:1 is untouched, and what is beside each is written"
+    );
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, "rule:forged").await?,
+        indexed,
+        "what the peer left stays"
     );
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_refuses_to_retract_what_is_no_rule_on_a_volatile_branch() -> Result<()> {
+async fn it_takes_nothing_where_no_rule_is_on_a_volatile_branch() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    refuses_what_is_no_rule(&branch, &operator).await
+    takes_nothing_where_no_rule_is(&branch, &operator).await
 }
 
 /// On the filesystem provider; see the deductive rule's for the web.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_to_retract_what_is_no_rule_on_a_filesystem_branch() -> Result<()> {
+async fn it_takes_nothing_where_no_rule_is_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
-    refuses_what_is_no_rule(&branch, &operator).await
+    takes_nothing_where_no_rule_is(&branch, &operator).await
 }
 
 /// A rule installed and then retracted by one peer stops on another peer
