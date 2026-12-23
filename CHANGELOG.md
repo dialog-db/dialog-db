@@ -100,6 +100,10 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
+- **Rules reading another concept's optional field** (#PRN): nothing is
+  rewritten, and no rule changes its identity. A stored rule answers the
+  rows without the field once its replica runs this release; a replica on an
+  older one still leaves them out.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -2658,6 +2662,30 @@ What this changes for you:
 - Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### A concept that reads another concept's optional field keeps the rows without it
+
+[#PRN](https://github.com/dialog-db/dialog-db/pull/PRN), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+`(concept (?t :c/outer {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))`
+left out every row where `:y` is missing, and said nothing, while a concept
+reading `(?t :todo/flag (option ?y))` itself kept them. Both now keep them:
+a member read as `(option ?y)` makes `?y` one that may be missing, as an
+optional fact does, and a record built of it is built without the member.
+
+What this changes for you:
+
+- Such a concept, and a `deduce` that builds a record of the variable,
+  answer more rows: those where the field is missing. `(option ?y)` in the
+  head is no longer needed to keep them; it answers as before.
+- A body that requires the field, `(?t :c/opt {:y ?y})` or a second read of
+  `?y`, still leaves the row out. So does a concept that folds it,
+  `(max ?y)`.
+- No rule is newly refused: one that concludes `?y` itself is taken or
+  refused as before.
+
+Why: two definitions that say the same answered differently, and the rows
+were lost without a word.
 
 ### A value read through a fact-level `(option …)` keeps its type
 

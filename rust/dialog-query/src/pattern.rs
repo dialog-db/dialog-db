@@ -26,6 +26,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -361,6 +362,29 @@ impl Pattern {
                 Some(term)
             }
             _ => None,
+        }
+    }
+
+    /// Collect into `found` the variable of every optional member of a
+    /// map in this pattern, at any depth.
+    pub(crate) fn optional_members(&self, found: &mut HashSet<String>) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part.optional_member().and_then(Term::name) {
+                        Some(name) => {
+                            found.insert(name.to_string());
+                        }
+                        None => part.optional_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in &list.items {
+                    part.optional_members(found);
+                }
+            }
         }
     }
 

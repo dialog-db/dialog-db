@@ -159,17 +159,30 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_by(premises, head, Slots::AsHeld)
+        Self::infer_requiring(premises, head, &HashSet::new())
+    }
+
+    /// [`Self::infer_for`] for a head that concludes nothing without the
+    /// variables `required`. One of them that only a record's optional
+    /// member binds is present where another member requires it, so the
+    /// rule concludes from the rows that hold it.
+    pub(crate) fn infer_requiring(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        required: &HashSet<&str>,
+    ) -> Result<Self, InferenceError> {
+        Self::infer_by(premises, head, required, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
             // says the first visited, so a rule refused is inferred again
             // with each premise's slots by name: one rule is refused with
             // one message in every process. A rule accepted pays nothing.
-            .or_else(|_| Self::infer_by(premises, head, Slots::ByName))
+            .or_else(|_| Self::infer_by(premises, head, required, Slots::ByName))
     }
 
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
+        required: &HashSet<&str>,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -240,7 +253,7 @@ impl TypeEnv {
                 // variable standing for the whole.
                 if let Some(pattern) = shape {
                     let optional =
-                        optional.get_or_insert_with(|| Self::declared_optional(premises));
+                        optional.get_or_insert_with(|| Self::declared_optional(premises, required));
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
@@ -564,10 +577,13 @@ impl TypeEnv {
     }
 
     /// The variables a premise of `premises` binds in a slot whose
-    /// content type admits `Nothing`: an optional attribute's value, or a
-    /// concept's optional field.
-    fn declared_optional(premises: &[Premise]) -> HashSet<String> {
+    /// content type admits `Nothing`: an optional attribute's value, a
+    /// concept's optional field, or an optional member of a record a
+    /// pattern reads ([`Pattern::optional_members`]). A variable the head
+    /// has `required` is not optional for being such a member.
+    fn declared_optional(premises: &[Premise], required: &HashSet<&str>) -> HashSet<String> {
         let mut optional = HashSet::new();
+        let mut members = HashSet::new();
         for premise in premises {
             let Premise::Assert(proposition) = premise else {
                 continue;
@@ -578,16 +594,21 @@ impl TypeEnv {
             let schema = premise.schema();
             let params = premise.parameters();
             for (slot_name, field) in schema.iter() {
-                let Some((param, None)) = params.slot(slot_name) else {
-                    continue;
-                };
-                if field.content_type().is_some_and(Kind::is_optional)
-                    && let Some(name) = param.name()
-                {
-                    optional.insert(name.to_string());
+                match params.slot(slot_name) {
+                    Some((_, Some(pattern))) => pattern.optional_members(&mut members),
+                    Some((param, None)) => {
+                        if field.content_type().is_some_and(Kind::is_optional)
+                            && let Some(name) = param.name()
+                        {
+                            optional.insert(name.to_string());
+                        }
+                    }
+                    None => {}
                 }
             }
         }
+        members.retain(|name| !required.contains(name.as_str()));
+        optional.extend(members);
         optional
     }
 
@@ -1303,6 +1324,27 @@ mod tests {
             name_kind.is_optional(),
             "single optional binding leaves Nothing in the inferred type"
         );
+    }
+
+    /// A record's optional member declares its variable optional as an
+    /// optional field does, so a record built of it may lack the member,
+    /// in either order of the premises; a variable the head requires stays
+    /// present.
+    #[dialog_common::test]
+    fn it_widens_a_variable_an_optional_member_of_a_record_binds() -> anyhow::Result<()> {
+        let record = |name: &str, member: Term<Any>| -> anyhow::Result<Premise> {
+            let whole = Pattern::Term(Term::var(name));
+            Ok(whole.is(Pattern::map([("y".to_string(), member)])?))
+        };
+        let read = record("read", Term::<Option<String>>::var("y").into())?;
+        let built = record("built", Term::var("y"))?;
+        for premises in [[read.clone(), built.clone()], [built, read]] {
+            let env = TypeEnv::infer(&premises)?;
+            assert!(env.get("y").expect("y inferred").is_optional());
+            let env = TypeEnv::infer_requiring(&premises, &[], &HashSet::from(["y"]))?;
+            assert!(!env.get("y").expect("y inferred").is_optional());
+        }
+        Ok(())
     }
 
     /// Derivability is not absence: a variable bound only by an
