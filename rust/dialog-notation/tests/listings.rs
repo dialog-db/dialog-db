@@ -686,3 +686,68 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
     }
     Ok(())
 }
+
+/// The refusal of a write says what is true of it: where some values read
+/// are of the claim's type, what the others are, the cases the claim does
+/// not list by name; and that the rule would conclude nothing only where
+/// no value read is of it.
+#[dialog_common::test]
+fn it_says_why_a_retraction_is_refused() -> Result<()> {
+    let nothing = "the rule would conclude nothing";
+    for (from, into, said) in [
+        (
+            "[:done :todo]",
+            "[:done]",
+            "the claim does not list `:todo`",
+        ),
+        (
+            "[:todo :done :huge]",
+            "[:done]",
+            "the claim does not list `:todo`, `:huge`",
+        ),
+        ("keyword", "[:done]", "need not be a case the claim lists"),
+        ("entity", "keyword", "need not be a keyword"),
+        ("[:huge]", "[:done]", nothing),
+        ("[:done]", "text", nothing),
+    ] {
+        let refused = refusal(
+            &claims(from, into),
+            "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+        )?;
+        let Some(refused @ Error::Mistyped(_)) = refused else {
+            panic!("{from} {into}: {refused:?}");
+        };
+        let message = refused.to_string();
+        assert!(message.contains(said), "{from} {into}: {message}");
+        assert_eq!(message.contains(nothing), said == nothing, "{message}");
+    }
+    Ok(())
+}
+
+/// A retraction from a claim that does not list every case of the value is
+/// written by reading the value through that claim as well, and then
+/// retracts the case the claim lists.
+#[dialog_common::test]
+async fn it_retracts_a_case_read_through_the_claim() -> Result<()> {
+    for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)", "(?x :o/v* ?v)"]) {
+        for (case, left) in [(":done", &[][..]), (":todo", &["(x:1 :o/v* :done)"])] {
+            let mut notebook = Notebook::open().await?;
+            for document in [
+                "(claim (:c/a [:done :todo]) :xyz.c/a) (claim (:c/b keyword) :xyz.c/b)
+                 (claim (:o/v* [:done]) :xyz.o/v)",
+                "(assert (x:1 :o/v* :done))",
+                &format!("(concept (?x :k/w* ?v) {})", order.join(" ")),
+                "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))",
+                &format!("(assert (x:1 :c/a {case})) (assert (x:1 :c/b {case}))"),
+            ] {
+                notebook.submit(document).await?;
+            }
+            assert_eq!(
+                notebook.submit("(select (?x :o/v* ?v))").await?.0,
+                left,
+                "{case} {order:?}"
+            );
+        }
+    }
+    Ok(())
+}

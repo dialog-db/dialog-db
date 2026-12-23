@@ -461,8 +461,44 @@ impl Mistyped {
         }
     }
 
+    /// Why a value of the type read need not be of the claim's, where some
+    /// are: of a listing, a `keyword` and an `entity`, which share values.
+    /// Of two listings, the cases the claim does not list. None where no
+    /// value is of both.
+    fn shares(&self) -> Option<String> {
+        let entity = |word: &str| matches!(word, "entity" | "keyword");
+        let cases = |form: &str| -> Option<Vec<String>> {
+            let cases = form.strip_prefix('[')?.strip_suffix(']')?;
+            Some(cases.split_whitespace().map(str::to_string).collect())
+        };
+        match (cases(&self.bound), cases(&self.declared)) {
+            (Some(read), Some(listed)) => {
+                let (known, other): (Vec<_>, Vec<_>) =
+                    read.into_iter().partition(|case| listed.contains(case));
+                if known.is_empty() {
+                    return None;
+                }
+                let other: Vec<String> = other.iter().map(|case| format!("`{case}`")).collect();
+                Some(format!(
+                    "the claim does not list {}, which a value read so may be",
+                    other.join(", ")
+                ))
+            }
+            (None, Some(_)) if entity(&self.bound) => {
+                Some("a value read so need not be a case the claim lists".to_string())
+            }
+            (None, None) if entity(&self.bound) && entity(&self.declared) => {
+                Some(format!("a value read so need not be {}", self.a_declared()))
+            }
+            _ => None,
+        }
+    }
+
     /// [`why`](Self::why), said of a fold: what the select would answer.
     fn fold_why(&self) -> String {
+        if let Some(why) = self.shares() {
+            return why;
+        }
         let number = |word: &str| crate::phase::claim::number(word);
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value bound so is not {}", self.a_declared()),
@@ -477,8 +513,12 @@ impl Mistyped {
     /// Why the value does not fit: of two kinds, no value of one is of
     /// the other, so the rule would conclude nothing; of two number
     /// types, which share values (`5` is a natural and an integer), a
-    /// value read so is not of the claim's type, though some are.
+    /// value read so is not of the claim's type, though some are; and so of
+    /// two types of an entity ([`shares`](Self::shares)).
     fn why(&self) -> String {
+        if let Some(why) = self.shares() {
+            return why;
+        }
         let number = |word: &str| crate::phase::claim::number(word);
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value read so is not {}", self.a_declared()),

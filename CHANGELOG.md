@@ -1969,10 +1969,15 @@ What this changes for you:
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
   narrower type, where it was of none. So what is written from it is
-  checked as it is without the concept: into a claim of `text`, or a
-  retraction from a listing without one of the cases, it is refused,
-  `Error::Mistyped`. The write into `text` was accepted and answered
-  nothing.
+  checked as it is without the concept, and two writes that were accepted
+  are refused, `Error::Mistyped`. A write into a claim of `text` answered
+  nothing. A retraction from a claim that does not list every case of
+  `?v`, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`,
+  did work for `:done`: read `?v` through the claim as well,
+  `(concept (?x :k/w* ?v) … (?x :out/v* ?v))`.
+- The message of `Error::Mistyped` no longer says that a rule would
+  conclude nothing where some values it reads are of the claim's type: it
+  names the cases the claim does not list.
 - Every other rule accepted before is accepted still, with the same
   identity.
 
