@@ -26,12 +26,17 @@ task of its own there, which reads the body and frees the connection.
 
 What this changes for you:
 
-- A cold read over large values finishes over HTTP/1.1 in a browser. Nothing
+- A cold read over large values finishes in a browser. Nothing
   changes natively, where a client opens the connections it needs.
 - Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
   requests have no answer yet, another is sent only once its reader waits for
-  it. So what is held for readers that are away can reach 16 MB and sixteen
-  objects more, in each thread.
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
 - A block read that is dropped ends its request, in a browser and natively,
   and the same block read later is asked for afresh. The site kept the first
   request, and with it a connection.

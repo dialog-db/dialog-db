@@ -18,9 +18,11 @@
 //! for it. What is bounded is what is asked for ahead. While
 //! `UNREAD_BUDGET` bytes lie unread, or `ASKED_AHEAD` requests have no
 //! answer yet, a request is sent only once its reader is there and waits.
-//! So the bodies held for readers that are away can pass the budget, by
-//! those of the requests that were under way when it was reached. Both are
-//! counted for each thread.
+//! So what is held for readers that are away is at most what they asked for
+//! while they waited, and the budget and `ASKED_AHEAD` objects more. The
+//! first part has no limit here: a reader that waits is let through, and so
+//! is each read asked for beside it, and all of them may then be left. Both
+//! are counted for each thread.
 //!
 //! A request held back is sent with the permit it was given, which may have
 //! run out by the time its reader comes.
