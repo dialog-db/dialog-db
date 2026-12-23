@@ -21,6 +21,9 @@ Fixes [#1256](https://github.com/dialog-db/dialog-db/issues/1256).
 A premise whose relation is a variable or a blank, such as `?r(this) = v`
 beside `x/n(this) = n`, is read once another premise binds its entity, its
 value or its relation, in every order the premises are written in.
+Beside a concept premise, one that also names a constant layer, as with
+`:in memory:`, still reads that whole layer first
+([#1366](https://github.com/dialog-db/dialog-db/issues/1366)).
 
 What this changes for you:
 
