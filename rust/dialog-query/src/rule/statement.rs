@@ -27,6 +27,8 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
+use std::sync::LazyLock;
+
 use dialog_corpus::tree::{is_rule_storage, is_source_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
@@ -34,12 +36,15 @@ use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 /// Shared by both rule kinds — hydration dispatches on the decoded
 /// descriptor's head field.
 pub fn source_attr() -> CorpusRelation {
-    the!("dialog.rule/source").into()
+    static SOURCE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/source").into());
+    SOURCE.clone()
 }
 
 /// The `dialog.rule/conclusion` index attribute, validated at compile time.
 pub fn conclusion_attr() -> CorpusRelation {
-    the!("dialog.rule/conclusion").into()
+    static CONCLUSION: LazyLock<CorpusRelation> =
+        LazyLock::new(|| the!("dialog.rule/conclusion").into());
+    CONCLUSION.clone()
 }
 
 /// The `dialog.rule/induces` index attribute: one claim per relation an
@@ -90,7 +95,8 @@ pub fn reads_attr() -> CorpusRelation {
 /// is found by every concept selecting any attribute it derives, not
 /// only by the concept it was written against.
 pub fn derives_attr() -> CorpusRelation {
-    the!("dialog.rule/derives").into()
+    static DERIVES: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/derives").into());
+    DERIVES.clone()
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis

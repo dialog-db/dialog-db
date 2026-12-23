@@ -2679,8 +2679,8 @@ impl<'a> QueryEnv<'a> {
 
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit indexing it: discovery
-    /// alone, no body read. Cached per (key, head); a head move
-    /// (commit/pull) re-scans.
+    /// alone, no body read. Cached per key and rules root; a commit of rule
+    /// facts, a pull or a merge re-scans.
     async fn durable_rule_entities(
         &self,
         source: &Source,
@@ -2688,12 +2688,12 @@ impl<'a> QueryEnv<'a> {
         key: &Entity,
     ) -> Result<Vec<(Entity, Installed)>, EvaluationError> {
         let cache = source.as_view().rule_cache();
-        let head = source.revision();
-        let discovered = head.and_then(|h| match index {
-            Index::Deriving => cache.derived(key, h),
-        });
+        let rules = cache.rules_root(source.as_view().root());
+        let discovered = match index {
+            Index::Deriving => cache.derived(key, rules),
+        };
         if let Some(entities) = discovered {
-            // Served from the head's discovery, the read is still one the
+            // Served from an earlier discovery, the read is still one the
             // rule set assembled from it depends on.
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
@@ -2727,12 +2727,8 @@ impl<'a> QueryEnv<'a> {
             .into_iter()
             .map(|(claim, standing)| (claim.of, Installed::Committed(standing)))
             .collect();
-        if let Some(head) = head {
-            match index {
-                Index::Deriving => {
-                    cache.record_derived(key.clone(), head.clone(), entities.clone())
-                }
-            }
+        match index {
+            Index::Deriving => cache.record_derived(key.clone(), rules, entities.clone()),
         }
         Ok(entities)
     }
@@ -3060,43 +3056,21 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
     ///
     /// [`derivations`]: QueryEnv::derivations
     async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
-        let derived = self.derived(&input).await?;
-        Ok(derived.own || derived.entries)
-    }
-}
-
-/// The rules that derive a relation, by the key they are filed under (see
-/// [`QueryEnv::derived`]).
-pub(crate) struct Derived {
-    /// Whether some rule derives the relation by its name.
-    pub(crate) own: bool,
-    /// Whether some rule concludes entries of the keyed collection it is an
-    /// entry of.
-    pub(crate) entries: bool,
-}
-
-impl QueryEnv<'_> {
-    /// Which rules derive `input`, from one lookup of the kept set, and
-    /// recorded as the rule demand of the read that asks.
-    pub(crate) async fn derived(&self, input: &Reach) -> Result<Derived, EvaluationError> {
         let derivations = self.derivations().await?;
-        let derived = match input {
-            Reach::Relation(relation) => Derived {
-                own: derivations.contains(relation.as_str()),
-                entries: derivations.contains(collected(relation))
-                    && derives_entries(&derivations, input),
-            },
-            Reach::Domain { .. } => Derived {
-                own: false,
-                entries: derives_entries(&derivations, input),
-            },
+        let derived = match &input {
+            Reach::Relation(relation) => {
+                derivations.contains(relation.as_str())
+                    || (derivations.contains(collected(relation))
+                        && derives_entries(&derivations, &input))
+            }
+            Reach::Domain { .. } => derives_entries(&derivations, &input),
         };
         if let Some(demand) = &self.demand {
             let manifest = &self.format().await?.manifest;
             // The relation's own key, and the key of the collection it is
             // an entry of, so a rule installed later for either wakes the
             // read; a domain half has its key alone.
-            let (own, cover) = match input {
+            let (own, cover) = match &input {
                 Reach::Relation(_) => (
                     input.on_entity(),
                     input.half().and_then(|half| half.on_entity()),
@@ -3127,7 +3101,7 @@ const COLLECTED: &str = "/";
 
 /// Whether `derivations` holds a rule deriving `the`: a relation by its
 /// name, a keyed collection by the half of its domain.
-fn derives(derivations: &HashSet<Arc<str>>, the: &The) -> bool {
+fn derives(derivations: &HashSet<String>, the: &The) -> bool {
     match the {
         The::Relation(relation) => derivations.contains(relation.as_str()),
         The::Collection { .. } => derives_entries(derivations, &Reach::of(the)),
@@ -3136,7 +3110,7 @@ fn derives(derivations: &HashSet<Arc<str>>, the: &The) -> bool {
 
 /// Whether `derivations` holds a rule concluding entries of the keyed
 /// collection `reach` is in: the half of the domain it is in.
-fn derives_entries(derivations: &HashSet<Arc<str>>, reach: &Reach) -> bool {
+fn derives_entries(derivations: &HashSet<String>, reach: &Reach) -> bool {
     reach
         .half()
         .and_then(|half| half.on_entity())
@@ -3181,9 +3155,9 @@ impl QueryEnv<'_> {
     /// line. It is recorded as no read of the query's: what a read of a
     /// relation demands is its own `derives` key (see
     /// [`DerivesRelation`]).
-    async fn gather_derivations(&self) -> Result<HashSet<Arc<str>>, EvaluationError> {
+    async fn gather_derivations(&self) -> Result<HashSet<String>, EvaluationError> {
         let selector = Selector::new().the(derives_attr());
-        let mut relations: HashSet<Arc<str>> = builtin_derived().clone();
+        let mut relations: HashSet<String> = builtin_derived().clone();
         let mut take = |facts: Vec<Fact>| {
             for fact in facts {
                 if let Value::Entity(on) = &fact.is
@@ -3194,10 +3168,10 @@ impl QueryEnv<'_> {
                     if let Some((domain, half)) = relation.split_once('/')
                         && half.starts_with('_')
                     {
-                        relations.insert(format!("{domain}/").into());
-                        relations.insert(COLLECTED.into());
+                        relations.insert(format!("{domain}/"));
+                        relations.insert(COLLECTED.to_string());
                     }
-                    relations.insert(relation.into());
+                    relations.insert(relation.to_string());
                 }
             }
         };
@@ -4227,6 +4201,52 @@ impl<'a> QueryEnv<'a> {
             cache.record_head(identity, on.clone(), heads.clone());
         }
         Ok(heads)
+    }
+
+    /// Whether some rule is filed under the `derives` key `on`, a
+    /// relation's or a keyed collection's, as
+    /// [`resolve_bundle`](Self::resolve_bundle) would find one for the
+    /// attribute concept over it: a built-in, or a rule on any layer. Only
+    /// the index is read, and only at the key; no concept is described or
+    /// hashed and no body is hydrated, which is what a commit asks for each
+    /// relation it writes.
+    ///
+    /// Never answered by gathering the relations every rule derives: a
+    /// commit on a partial replica must not fetch the index of every rule.
+    pub(crate) async fn rules_derive(&self, on: &Entity) -> Result<bool, EvaluationError> {
+        if builtin_derives(on) {
+            return Ok(true);
+        }
+        let selector = Index::Deriving.selector(on);
+        let manifest = &self.format().await?.manifest;
+        for (index, source) in self.sources.iter().enumerate() {
+            if !self
+                .durable_rule_entities(source, Index::Deriving, on)
+                .await?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+            self.read_rules(&selector, manifest);
+            if !self.line_overlay(index).scan(&selector).is_empty() {
+                return Ok(true);
+            }
+        }
+        // The memory layers of the stack read through, `session:` among
+        // them, which `resolve_rules` finds rules in as well.
+        for (_, memory) in self.memories() {
+            self.read_rules(&selector, manifest);
+            if !memory.scan(&selector).is_empty() {
+                return Ok(true);
+            }
+        }
+        self.read_rules(&selector, manifest);
+        if !self.overlay.scan(&selector).is_empty() {
+            return Ok(true);
+        }
+        Ok(self
+            .rule_layers()
+            .any(|layer| !layer.scan(&selector).is_empty()))
     }
 
     /// The rule bundle for `descriptor`, resolved from every layer.

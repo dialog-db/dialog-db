@@ -245,6 +245,9 @@ newer one, could be dropped without an error in two cases:
 What this changes for you:
 
 - The value written is what a read answers next, staged and landed.
+- A commit still looks up the rules deriving what it writes by key: it never
+  reads the index of what every rule derives. The answer is kept until a rule
+  changes, not until the next commit.
 - A write of an entry that takes the place of a derived value withdraws no
   stored claim, as a write of a plain relation does not.
 - Inductive rules that write over each other without end (`w` over `v`, `v`

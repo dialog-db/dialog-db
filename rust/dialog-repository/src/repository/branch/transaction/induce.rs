@@ -96,6 +96,7 @@ use dialog_query::{
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
+use super::succession::Derives;
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::placement::{
@@ -454,6 +455,10 @@ where
         #[cfg(test)]
         let view = view.with_demand(crate::Demand::counting_into(oracle::rows_counter()));
 
+        // Which rules derive the relations the round's heads write: the
+        // view stands for the whole round.
+        let mut derives = Derives::default();
+
         // Close the touched set over derivation: a base-fact write
         // reaches inductive rules premised on the derived concepts it
         // (transitively) supports through deductive rules.
@@ -577,6 +582,7 @@ where
                 novelty: &mut derived,
                 held_claims: &mut held,
                 transients: &mut emitted,
+                derives: &mut derives,
                 judge,
                 aside: &mut reasons,
             };
@@ -1701,6 +1707,8 @@ struct Emits<'e> {
     held_claims: &'e mut Changes,
     /// The heads landing in a channel.
     transients: &'e mut Changes,
+    /// Which rules derive the relations the round's heads write.
+    derives: &'e mut Derives,
     /// How a match is judged.
     judge: Judge<'e>,
     /// Why what was set aside was.
@@ -2516,6 +2524,7 @@ async fn emit_matches<'a>(
             view,
             &mut asserted,
             &mut kept,
+            emits.derives,
         ))
         .await
         {
@@ -2838,7 +2847,7 @@ async fn is_novel_in<'a>(
 /// tests reach, not only where a test was written for it.
 #[cfg(test)]
 mod oracle {
-    use super::{Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
+    use super::{Derives, Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
@@ -2918,6 +2927,7 @@ mod oracle {
                 novelty: &mut expected_novelty,
                 held_claims: &mut expected_held_claims,
                 transients: &mut expected_transients,
+                derives: &mut Derives::default(),
                 judge: emits.judge,
                 aside: &mut aside,
             };

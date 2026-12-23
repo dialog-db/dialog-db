@@ -307,13 +307,13 @@ pub(crate) fn builtin_derives(on: &Entity) -> bool {
 
 /// The relations a built-in rule derives, by name: what every set of
 /// [`Derivations`] holds whatever the layers hold.
-pub(crate) fn builtin_derived() -> &'static HashSet<Arc<str>> {
-    static RELATIONS: OnceLock<HashSet<Arc<str>>> = OnceLock::new();
+pub(crate) fn builtin_derived() -> &'static HashSet<String> {
+    static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
     RELATIONS.get_or_init(|| {
         builtin_rules()
             .iter()
             .flat_map(derives_entities)
-            .filter_map(|on| derived_relation(&on).map(Arc::from))
+            .filter_map(|on| derived_relation(&on).map(str::to_string))
             .collect()
     })
 }
@@ -553,10 +553,11 @@ const FOOTPRINTS: usize = 8;
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit installing it, as of a branch head. Keyed by the
-    /// attribute's `on:` entity and tagged with the head it was scanned
-    /// at, so a head advance (commit/pull) re-scans it.
-    derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
+    /// of the commit installing it. Keyed by the attribute's `on:` entity
+    /// and tagged with the rules root it was scanned at (see
+    /// [`RuleCache::rules_root`]), so a commit that changes no rule fact
+    /// re-scans nothing, and a pull or a merge does.
+    derived: HashMap<Entity, (Root, Vec<(Entity, Installed)>)>,
     /// The committed trigger footprints, each as of the head it was
     /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
     /// primary and its durable layers share this cache and each line has
@@ -728,7 +729,7 @@ pub(crate) enum Learned {
 /// staged `dialog.rule/derives` claim names, on any layer, and every
 /// relation a built-in rule derives. A relation outside it is read as
 /// written, with no rule asked for.
-pub(crate) type Derivations = Arc<HashSet<Arc<str>>>;
+pub(crate) type Derivations = Arc<HashSet<String>>;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
@@ -951,24 +952,25 @@ impl RuleCache {
     }
 
     /// Cached committed rule entities deriving the attribute `on`, each
-    /// with when it was installed, if scanned at `head`; `None` if
-    /// absent or stale.
-    pub(crate) fn derived(&self, on: &Entity, head: &Revision) -> Option<Vec<(Entity, Installed)>> {
+    /// with when it was installed, if scanned at the rules root `rules`;
+    /// `None` if absent or stale.
+    pub(crate) fn derived(&self, on: &Entity, rules: Root) -> Option<Vec<(Entity, Installed)>> {
         let inner = self.inner.read();
         match inner.derived.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
+            Some((scanned_at, entities)) if *scanned_at == rules => Some(entities.clone()),
             _ => None,
         }
     }
 
-    /// Record the committed rule entities deriving `on` at `head`.
+    /// Record the committed rule entities deriving `on` at the rules root
+    /// `rules`.
     pub(crate) fn record_derived(
         &self,
         on: Entity,
-        head: Revision,
+        rules: Root,
         entities: Vec<(Entity, Installed)>,
     ) {
-        self.inner.write().derived.insert(on, (head, entities));
+        self.inner.write().derived.insert(on, (rules, entities));
     }
 
     /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.

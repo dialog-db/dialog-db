@@ -22,8 +22,10 @@ use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
-use crate::{Branch, CommitError, LayerDeclaration, LayerType, Stack, session_layer};
+use crate::helpers::{Failing, test_repo};
+use crate::{
+    Branch, CommitError, Download, HeldCaches, LayerDeclaration, LayerType, Stack, session_layer,
+};
 
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
@@ -587,4 +589,133 @@ async fn it_judges_a_ring_alike_over_held_values() -> Result<()> {
 async fn it_judges_a_ring_alike_over_held_values_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     judges_a_ring_alike_over_held_values(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// `count` rules, each deriving a relation nothing here writes.
+fn unrelated_rules(count: usize) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for n in 0..count {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": format!("other.of{n}/name"), "cardinality": "one" },
+                "of": var("this"),
+                "is": var("label")
+            }],
+            "when": [{
+                "assert": {
+                    "the": { "symbol:": format!("other.of{n}/label") },
+                    "cardinality": "one"
+                },
+                "where": { "of": var("this"), "is": var("label") }
+            }]
+        }))?;
+        rule.compile()?.assert(&mut changes);
+    }
+    Ok(changes)
+}
+
+/// The blocks of the `derives` index that a first commit of each cell reads
+/// on a replica that holds nothing yet, beside `count` unrelated rules, and
+/// how many the whole index takes.
+async fn index_blocks_read(count: usize) -> Result<(Vec<usize>, usize)> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let repo = test_repo(&peers.0, &peers.1).await;
+    let branch = repo.branch("main").open().perform(env).await?;
+    let line = Line::Branch(Box::new(branch));
+    line.commit(env, unrelated_rules(count)?).await?;
+    line.commit(env, one("doc/label", "d")?).await?;
+
+    let cold = async || {
+        HeldCaches::of(env).release(&repo.did());
+        repo.branch("main").load().perform(env).await
+    };
+    let (mut read, mut whole) = (Vec::new(), 0);
+    for cell in [Cell::Attribute, Cell::Entry] {
+        let index = Selector::new().the("dialog.rule/derives".parse()?);
+        let branch = cold().await?;
+        let scan = Failing::new(env.clone());
+        let rows = branch.claims().select(index).perform(&scan).await?;
+        assert_eq!(rows.try_collect::<Vec<_>>().await?.len(), count);
+
+        let branch = cold().await?;
+        let commit = Failing::new(env.clone());
+        branch
+            .transaction()
+            .assert(one(&cell.relation()?.to_string(), "w")?)
+            .commit()
+            .publish()
+            .perform(&commit)
+            .await?;
+        read.push(scan.asked().intersection(&commit.asked()).count());
+        whole = scan.asked().len();
+    }
+    Ok((read, whole))
+}
+
+/// The first commit of a fact looks the rules deriving its relation up by
+/// key: it reads as many blocks of the index of what rules derive beside a
+/// thousand unrelated rules as beside a hundred, the tree's depth apart.
+#[dialog_common::test]
+async fn it_reads_no_index_of_unrelated_rules_to_commit() -> Result<()> {
+    let (few, _) = index_blocks_read(100).await?;
+    let (many, whole) = index_blocks_read(1_000).await?;
+    assert!(
+        few.iter().zip(&many).all(|(few, many)| *many <= few + 1),
+        "{few:?} blocks beside 100 rules, {many:?} of {whole} beside 1,000"
+    );
+    Ok(())
+}
+
+/// A rule a pull brings is one the next write is settled against, though
+/// the branch wrote the relation before, when no rule derived it: whether
+/// the pull moves the head forward or merges.
+async fn settles_against_a_pulled_rule<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for cell in [Cell::Attribute, Cell::Entry] {
+        for merges in [false, true] {
+            let context = format!("{cell:?}, merges {merges}");
+            let the = cell.relation()?.to_string();
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let ours = repo.branch("main").open().perform(env).await?;
+            let theirs = repo.branch("theirs").open().perform(env).await?;
+            let (our, their) = (
+                Line::Branch(Box::new(ours.clone())),
+                Line::Branch(Box::new(theirs.clone())),
+            );
+            our.commit(env, one(&the, "w")?).await?;
+
+            theirs.set_upstream(&ours).perform(env).await?;
+            theirs.pull(Download::MinimalRanges).perform(env).await?;
+            let mut rule = Changes::new();
+            cell.deriving()?.assert(&mut rule);
+            their.commit(env, rule).await?;
+            their.commit(env, one("doc/key", "a")?).await?;
+            their.commit(env, one("doc/label", "d")?).await?;
+
+            if merges {
+                our.commit(env, one("doc/other", "o")?).await?;
+            }
+            ours.set_upstream(&theirs).perform(env).await?;
+            ours.pull(Download::MinimalRanges).perform(env).await?;
+            assert_eq!(our.read(env, cell).await?, text("d"), "{context}");
+            our.commit(env, one(&the, "w")?).await?;
+            assert_eq!(our.read(env, cell).await?, text("w"), "{context}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_settles_against_a_pulled_rule() -> Result<()> {
+    settles_against_a_pulled_rule(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_settles_against_a_pulled_rule_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    settles_against_a_pulled_rule(filesystem_session_with_peer(root.path()).await?).await
 }

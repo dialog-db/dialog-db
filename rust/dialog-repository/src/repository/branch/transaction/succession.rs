@@ -33,7 +33,7 @@
 
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
-use crate::repository::branch::session::{Composite, Derived, Erased, QueryEnv};
+use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::derives_attr;
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
@@ -213,17 +213,21 @@ impl ReadSettlement {
                 }
                 self.cells.insert(key.clone(), cell);
             }
-            let derived = match change {
-                Change::Assert(_, cardinality)
-                    if cardinality.elects() && self.derives.at(&line, the).await? =>
-                {
+            let derives = match change {
+                Change::Assert(_, cardinality) if cardinality.elects() => {
+                    self.derives.at(&line, the).await?
+                }
+                _ => Derived::default(),
+            };
+            let derived = match derives.own || derives.entries {
+                true => {
                     let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
                         .with_layers(vec![self.prefix.clone()]);
-                    let candidates = derived_candidates(&view, the, of).await?;
+                    let candidates = derived_candidates(&view, the, of, derives).await?;
                     drop(view);
                     candidates
                 }
-                _ => Vec::new(),
+                false => Vec::new(),
             };
             let cell = self.cells.get_mut(&key).expect("cell loaded above");
             for written in cell.stage(change, &derived, self.edition)? {
@@ -297,6 +301,9 @@ impl ReadSettlement {
 /// reads as settles to nothing, and the claim it reads is noted as
 /// asserted in `held_claims`: the round asserted a claim that holds.
 ///
+/// `derives` keeps which rules derive the relations written, for as long as
+/// the view stands.
+///
 /// Answers the facts the writes under one assert that the view holds and a
 /// read of it does not return, an older claim of each being held. Each is
 /// news all the same: the write makes it the newest.
@@ -304,6 +311,7 @@ pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
     held_claims: &mut Changes,
+    derives: &mut Derives,
 ) -> Result<Vec<Fact>, CommitError> {
     let mut news = Vec::new();
     let cells = head.cells_with_successions();
@@ -324,7 +332,8 @@ pub(crate) async fn resolve_against(
             .filter(|value| claims.iter().any(|claim| claim.value == **value))
             .collect();
         let mut cell = Cell::over(claims);
-        let derived = derived_candidates(view, &the, &of).await?;
+        let derived = derives.at(view, &the).await?;
+        let derived = derived_candidates(view, &the, &of, derived).await?;
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
             if let Change::Assert(value, cardinality) = change
@@ -529,37 +538,74 @@ fn relation_read(the: The, key: Option<String>, of: &Entity) -> ConceptQuery {
 /// those a rule the writes before installed derives, known by the
 /// `derives` facts the settled prefix holds.
 #[derive(Clone, Default)]
-struct Derives {
-    /// Whether the line's rules derive the relation, by attribute.
-    line: HashMap<CorpusRelation, bool>,
+pub(crate) struct Derives {
+    /// Which of the line's rules derive the relation, by attribute.
+    line: HashMap<CorpusRelation, Derived>,
     /// The `on:` entities of the rules the prefix installed.
     staged: HashSet<Entity>,
-    /// The trigger entities each relation probes, by attribute.
-    probes: HashMap<CorpusRelation, Vec<Entity>>,
+    /// The keys each relation is derived under, by attribute.
+    keys: HashMap<CorpusRelation, Keys>,
+}
+
+/// Which rules derive a relation.
+#[derive(Clone, Copy, Default)]
+struct Derived {
+    /// A rule derives it by its own name.
+    own: bool,
+    /// A rule concludes entries of the keyed collection it is an entry of.
+    entries: bool,
+}
+
+/// The `derives` keys the rules deriving a relation are filed under.
+#[derive(Clone)]
+struct Keys {
+    /// The relation's own.
+    own: Option<Entity>,
+    /// That of the keyed collection it is an entry of.
+    entries: Option<Entity>,
+}
+
+impl Keys {
+    fn of(the: &CorpusRelation) -> Self {
+        let relation = Reach::Relation(the.clone());
+        Self {
+            own: relation.on_entity(),
+            entries: relation.half().and_then(|half| half.on_entity()),
+        }
+    }
 }
 
 impl Derives {
-    /// Whether some rule derives `the` at this point of the settlement.
-    async fn at(&mut self, line: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
+    /// Which rules derive `the` at this point of the settlement.
+    async fn at(
+        &mut self,
+        line: &QueryEnv<'_>,
+        the: &CorpusRelation,
+    ) -> Result<Derived, CommitError> {
         let known = match self.line.get(the) {
             Some(known) => *known,
             None => {
-                let known = rules_derive(line, the).await?;
+                let keys = Keys::of(the);
+                let known = Derived {
+                    own: rules_under(line, &keys.own).await?,
+                    entries: rules_under(line, &keys.entries).await?,
+                };
                 self.line.insert(the.clone(), known);
                 known
             }
         };
-        if known {
-            return Ok(true);
-        }
         if self.staged.is_empty() {
-            return Ok(false);
+            return Ok(known);
         }
-        let probes = self
-            .probes
+        let keys = self
+            .keys
             .entry(the.clone())
-            .or_insert_with(|| Reach::of(&The::Relation(Relation::from(the.clone()))).probes());
-        Ok(probes.iter().any(|probe| self.staged.contains(probe)))
+            .or_insert_with(|| Keys::of(the));
+        let staged = |on: &Option<Entity>| on.as_ref().is_some_and(|on| self.staged.contains(on));
+        Ok(Derived {
+            own: known.own || staged(&keys.own),
+            entries: known.entries || staged(&keys.entries),
+        })
     }
 
     /// Note a write the prefix gained: a `derives` fact names a
@@ -574,48 +620,48 @@ impl Derives {
 }
 
 /// Whether some rule `view` knows derives the relation `the` names, or
-/// concludes entries of the keyed collection it is an entry of: asked of
-/// the relations the rules derive, kept while the rule facts are unchanged,
-/// so a commit no rule derives a write of reads nothing more.
+/// concludes entries of the keyed collection it is an entry of: read from
+/// the rule index alone, at the key each is filed under, without assembling
+/// the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    let derived = rules_deriving(view, the).await?;
-    Ok(derived.own || derived.entries)
+    let keys = Keys::of(the);
+    Ok(rules_under(view, &keys.own).await? || rules_under(view, &keys.entries).await?)
 }
 
-/// Which rules `view` knows derive the relation `the` names.
-async fn rules_deriving(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<Derived, CommitError> {
-    view.derived(&Reach::Relation(the.clone()))
+/// Whether some rule `view` knows is filed under the `derives` key `on`.
+async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, CommitError> {
+    let Some(on) = on else {
+        return Ok(false);
+    };
+    view.rules_derive(on)
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
 
 /// Every candidate a read of the relation sees for the entity through
-/// `view`, when some rule derives the relation or concludes entries of the
-/// collection it is an entry of; nothing otherwise, as the claims are then
-/// all there is. A derived one is what the read offers beyond the claims.
+/// `view`, from the rules `derived` says derive it; nothing where none does,
+/// as the claims are then all there is. A derived one is what the read
+/// offers beyond the claims.
 async fn derived_candidates(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
     of: &Entity,
+    derived: Derived,
 ) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let derived = rules_deriving(view, the).await?;
-    let mut reads = Vec::new();
-    if derived.own {
-        reads.push(relation_read(
-            The::Relation(Relation::from(the.clone())),
-            None,
-            of,
-        ));
-    }
-    if derived.entries
-        && let Ok((domain, name)) = the.split()
-    {
-        let collection = The::collection(domain, Keyed::from(name.shape()));
-        reads.push(relation_read(collection, Some(the.name().to_string()), of));
-    }
+    let own = derived
+        .own
+        .then(|| relation_read(The::Relation(Relation::from(the.clone())), None, of));
+    let entries = match the.split() {
+        Ok((domain, name)) if derived.entries => {
+            let collection = The::collection(domain, Keyed::from(name.shape()));
+            let key = the.name().to_string();
+            Some(relation_read(collection, Some(key), of))
+        }
+        _ => None,
+    };
     let mut candidates = Vec::new();
-    for read in reads {
+    for read in own.into_iter().chain(entries) {
         let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
             .await
             .map_err(|error| failed(&error))?;
