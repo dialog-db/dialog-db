@@ -734,7 +734,17 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
-            items.extend(rest(list.run())?);
+            match list.each() {
+                // A run that is a pattern: the pattern after `...`.
+                Some(each) => {
+                    items.push(Syntax::Reference(crate::pattern::REST.into()));
+                    items.push(crate::phase::apply(
+                        crate::compile::EACH,
+                        vec![shape(each)?],
+                    ));
+                }
+                None => items.extend(rest(list.run())?),
+            }
             // The last items stand after what takes the ones between.
             for last in list.after() {
                 items.push(shape(last)?);

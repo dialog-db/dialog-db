@@ -270,15 +270,6 @@ const SET_SEVERAL_MEMBERS: &str = "2. several members of one set";
 /// set without some of its members.
 const SET_REST_READ: &str = "3. the members a set pattern does not name, read";
 
-/// `... pattern` in a pattern, each part not named to match it and each
-/// variable of it to take a list: nothing says "every item of this list
-/// matches".
-const REPEATED_PATTERN: &str = "4. a pattern each part not named matches";
-
-/// `... template` in a template, written once for each part: nothing
-/// builds a list from one value for each item of another.
-const REPEATED_TEMPLATE: &str = "5. a template written once for each part";
-
 /// A key a form may leave out: more than three of them in one rule,
 /// what took its members read by a premise, or one of a form inside the
 /// form read. Nothing says "this field, or nothing where the record has
@@ -317,58 +308,59 @@ const WORDING: &str = "12. both refuse, in different words";
 /// refuses and the inversion accepts. See the [module](self).
 const GAPS: &[(&str, &str)] = &[
     (
+        "a_form_matched_in_too_many_ways_is_refused_alone#1",
+        SET_SEVERAL_MEMBERS,
+    ),
+    (
         "a_form_that_costs_too_much_to_match_is_refused_alone#1",
         SET_SEVERAL_MEMBERS,
     ),
-    ("it_reports_what_the_port_costs#1", REPEATED_PATTERN),
-    ("it_reports_what_the_port_costs#2", REPEATED_PATTERN),
-    ("it_reports_what_the_port_costs#3", REPEATED_PATTERN),
-    ("it_reports_what_the_port_costs#4", REPEATED_PATTERN),
-    ("it_reports_what_the_port_costs#5", REPEATED_PATTERN),
-    ("it_reports_what_the_port_costs#6", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#1", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#2", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#3", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#4", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#5", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#6", MAP_KEY_VARIABLE),
     ("own/formula/supplied-in-rule/rules", WORDING),
     ("own/keys/left-out", SET_REST_READ),
-    ("own/keys/pairs-after-parts", REPEATED_PATTERN),
-    ("own/rest/each-part", REPEATED_TEMPLATE),
-    ("own/rest/pattern-each-part", REPEATED_PATTERN),
+    ("own/keys/pairs-after-parts", MAP_KEY_VARIABLE),
     ("own/same/sets/0", SAME_BY_VALUE),
     ("own/set/all-members-no-rest", SET_SEVERAL_MEMBERS),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
     ("own/set/rest-read", SET_REST_READ),
     ("own/set/two-members-named", SET_SEVERAL_MEMBERS),
-    ("own/template/repeated-part", REPEATED_TEMPLATE),
     ("own/ways/several", SET_SEVERAL_MEMBERS),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#1",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#2",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#1",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#2",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#10",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#11",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#12",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#13",
-        REPEATED_PATTERN,
+        MAP_KEY_VARIABLE,
     ),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
@@ -398,10 +390,9 @@ const GAPS: &[(&str, &str)] = &[
         "what_a_rule_may_not_mean_is_refused_by_name#9/rules",
         WORDING,
     ),
-    ("what_the_engine_could_not_say_is_said#1", REPEATED_PATTERN),
+    ("what_the_engine_could_not_say_is_said#1", MAP_KEY_VARIABLE),
     ("what_the_engine_could_not_say_is_said#12", REST_TWO_KINDS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
-    ("what_the_engine_could_not_say_is_said#2", REPEATED_PATTERN),
     ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),
     (
         "what_the_engine_could_not_say_is_said#4",
@@ -415,10 +406,6 @@ const GAPS: &[(&str, &str)] = &[
     ("what_the_engine_could_not_say_is_said#7", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#8", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#9", QUOTE_IN_PATTERN),
-    (
-        "a_form_matched_in_too_many_ways_is_refused_alone#1",
-        SET_SEVERAL_MEMBERS,
-    ),
 ];
 
 /// What one way gives for a case: by the part's name, what it came to

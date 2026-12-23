@@ -102,6 +102,9 @@ enum Holds {
     Gathered,
     /// What a premise that is no pattern binds.
     Other,
+    /// A list of lists of forms, nested this deep: what a variable
+    /// takes inside a pattern each part matches, itself inside one.
+    Deep(usize),
 }
 
 /// `rule` lowered for the engine alone, among the rules `survey` read.
@@ -326,6 +329,9 @@ struct Lowering {
     /// How often the templates of its conclusions name each variable.
     templated: BTreeMap<String, usize>,
     holds: BTreeMap<String, Holds>,
+    /// How many patterns, or templates, written once for each part the
+    /// one being lowered stands inside.
+    depth: usize,
     /// The premises the patterns add beside the pattern over the value.
     added: Vec<Syntax>,
     words: Vec<String>,
@@ -362,6 +368,7 @@ impl Lowering {
             uses,
             templated,
             holds: BTreeMap::new(),
+            depth: 0,
             added: Vec::new(),
             words: Vec::new(),
             concludes: Vec::new(),
@@ -383,6 +390,19 @@ impl Lowering {
     /// Note that the variable `name` holds `holds`. One a pattern binds
     /// twice holds the same both times.
     fn hold(&mut self, name: &str, holds: Holds, at: &Syntax) -> Result<(), Error> {
+        // Inside a pattern each part matches a variable takes a list,
+        // of what it took of each part.
+        let holds = match (self.depth, holds) {
+            (0, holds) => holds,
+            (1, Holds::Form) => Holds::Items,
+            (depth, Holds::Form) => Holds::Deep(depth),
+            (depth, Holds::Items) => Holds::Deep(depth + 1),
+            (_, _) => {
+                return Err(unsupported(format!(
+                    "{at}: ?{name} taking named parts or members inside a pattern each part                      matches"
+                )));
+            }
+        };
         match self.holds.insert(name.to_string(), holds) {
             Some(before) if before != holds && before != Holds::Other => Err(unsupported(format!(
                 "{at}: ?{name} taking the parts not named in two places of different kinds"
@@ -761,12 +781,18 @@ impl Lowering {
         // The named parts are exactly the ones written: a record read
         // in a premise is open, so what it does not name is bound and
         // said to be nothing.
+        // Inside a pattern each part matches the variable takes a list,
+        // of what the named parts of each part are: each nothing.
         let others = self.fresh("terms");
-        self.added.push(phase::apply_parts(
-            others.clone(),
-            "=",
-            Syntax::Map(Vec::new()),
-        ));
+        let mut nothing = Syntax::Map(Vec::new());
+        for _ in 0..self.depth {
+            nothing = list(
+                Vec::new(),
+                Some(phase::apply(crate::compile::EACH, vec![nothing])),
+            );
+        }
+        self.added
+            .push(phase::apply_parts(others.clone(), "=", nothing));
         let mut named = Vec::new();
         for (label, term) in &operand.terms {
             if !top && all_rest(term).is_some() {
@@ -785,7 +811,7 @@ impl Lowering {
     }
 
     /// The pattern over a list of nodes `parts` say, in order.
-    fn parts(&mut self, parts: Vec<&Syntax>, of: &Syntax) -> Result<Syntax, Error> {
+    fn parts(&mut self, parts: Vec<&Syntax>, _of: &Syntax) -> Result<Syntax, Error> {
         let Run {
             before,
             rest,
@@ -798,10 +824,13 @@ impl Lowering {
                 self.hold(name, Holds::Items, rest)?;
                 Some(rest.clone())
             }
+            // A pattern each part not named matches: each variable
+            // of it takes a list.
             Some(Some(other)) => {
-                return Err(unsupported(format!(
-                    "{of}: `... {other}`, a pattern each part not named is to match,"
-                )));
+                self.depth += 1;
+                let each = self.pattern(other);
+                self.depth -= 1;
+                Some(phase::apply(crate::compile::EACH, vec![each?]))
             }
         };
         let mut items = Vec::new();
@@ -1014,12 +1043,27 @@ impl Lowering {
             return Ok(quote(node));
         }
         match node {
+            // Inside a template written once for each part a variable
+            // stands for one item of the list it holds, so it has to
+            // hold one, nested as deep as the template is.
+            Syntax::Variable(name) if self.depth > 0 => match self.holds.get(name) {
+                Some(Holds::Items) if self.depth == 1 => Ok(node.clone()),
+                Some(Holds::Deep(depth)) if *depth == self.depth => Ok(node.clone()),
+                Some(_) => Err(unsupported(format!(
+                    "?{name}, which a pattern does not take once for each part, in a template                      written once for each part"
+                ))),
+                None => Err(unsupported(format!(
+                    "?{name}, a variable only a template names, in a template written once                      for each part"
+                ))),
+            },
             Syntax::Variable(name) => match self.holds.get(name) {
                 Some(Holds::Form | Holds::Gathered | Holds::Other) => Ok(node.clone()),
-                Some(Holds::Items | Holds::Terms | Holds::Entries) => Err(unsupported(format!(
-                    "?{name}, which takes the parts a pattern does not name, written where \
+                Some(Holds::Items | Holds::Terms | Holds::Entries | Holds::Deep(_)) => {
+                    Err(unsupported(format!(
+                        "?{name}, which takes the parts a pattern does not name, written where \
                      one form stands"
-                ))),
+                    )))
+                }
                 // A variable only the templates name is the expansion's
                 // own, new at each use of the rule: the node says so,
                 // and whoever puts the expansion in its place names it
@@ -1161,7 +1205,22 @@ impl Lowering {
             after,
         } = run(parts);
         let rest = match rest {
-            Some(Some(rest)) => Some(self.spliced(rest, holds, of)?),
+            Some(Some(rest @ Syntax::Variable(_))) => Some(self.spliced(rest, holds, of)?),
+            // A template written once for each part: built from the
+            // lists its variables hold, which it has to name one of.
+            Some(Some(each)) => {
+                let mut named = Vec::new();
+                each.variables(&mut named);
+                if named.is_empty() {
+                    return Err(unsupported(format!(
+                        "{of}: `... {each}`, a template written once for each part that names                          no variable,"
+                    )));
+                }
+                self.depth += 1;
+                let each = self.template(each);
+                self.depth -= 1;
+                Some(phase::apply(crate::compile::EACH, vec![each?]))
+            }
             Some(None) => {
                 return Err(unsupported(format!(
                     "{of}: `...` with nothing after it in a template"
@@ -1188,6 +1247,16 @@ impl Lowering {
                 "{of}: `... {rest}`, a template written once for each part,"
             )));
         };
+        // Inside a template written once for each part what is spliced
+        // is one item of a list of lists.
+        if self.depth > 0 {
+            return match self.holds.get(name) {
+                Some(Holds::Deep(depth)) if *depth == self.depth + 1 => Ok(rest.clone()),
+                _ => Err(unsupported(format!(
+                    "{of}: `... ?{name}` in a template written once for each part, where                      ?{name} does not take the parts of each part,"
+                ))),
+            };
+        }
         match self.holds.get(name) {
             Some(held) if holds.contains(held) => Ok(rest.clone()),
             Some(held) => Err(unsupported(format!(
@@ -1199,6 +1268,7 @@ impl Lowering {
                     Holds::Entries => "the entries of a set or a map",
                     Holds::Gathered => "the set a premise gathers",
                     Holds::Other => "what a premise that is no pattern binds",
+                    Holds::Deep(_) => "the parts of each of several parts",
                 }
             ))),
             None => Err(unsupported(format!(
