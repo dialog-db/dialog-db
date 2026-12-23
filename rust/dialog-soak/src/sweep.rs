@@ -166,6 +166,10 @@ pub fn sweep(config: &SweepConfig) -> Result<String> {
     let mut written = Vec::new();
     for scenario in &config.scenarios {
         for network in &config.networks {
+            if network != "none" && !scenario.shaped() {
+                eprintln!("== {scenario}-{network}: counted on `none` alone, skipped");
+                continue;
+            }
             for fanout in &fanouts {
                 let name = match fanout {
                     Some(fanout) => format!("{scenario}-{network}-fanout{fanout}"),

@@ -43,6 +43,8 @@
 pub mod catchup;
 pub mod compare;
 pub mod join;
+pub mod layers;
+pub mod merge;
 pub mod report;
 pub mod scenario;
 pub mod sweep;

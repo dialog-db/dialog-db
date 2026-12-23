@@ -84,6 +84,64 @@ pub struct PhaseReport {
     pub traffic: TallyRows,
 }
 
+impl PhaseReport {
+    /// The phase `name` that runs of one operation over several trees add
+    /// up to: every count is their sum.
+    pub fn sum(name: &str, runs: &[PhaseReport]) -> PhaseReport {
+        let mut sum = PhaseReport::empty(name);
+        let mut chain = 0;
+        for run in runs {
+            sum.virtual_ms += run.virtual_ms;
+            chain += run.round_trips.unwrap_or(0);
+            sum.blob_requests += run.blob_requests;
+            sum.blob_bytes += run.blob_bytes;
+            sum.unique_blocks += run.unique_blocks;
+            sum.duplicate_requests += run.duplicate_requests;
+            sum.duplicate_bytes += run.duplicate_bytes;
+            sum.empty_requests += run.empty_requests;
+            sum.traffic.requests += run.traffic.requests;
+            sum.traffic.bytes += run.traffic.bytes;
+            for (label, count, bytes) in &run.traffic.rows {
+                match sum.traffic.rows.iter_mut().find(|row| row.0 == *label) {
+                    Some(row) => {
+                        row.1 += count;
+                        row.2 += bytes;
+                    }
+                    None => sum.traffic.rows.push((label.clone(), *count, *bytes)),
+                }
+            }
+        }
+        sum.round_trips = Some(chain);
+        sum
+    }
+
+    /// The phase `name` that carries this run's round trips and nothing
+    /// else: what the run fetched is in the [`sum`](Self::sum) it is part
+    /// of, and counting it again would double it in the totals.
+    pub fn chain(&self, name: &str) -> PhaseReport {
+        let mut chain = PhaseReport::empty(name);
+        chain.round_trips = self.round_trips;
+        chain
+    }
+
+    /// A phase in which nothing was measured.
+    fn empty(name: &str) -> PhaseReport {
+        PhaseReport {
+            name: name.into(),
+            virtual_ms: 0,
+            rounds: 0.0,
+            round_trips: None,
+            blob_requests: 0,
+            blob_bytes: 0,
+            unique_blocks: 0,
+            duplicate_requests: 0,
+            duplicate_bytes: 0,
+            empty_requests: 0,
+            traffic: TallyRows::default(),
+        }
+    }
+}
+
 /// A complete soak run: configuration, the space's stored shape, and the
 /// per-phase measurements.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,5 +266,48 @@ impl Report {
             );
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(chain: u64, gets: u64) -> PhaseReport {
+        let mut run = PhaseReport::empty("merge");
+        run.round_trips = Some(chain);
+        run.unique_blocks = gets;
+        run.traffic = TallyRows {
+            rows: vec![
+                ("archive.get".into(), gets, gets * 10),
+                ("memory.resolve".into(), 1, 5),
+            ],
+            requests: gets + 1,
+            bytes: gets * 10 + 5,
+        };
+        run
+    }
+
+    /// A sum adds every count up, row by row; a run of it
+    /// carries its chain alone, so the totals count what was fetched once.
+    #[test]
+    fn it_adds_runs_up_and_keeps_the_chain_of_each() {
+        let runs = [run(4, 5), run(11, 12), run(5, 6)];
+        let sum = PhaseReport::sum("merge-2000", &runs);
+        assert_eq!(sum.name, "merge-2000");
+        assert_eq!(sum.round_trips, Some(20));
+        assert_eq!((sum.unique_blocks, sum.traffic.requests), (23, 26));
+        assert_eq!(
+            sum.traffic.rows,
+            [
+                ("archive.get".to_string(), 23, 230),
+                ("memory.resolve".to_string(), 3, 15)
+            ]
+        );
+
+        let one = runs[1].chain("merge-2000#1");
+        assert_eq!(one.name, "merge-2000#1");
+        assert_eq!(one.round_trips, Some(11));
+        assert_eq!((one.traffic.requests, one.traffic.bytes), (0, 0));
     }
 }

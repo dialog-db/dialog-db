@@ -68,6 +68,29 @@ and repeatable.
   (`commit-n`, `push-n`): what a writer uploads, in objects, bytes and
   rounds.
 
+- **merge** (`src/merge.rs`): a replica that holds only the root merges
+  one overwritten fact of its own with one from upstream, over 300 to
+  5,000 facts (`merge-n`), 100 from upstream over 5,000
+  (`merge-theirs-many`) and 200 a side over 2,000 (`merge-both-many`),
+  then pushes (`push-n`). What a cold merge waits for depends on where the
+  tree's seams and the changed facts fall, so a change can save round
+  trips over one tree and cost them over another: each size runs over
+  eight trees of eight fixed seeds, `merge-n` adds them up, and
+  `merge-n#t` is the round trips over tree `t` alone, so that no tree
+  makes up for another.
+- **layers** (`src/layers.rs`): the first operation of a cold replica over
+  a stack of one and of three durable layers, each holding 300 rules it
+  does not use: opening the stack, reading a relation that is stored, one
+  rule away and three rules away, committing a fact and a rule, and
+  syncing (`open-n`, `stored-n`, `derived-n`, `chained-n`, `fact-n`,
+  `rule-n`, `sync-n`), added up over four trees. `none` turns fetching
+  ahead off everywhere else; here each phase also runs with it on
+  (`stored-n-ahead`), since a change can shorten one and lengthen the
+  other.
+
+`merge` and `layers` run on `none` alone: they exist for the chain, which
+no link model changes.
+
 Each module's docs state what its phases read and write against the
 code paths that serve them.
 
@@ -88,8 +111,9 @@ cargo run -p dialog-soak --release -- run --network custom \
 DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobile
 ```
 
-Every scenario seeds the same space (`--entities`, `--commits`,
-`--members`) before its measured phases.
+The join, catch-up and writer scenarios seed the same space
+(`--entities`, `--commits`, `--members`) before their measured phases;
+`merge` and `layers` make spaces of their own and take none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
 (a 4G-ish link: 80 ms RTT, 120 ms redeem, 20 Mbit/s), `browser` (the
@@ -109,8 +133,9 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer`) over
-every profile, each configuration three times, and keeps the median run.
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers`)
+over every profile (`merge` and `layers` over `none` alone), each
+configuration three times, and keeps the median run.
 Under the default fixed seed the repeats must agree (the same seeded root,
 and on `none` the same requests, bytes, duplicates and blob opens in every
 phase) or the sweep fails: something the seed does not reach moved the
