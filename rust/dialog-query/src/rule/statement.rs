@@ -136,7 +136,7 @@ pub fn error_attr() -> CorpusRelation {
 /// Derivable from a runtime instruction alone — no schema lookup —
 /// which is what keeps dispatch probing cheap.
 pub fn on_entity(attribute: &CorpusRelation) -> Option<Entity> {
-    format!("on:{attribute}").parse().ok()
+    ["on:", attribute.as_str()].concat().parse().ok()
 }
 
 /// What a rule reaches through one concept field: a single attribute,
@@ -183,7 +183,7 @@ impl Reach {
             NameShape::Position => "_position",
             NameShape::Symbol => "_symbol",
         };
-        format!("on:{domain}/{half}").parse().ok()
+        ["on:", domain, "/", half].concat().parse().ok()
     }
 
     /// Whether `attribute` is inside this reach.

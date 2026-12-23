@@ -520,16 +520,26 @@ where
         let mut emitted_transients = Changes::new();
         candidates.retain(|entity| !unsettled.contains(entity));
         // The candidates' bodies at once, each with whether it concludes a
-        // command. What one fails with is met in its turn, below.
-        let (dispatching, staged) = (&dispatch, &overlay);
-        let loaded: Vec<_> = stream::iter(candidates)
-            .map(|entity| async move {
-                let loaded = dispatching.candidate(&entity, staged, env).await;
-                (entity, loaded)
-            })
-            .buffered(LOOKUPS)
-            .collect()
-            .await;
+        // command. What one fails with is met in its turn, below. One alone,
+        // which most commits have at most, is loaded without gathering.
+        let mut loaded = Vec::with_capacity(candidates.len());
+        if candidates.len() > 1 {
+            let (dispatching, staged) = (&dispatch, &overlay);
+            let mut loading = stream::iter(candidates)
+                .map(|entity| async move {
+                    let candidate = dispatching.candidate(&entity, staged, env).await;
+                    (entity, candidate)
+                })
+                .buffered(LOOKUPS);
+            while let Some(candidate) = loading.next().await {
+                loaded.push(candidate);
+            }
+        } else {
+            for entity in candidates {
+                let candidate = dispatch.candidate(&entity, &overlay, env).await;
+                loaded.push((entity, candidate));
+            }
+        }
         for (entity, loaded) in loaded {
             let Some((rule, transient_head)) = loaded? else {
                 continue;
@@ -1152,7 +1162,10 @@ pub(super) const LOOKUPS: usize = 16;
 /// The trigger-index entities a round looks up for what it touched, each
 /// once.
 fn probes(touched: &BTreeSet<Reach>) -> Vec<Entity> {
-    let keys: BTreeSet<Entity> = touched.iter().flat_map(Reach::probes).collect();
+    let mut keys: BTreeSet<Entity> = BTreeSet::new();
+    for reach in touched {
+        keys.extend(reach.probes());
+    }
     keys.into_iter().collect()
 }
 
@@ -1254,18 +1267,41 @@ impl<'a> Dispatch<'a> {
         for key in keys {
             match cache.triggered(trigger, key, rules) {
                 Some(entities) => found.extend(entities.iter().cloned()),
-                None => missing.push(key.clone()),
+                None => {
+                    if missing.is_empty() {
+                        missing.reserve_exact(keys.len());
+                    }
+                    missing.push(key.clone());
+                }
             }
         }
         if missing.is_empty() {
             return Ok(found);
         }
-        let mut lookups = stream::iter(missing)
-            .map(|key| self.read_filed(trigger, key, env))
-            .buffer_unordered(LOOKUPS);
-        while let Some((key, entities)) = lookups.try_next().await? {
+        let mut filed = |key: Entity, entities: Arc<[Entity]>| {
             found.extend(entities.iter().cloned());
             cache.record_triggered(trigger, key, rules, entities);
+        };
+        // A relation has two keys, its own and its collection's: two are
+        // read without gathering, as most commits have no more.
+        if missing.len() <= 2 {
+            let other = missing.pop();
+            let one = missing.pop();
+            let read = async |key: Option<Entity>| match key {
+                Some(key) => self.read_filed(trigger, key, env).await.map(Some),
+                None => Ok(None),
+            };
+            let (one, other) = join!(read(one), read(other));
+            for (key, entities) in [one?, other?].into_iter().flatten() {
+                filed(key, entities);
+            }
+        } else {
+            let mut lookups = stream::iter(missing)
+                .map(|key| self.read_filed(trigger, key, env))
+                .buffer_unordered(LOOKUPS);
+            while let Some((key, entities)) = lookups.try_next().await? {
+                filed(key, entities);
+            }
         }
         Ok(found)
     }
@@ -1312,17 +1348,24 @@ impl<'a> Dispatch<'a> {
             // The bodies of a level at once: none of them says which other
             // to read. They arrive in the order asked for, so the first
             // that does not read is the one the dispatch fails with.
-            let readers: Vec<Entity> = readers
+            // One alone is read without gathering.
+            let mut readers: Vec<Entity> = readers
                 .into_iter()
                 .filter(|reader| followed.insert(reader.clone()))
                 .collect();
-            let mut bodies = stream::iter(readers)
-                .map(|reader| async move { self.deductive(&reader, overlay, env).await })
-                .buffered(LOOKUPS);
-            while let Some(body) = bodies.try_next().await? {
-                let Some(body) = body else {
-                    continue;
-                };
+            let mut bodies = Vec::with_capacity(readers.len());
+            if readers.len() > 1 {
+                let mut reading = stream::iter(take(&mut readers))
+                    .map(|reader| async move { self.deductive(&reader, overlay, env).await })
+                    .buffered(LOOKUPS);
+                while let Some(body) = reading.try_next().await? {
+                    bodies.push(body);
+                }
+            }
+            for reader in &readers {
+                bodies.push(self.deductive(reader, overlay, env).await?);
+            }
+            for body in bodies.into_iter().flatten() {
                 for (_, field) in body.conclusion().with().iter() {
                     let reach = Reach::of(field.descriptor().the());
                     derived.insert(reach.clone());
