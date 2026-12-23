@@ -1,6 +1,9 @@
+#[cfg(feature = "count-rows")]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::mem::swap;
 use std::sync::Arc;
 
 use super::{Match, READ};
@@ -19,6 +22,8 @@ use super::{Match, READ};
 ///
 /// Rows are kept in the order they came.
 pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
+    #[cfg(feature = "count-rows")]
+    BUILT.with(|built| built.set(built.get() + rows.len()));
     // Rows of the primary alone are one for each binding already.
     if rows.len() < 2 || rows.iter().all(|row| row.layers().as_slice().is_empty()) {
         return rows;
@@ -33,7 +38,14 @@ pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
             other.layers().lie_with(&layers) && other.binds_as(&row)
         });
         match same {
-            Some(&at) => kept[at].stand_for(&row),
+            // The one kept is the newer, whose claims it goes on citing.
+            Some(&at) => {
+                let mut row = row;
+                if kept[at].newest() < row.newest() {
+                    swap(&mut kept[at], &mut row);
+                }
+                kept[at].stand_for(&row);
+            }
             None => {
                 alike.push(kept.len());
                 kept.push(row);
@@ -41,6 +53,20 @@ pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
         }
     }
     kept
+}
+
+#[cfg(feature = "count-rows")]
+thread_local! {
+    /// The rows [`one_a_place`] was given on this thread.
+    static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The rows built on this thread, so far, by joining members that answer
+/// once for each layer: what a test bounds the work of such a body by.
+/// Behind the `count-rows` feature.
+#[cfg(feature = "count-rows")]
+pub fn rows_built() -> usize {
+    BUILT.with(Cell::get)
 }
 
 impl Match {

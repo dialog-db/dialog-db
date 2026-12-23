@@ -15,9 +15,8 @@ use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
-#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
-use dialog_repository::Download;
-use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
+use dialog_query::rows_built;
+use dialog_repository::{Branch, CommitError, Download, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
 struct Replica<E = Peer<VolatileSpace, Session>> {
@@ -624,70 +623,211 @@ async fn it_places_a_recursive_row_by_one_derivation_on_the_filesystem() -> Resu
     places_a_recursion_by_one_derivation(replica, ["memory:a", "memory:b"]).await
 }
 
-/// A definition of `COUNT` members, each `:in _`, whose facts lie in every
-/// layer of `layers`: the rows one member gives for each layer multiply
-/// with the next's, and are kept to one for each layer and one for those of
-/// several. `2^COUNT` rows, let alone more layers', would never be done, so
-/// that this answers at all says that they are not built.
-async fn answers_a_wide_record(layers: &[&str], star: &str, optional: bool) -> Result<()> {
-    const COUNT: usize = 40;
-    let mut text = String::new();
-    let mut fields = String::new();
-    let mut body = String::new();
-    for at in 0..COUNT {
-        text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
-        fields += &format!(" :f{at} ?x{at}");
-        body += &match optional && at > 0 {
-            true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
-            false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
-        };
+/// A definition of `members` members, each `:in _`, the relation of each
+/// written with `star`, and all but the first optional where `optional`
+/// says.
+struct Wide {
+    members: usize,
+    star: &'static str,
+    optional: bool,
+}
+
+impl Wide {
+    fn text(&self) -> String {
+        let Wide { members, star, .. } = self;
+        let mut text = String::new();
+        let mut fields = String::new();
+        let mut body = String::new();
+        for at in 0..*members {
+            text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
+            fields += &format!(" :f{at} ?x{at}");
+            body += &match self.optional && at > 0 {
+                true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
+                false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
+            };
+        }
+        format!("{text}(concept (?t :k/card{star} {{{fields}}}){body})")
     }
-    text += &format!("(concept (?t :k/card{star} {{{fields}}}){body})");
-    let mut replica = Replica::open(&text).await?;
-    let select = format!("(select (?t :k/card{star} {{:f0 ?x}} :in ?l))");
-    let mut kept = replica.keep(&select)?;
-    kept.poll(&replica.operator).await?;
-    let mut held = Vec::new();
-    // Two records, so that the members are joined over both too.
-    for record in ["n:1", "n:2"] {
-        for layer in layers {
-            let facts: Vec<String> = (0..COUNT)
-                .map(|at| format!("(assert ({record} :n/m{at}{star} {at} :in {layer}))"))
-                .collect();
-            replica.write(&facts.join("\n")).await?;
+
+    /// The write of the whole of `record` into `layer`.
+    fn write(&self, record: &str, layer: &str) -> String {
+        (0..self.members)
+            .map(|at| {
+                let star = self.star;
+                format!("(assert ({record} :n/m{at}{star} {at} :in {layer}))\n")
+            })
+            .collect()
+    }
+
+    fn select(&self) -> String {
+        format!("(select (?t :k/card{} {{:f0 ?x}} :in ?l))", self.star)
+    }
+
+    /// The row of `record`, which prints every field, by name.
+    fn row(&self, record: &str) -> String {
+        let mut fields: Vec<String> = (0..self.members).map(|at| format!(":f{at} {at}")).collect();
+        fields.sort();
+        format!("({record} :k/card{} {{{}}})", self.star, fields.join(" "))
+    }
+
+    /// The most rows joining the members may build for one record over
+    /// `layers` layers: each member, the rows of the ones before it (one a
+    /// layer, one of the primary, and one of several) in each layer.
+    fn bound(&self, layers: usize) -> usize {
+        self.members * (layers + 2) * layers
+    }
+}
+
+/// A record held whole in each layer of `layers`, read `:in ?l` by a
+/// definition of 16 and of 32 members: a row a layer, and no more rows
+/// built than the members times what the layers allow, asked anew and at
+/// each poll of a read kept current. A row for each choice of layers would
+/// be `2^32`.
+async fn builds_rows_by_member(layers: &[&str], star: &'static str, optional: bool) -> Result<()> {
+    for members in [16, 32] {
+        let wide = Wide {
+            members,
+            star,
+            optional,
+        };
+        let said = format!("{members} members {star:?} over {layers:?}, optional {optional}");
+        let mut replica = Replica::open(&wide.text()).await?;
+        let mut kept = replica.keep(&wide.select())?;
+        kept.poll(&replica.operator).await?;
+        let mut held = Vec::new();
+        for (at, layer) in layers.iter().enumerate() {
+            replica.write(&wide.write("n:1", layer)).await?;
+            let before = rows_built();
             if let Some(rows) = kept.poll(&replica.operator).await? {
                 held = rows.iter().map(ToString::to_string).collect();
             }
+            let built = rows_built() - before;
+            assert!(
+                built <= 2 * wide.bound(at + 1),
+                "poll {at} built {built}: {said}"
+            );
+            assert_eq!(held, vec![wide.row("n:1"); at + 1], "kept: {said}");
         }
+        let before = rows_built();
+        let rows = replica.rows(&wide.select()).await?;
+        let built = rows_built() - before;
+        assert_eq!(rows, held, "{said}");
+        assert!(
+            (members..=wide.bound(layers.len())).contains(&built),
+            "{built} built, {} allowed: {said}",
+            wide.bound(layers.len())
+        );
+        assert_eq!(replica.left_out(&wide.select()).await?, 0, "{said}");
     }
-    held.sort();
-    // A row prints every field, by name.
-    let mut whole: Vec<String> = (0..COUNT).map(|at| format!(":f{at} {at}")).collect();
-    whole.sort();
-    let whole = whole.join(" ");
-    let expected: Vec<String> = ["n:1", "n:2"]
-        .iter()
-        .flat_map(|record| layers.iter().map(move |_| record))
-        .map(|record| (record, &whole))
-        .map(|(record, whole)| format!("({record} :k/card{star} {{{whole}}})"))
-        .collect();
-    let said = format!("{layers:?}, {star:?}, optional {optional}");
-    assert_eq!(replica.rows(&select).await?, expected, "{said}");
-    assert_eq!(held, expected, "kept: {said}");
-    assert_eq!(replica.left_out(&select).await?, 0, "{said}");
     Ok(())
 }
 
-/// See [`answers_a_wide_record`]: stored members of one value and of many,
-/// ones that may be missing, and over two layers and four.
+/// See [`builds_rows_by_member`]: stored members of one value and of many,
+/// ones that may be missing, over two layers and four.
 #[dialog_common::test]
-async fn it_answers_a_wide_record_two_layers_hold() -> Result<()> {
+async fn it_builds_rows_by_member_for_a_record_several_layers_hold() -> Result<()> {
     let two = [":memory", "memory:a"];
     let four = [":memory", "memory:a", "memory:b", ":session"];
-    answers_a_wide_record(&two, "", false).await?;
-    answers_a_wide_record(&two, "", true).await?;
-    answers_a_wide_record(&two, "*", false).await?;
-    answers_a_wide_record(&four, "*", false).await
+    for layers in [&two[..], &four[..]] {
+        for star in ["", "*"] {
+            for optional in [false, true] {
+                builds_rows_by_member(layers, star, optional).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Several records are joined over all of them, each by its own rows.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_each_of_several_records() -> Result<()> {
+    let wide = Wide {
+        members: 24,
+        star: "",
+        optional: false,
+    };
+    let mut replica = Replica::open(&wide.text()).await?;
+    let records = ["n:1", "n:2", "n:3", "n:4", "n:5"];
+    for layer in ["memory:a", "memory:b"] {
+        let writes: String = records.iter().map(|each| wide.write(each, layer)).collect();
+        replica.write(&writes).await?;
+    }
+    let before = rows_built();
+    let rows = replica.rows(&wide.select()).await?;
+    let built = rows_built() - before;
+    let expected: Vec<String> = records
+        .iter()
+        .flat_map(|record| vec![wide.row(record); 2])
+        .collect();
+    assert_eq!(rows, expected);
+    assert!(built <= records.len() * wide.bound(2), "{built} built");
+    Ok(())
+}
+
+/// A commit whose effect reads a wide record two layers hold, `:in ?l`,
+/// lands, and builds rows by member.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_in_a_commit_with_an_effect() -> Result<()> {
+    let wide = Wide {
+        members: 32,
+        star: "",
+        optional: false,
+    };
+    let mut replica = Replica::open(&format!(
+        "{}
+(claim (:n/seen* natural) :app.n/seen)
+(effect (?t :k/card {{:f0 ?x}} :in ?l) :name :app/seen (assert (?t :n/seen* ?x)))",
+        wide.text()
+    ))
+    .await?;
+    for layer in [":memory", "memory:a"] {
+        let before = rows_built();
+        replica.write(&wide.write("n:1", layer)).await?;
+        let built = rows_built() - before;
+        assert!(built <= 8 * wide.bound(2), "{layer}: {built} built");
+    }
+    let seen = replica.rows("(select (?t :n/seen* ?x))").await?;
+    assert_eq!(seen, ["(n:1 :n/seen* 0)"]);
+    Ok(())
+}
+
+/// A peer copies a record this replica holds in the primary into two
+/// layers: once pulled, the read answers it in each, and builds rows by
+/// member. The peers are two branches of one repository.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_a_record_a_peer_copies() -> Result<()> {
+    let wide = Wide {
+        members: 32,
+        star: "",
+        optional: false,
+    };
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let ours = repo.branch("ours").open().perform(&operator).await?;
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    let mut mine = Replica::over(operator.clone(), ours.clone(), &wide.text()).await?;
+    mine.write(&wide.write("n:1", ":memory")).await?;
+    theirs.set_upstream(&ours).perform(&operator).await?;
+    theirs
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    let mut peer = Replica::over(operator.clone(), theirs.clone(), &wide.text()).await?;
+    for layer in ["memory:a", "memory:b"] {
+        peer.write(&wide.write("n:1", layer)).await?;
+    }
+    ours.set_upstream(&theirs).perform(&operator).await?;
+    ours.pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    ours.refresh(&operator).await?;
+    mine.stack = ours.stack().perform(&operator).await?;
+    let before = rows_built();
+    let rows = mine.rows(&wide.select()).await?;
+    let built = rows_built() - before;
+    assert_eq!(rows, vec![wide.row("n:1"); 3]);
+    assert!(built <= wide.bound(3), "{built} built");
+    Ok(())
 }
 
 /// A definition over two readings of the one before it, twelve deep, each
