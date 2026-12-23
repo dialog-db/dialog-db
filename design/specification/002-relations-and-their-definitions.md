@@ -264,6 +264,14 @@ stored for the reader, and retracting it leaves none.
 Setup: K alone, and a reader with a generic `?v`. Pass: the stored reader names
 no type for `m`.
 
+### A name that nothing declares or defines is refused
+
+Setup: a source text with a rule that reads `:grocery/price`, where no claim
+declares the name and no rule defines it. Pass: the source text is refused, the
+error names `:grocery/price` at the place where it is written, and nothing is
+stored. Add a claim for it to the same source text, before the rule or after it.
+Pass: the source text compiles.
+
 ### A name with two declared claims is refused until a type is written
 
 Setup: `:todo/rank*` declared as an integer and as a text. Pass:
