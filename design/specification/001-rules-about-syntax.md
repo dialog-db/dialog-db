@@ -495,7 +495,9 @@ forms that the form becomes. It happens when a source text is compiled.
 1. Order does not matter. The expansion of a form is the same for every order
    of the rules in force and of the forms of the source text. So are its errors
    and warnings. They are also the same for every naming of the rules'
-   variables, and for every order in which the rules arrived.
+   variables, and for every order in which the rules arrived. Irakli, on
+   2026-12-23: "I would prefer us to address it so replicas converge even if
+   rules got installed in them in different order".
 2. Equal results are one. Core forms that are equal compile to one record,
    whichever matches gave them.
 3. Different kinds stand together. When one match ends at a `claim` and another
