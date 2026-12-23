@@ -1271,6 +1271,14 @@ mod tests {
         ))
     }
 
+    /// Have `env` take no hints, so what it fetches is what a read asks
+    /// for itself.
+    async fn fetch_nothing_ahead(env: &Replica) {
+        Provider::<Speculation>::execute(env, ())
+            .await
+            .set_budget(FetchBudget::ZERO);
+    }
+
     /// Rules having nothing to do with `a`, `b` or `c`: `u<n>/name` from
     /// `v<n>/name`.
     fn unrelated_rules(count: usize) -> Result<Vec<DeductiveRule>> {
@@ -1303,7 +1311,9 @@ mod tests {
     /// those only that rule's body, and what the body reads.
     ///
     /// Both are measured against a replica of the same head reading just
-    /// those ranges, one by one.
+    /// those ranges, one by one. The second is pinned with nothing
+    /// fetched ahead: resolving a rule hints the bodies of every rule,
+    /// which is not a read's own fetch (#1305).
     #[dialog_common::test]
     async fn it_fetches_nothing_of_the_rules_a_read_has_nothing_to_do_with() -> Result<()> {
         let naming = naming_rule()?;
@@ -1326,14 +1336,20 @@ mod tests {
             lookups.1
         );
         let facts = cost_of(&env, &replica, written("b/name")).await?;
-        let (env, replica) = origin.replica().await?;
-        let read = cost_of(&env, &replica, attribute_query("b/name")).await?;
-        assert_eq!(read.rows, 4 * 40);
-        assert_eq!(
-            (read.gets, read.hydrations),
-            (lookups.0 + facts.gets, lookups.1 + facts.hydrations),
-            "a relation no rule derives: its two lookups and its facts"
-        );
+        for ahead in [true, false] {
+            let (env, replica) = origin.replica().await?;
+            if !ahead {
+                fetch_nothing_ahead(&env).await;
+            }
+            let read = cost_of(&env, &replica, attribute_query("b/name")).await?;
+            assert_eq!(read.rows, 4 * 40);
+            assert_eq!(
+                (read.gets, read.hydrations),
+                (lookups.0 + facts.gets, lookups.1 + facts.hydrations),
+                "a relation no rule derives: its two lookups and its facts, \
+                 fetching ahead: {ahead}"
+            );
+        }
 
         let (env, replica) = origin.replica().await?;
         let hydrations = env.count("hydrate::Hydrate");
@@ -1351,20 +1367,36 @@ mod tests {
             .await?;
         assert_eq!(body.len(), 1, "fixture: the rule's body");
         let concerned = env.count("hydrate::Hydrate") - hydrations;
+        let query = || {
+            AttributeQuery::new(
+                Term::from(
+                    "c/name"
+                        .parse::<dialog_query::Relation>()
+                        .expect("an attribute"),
+                ),
+                Term::var("this"),
+                Term::var("name"),
+                Term::blank(),
+                None,
+            )
+        };
         let (env, replica) = origin.replica().await?;
-        let query = AttributeQuery::new(
-            Term::from("c/name".parse::<dialog_query::Relation>()?),
-            Term::var("this"),
-            Term::var("name"),
-            Term::blank(),
-            None,
-        );
-        let derived = cost_of(&env, &replica, query).await?;
+        fetch_nothing_ahead(&env).await;
+        let derived = cost_of(&env, &replica, query()).await?;
         assert_eq!(derived.rows, 4 * 40);
         assert!(
             derived.hydrations <= concerned,
             "a relation a rule derives fetched {} blocks, and what concerns it is {concerned}",
             derived.hydrations
+        );
+        // Said and not asserted: the first resolution of any rule hints
+        // the index and the body of every rule to be fetched ahead.
+        let (env, replica) = origin.replica().await?;
+        let ahead = cost_of(&env, &replica, query()).await?;
+        println!(
+            "a derived relation, blocks fetched: {concerned} concern it, {} without fetching \
+             ahead, {} with",
+            derived.hydrations, ahead.hydrations
         );
         Ok(())
     }

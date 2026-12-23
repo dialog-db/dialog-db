@@ -14,8 +14,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
-    sort_key,
+    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -64,9 +64,9 @@ use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
     Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting, assemble, builtin,
-    builtin_derived, builtin_deriving, derived_relation, derives_keys, derives_selector,
-    dormant_attr, error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities,
-    source_attr, source_bytes, source_selector,
+    builtin_derived, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
+    derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
+    quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -2698,6 +2698,27 @@ impl<'a> QueryEnv<'a> {
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
         }
+        // The moment any resolution scans cold, the whole
+        // `dialog.rule/*` region is committed work: this
+        // concept's rules read it now, and every concept its
+        // rule bodies reference reads it next (rule premises
+        // recurse). The region is small — rules, not facts —
+        // so hint both spans whole and let the ambient driver
+        // replicate them level-parallel while this walk
+        // demand-reads; closure depth then finds it local.
+        for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
+            let listening = Provider::<Preload>::execute(
+                self,
+                PreloadRequest {
+                    selector: Selector::new().the(attribute),
+                    likelihood: Likelihood::Likely,
+                },
+            )
+            .await;
+            if !listening {
+                break;
+            }
+        }
         let claims = self
             .select_tree_standing(source, index.selector(key))
             .await
@@ -3130,7 +3151,9 @@ impl QueryEnv<'_> {
     /// [`resolve_rules`](Self::resolve_rules) reads: the query's own
     /// changes, the staged layers, each line's session overlay and the
     /// stack's memory layers, which are in memory, and then each line's
-    /// committed tree.
+    /// committed tree. It hints nothing to be fetched ahead, as
+    /// [`durable_rule_entities`](Self::durable_rule_entities) does: a
+    /// question about one key fetches that key's path alone.
     async fn look_up_derives(&self, name: &str) -> Result<bool, EvaluationError> {
         let Ok(on) = format!("on:{name}").parse::<Entity>() else {
             return Ok(false);
@@ -4611,7 +4634,7 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, test_repo};
+    use crate::helpers::{Counting, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
     use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
@@ -5101,6 +5124,58 @@ mod rule_tests {
 
         let employees = query_employees(&branch, &operator).await?;
         assert!(employees.contains(&alice), "committed rule must resolve");
+        Ok(())
+    }
+
+    /// Resolving a concept's rules cold hints the whole `dialog.rule/*`
+    /// region (conclusion and source spans) into the env's ambient
+    /// queue: the region is committed work the moment any resolution
+    /// scans it, and warming it whole makes every deeper closure
+    /// level's discovery and hydration local. The query's own driven
+    /// stream executes the hints, leaving nothing pending.
+    ///
+    /// The branch tracks a remote, since hints are only taken from a
+    /// query whose lines can fetch; the remote is never reached, because
+    /// every block the query reads is local.
+    #[dialog_common::test]
+    async fn it_hints_the_rule_region_when_resolving_cold() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let env = Counting::new(operator);
+        let branch = repo.branch("main").open().perform(&env).await?;
+        branch
+            .transaction()
+            .assert(
+                the!("org/person-name")
+                    .of("id:alice".parse::<Entity>()?)
+                    .is("Alice".to_string()),
+            )
+            .assert(employee_from_person())
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        let site = dialog_remote_s3::Address::builder("https://s3.us-east-1.amazonaws.com")
+            .region("us-east-1")
+            .bucket("bucket")
+            .build()?;
+        let origin = connect("origin", site, repo.did(), &env).await?;
+        let remote_main = origin.branch("main").open().perform(&env).await?;
+        branch.set_upstream(&remote_main).perform(&env).await?;
+        let branch = repo.branch("main").open().perform(&env).await?;
+
+        env.reset();
+        let employees = query_employees(&branch, &env).await?;
+        assert!(
+            employees.contains(&"id:alice".parse()?),
+            "committed rule must resolve"
+        );
+        assert!(
+            env.count("Preload") >= 2,
+            "cold rule resolution hints the conclusion and source spans"
+        );
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        assert_eq!(queue.pending(), 0, "the query's own stream drove the hints");
         Ok(())
     }
 
