@@ -1016,11 +1016,17 @@ apart (C5-2b), a cycle takes one.
   under two types (an older release accepted them at the commit, or a
   peer synced them) opens under this release as before. The analysis
   sets aside each rule whose install gave the cycle a second type beside
-  the rules installed before it, and reports each under `dialog.rule/quarantined` and `dialog.rule/error`
-  as `typed-recursion: …`; every other rule and fact answers as before.
+  the rules installed before it, and reports each under
+  `dialog.rule/quarantined` and `dialog.rule/error` as
+  `typed-recursion: …`; every other rule and fact answers as before.
   The rules stay stored: nothing is retracted or rewritten, and a rule
   set aside answers again once the rules beside it no longer put the
   relation in the refused shape (or once C5-2b lifts the refusal).
+- A merge by an older release may have lost the last write of a rule's
+  index row, or the row. The rule then counts as installed when the rows
+  left say, or is not found, so another rule of its cycle may be the one
+  set aside. No read or save fails for it, and replicas holding the same
+  facts answer alike. Asserting the rule again counts it from then.
 - `Branch::upgrade_rules` and `Branch::migrate` run on such a replica as
   on any other, and move every rule. Run one of them where an older
   release stored the rules under another identity, as after any such

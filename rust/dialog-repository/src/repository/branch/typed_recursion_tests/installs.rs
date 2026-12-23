@@ -9,7 +9,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::slice::from_ref;
+
+use dialog_corpus::Change;
+
 use super::caused::{refused_for, replace};
+use super::verdicts::many_headed;
 use super::*;
 
 /// Of `rules`, tried in turn, one that comes before every one of `beside`
@@ -529,6 +534,135 @@ async fn again_scenario<S: PeerSpace>(
     keeps_the_integers(&branch, operator, &t, "after").await
 }
 
+/// Land, as a peer's data arrives, the facts of `rule` that `keep` takes
+/// by their relation and value.
+async fn plant_rows<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rule: &DeductiveRule,
+    keep: impl Fn(&str, &Value) -> bool,
+) -> Result<()> {
+    let mut every = Changes::new();
+    rule.clone().assert(&mut every);
+    let mut changes = Changes::new();
+    for (of, the, change) in every.iter() {
+        let Change::Assert(is, cardinality) = change else {
+            anyhow::bail!("a rule is written by assertions: {change:?}");
+        };
+        if keep(the.as_str(), is) {
+            changes.associate(the.clone(), of.clone(), is.clone(), *cardinality);
+        }
+    }
+    arrive(branch, operator, changes).await?;
+    Ok(())
+}
+
+/// A merge of an older release can take a write from a fact and leave the
+/// fact, so the revision a rule is indexed at may be older than the one that
+/// installed it, differ between its two heads, or be gone with the index
+/// row. A text rule of `x/v` and `z/h` stands so beside a peer's integer
+/// cycle on `x/v`. Whatever is lost, two replicas that pulled the same
+/// commits in opposite orders read and save, and set aside and answer the
+/// same: by what the rows say, the rule or the integer it came after.
+async fn damaged_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let text = Some("text:");
+    let Program { i1, .. } = Program::new(order)?;
+    let closing = copy(order, "x/v", None, "x/v", None)?;
+    let apart = copy(order, "z/u", None, "x/m", None)?;
+    let heads = many_headed(order, &[("x/v", text), ("z/h", text)], "x/s", text)?;
+    let (integer, one) = (row(&alice, "integer:1"), row(&alice, "text:one"));
+    let on_cycle = Value::Entity(on("x/v")?);
+    let index = "dialog.rule/derives";
+    // The index rows the rule arrives with before its rivals do and those it
+    // arrives with after, of the cycle's head or of the other, `None` being
+    // both; what is set aside; and the answer of `x/v`. `z/h` answers in all.
+    let cases = [
+        // Written again after the integers, and that write lost.
+        ("older", [None, Some(false)], Some(&i1), &one),
+        ("newer", [Some(false), Some(true)], Some(&heads), &integer),
+        ("gone", [Some(false), Some(false)], None, &integer),
+    ];
+    for (name, [before, after], left_out, on_x) in cases {
+        let takes = |rows: Option<bool>| {
+            let on_cycle = on_cycle.clone();
+            move |the: &str, is: &Value| {
+                the != index || rows.is_none_or(|cycle| (*is == on_cycle) == cycle)
+            }
+        };
+        let rivals = repo
+            .branch(format!("{name}-rivals"))
+            .open()
+            .perform(operator)
+            .await?;
+        for rule in [&apart, &closing, &i1] {
+            plant(&rivals, operator, &[rule]).await?;
+        }
+        let damaged = seeded(&repo, operator, &format!("{name}-damaged")).await?;
+        plant_rows(&damaged, operator, &heads, takes(before)).await?;
+        let early = repo
+            .branch(format!("{name}-early"))
+            .open()
+            .perform(operator)
+            .await?;
+        pull(&early, &damaged, operator).await?;
+        pull(&damaged, &rivals, operator).await?;
+        plant_rows(&damaged, operator, &heads, takes(after)).await?;
+        let late = repo
+            .branch(format!("{name}-late"))
+            .open()
+            .perform(operator)
+            .await?;
+        for (into, from) in [
+            (&early, &rivals),
+            (&early, &damaged),
+            (&late, &damaged),
+            (&late, &rivals),
+        ] {
+            pull(into, from, operator).await?;
+        }
+        let aside: Vec<Entity> = left_out.into_iter().map(|rule| rule.this()).collect();
+        let answers = [("x/v", on_x), ("z/h", &one)];
+        let reading = copy(order, "z/r", None, "x/v", None)?;
+        let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
+        for (at, replica) in [("early", &early), ("late", &late)] {
+            let name = format!("{name}, {at}");
+            for saved in [false, true] {
+                if saved {
+                    // A fact and a rule that reads the cycle land, and one
+                    // that types it once more is refused for that alone.
+                    replica
+                        .transaction()
+                        .assert(the!("x/w").of(alice.clone()).is("again".to_string()))
+                        .commit()
+                        .publish()
+                        .perform(operator)
+                        .await?;
+                    install(replica, operator, &[&reading]).await?;
+                    let head = replica.revision();
+                    let refused = install(replica, operator, &[&float]).await;
+                    assert_eq!(refused_for(&name, &refused), float.this(), "{name}");
+                    assert_eq!(replica.revision(), head, "{name}: nothing is written");
+                    let read = read(replica, operator, "z/r", None).await?;
+                    assert_eq!(read, from_ref(on_x), "{name}");
+                }
+                let (quarantined, _) = set_aside(replica, operator).await?;
+                assert_eq!(quarantined, aside, "{name}: saved {saved}");
+                for (the, answer) in answers {
+                    let read = read(replica, operator, the, None).await?;
+                    assert_eq!(read, from_ref(answer), "{name}: {the}, saved {saved}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr, {
@@ -582,4 +716,5 @@ providers!({
     it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
     it_counts_a_rule_asserted_again_from_then => again_scenario,
     it_counts_a_rule_that_waited_from_when_its_need_is_derived => waited_scenario,
+    it_answers_alike_where_a_rules_install_is_lost => damaged_scenario,
 });
