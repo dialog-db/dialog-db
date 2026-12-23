@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase::{self, Rule};
-use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, lower};
+use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, Way, lower};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -2414,6 +2414,73 @@ fn counts() -> Vec<usize> {
 /// of the forms is the same work on both sides and is not timed.
 #[dialog_common::test]
 async fn it_reports_what_the_slice_costs() -> Result<()> {
+    for way in [Way::Inverted, Way::Handle] {
+        slice_costs(way).await?;
+    }
+    Ok(())
+}
+
+/// `SLICE way=… ` for the lines of one way.
+fn tag(way: Way) -> &'static str {
+    match way {
+        Way::Inverted => "SLICE way=inverted",
+        Way::Handle => "SLICE way=handle",
+    }
+}
+
+/// What the formula of the handle way did since `before`, as a line.
+/// The calls, the matcher's runs, the rows, and the nanoseconds in the
+/// matcher, in making values and in the calls whole, so far.
+fn counted(rules: &Rules) -> [u64; 6] {
+    use std::sync::atomic::Ordering::Relaxed;
+    match rules.counts() {
+        None => [0; 6],
+        Some(counts) => [
+            counts.calls.load(Relaxed),
+            counts.runs.load(Relaxed),
+            counts.rows.load(Relaxed),
+            counts.matching.load(Relaxed),
+            counts.values.load(Relaxed),
+            counts.whole.load(Relaxed),
+        ],
+    }
+}
+
+/// What the formula did in one round's queries, between two counts.
+fn one_round(before: [u64; 6], after: [u64; 6]) -> String {
+    let by = |at: usize| after[at] - before[at];
+    format!(
+        "one_round_of_queries formula calls={} matcher_runs={} rows={} matching_ms={:.3} \
+         values_ms={:.3} calls_whole_ms={:.3}",
+        by(0),
+        by(1),
+        by(2),
+        by(3) as f64 / 1e6,
+        by(4) as f64 / 1e6,
+        by(5) as f64 / 1e6
+    )
+}
+
+fn formula_counts(rules: &Rules, forms: usize, patterns: usize) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    match rules.counts() {
+        None => "formula: not asked (the driver matched each form by each pattern once)".into(),
+        Some(counts) => format!(
+            "formula since the rules were read: calls={} matcher_runs={} rows={} \
+             matching_ms={:.3} values_ms={:.3} whole_ms={:.3} (this round: forms={forms} \
+             patterns_of_the_word={patterns})",
+            counts.calls.load(Relaxed),
+            counts.runs.load(Relaxed),
+            counts.rows.load(Relaxed),
+            counts.matching.load(Relaxed) as f64 / 1e6,
+            counts.values.load(Relaxed) as f64 / 1e6,
+            counts.whole.load(Relaxed) as f64 / 1e6,
+        ),
+    }
+}
+
+async fn slice_costs(way: Way) -> Result<()> {
+    let slice = tag(way);
     let (operator, _profile) = test_session_with_peer().await;
     let text = do_rules(false);
 
@@ -2432,26 +2499,26 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         }
         lowering.push(started.elapsed());
         let started = Instant::now();
-        Rules::read(&text)?;
+        Rules::read_by(&text, way)?;
         reading.push(started.elapsed());
         let started = Instant::now();
         expander()?;
         defining.push(started.elapsed());
     }
-    let rules = Rules::read(&text)?;
+    let rules = Rules::read_by(&text, way)?;
     let lowered: usize = rules.lowered().iter().map(|rule| rule.rules.len()).sum();
     println!(
-        "SLICE once lower rules={} lowered={lowered} {}",
+        "{slice} once lower rules={} lowered={lowered} {}",
         DO_RULES.len(),
         spread(&mut lowering)
     );
     println!(
-        "SLICE once read_rules (parse, lower, check, compile) rules={} lowered={lowered} {}",
+        "{slice} once read_rules (parse, lower, check, compile) rules={} lowered={lowered} {}",
         DO_RULES.len(),
         spread(&mut reading)
     );
     println!(
-        "SLICE once todays_expander (prelude and the fixture's rules defined) {}",
+        "{slice} once todays_expander (prelude and the fixture's rules defined) {}",
         spread(&mut defining)
     );
 
@@ -2473,6 +2540,7 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         let (mut held, mut stored, mut asked, mut concluded) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut answers = 0;
+        let mut round = String::new();
         for forms in &forms[1..] {
             let started = Instant::now();
             for form in forms {
@@ -2499,9 +2567,11 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
             let started = Instant::now();
             let (memory, entities) = rules.stored(facts)?;
             stored.push(started.elapsed());
+            let before = counted(&rules);
             let started = Instant::now();
             let answered = rules.asked(&memory, &operator).await?;
             asked.push(started.elapsed());
+            round = one_round(before, counted(&rules));
             answers = answered.len();
             let started = Instant::now();
             let outcomes = rules.concluded(&asking, &entities, answered);
@@ -2521,21 +2591,26 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
             normal(&todays(&todays_rules, &forms[1][0])?)?
         );
 
-        println!("SLICE n={count} driver_whole {}", spread(&mut whole));
-        println!("SLICE n={count} todays_expander {}", spread(&mut today));
+        println!("{slice} n={count} driver_whole {}", spread(&mut whole));
+        println!("{slice} n={count} todays_expander {}", spread(&mut today));
         println!(
-            "SLICE n={count} stage values_and_entities {}",
+            "{slice} n={count} stage values_and_entities {}",
             spread(&mut held)
         );
-        println!("SLICE n={count} stage storing {}", spread(&mut stored));
+        println!("{slice} n={count} stage storing {}", spread(&mut stored));
         println!(
-            "SLICE n={count} stage queries (one a relation, answers={answers}) {}",
+            "{slice} n={count} stage queries (one a relation, answers={answers}) {}",
             spread(&mut asked)
         );
-        println!("SLICE n={count} stage decoding {}", spread(&mut concluded));
+        println!(
+            "{slice} n={count} stage decoding {}",
+            spread(&mut concluded)
+        );
+        println!("{slice} n={count} {round}");
+        println!("{slice} n={count} {}", formula_counts(&rules, count, 3));
         let median = |times: &[Duration]| times[times.len() / 2];
         println!(
-            "SLICE n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
+            "{slice} n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
             median(&whole).as_secs_f64() * 1e6 / count as f64,
             median(&today).as_secs_f64() * 1e6 / count as f64,
             median(&whole).as_secs_f64() / median(&today).as_secs_f64()
@@ -2585,8 +2660,16 @@ fn nth_of_the_port(run: usize, at: usize) -> String {
 /// checked to give the same for each form of the first run.
 #[dialog_common::test]
 async fn it_reports_what_the_port_costs() -> Result<()> {
+    for way in [Way::Inverted, Way::Handle] {
+        port_costs(way).await?;
+    }
+    Ok(())
+}
+
+async fn port_costs(way: Way) -> Result<()> {
+    let slice = tag(way);
     let (operator, _profile) = test_session_with_peer().await;
-    let rules = Rules::read(&port(false))?;
+    let rules = Rules::read_by(&port(false), way)?;
     let todays_rules = expander()?;
     for count in counts() {
         let runs = if count >= 1000 { 3 } else { 5 };
@@ -2609,6 +2692,7 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
         let (mut whole, mut today) = (Vec::new(), Vec::new());
         let (mut held, mut stored, mut asked, mut concluded) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut round = String::new();
         for forms in &forms[1..] {
             let started = Instant::now();
             for form in forms {
@@ -2633,41 +2717,125 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
             let started = Instant::now();
             let (memory, kept) = rules.stored(facts)?;
             stored.push(started.elapsed());
+            let before = counted(&rules);
             let started = Instant::now();
             let answered = rules.asked(&memory, &operator).await?;
             asked.push(started.elapsed());
+            round = one_round(before, counted(&rules));
             let started = Instant::now();
             rules.concluded(&asking, &kept, answered);
             concluded.push(started.elapsed());
         }
-        println!("SLICE port n={count} driver_whole {}", spread(&mut whole));
+        println!("{slice} port n={count} driver_whole {}", spread(&mut whole));
         println!(
-            "SLICE port n={count} todays_expander {}",
+            "{slice} port n={count} todays_expander {}",
             spread(&mut today)
         );
         println!(
-            "SLICE port n={count} first_round stage values_and_entities {}",
+            "{slice} port n={count} first_round stage values_and_entities {}",
             spread(&mut held)
         );
         println!(
-            "SLICE port n={count} first_round stage storing {}",
+            "{slice} port n={count} first_round stage storing {}",
             spread(&mut stored)
         );
         println!(
-            "SLICE port n={count} first_round stage queries {}",
+            "{slice} port n={count} first_round stage queries {}",
             spread(&mut asked)
         );
         println!(
-            "SLICE port n={count} first_round stage decoding {}",
+            "{slice} port n={count} first_round stage decoding {}",
             spread(&mut concluded)
+        );
+        println!("{slice} port n={count} first_round {round}");
+        println!(
+            "{slice} port n={count} {}",
+            formula_counts(&rules, count, 0)
         );
         let median = |times: &[Duration]| times[times.len() / 2];
         println!(
-            "SLICE port n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
+            "{slice} port n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
             median(&whole).as_secs_f64() * 1e6 / count as f64,
             median(&today).as_secs_f64() * 1e6 / count as f64,
             median(&whole).as_secs_f64() / median(&today).as_secs_f64()
         );
     }
+    Ok(())
+}
+
+/// By the handle way a rule keeps the matcher as a premise: the form is
+/// found by its word, and the formula is asked of the form's handle and
+/// the pattern's key in the table of the rules.
+#[dialog_common::test]
+fn the_handle_way_lowers_a_pattern_to_the_formula() -> Result<()> {
+    let rules = Rules::read_by(&do_rules(false), Way::Handle)?;
+    for lowered in rules.lowered() {
+        println!(
+            "SLICE way=handle lowered `{}` to {} rule(s):\n{}",
+            lowered.name,
+            lowered.rules.len(),
+            lowered.text()
+        );
+        for made in &lowered.rules {
+            let text = made.to_string();
+            assert!(text.contains("syntax/match"), "{text}");
+            assert!(text.contains(":syntax-rule/word* \"app/do\""), "{text}");
+            assert!(
+                !text.contains("syntax-match"),
+                "{text} reads no fact of a match"
+            );
+            assert!(!text.contains('`'), "{text} holds no syntax");
+        }
+    }
+    Ok(())
+}
+
+/// The handle way gives what the inverted way gives for `app/do`.
+#[dialog_common::test]
+async fn the_handle_way_gives_what_the_inverted_way_gives() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let forms: Vec<Syntax> = (0..7).map(|at| tree(&nth(1, at))).collect::<Result<_>>()?;
+    let mut made = Vec::new();
+    for way in [Way::Inverted, Way::Handle] {
+        let rules = Rules::read_by(&do_rules(false), way)?;
+        let expanded: Vec<Vec<String>> = rules
+            .expand(&forms, &operator)
+            .await?
+            .into_iter()
+            .map(|expanded| Ok(expanded?.forms.iter().map(ToString::to_string).collect()))
+            .collect::<Result<_>>()?;
+        made.push(expanded);
+    }
+    assert_eq!(made[0], made[1]);
+    Ok(())
+}
+
+/// A rule that asks the matcher of a table nobody permitted is refused
+/// when it is checked, as a rule holding any formula whose code is the
+/// notation's is: a rule a document writes, and so a rule a branch
+/// stores, names no table a process drew.
+#[dialog_common::test]
+fn a_rule_that_asks_the_matcher_of_no_permitted_table_is_refused() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let text = r#"(claim (:app/word text) :app.form/word)
+(claim (:app/part* any) :app.form/part)
+(deduce (?f :app/part* ?part)
+  (?f :app/word "app/do")
+  ({:of ?f :in "t0000000000000000" :pattern "p000000000000"} syntax/match ?part))"#;
+    let checked = check(&mut analyzer, text);
+    let refusals: Vec<String> = checked
+        .refusals()
+        .map(|refusal| refusal.message.clone())
+        .collect();
+    println!("SLICE way=handle a rule outside the permit: {refusals:?}");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(refusals[0].contains("syntax/match"), "{refusals:?}");
+    assert!(
+        !checked
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Deduce(_))),
+        "no rule is made"
+    );
     Ok(())
 }

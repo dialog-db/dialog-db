@@ -50,6 +50,7 @@
 //! (`RuleError`, the quarantine every rule a replica cannot compile
 //! goes to), not as an [`EvaluationError`](crate::error::EvaluationError) when a query asks it.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
@@ -205,7 +206,7 @@ pub(crate) fn forms(
 thread_local! {
     /// The table of forms whose rules are being analyzed on this
     /// thread, where its builder permitted one ([`permitted`]).
-    static PERMIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static PERMIT: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Run `run` with rules that ask `syntax/match` or `syntax/value` of
