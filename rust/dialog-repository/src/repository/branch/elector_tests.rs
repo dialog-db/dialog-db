@@ -21,6 +21,7 @@ use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{
     AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Relation,
 };
+use ipld_core::ipld::Ipld;
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -622,22 +623,25 @@ async fn it_heeds_no_elector_of_a_rule_the_read_cannot_read() -> Result<()> {
     Ok(())
 }
 
-/// The bytes of `body` with the one text `from` in it written `to`, both
-/// shorter than CBOR's one-byte length.
-fn rewritten(body: &[u8], from: &str, to: &str) -> Vec<u8> {
-    let spelled = |text: &str| {
-        let mut bytes = vec![0x60 + text.len() as u8];
-        bytes.extend_from_slice(text.as_bytes());
-        bytes
-    };
-    let (from, to) = (spelled(from), spelled(to));
-    let found: Vec<usize> = (0..=body.len() - from.len())
-        .filter(|at| body[*at..].starts_with(&from))
-        .collect();
-    let [at] = found[..] else {
-        panic!("one {from:?} in the body: {found:?}");
-    };
-    [&body[..at], &to, &body[at + from.len()..]].concat()
+/// `body` with the relation its electing write names holding every value.
+fn starred(body: &[u8]) -> Result<Vec<u8>> {
+    fn star(node: &mut Ipld) -> usize {
+        match node {
+            Ipld::Map(entries) if entries.contains_key("elect") => {
+                let Some(Ipld::Map(attribute)) = entries.get_mut("attribute") else {
+                    panic!("a write names its attribute: {entries:?}");
+                };
+                attribute.insert("cardinality".into(), Ipld::String("many".into()));
+                1
+            }
+            Ipld::Map(entries) => entries.values_mut().map(star).sum(),
+            Ipld::List(items) => items.iter_mut().map(star).sum(),
+            _ => 0,
+        }
+    }
+    let mut tree: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    assert_eq!(star(&mut tree), 1, "one electing write: {tree:?}");
+    Ok(serde_ipld_dagcbor::to_vec(&tree)?)
 }
 
 /// A rule of a relation holding every value that names an elector, which
@@ -651,7 +655,7 @@ async fn sets_aside_an_elector_of_every_value<S: PeerSpace>(
     let repo = test_repo(session, peer).await;
     let there = repo.branch("there").open().perform(session).await?;
     write(&there, session, &FACTS).await?;
-    let body = rewritten(&greatest()?.encode(), "one", "many");
+    let body = starred(&greatest()?.encode())?;
     let refused = DeductiveRule::decode(&body).expect_err("no elector of every value");
     assert!(refused.to_string().contains(LATEST), "{refused}");
     let rule: Entity = "rule:starred".parse()?;
