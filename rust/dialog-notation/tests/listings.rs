@@ -560,57 +560,41 @@ async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> 
     Ok(())
 }
 
-/// A member read as records none of which holds the rest is of the record
-/// read first, as it was before listings were met: that type is part of
-/// what a rule that reads the concept is. So a read of the record's members
-/// is taken where the record read first has them, and is the one rule it is
-/// where the concept reads that record alone. (#1295 is to give both orders one
-/// type.)
+/// A rule that reads a member of a concept, itself read as records none of
+/// which holds the rest, is taken and is one rule: whichever record is read
+/// first, and as where the concept reads one of them alone (#1295).
 #[dialog_common::test]
-fn it_keeps_the_record_a_member_is_read_as_first() -> Result<()> {
+fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> {
     let claims = "(claim (:c/both* {:m text :n text}) :xyz.c/both)
          (claim (:c/any* {:m any}) :xyz.c/any)
          (claim (:c/maybe* {:m (option text)}) :xyz.c/maybe)
          (claim (:o/v* any) :xyz.o/v)";
     let names = ["both", "any", "maybe"];
-    for first in names {
-        for second in names.iter().filter(|name| **name != first) {
-            let concept =
-                format!("(concept (?x :k/r* {{:a ?v}}) (?x :c/{first}* ?v) (?x :c/{second}* ?v))");
-            let read = |record: &str| {
-                refusal(
-                    claims,
-                    &format!("{concept} (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"),
-                )
-            };
-            let refused = read("{:m ?w}")?;
-            assert!(refused.is_none(), "{concept}: {refused:?}");
-            let refused = read("{:m ?w :n _}")?;
-            assert!(
-                match &refused {
-                    None => first == "both",
-                    Some(Error::Refused(_)) => first != "both",
-                    _ => false,
-                },
-                "{concept}: {refused:?}"
+    for record in ["{:m ?w}", "{:m ?w :n _}"] {
+        let rule = |reads: &str| -> Result<Option<String>> {
+            let document = format!(
+                "{claims} (concept (?x :k/r* {{:a ?v}}) {reads})
+                 (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
             );
-            let rule = |concept: &str| -> Result<Option<String>> {
-                let mut analyzer = Analyzer::new()?;
-                let document = format!(
-                    "{claims} {concept} (deduce (?x :o/v* ?w) (?x :k/r* {{:a {{:m ?w}}}}))"
-                );
-                Ok(check(&mut analyzer, &document)
-                    .steps()
-                    .iter()
-                    .filter_map(|step| match step {
-                        Step::Deduce(rule) => Some(rule.this().to_string()),
-                        _ => None,
-                    })
-                    .next_back())
-            };
-            let alone = format!("(concept (?x :k/r* {{:a ?v}}) (?x :c/{first}* ?v))");
-            assert!(rule(&concept)?.is_some(), "{concept}");
-            assert_eq!(rule(&concept)?, rule(&alone)?, "{concept}");
+            let checked = check(&mut Analyzer::new()?, &document);
+            assert_eq!(checked.refusals().count(), 0, "{document}");
+            Ok(checked
+                .steps()
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this().to_string()),
+                    _ => None,
+                })
+                .next_back())
+        };
+        let alone = rule("(?x :c/both* ?v)")?;
+        assert!(alone.is_some(), "{record}");
+        for first in names {
+            assert_eq!(rule(&format!("(?x :c/{first}* ?v)"))?, alone, "{first}");
+            for second in names.iter().filter(|name| **name != first) {
+                let reads = format!("(?x :c/{first}* ?v) (?x :c/{second}* ?v)");
+                assert_eq!(rule(&reads)?, alone, "{reads} {record}");
+            }
         }
     }
     Ok(())

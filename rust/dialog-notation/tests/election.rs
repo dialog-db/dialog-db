@@ -2273,43 +2273,32 @@ async fn it_gathers_every_other_value_beside_a_peers_nan() -> Result<()> {
 
 /// Two definitions of one concept whose heads give one member two types,
 /// `{:v integer}` read of `:doc/n` and `{:v text}` read of `:doc/s`, are
-/// refused at the check, `Error::Unlike`, in one document and in a later
-/// one alike: the later one would replace the record the earlier
-/// definition's rows are read by. Nothing of the refused document is
-/// written, and the earlier rows answer as before. A peer's definition
-/// arrives already written and is not checked: the earlier rows still
-/// answer after it is pulled, beside the peer's (it is not set aside and
-/// reported yet: that is the rule quarantine of `dialog-repository`, which
-/// does not compare the types of two rules of one relation).
+/// both held, and each answers its rows: in one document, in two in either
+/// order, and where a peer wrote one of them (#1295).
 #[dialog_common::test]
-async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document() -> Result<()> {
+async fn it_holds_definitions_typing_a_member_otherwise_in_any_document() -> Result<()> {
     const BASE: &str = "(claim (:doc/n integer) :app.doc/n)
 (claim (:doc/s text) :app.doc/s)
 (assert (d:1 :doc/n 3))
 (assert (d:2 :doc/s \"x\"))";
     const ONE: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/n ?v))";
     const TWO: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/s ?v))";
-    let refused = refusal(&format!("{BASE}\n{ONE}\n{TWO}"))?;
-    assert!(
-        matches!(&refused, Some(Error::Unlike(_, _, name)) if name == ":doc/card"),
-        "{refused:?}"
-    );
+    const BOTH: [&str; 2] = ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"];
+    let together = format!("{ONE}\n{TWO}");
+    for documents in [vec![together.as_str()], vec![ONE, TWO], vec![TWO, ONE]] {
+        let mut alone = Replica::open_many(&["a"], BASE).await?;
+        let replica = alone.first_mut().context("a")?;
+        for document in &documents {
+            replica.write(document).await?;
+        }
+        let rows = replica.rows("(select (?d :doc/card ?c))").await?;
+        assert_eq!(rows, BOTH, "{documents:?}");
+    }
 
     let mut replicas = Replica::open_many(&["a", "b"], BASE).await?;
     let mut peer = replicas.pop().context("b")?;
     let mut local = replicas.pop().context("a")?;
     local.write(ONE).await?;
-    let mut later = local.analyzer.clone();
-    let checked = check(&mut later, TWO);
-    let refused: Vec<_> = checked
-        .refusals()
-        .filter_map(|diagnostic| diagnostic.refusal.clone())
-        .collect();
-    assert!(
-        matches!(refused.as_slice(), [Error::Unlike(_, _, name)] if name == ":doc/card"),
-        "{refused:?}"
-    );
-    assert!(checked.steps().is_empty(), "{:?}", checked.steps());
     assert_eq!(
         local.rows("(select (?d :doc/card ?c))").await?,
         ["(d:1 :doc/card {:v 3})"]
@@ -2317,9 +2306,6 @@ async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document
 
     peer.write(TWO).await?;
     local.pull(&peer).await?;
-    assert_eq!(
-        local.rows("(select (?d :doc/card ?c))").await?,
-        ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"]
-    );
+    assert_eq!(local.rows("(select (?d :doc/card ?c))").await?, BOTH);
     Ok(())
 }

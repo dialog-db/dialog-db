@@ -1631,12 +1631,12 @@ async fn it_refuses_a_write_of_a_concept_its_document_retracts_of() -> Result<()
     Ok(())
 }
 
-/// A value computed from a concept's, `coalesce`, is written into no type:
-/// no read of the rule can be held to it, so the write is refused as it
-/// was before #1165 was fixed, `Error::Mistyped`, and one into `any` is
-/// taken.
+/// A value computed from a concept's, `coalesce`, is written into a type as
+/// into `any`: its source is read as that type, so no value of another is
+/// stored (`definition_types.rs`,
+/// `it_stores_only_values_of_the_type_through_a_coalesce`).
 #[dialog_common::test]
-async fn it_refuses_a_value_computed_from_a_concepts() -> Result<()> {
+async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
     let concept = "(claim (:out/any* any) :xyz.out/any) (concept (?x :k/w ?v) (?x :c/t ?v))";
     let write = |target| {
         format!(
@@ -1644,8 +1644,7 @@ async fn it_refuses_a_value_computed_from_a_concepts() -> Result<()> {
                  ({{:source ?u :fallback "none"}} coalesce ?v))"#
         )
     };
-    let error = refused(&write(":out/text*"))?;
-    assert!(matches!(&error, Some(Error::Mistyped(_))), "{error:?}");
+    assert!(refused(&write(":out/text*"))?.is_none());
     assert!(refused(&write(":out/any*"))?.is_none());
     Ok(())
 }

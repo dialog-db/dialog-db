@@ -1178,6 +1178,26 @@ pub(crate) fn either(one: &Type, other: &Type) -> Type {
     }
 }
 
+/// `value`, what a concept says of its relation, with each value it leaves
+/// generic one nothing is known of, the record of no members: what a read
+/// of it binds, for the check of a write, before its definitions are found.
+fn unknown(value: &Type) -> Type {
+    match value {
+        Type::Any => Type::Record(Vec::new()),
+        Type::Record(members) => Type::Record(
+            members
+                .iter()
+                .map(|(name, field)| {
+                    let kind = unknown(&field.kind);
+                    let optional = field.optional;
+                    (name.clone(), Field { kind, optional })
+                })
+                .collect(),
+        ),
+        value => value.clone(),
+    }
+}
+
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
 /// value or the value itself of a type where `other` has `any`.
 pub(crate) fn refines(typed: &Type, other: &Type) -> bool {
@@ -1299,7 +1319,8 @@ impl Relations {
     /// as it was declared before replaces nothing.
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
         self.claims.get(&claim.name)?.iter().find(|known| {
-            (known.same_signature(claim) || (claim.concept && known.concept))
+            (known.same_signature(claim)
+                || (known.concept && (claim.concept || refines(&claim.value, &known.value))))
                 && known.the != claim.the
         })
     }
@@ -1476,7 +1497,7 @@ impl Relations {
     /// definitions bind is found: one none is held of stays so.
     pub(crate) fn forget_reads(&mut self) {
         for claim in self.claims.values_mut().flatten() {
-            claim.read = None;
+            claim.read = claim.concept.then(|| Arc::new(unknown(&claim.value)));
         }
     }
 
@@ -1820,11 +1841,14 @@ impl Relations {
 
     /// The claim of `name` a concept whose record is `value` derives into,
     /// as [`has_concept`](Self::has_concept) finds it: the first declared
-    /// claim whose value fits.
+    /// claim whose value fits, or else the only one that does with a value
+    /// the body leaves generic taken as the claim's, as a `deduce` takes it,
+    /// and a member that is always there one that may be missing.
     pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
-        fn fits(declared: &Type, typed: &Type) -> bool {
+        fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
                 (Type::Any, _) => true,
+                (_, Type::Any) => loose,
                 (Type::Record(declared), Type::Record(typed)) => {
                     declared.len() == typed.len()
                         && declared
@@ -1832,8 +1856,8 @@ impl Relations {
                             .zip(typed)
                             .all(|((name, field), (known, by))| {
                                 name == known
-                                    && field.optional == by.optional
-                                    && fits(&field.kind, &by.kind)
+                                    && (field.optional == by.optional || (loose && field.optional))
+                                    && fits(&field.kind, &by.kind, loose)
                             })
                 }
                 // Two listings of the same cases are one type.
@@ -1843,9 +1867,17 @@ impl Relations {
                 (declared, typed) => declared == typed,
             }
         }
-        self.declared(name)
+        let declared = self.declared(name);
+        if let Some(claim) = declared
             .iter()
-            .find(|claim| fits(&claim.value, value))
+            .find(|claim| fits(&claim.value, value, false))
+        {
+            return Some(claim);
+        }
+        let mut fitting = declared
+            .iter()
+            .filter(|claim| fits(&claim.value, value, true));
+        fitting.next().filter(|_| fitting.next().is_none())
     }
 }
 

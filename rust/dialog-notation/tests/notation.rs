@@ -1669,10 +1669,9 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
 }
 
 /// A member a read that elects binds and another read binds optionally,
-/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is optional
-/// as before: the member's first read gives it, and the elected read
-/// only types a member nothing else does. A claim declaring it
-/// optional fits, and the concept is accepted.
+/// `(?a :pref/tag* (min ?s)) (?a :pref/note (option ?s))`, is always
+/// there, as one read requires it. A claim declaring it optional takes
+/// it, and the concept is accepted.
 #[dialog_common::test]
 async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -2259,8 +2258,8 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                  (?p < 10))
 
                (concept (?a :shop/pair* {:with ?b :total ?t})
-                 (?a :shop/offer {:price ?p})
-                 (?b :shop/offer {:price ?q})
+                 (?a :shop/offer {:price (natural ?p)})
+                 (?b :shop/offer {:price (natural ?q)})
                  (?p < ?q)
                  ({:of ?p :with ?q} math/sum ?t))"#,
         )
