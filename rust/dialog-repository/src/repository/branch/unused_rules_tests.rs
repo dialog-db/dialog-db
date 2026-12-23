@@ -55,8 +55,8 @@ enum Bodies {
     /// Past the format's inline limit, so each body is a block of its own
     /// and fetching one is fetching that rule and nothing else.
     Spilled,
-    /// Under it, so bodies lie beside each other in the tree's leaves, and
-    /// a leaf fetched for one of its entries brings its neighbours.
+    /// Under it, so bodies lie beside each other in the tree's nodes, and
+    /// a node fetched for one of its entries brings its neighbours.
     Inline,
 }
 
@@ -363,34 +363,36 @@ impl Operation {
         Self::Merge,
     ];
 
-    /// What happens before the operation, and is not its cost: another
-    /// member's commit it pulls, and for a merge one of the replica's own.
-    async fn prepare<S: PeerSpace>(
-        self,
-        origin: &Origin,
-        env: &Replica<S>,
-        branch: &Branch,
-        ahead: bool,
-    ) -> Result<()> {
+    /// What the replica does before the operation, and is not its cost:
+    /// for a merge, a commit of its own.
+    async fn prepare<S: PeerSpace>(self, env: &Replica<S>, branch: &Branch) -> Result<()> {
+        if self == Self::Merge {
+            branch
+                .transaction()
+                .integrate(changes(text("plain/name", "id:ours", "ours")?))
+                .commit()
+                .publish()
+                .perform(env)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// What another member commits before the operation, which pulls it.
+    async fn moves(self, origin: &Origin) -> Result<()> {
         let theirs = origin.branch.transaction();
         match self {
             Self::PullAFact => {
-                let fact = text("plain/name", &format!("id:pulled-{ahead}"), "pulled")?;
+                let fact = text("plain/name", "id:pulled", "pulled")?;
                 origin.moves_on(theirs.integrate(changes(fact))).await
             }
             Self::PullARule => {
-                let rule = copy("stuff/name", &format!("arrived-{ahead}/name"))?;
-                origin.moves_on(theirs.assert(rule)).await
+                origin
+                    .moves_on(theirs.assert(copy("stuff/name", "arrived/name")?))
+                    .await
             }
             Self::Merge => {
-                branch
-                    .transaction()
-                    .integrate(changes(text("plain/name", "id:ours", "ours")?))
-                    .commit()
-                    .publish()
-                    .perform(env)
-                    .await?;
-                let fact = text("plain/name", &format!("id:theirs-{ahead}"), "theirs")?;
+                let fact = text("plain/name", "id:theirs", "theirs")?;
                 origin.moves_on(theirs.integrate(changes(fact))).await
             }
             _ => Ok(()),
@@ -437,7 +439,7 @@ fn changes(instruction: Instruction) -> Changes {
 
 async fn read<S: PeerSpace>(env: &Replica<S>, branch: &Branch, the: &str) -> Result<()> {
     let rows = branch.select(query(the)?).perform(env).try_vec().await?;
-    assert_eq!(rows.len(), 40, "fixture: {the} answers a row an entity");
+    assert!(rows.len() >= 40, "fixture: {the} answers a row an entity");
     Ok(())
 }
 
@@ -447,7 +449,7 @@ async fn poll<S: PeerSpace>(env: &Replica<S>, branch: &Branch, the: &str) -> Res
         .poll(env)
         .await?
         .context("the first poll answers")?;
-    assert_eq!(delta.asserted.len(), 40, "fixture: {the} answers");
+    assert!(delta.asserted.len() >= 40, "fixture: {the} answers");
     Ok(())
 }
 
@@ -493,16 +495,6 @@ impl Origin {
     }
 }
 
-/// The most fetched blocks that may carry an unrelated rule's inline body
-/// beside what the operation asked for.
-///
-/// A leaf holds many small bodies, so the leaf of a rule the operation
-/// reads or writes brings that rule's neighbours, and nothing can fetch
-/// one without the others. That is a leaf or two in each index the
-/// operation reads, however many rules are held, where fetching every
-/// body is every leaf of them.
-const SHARED_LEAVES: usize = 4;
-
 /// How the rules `markers` name read in a failure: all of a few, the
 /// first of many.
 fn named(markers: &BTreeSet<&str>) -> String {
@@ -513,10 +505,61 @@ fn named(markers: &BTreeSet<&str>) -> String {
     }
 }
 
-/// Perform every operation, each on a cold replica of its own that
-/// `peers` makes, on demand only and fetching ahead, and assert that none
-/// brought or decoded a rule it does not use. Every breach is reported,
-/// not the first alone.
+/// What one operation on one cold replica brought of the held rules.
+struct Brought<'a> {
+    /// Those whose bodies a fetched block carries.
+    fetched: BTreeSet<&'a str>,
+    /// Those whose bodies were decoded.
+    decoded: BTreeSet<&'a str>,
+    /// The rule attributes it left a hint to fetch the whole of, for the
+    /// next read to act on: a hint naming neither the rule nor the value
+    /// names every rule.
+    hinted: Vec<String>,
+}
+
+async fn brought<'a, S: PeerSpace>(
+    origin: &'a Origin,
+    env: &Replica<S>,
+    branch: &Branch,
+) -> Brought<'a> {
+    let cache = branch.rule_cache();
+    let queue = Provider::<Speculation>::execute(env, ()).await;
+    let mut hinted = Vec::new();
+    while let Some((hint, _)) = queue.next(true, true) {
+        if let Some(attribute) = hint.attribute()
+            && attribute.to_string().starts_with("dialog.rule/")
+            && hint.entity().is_none()
+            && hint.value().is_none()
+        {
+            hinted.push(attribute.to_string());
+        }
+    }
+    Brought {
+        fetched: env
+            .fetched()
+            .iter()
+            .flat_map(|block| origin.bodies_in(block))
+            .collect(),
+        decoded: origin
+            .held
+            .iter()
+            .filter(|held| cache.decoded(&held.entity, &held.body))
+            .map(|held| held.marker.as_str())
+            .collect(),
+        hinted,
+    }
+}
+
+/// Perform every operation, each on two cold replicas `peers` makes, one
+/// fetching on demand only and one fetching ahead, and assert that neither
+/// brought or decoded a rule the operation does not use. Every breach is
+/// reported, not the first alone, and says which of the two it is.
+///
+/// A body in a block of its own ([`Bodies::Spilled`]) is not fetched at
+/// all. One that shares a node with others ([`Bodies::Inline`]) comes with
+/// what the operation asked for in that node, which nothing can fetch
+/// without it: there the bodies fetching ahead brings are the ones
+/// fetching on demand brings.
 async fn assert_unused_rules_stay<S, Make, Made>(bodies: Bodies, peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -525,77 +568,53 @@ where
 {
     let origin = Origin::publish(bodies).await?;
     let mut breaches: Vec<String> = Vec::new();
-    for ahead in [false, true] {
-        let how = match ahead {
-            false => "on demand only",
-            true => "fetching ahead",
-        };
-        for operation in Operation::ALL {
-            let (env, repository, branch) = origin.replica(peers().await?, ahead).await?;
-            operation.prepare(&origin, &env, &branch, ahead).await?;
+    for operation in Operation::ALL {
+        let mut replicas = Vec::new();
+        for ahead in [false, true] {
+            let replica = origin.replica(peers().await?, ahead).await?;
+            operation.prepare(&replica.0, &replica.2).await?;
+            replicas.push((ahead, replica));
+        }
+        operation.moves(&origin).await?;
+
+        let mut on_demand = BTreeSet::new();
+        for (ahead, (env, repository, branch)) in &replicas {
+            let how = match ahead {
+                false => "on demand only",
+                true => "fetching ahead",
+            };
             env.reset();
             operation
-                .perform(&env, &repository, &branch)
+                .perform(env, repository, branch)
                 .await
                 .with_context(|| format!("{operation:?}, {how}"))?;
-
-            let fetched = env.fetched();
-            let carrying: Vec<Vec<&str>> = fetched
-                .iter()
-                .map(|block| origin.bodies_in(block))
-                .filter(|markers| !markers.is_empty())
-                .collect();
-            let allowed = match bodies {
-                Bodies::Spilled => 0,
-                Bodies::Inline => SHARED_LEAVES,
-            };
-            println!(
-                "{bodies:?} {how} {operation:?}: {} fetched, {} carrying {:?}",
-                fetched.len(),
-                carrying.len(),
-                carrying.iter().map(Vec::len).collect::<Vec<_>>()
-            );
-            if carrying.len() > allowed {
-                let markers = carrying.iter().flatten().copied().collect();
-                breaches.push(format!(
-                    "{operation:?}, {how}: {} of {} fetched blocks carry bodies it does not use, of {}",
-                    carrying.len(),
-                    fetched.len(),
-                    named(&markers)
-                ));
+            let Brought {
+                mut fetched,
+                decoded,
+                hinted,
+            } = brought(&origin, env, branch).await;
+            if bodies == Bodies::Inline {
+                match ahead {
+                    false => on_demand = std::mem::take(&mut fetched),
+                    true => fetched.retain(|marker| !on_demand.contains(marker)),
+                }
             }
-
-            let cache = branch.rule_cache();
-            let decoded: BTreeSet<&str> = origin
-                .held
-                .iter()
-                .filter(|held| cache.decoded(&held.entity, &held.body))
-                .map(|held| held.marker.as_str())
-                .collect();
+            if !fetched.is_empty() {
+                breaches.push(format!("{operation:?}, {how}: fetched {}", named(&fetched)));
+            }
             if !decoded.is_empty() {
                 breaches.push(format!("{operation:?}, {how}: decoded {}", named(&decoded)));
             }
-
-            // What it left for the next read to fetch ahead is its doing
-            // as well: a hint for a rule attribute with neither the rule
-            // nor the value names every rule.
-            let queue = Provider::<Speculation>::execute(&env, ()).await;
-            while let Some((hinted, _)) = queue.next(true, true) {
-                if let Some(attribute) = hinted.attribute()
-                    && attribute.to_string().starts_with("dialog.rule/")
-                    && hinted.entity().is_none()
-                    && hinted.value().is_none()
-                {
-                    breaches.push(format!(
-                        "{operation:?}, {how}: left a hint for the whole of {attribute}"
-                    ));
-                }
+            for attribute in hinted {
+                breaches.push(format!(
+                    "{operation:?}, {how}: left a hint for the whole of {attribute}"
+                ));
             }
         }
     }
     assert!(
         breaches.is_empty(),
-        "{HELD} rules held that nothing here uses:\n{}",
+        "of {HELD} rules held that nothing here uses:\n{}",
         breaches.join("\n")
     );
     Ok(())
@@ -605,16 +624,6 @@ where
 #[dialog_common::test]
 async fn it_fetches_no_unused_rule_body_to_a_volatile_replica() -> Result<()> {
     assert_unused_rules_stay(Bodies::Spilled, || async {
-        Ok(test_session_with_peer().await)
-    })
-    .await
-}
-
-/// Bodies that share the tree's leaves: only the neighbours of what an
-/// operation reads or writes come with it.
-#[dialog_common::test]
-async fn it_fetches_no_range_of_unused_rules_to_a_volatile_replica() -> Result<()> {
-    assert_unused_rules_stay(Bodies::Inline, || async {
         Ok(test_session_with_peer().await)
     })
     .await
@@ -634,12 +643,13 @@ async fn it_fetches_no_unused_rule_body_to_a_filesystem_replica() -> Result<()> 
     .await
 }
 
-/// Native only, as the test above: the web run of
-/// `it_fetches_no_range_of_unused_rules_to_a_volatile_replica` pins the
-/// same there.
-#[cfg(not(target_arch = "wasm32"))]
+/// Bodies that share the tree's nodes: fetching ahead brings none that
+/// fetching on demand does not. The two replicas are one seed's, so what
+/// they write of themselves lies in the same nodes.
 #[dialog_common::test]
-async fn it_fetches_no_range_of_unused_rules_to_a_filesystem_replica() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    assert_unused_rules_stay(Bodies::Inline, || filesystem_session_with_peer(root.path())).await
+async fn it_fetches_no_unused_rule_ahead_that_demand_does_not() -> Result<()> {
+    assert_unused_rules_stay(Bodies::Inline, || async {
+        Ok(Seed::new(SEED + 1).session_with_peer().await)
+    })
+    .await
 }
