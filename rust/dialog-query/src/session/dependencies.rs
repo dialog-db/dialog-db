@@ -1921,15 +1921,14 @@ impl<'a, 'w> Edges<'a, 'w> {
 }
 
 /// A relation on a cycle of rules, with the types the cycle gives it: what
-/// a commit, or a rule laid over a read, is judged by
-/// ([`TypedCycle::caused`]).
+/// a commit is judged by ([`TypedCycle::caused`]).
 ///
 /// Counted over every rule of the program it is asked of, one the analysis
 /// sets aside included (a caller leaves out those that
-/// [`typing_twice`](ProgramAnalysis::typing_twice) names first), and over the cycles that pass through no absence test: a
-/// cycle through one is broken whatever it types, and which of its rules
-/// is set aside depends on when each was installed, which no verdict on a
-/// commit may. Every relation the analysis would set a rule aside over
+/// [`typing_twice`](ProgramAnalysis::typing_twice) names first), and over
+/// the cycles that pass through no absence test: a cycle through one is
+/// broken whatever it types, and which of its rules is set aside depends on
+/// when each was installed, which no verdict on a commit may. Every relation the analysis would set a rule aside over
 /// ([`QuarantineReason::TypedRecursion`]) is among these with two types,
 /// as leaving rules out only breaks cycles.
 #[derive(Clone, Debug, PartialEq, Eq)]

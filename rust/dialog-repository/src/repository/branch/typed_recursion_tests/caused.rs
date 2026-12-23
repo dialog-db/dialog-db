@@ -368,7 +368,7 @@ async fn replacing_in_a_layer_scenario<S: PeerSpace>(
 /// cycle, and a peer's text rule of `x/v` that arrives while it stands:
 /// the laid rule types nothing anew, so the next poll answers, as a
 /// select laying it does, with a rule set aside. A laid rule of another
-/// type than the cycle's is refused, before the peer's rule arrives and,
+/// type than the cycle's is left out, before the peer's rule arrives and,
 /// where that one is left out, after.
 async fn laid_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -403,19 +403,20 @@ async fn laid_scenario<S: PeerSpace>(
         subscriptions.push((as_, subscription));
     }
     let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
-    let floating = async || {
-        let laying = branch.query().with(&laid).with(&float);
-        let selected = laying.select(query("x/v", None, None)?);
-        let selected = selected.perform(operator).try_vec().await;
-        let refused = matches!(
-            &selected,
-            Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
-                if *rule == float.this().to_string() && reason.starts_with("typed-recursion: ")
-        );
-        assert!(refused || selected.is_ok(), "{selected:?}");
-        Ok::<_, anyhow::Error>(refused)
-    };
-    assert!(floating().await?, "beside a cycle of integers");
+    // Of another type than the cycle's it is left out, the rest answering.
+    let both = vec![row(&alice, "integer:1"), row(&alice, "integer:7")];
+    let laying = [&laid, &float];
+    let read = ("x/v", None);
+    answers_without(
+        &branch,
+        operator,
+        &laying,
+        read,
+        &both,
+        &[float.this()],
+        "before",
+    )
+    .await?;
     pull(&branch, &other, operator).await?;
     for (as_, subscription) in &mut subscriptions {
         subscription.poll(operator).await?;
@@ -432,10 +433,17 @@ async fn laid_scenario<S: PeerSpace>(
             "{as_:?}: the poll answers what a select does"
         );
     }
-    // Beside a cycle that answers it is refused still. Where a rule that
+    // Beside a cycle that answers it is left out still. Where a rule that
     // closes the cycle is the one left out, there is none that answers.
-    let (aside, _) = set_aside(&branch, operator).await?;
-    assert_eq!(floating().await?, aside == vec![t.this()], "{aside:?}");
+    let (mut aside, _) = set_aside(&branch, operator).await?;
+    let mut answers = both;
+    if aside == vec![t.this()] {
+        aside.push(float.this());
+    } else {
+        answers.extend([row(&alice, "float:2.5"), row(&alice, "text:one")]);
+        answers.sort();
+    }
+    answers_without(&branch, operator, &laying, read, &answers, &aside, "after").await?;
     Ok(())
 }
 

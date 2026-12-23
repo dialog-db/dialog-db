@@ -128,7 +128,8 @@ async fn split_scenario<S: PeerSpace>(
 
 /// A rule with two heads that causes a typed recursion is the one named,
 /// by its own identity, whether it gives the cycle its type or closes the
-/// cycle, and whatever is written beside it; laid over a read as well.
+/// cycle, and whatever is written beside it; laid over a read it is the one
+/// left out.
 /// From a peer it is reported set aside under that identity.
 async fn heads_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -169,22 +170,17 @@ async fn heads_scenario<S: PeerSpace>(
                 install(&branch, operator, &base).await?;
                 let committed = install(&branch, operator, &[&innocent, cause]).await;
                 assert_eq!(refused_for(&name, &committed), cause.this(), "{name}");
-                let selected = branch
-                    .query()
-                    .with(&innocent)
-                    .with(cause)
+                // Laid over a read it is the one left out.
+                let layer = branch.query().with(&innocent);
+                let beside = layer
                     .select(query("x/v", None, None)?)
                     .perform(operator)
                     .try_vec()
-                    .await;
-                assert!(
-                    matches!(
-                        &selected,
-                        Err(EvaluationError::RefusedRule { rule, .. })
-                            if *rule == cause.this().to_string()
-                    ),
-                    "{name}, laid: {selected:?}"
-                );
+                    .await?;
+                let (laid, beside) = ([&innocent, cause], spelled(&beside)?);
+                let read = ("x/v", None);
+                let left_out = [cause.this()];
+                answers_without(&branch, operator, &laid, read, &beside, &left_out, &name).await?;
             }
         }
     }
@@ -199,8 +195,8 @@ async fn heads_scenario<S: PeerSpace>(
 
 /// A rule waiting for a relation no rule derives is not in force: it
 /// types no cycle, and the commit bringing it into force is judged for
-/// what it then does. Laid over a query and committed, a rule beside it
-/// gets the one verdict.
+/// what it then does. Laid over a query, it or the rule it waits for fails
+/// nothing: once in force it is left out.
 async fn waiting_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -213,24 +209,6 @@ async fn waiting_scenario<S: PeerSpace>(
     let waiting = waiting_copy(order, "x/v", "x/s")?;
     let deriving = copy(order, "q/d", None, "x/m", None)?;
     let other = copy(order, "z/i", None, "x/m", None)?;
-    let laying = async |branch: &Branch, rule: &DeductiveRule| {
-        branch
-            .query()
-            .with(rule)
-            .select(query("x/v", None, None)?)
-            .perform(operator)
-            .try_vec()
-            .await
-            .map(drop)
-            .map_err(anyhow::Error::from)
-    };
-    let refused_laying = |rule: &DeductiveRule, laid: &Result<()>| {
-        matches!(
-            laid.as_ref().map_err(|error| error.downcast_ref::<EvaluationError>()),
-            Err(Some(EvaluationError::RefusedRule { rule: named, .. }))
-                if *named == rule.this().to_string()
-        )
-    };
     let integer = vec![row(&alice, "integer:1")];
 
     // Whoever wrote the waiting rule, the rule it waits for is refused,
@@ -238,7 +216,9 @@ async fn waiting_scenario<S: PeerSpace>(
     for (name, planted) in [("peer", true), ("local", false)] {
         let branch = seeded(&repo, operator, name).await?;
         install(&branch, operator, &integers).await?;
-        laying(&branch, &waiting).await?;
+        // Laid it waits too, and nothing is left out.
+        let laid = [&waiting];
+        answers_without(&branch, operator, &laid, ("x/v", None), &integer, &[], name).await?;
         if planted {
             plant(&branch, operator, &[&waiting]).await?;
         } else {
@@ -249,8 +229,11 @@ async fn waiting_scenario<S: PeerSpace>(
             integer,
             "{name}"
         );
-        let laid = laying(&branch, &deriving).await;
-        assert!(refused_laying(&deriving, &laid), "{name}: {laid:?}");
+        // Laid over a read, what it waits for puts it in force, and it is
+        // left out: it counts from then.
+        let (laid, left_out) = ([&deriving], [waiting.this()]);
+        let read_as = ("x/v", None);
+        answers_without(&branch, operator, &laid, read_as, &integer, &left_out, name).await?;
         let committed = install(&branch, operator, &[&other, &deriving]).await;
         assert_eq!(refused_for(name, &committed), deriving.this(), "{name}");
         assert_eq!(
@@ -263,8 +246,12 @@ async fn waiting_scenario<S: PeerSpace>(
     let branch = seeded(&repo, operator, "last").await?;
     install(&branch, operator, &integers).await?;
     install(&branch, operator, &[&deriving]).await?;
-    let laid = laying(&branch, &waiting).await;
-    assert!(refused_laying(&waiting, &laid), "last: {laid:?}");
+    let (laid, left_out) = ([&waiting], [waiting.this()]);
+    let read_as = ("x/v", None);
+    answers_without(
+        &branch, operator, &laid, read_as, &integer, &left_out, "last",
+    )
+    .await?;
     let committed = install(&branch, operator, &[&waiting]).await;
     assert_eq!(refused_for("last", &committed), waiting.this());
     // What it waits for withdrawn in the same commit, it is not.
@@ -671,7 +658,7 @@ async fn generated_scenario<S: PeerSpace>(
             Some(_) => None,
         };
         // Laid over a read of the relation named, or of any where none
-        // is, the same rules get the same verdict.
+        // is, the same rules fail nothing: one left out is reported.
         for the in ["x/v", "k.d/c"] {
             let laid = fresh().await?;
             let mut laying = laid.query();
@@ -683,25 +670,11 @@ async fn generated_scenario<S: PeerSpace>(
                 .perform(operator)
                 .try_vec()
                 .await;
-            let reaches = once
-                .as_ref()
-                .is_some_and(|(_, relation)| on(the).is_ok_and(|on| on == *relation));
             match &selected {
-                // A read sees the relations it reaches: of rules causing
-                // two typed recursions, one it reaches may be another
-                // than the commit names.
-                Err(EvaluationError::RefusedRule { rule, .. }) => assert!(
-                    once.as_ref()
-                        .is_some_and(|(named, _)| !reaches || *rule == named.to_string())
-                        && written
-                            .iter()
-                            .any(|name| pool[name].this().to_string() == *rule),
-                    "{what}: laid over {the}: {rule} refused, and {once:?}"
-                ),
                 // No read reaches `twice` beside a rule concluding `x/v`
                 // as text, whatever else holds.
                 Err(EvaluationError::Store(_)) if written.contains(&"twice") => {}
-                _ => assert!(!reaches, "{what}: laid over {the}: {selected:?}"),
+                _ => assert!(selected.is_ok(), "{what}: laid over {the}: {selected:?}"),
             }
         }
         for split in splits(&written) {

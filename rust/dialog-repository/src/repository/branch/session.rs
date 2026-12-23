@@ -1167,23 +1167,21 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
-    /// This environment as a verdict on the rules `written` reads it: a
-    /// commit's, staged in its layers, or the caller's, laid over a read
-    /// (`laid`). Of those only the first `taken`, by identity, are read,
-    /// so that one environment is the rules in force before them, after
-    /// them, and after some of them. What a commit's staged writes
+    /// This environment as a verdict on the rules `written`, a commit's
+    /// staged in its layers, reads it. Of those only the first `taken`, by
+    /// identity, are read, so that one environment is the rules in force
+    /// before them, after them, and after some of them. What a commit's staged writes
     /// withdraw is read in none, but for a rule they write again, which
     /// they leave as it was.
     ///
     /// A verdict is on which rules read which relation under which type,
     /// and evaluates none of them: a rule that does not resolve reads
     /// nothing, here as in a query of anything else, and stops no commit.
-    fn judging(mut self, written: &Written, taken: usize, laid: bool) -> Self {
+    fn judging(mut self, written: &Written, taken: usize) -> Self {
         self.verdict = Some(Arc::new(Verdict {
             judged: Some(Judged {
                 written: written.clone(),
                 taken,
-                laid,
             }),
             unheld: self
                 .verdict
@@ -1203,10 +1201,9 @@ impl<'a> QueryEnv<'a> {
         self.verdict.as_ref()?.judged.as_ref()
     }
 
-    /// Whether this environment reads `rule`, held where a rule laid over
-    /// a read is held (`laid`), or where a commit's is.
-    fn admits(&self, rule: &Resolved, laid: bool) -> bool {
-        let Some(judged) = self.verdict_on().filter(|judged| judged.laid == laid) else {
+    /// Whether this environment reads `rule`, held where a commit's is.
+    fn admits(&self, rule: &Resolved) -> bool {
+        let Some(judged) = self.verdict_on() else {
             return true;
         };
         judged
@@ -1217,7 +1214,7 @@ impl<'a> QueryEnv<'a> {
     /// Whether a staged layer `bound` names withdraws `rule` in the commit
     /// this environment [judges](Self::judging).
     fn withdraws(&self, rule: &Resolved, bound: &dyn Fn(&Staged) -> bool) -> bool {
-        let Some(judged) = self.verdict_on().filter(|judged| !judged.laid) else {
+        let Some(judged) = self.verdict_on() else {
             return false;
         };
         let entity = &resolved_identity(rule);
@@ -1678,8 +1675,6 @@ struct Verdict {
 struct Judged {
     written: Written,
     taken: usize,
-    /// Whether they are laid over a read, not staged by a commit.
-    laid: bool,
 }
 
 impl Judged {
@@ -3558,11 +3553,6 @@ impl QueryEnv<'_> {
         let program = self
             .program_of(input, every.as_deref().unwrap_or(&bundle))
             .await?;
-        // Boxed, as is what a commit's walk adds to `program`: a query
-        // laying no rule, nearly every one, carries none of it.
-        if self.overlay.rules().is_some() {
-            Box::pin(self.refuse_laid_recursion(&program)).await?;
-        }
         let node = program.root();
         let analysis = program.analysis();
         analysis.check_from(&node, input)?;
@@ -3609,51 +3599,6 @@ impl QueryEnv<'_> {
         Ok((bundle, skipped))
     }
 
-    /// Refuse the read where a rule laid over it causes a relation on a
-    /// cycle of `program` to be typed twice, as a commit of the rule is
-    /// refused for causing it ([`TypedCycle::caused`]): the rule is the
-    /// caller's, who can act on it. One the rules beneath type twice
-    /// without what is laid, a peer's among them, fails no read: a rule
-    /// of it is set aside, which may be one laid.
-    async fn refuse_laid_recursion(&self, program: &Program) -> Result<(), EvaluationError> {
-        let facts = self.overlay.scan(&Selector::new().the(source_attr()));
-        if facts.is_empty() {
-            return Ok(());
-        }
-        let after = program.typed_cycles();
-        let roots = program.roots_of(&after);
-        if roots.is_empty() {
-            return Ok(());
-        }
-        let laid = facts.into_iter().filter_map(|fact| match fact.is {
-            Value::Bytes(bytes) => match self.stored_judged(&fact.of, &bytes, false) {
-                Ok(Hydrated::Deductive(rule)) => Some(rule),
-                _ => None,
-            },
-            _ => None,
-        });
-        // Read apart: what this read depends on, it read already to find
-        // the cycle.
-        let mut apart = QueryEnv::layered(
-            self.sources.clone(),
-            self.layered.clone(),
-            self.overlay.clone(),
-            self.env,
-            Report::default(),
-            false,
-        );
-        apart.layers = self.layers.clone();
-        match Box::pin(apart.recursion_caused(&Written::from_iter(laid), &roots, true, None))
-            .await?
-        {
-            Some((rule, reason)) => Err(EvaluationError::RefusedRule {
-                rule: rule.to_string(),
-                reason: reason.to_string(),
-            }),
-            None => Ok(()),
-        }
-    }
-
     /// The typed recursion ([`TypedCycle::caused`]) that the rules
     /// `written` cause of a relation of `roots`, if they cause one, and
     /// the rule of them that does: the first, taken in the order of their
@@ -3667,8 +3612,7 @@ impl QueryEnv<'_> {
     /// `roots` are the relations typed twice with every rule of `written`
     /// taken. The rule is looked for only where the whole is refused, by
     /// halves: one that causes a typed recursion causes it whatever is
-    /// taken after it. `whole` is the program with all of `written` taken,
-    /// where it was walked already.
+    /// taken after it. `whole` is the program with all of `written` taken.
     ///
     /// A rule held already that reads leave out of a cycle typed twice
     /// counts for nothing: it answers nothing, whoever wrote it, so what
@@ -3678,40 +3622,33 @@ impl QueryEnv<'_> {
         &self,
         written: &Written,
         roots: &[ConceptDescriptor],
-        laid: bool,
-        whole: Option<&Program>,
+        whole: &Program,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let program = async |taken: usize| {
-            let taking = self.clone().judging(written, taken, laid);
+        let program = async |taken: usize, roots: &[ConceptDescriptor]| {
+            let taking = self.clone().judging(written, taken);
             Box::pin(taking.program_from(roots)).await
         };
         let mut most = written.0.len();
-        let walked;
-        let whole = match whole {
-            Some(whole) => whole,
-            None => {
-                walked = program(most).await?;
-                &walked
-            }
-        };
-        let held = program(0).await?;
-        // What is laid over a read is refused only for a type the rules
-        // held do not give, those left out included: a peer's rule that
-        // arrives while a query stands does not stop it.
-        if laid && TypedCycle::caused(&whole.typed_cycles(), &held.typed_cycles()).is_none() {
-            return Ok(None);
-        }
+        let held = program(0, roots).await?;
         let aside = held.typing_twice();
         let before = held.without(&aside).typed_cycles();
         let Some(mut reason) = TypedCycle::caused(&whole.without(&aside).typed_cycles(), &before)
         else {
             return Ok(None);
         };
-        let beside = Program::idle_causing(&held, whole, written, &aside);
+        // Walked from all that `whole` holds: a rule may be reached there
+        // only through one written, and be in force without it.
+        let every: Vec<ConceptDescriptor> = whole
+            .entries
+            .iter()
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect();
+        let held = program(0, &every).await?;
+        let beside = Program::idle_causing(&held, whole, written);
         let mut least = 0;
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            let cycles = program(taken).await?.without(&aside).typed_cycles();
+            let cycles = program(taken, roots).await?.without(&aside).typed_cycles();
             match TypedCycle::caused(&cycles, &before) {
                 Some(earlier) => (most, reason) = (taken, earlier),
                 None => least = taken,
@@ -3747,7 +3684,7 @@ impl QueryEnv<'_> {
         }
         let written = Written::from_iter(rules);
         let staged = self.with_layers(layers);
-        let after = staged.clone().judging(&written, written.0.len(), false);
+        let after = staged.clone().judging(&written, written.0.len());
         let program = after.program_from(&roots).await?;
         // Beneath, only the relations typed twice are asked about, from
         // themselves: a cycle there need not be reachable from a rule the
@@ -3757,7 +3694,7 @@ impl QueryEnv<'_> {
         if typed_twice.is_empty() {
             return Ok(None);
         }
-        let caused = staged.recursion_caused(&written, &typed_twice, false, Some(&program));
+        let caused = staged.recursion_caused(&written, &typed_twice, &program);
         match caused.await? {
             Some(caused) => Ok(Some(caused)),
             None => staged.left_out_at_once(&written, program).await,
@@ -4786,7 +4723,10 @@ impl<'a> QueryEnv<'a> {
         }
         // A rule the caller laid over this query is the caller's: one the
         // store would refuse at a commit is refused here, where the
-        // caller can act, never set aside as a peer's is.
+        // caller can act, never set aside as a peer's is. Only for what it
+        // concludes: a peer's rule can lead a read that stands to a rule
+        // laid, so one refused for the program it is in, or for what it
+        // needs, is left out and reported, and the rest answers.
         for laid in self.overlay_rules(&self.overlay, index, key, manifest)? {
             if let Err((rule, reason)) = &laid
                 && matches!(
@@ -4804,21 +4744,11 @@ impl<'a> QueryEnv<'a> {
                     reason: reason.to_string(),
                 });
             }
-            if let Ok((rule, _)) = &laid
-                && let Some(relation) = need_unread(rule)
-            {
-                return Err(EvaluationError::RefusedRule {
-                    rule: rule.this().to_string(),
-                    reason: RuleError::NeedsUnread { relation }.to_string(),
-                });
-            }
-            if self.admits(&laid, true) {
-                rules.push(laid);
-            }
+            rules.push(laid);
         }
         for layer in self.rule_layers() {
             let mut staged = self.staged_rules(layer, index, key, manifest);
-            staged.retain(|rule| self.admits(rule, false));
+            staged.retain(|rule| self.admits(rule));
             rules.extend(staged);
         }
         let mut resolved = Vec::with_capacity(rules.len());
@@ -6133,14 +6063,10 @@ impl Program {
     ///
     /// One answers nothing where reads set it aside for a cycle through an
     /// absence test, or where it waits for a relation in `held`, the
-    /// program without what is written, and is in force in `whole`. A rule
-    /// `aside` names counts for nothing already.
-    fn idle_causing(
-        held: &Self,
-        whole: &Self,
-        written: &Written,
-        aside: &[Quarantine],
-    ) -> Vec<Entity> {
+    /// program without what is written, and is in force in `whole`. `held`
+    /// is walked from every concept of `whole`, so a rule in force is in it.
+    fn idle_causing(held: &Self, whole: &Self, written: &Written) -> Vec<Entity> {
+        let aside = held.typing_twice();
         let known: HashSet<Entity> = held.installed().map(|(rule, ..)| rule).collect();
         let written: HashSet<Entity> = written.0.iter().map(DeductiveRule::this).collect();
         let waited = whole.installed().filter_map(|(rule, node, bundle)| {

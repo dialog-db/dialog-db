@@ -22,6 +22,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -36,7 +38,7 @@ use dialog_query::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Branch, CommitError, Download, RuleError};
+use crate::{Branch, CommitError, Download, Entry, RuleError};
 
 mod caused;
 mod graph;
@@ -360,6 +362,52 @@ async fn set_aside<S: PeerSpace>(
     Ok((quarantined, errors))
 }
 
+/// Assert that `branch` answers `the`, read as the type given, as
+/// `expected` with `laid` laid over the query, and reports `aside` and no
+/// other rule as left out for typing a cycle twice: beside the answer, and
+/// to a query asking for what is set aside.
+async fn answers_without<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    laid: &[&DeductiveRule],
+    (the, as_): (&str, Option<&str>),
+    expected: &[String],
+    aside: &[Entity],
+    name: &str,
+) -> Result<()> {
+    let aside: BTreeSet<Entity> = aside.iter().cloned().collect();
+    let layer = laid
+        .iter()
+        .fold(branch.query(), |query, rule| query.with(*rule));
+    let answer = layer.select(query(the, as_, None)?).perform(operator);
+    let report = answer.report();
+    assert_eq!(spelled(&answer.try_vec().await?)?, expected, "{name}");
+    let left_out: BTreeSet<Entity> = report
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::RuleSkipped {
+                rule,
+                reason: RuleError::TypedRecursion { .. },
+                ..
+            } => Some(rule),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left_out, aside, "{name}: reported beside the answer");
+    let listed = layer
+        .select(query("dialog.rule/quarantined", Some("entity:"), None)?)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let listed: BTreeSet<Entity> = listed
+        .iter()
+        .map(|row| row.get::<Entity>("this"))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(listed, aside, "{name}: reported to a query");
+    Ok(())
+}
+
 /// `<entity> <value>` for one answer.
 fn row(of: &Entity, value: &str) -> String {
     format!("{of} {value}")
@@ -569,26 +617,24 @@ async fn refused_scenario<S: PeerSpace>(
         )
         .await?,
     );
-    // Laid over a query, the rule is refused there, as a commit of it
-    // is, and nothing is written.
+    // Laid over a query, the rule is left out and the rest answers: whether
+    // it causes the shape is up to the rules held, which a peer can add to
+    // under a query that stands.
     let laid = seeded(&repo, operator, "laid").await?;
     install(&laid, operator, &[&i2]).await?;
     let before = laid.revision();
-    let selected = laid
-        .query()
-        .with(&r2)
-        .select(query("y/w", None, None)?)
-        .perform(operator)
-        .try_vec()
-        .await;
-    assert!(
-        matches!(
-            &selected,
-            Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
-                if *rule == r2.this().to_string() && reason.starts_with("typed-recursion: ")
-        ),
-        "laid: {selected:?}"
-    );
+    let held = read(&laid, operator, "y/w", None).await?;
+    let left_out = [r2.this()];
+    answers_without(
+        &laid,
+        operator,
+        &[&r2],
+        ("y/w", None),
+        &held,
+        &left_out,
+        "laid",
+    )
+    .await?;
     assert_eq!(laid.revision(), before, "laid: nothing is written");
     // Program (a), written in one commit.
     named.push(
@@ -626,8 +672,10 @@ async fn refused_scenario<S: PeerSpace>(
 /// their type, so T beside the cycle is the refused shape. A commit of T
 /// over the cycle is refused naming T, and a commit of the cycle over T
 /// is refused too; neither writes anything. T laid over a query of the
-/// cycle's relation fails the query, as a commit of it is refused. Issue
-/// #1200, which type-checks that join, flips all three to accepted.
+/// cycle's relation is left out and reported, and the cycle answers: a
+/// peer can bring the cycle under a query laying T, so the query is not
+/// refused. Issue #1200, which type-checks that join, flips all three to
+/// accepted.
 async fn refused_beside_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -640,21 +688,19 @@ async fn refused_beside_scenario<S: PeerSpace>(
     install(&laid, operator, &[&i1, &i2, &r]).await?;
     let before = laid.revision();
     for as_ in [Some("integer:"), Some("text:"), None] {
-        let selected = laid
-            .query()
-            .with(&t)
-            .select(query("x/v", as_, None)?)
-            .perform(operator)
-            .try_vec()
-            .await;
-        assert!(
-            matches!(
-                &selected,
-                Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
-                    if *rule == t.this().to_string() && reason.starts_with("typed-recursion: ")
-            ),
-            "laid beside, read {as_:?}: {selected:?}"
-        );
+        let held = read(&laid, operator, "x/v", as_).await?;
+        let name = format!("laid beside, read {as_:?}");
+        let left_out = [t.this()];
+        answers_without(
+            &laid,
+            operator,
+            &[&t],
+            ("x/v", as_),
+            &held,
+            &left_out,
+            &name,
+        )
+        .await?;
     }
     assert_eq!(laid.revision(), before, "laid beside: nothing is written");
     Ok(vec![

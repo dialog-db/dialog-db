@@ -887,15 +887,15 @@ What this changes for you:
   author can still correct is not written. A retraction can bring back a
   rule that was set aside, and with it leave out one installed after
   that. `dialog.rule/quarantined` names the rules left out.
-- A rule laid over a query (`QueryLayer::with`) that causes that shape
-  fails the query, `EvaluationError::RefusedRule` with the
-  `typed-recursion: …` reason, as a commit of it is refused for causing
-  it. A query judges only the relations it reaches: a recursion
-  it does not read fails the commit and not the query. One laid
-  over a cycle the rules beneath type twice fails nothing, though it may
-  be left out itself where a commit of it is refused, so a
-  subscription laying a rule keeps answering when a peer's rule types its
-  cycle twice.
+- A rule laid over a query or a subscription (`QueryLayer::with`) never
+  fails it for that shape, though a commit of it is refused: it counts as
+  installed last, so it is left out and the rest answers. So is one that
+  needs a relation it does not read. The answer's report names it
+  (`Entry::RuleSkipped`, with the reason), as does `dialog.rule/error`,
+  and for a typed recursion `dialog.rule/quarantined`, read with it laid.
+  So trying a rule by laying it over a query gives a report and no error.
+  Refusing the query would let a peer's rule, arriving later, fail one
+  that answered.
 - A peer's rule in that shape, which arrives already written, is set
   aside and listed under `dialog.rule/quarantined`: the rule set aside is
   the one whose install gave the cycle its second type. The rules are

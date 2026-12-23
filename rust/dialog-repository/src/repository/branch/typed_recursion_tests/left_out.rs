@@ -11,7 +11,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::caused::{refused_for, replace};
+use std::slice::from_ref;
+
+use super::caused::{refused_for, refused_on, replace};
 use super::*;
 
 /// The rules a refusal says it is for though they answer nothing.
@@ -298,6 +300,177 @@ async fn halved_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule laid over a query and over a subscription, `x/v` an integer, that
+/// answers until a peer's rule arrives beside which it types a cycle twice:
+/// the rule closing the cycle, or the one giving it another type. The next
+/// poll and a new select answer from the rules held, and report the laid
+/// rule: it counts as installed last, and an application laying a rule can
+/// do nothing about what a peer writes.
+async fn standing_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, t, .. } = Program::new(order)?;
+    let closing = copy(order, "x/v", None, "x/v", None)?;
+    let (integer, text) = (row(&alice, "integer:1"), row(&alice, "text:one"));
+    for (name, held, arriving, first) in [
+        ("closing", &t, &closing, vec![integer.clone(), text.clone()]),
+        ("typing", &closing, &t, vec![integer.clone()]),
+    ] {
+        let branch = seeded(&repo, operator, name).await?;
+        install(&branch, operator, &[held]).await?;
+        let other = repo
+            .branch(format!("{name}-peer"))
+            .open()
+            .perform(operator)
+            .await?;
+        plant(&other, operator, &[arriving]).await?;
+        let mut subscription = branch.subscribe(query("x/v", None, None)?).with(i1.clone());
+        subscription.poll(operator).await?;
+        assert_eq!(spelled(subscription.results())?, first, "{name}");
+        pull(&branch, &other, operator).await?;
+        subscription.poll(operator).await?;
+        let left = from_ref(&text);
+        assert_eq!(spelled(subscription.results())?, left, "{name}: the poll");
+        answers_without(
+            &branch,
+            operator,
+            &[&i1],
+            ("x/v", None),
+            left,
+            &[i1.this()],
+            name,
+        )
+        .await?;
+        // Without it nothing is set aside, and a commit of it is refused.
+        assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+        let head = branch.revision();
+        let committed = install(&branch, operator, &[&i1]).await;
+        assert_eq!(refused_for(name, &committed), i1.this(), "{name}");
+        assert_eq!(branch.revision(), head, "{name}: nothing is written");
+    }
+    Ok(())
+}
+
+/// Rules laid over a query that type a cycle twice by themselves: one by its
+/// own text, and three together. The one installed last is left out and
+/// reported, whatever is held, and the rest answer. They fail no query: one
+/// that reaches them only through a rule a peer wrote answered before that
+/// rule arrived, and answers after, a rule laid that needs what it does not
+/// read among them.
+async fn by_itself_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, t, .. } = Program::new(order)?;
+    let closing = copy(order, "x/v", None, "x/v", None)?;
+    let both = both_in(order)?;
+    let three = [&i1, &t, &closing];
+    let last = three.iter().map(|rule| rule.this()).max();
+    let last = last.ok_or_else(|| anyhow::anyhow!("no rule"))?;
+    let kept: Vec<String> = [(&i1, "integer:1"), (&t, "text:one")]
+        .into_iter()
+        .filter(|(rule, _)| rule.this() != last)
+        .map(|(_, value)| row(&alice, value))
+        .collect();
+    let bases: [(&str, &[&DeductiveRule]); 4] = [
+        ("nothing", &[]),
+        ("text", &[&t]),
+        ("closing", &[&closing]),
+        ("faulty", &three),
+    ];
+    for (name, base) in bases {
+        let branch = seeded(&repo, operator, name).await?;
+        plant(&branch, operator, base).await?;
+        let held = read(&branch, operator, "x/v", None).await?;
+        let (mut aside, _) = set_aside(&branch, operator).await?;
+        aside.push(both.this());
+        let read = ("x/v", None);
+        answers_without(&branch, operator, &[&both], read, &held, &aside, name).await?;
+        let last = [last.clone()];
+        answers_without(&branch, operator, &three, read, &kept, &last, name).await?;
+    }
+    let branch = seeded(&repo, operator, "reached").await?;
+    let other = repo.branch("reaching").open().perform(operator).await?;
+    let reaching = copy(order, "z/o", None, "x/v", None)?;
+    plant(&other, operator, &[&reaching]).await?;
+    let unread = copy(order, "x/v", None, "x/f", None)?.needing(vec!["q/d".to_string()])?;
+    let laid = [&i1, &t, &closing, &unread];
+    let mut subscription = branch.subscribe(query("z/o", None, None)?);
+    for rule in laid {
+        subscription = subscription.with(rule.clone());
+    }
+    subscription.poll(operator).await?;
+    assert_eq!(spelled(subscription.results())?, Vec::<String>::new());
+    pull(&branch, &other, operator).await?;
+    subscription.poll(operator).await?;
+    // As where a commit wrote the rules kept, and no other.
+    let oracle = seeded(&repo, operator, "oracle").await?;
+    let mut left: Vec<&DeductiveRule> = vec![&reaching];
+    left.extend(three.into_iter().filter(|rule| rule.this() != last));
+    install(&oracle, operator, &left).await?;
+    let kept = read(&oracle, operator, "z/o", None).await?;
+    assert!(!kept.is_empty(), "it answers through the peer's rule");
+    assert_eq!(spelled(subscription.results())?, kept, "the poll");
+    answers_without(
+        &branch,
+        operator,
+        &laid,
+        ("z/o", None),
+        &kept,
+        &[last],
+        "reached",
+    )
+    .await
+}
+
+/// A held rule that answers is not named as one to retract, though the
+/// commit is the first to derive what it reads: it waits for nothing, and
+/// what it answers is told apart from what it is reached through.
+async fn answering_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let integer = Some("integer:");
+    let typed = copy(order, "y/w", None, "x/f", Some("float:"))?;
+    let untyped = copy(order, "y/w", None, "x/f", None)?;
+    let float = copy(order, "x/f", Some("float:"), "x/g", Some("float:"))?;
+    let saved = copy(order, "x/f", integer, "y/w", integer)?;
+    for (name, held, reading) in [
+        ("typed", &[&typed][..], &typed),
+        ("untyped", &[&untyped, &float][..], &untyped),
+    ] {
+        let branch = seeded(&repo, operator, name).await?;
+        install(&branch, operator, held).await?;
+        let answers = vec![row(&alice, "float:2.5")];
+        assert_eq!(
+            read(&branch, operator, "y/w", None).await?,
+            answers,
+            "{name}"
+        );
+        let head = branch.revision();
+        let committed = install(&branch, operator, &[&saved]).await;
+        assert_eq!(refused_on("x/f", name, &committed), saved.this(), "{name}");
+        assert_eq!(
+            beside(&committed),
+            &[] as &[Entity],
+            "{name}: {}",
+            reading.this()
+        );
+        assert_eq!(branch.revision(), head, "{name}: nothing is written");
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr, {
@@ -346,4 +519,7 @@ providers!({
     it_names_the_rule_left_out_for_an_absence_a_commit_is_refused_for => absent_scenario,
     it_orders_the_rules_of_one_revision_by_the_identity_stored => stored_scenario,
     it_refuses_a_rule_half_of_which_reads_would_leave_out => halved_scenario,
+    it_answers_without_a_laid_rule_once_a_peers_rule_clashes_with_it => standing_scenario,
+    it_leaves_out_one_of_laid_rules_typing_a_cycle_twice_by_themselves => by_itself_scenario,
+    it_names_no_rule_that_answers_beside_a_refusal => answering_scenario,
 });
