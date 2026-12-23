@@ -483,19 +483,28 @@ where
                     }
                 }
                 Change::Add(entry) => {
-                    let (removed, replaced) = match held.take() {
-                        Some(old) if old.key == entry.key => (None, Some(old)),
-                        other => (other, None),
-                    };
-                    if let Some(removed) = removed {
+                    let replaced = held.take_if(|old| old.key == entry.key);
+                    if let Some(removed) = held.take() {
                         yield Change::Remove(removed);
                     }
-                    let (removed, news) = screen_entry(replaced, entry, &context);
-                    if let Some(removed) = removed {
-                        yield Change::Remove(removed);
-                    }
-                    if let Some(news) = news {
-                        yield Change::Add(news);
+                    match screen_entry(&entry, &context) {
+                        News::Whole => {
+                            if let Some(old) = replaced
+                                && !(versioned(&old) && versioned(&entry))
+                            {
+                                yield Change::Remove(old);
+                            }
+                            yield Change::Add(entry);
+                        }
+                        News::Part(datum) => {
+                            yield Change::Add(Entry::new(entry.key, State::Added(*datum)));
+                        }
+                        News::Nothing => {}
+                        News::Tombstone => {
+                            if let Some(old) = replaced {
+                                yield Change::Remove(old);
+                            }
+                        }
                     }
                 }
             }
@@ -508,10 +517,26 @@ where
     }
 }
 
+/// What of an entry the upstream holds is news to the receiver.
+enum News {
+    /// All of it.
+    Whole,
+    /// The writes the receiver has not seen.
+    Part(Box<Datum>),
+    /// None of it: the receiver has seen every write.
+    Nothing,
+    /// A legacy tombstone, from before observed removes. It never
+    /// propagates: deletion travels as history now.
+    Tombstone,
+}
+
+/// Whether `entry` holds writes told apart by version.
+fn versioned(entry: &Entry<Key, State<Datum>>) -> bool {
+    matches!(&entry.value, State::Added(datum) if datum.version.is_some())
+}
+
 /// Screen one entry the upstream holds and the sync base does not, by the
-/// receiver's `context` (R1). `replaced` is the entry the base holds at the
-/// same key, when the upstream changed one rather than adding one. Answers
-/// the entry to remove and the one to add.
+/// receiver's `context` (R1).
 ///
 /// R1 is per CLAIM: an entry stands for every claim version it collapses
 /// (same-value claims share one key), and each is screened independently.
@@ -522,24 +547,14 @@ where
 /// Entries without version tags (unversioned writes) cannot be reasoned
 /// about and pass through.
 ///
-/// The entry replaced is removed only beside an entry that passes whole and
-/// never where it held versions: the upstream still holds the fact, and of
-/// the versions it dropped, the records that cover them retire the
-/// receiver's copies (R3). Removing it beside a stripped entry would retire
-/// the versions both sides hold, which nothing covered, and with them, in
-/// the end, a fact nobody retracted.
-fn screen_entry(
-    replaced: Option<Entry<Key, State<Datum>>>,
-    entry: Entry<Key, State<Datum>>,
-    context: &Context,
-) -> (
-    Option<Entry<Key, State<Datum>>>,
-    Option<Entry<Key, State<Datum>>>,
-) {
+/// An entry of the sync base that this one replaces is never removed when
+/// both hold versions: the upstream still holds the fact, and of the versions
+/// it dropped, the records that cover them retire the receiver's copies (R3).
+/// Removing it would retire the versions both sides hold, which nothing
+/// covered, and with them, in the end, a fact nobody retracted.
+fn screen_entry(entry: &Entry<Key, State<Datum>>, context: &Context) -> News {
     let State::Added(datum) = &entry.value else {
-        // Legacy tombstones from pre-observed-remove trees never
-        // propagate: deletion travels as history now.
-        return (replaced, None);
+        return News::Tombstone;
     };
     let observed: Vec<Version> = datum
         .versions()
@@ -547,15 +562,11 @@ fn screen_entry(
         .copied()
         .collect();
     if observed.is_empty() {
-        let versioned = datum.version.is_some();
-        let removed = replaced.filter(|old| {
-            !(versioned && matches!(&old.value, State::Added(old) if old.version.is_some()))
-        });
-        return (removed, Some(entry));
+        return News::Whole;
     }
-    let surviving = datum.retire_covered(&observed);
-    let news = surviving.map(|datum| Entry::new(entry.key, State::Added(datum)));
-    (None, news)
+    datum
+        .retire_covered(&observed)
+        .map_or(News::Nothing, |datum| News::Part(Box::new(datum)))
 }
 
 /// Wrap a data-region differential, collecting the version of every
