@@ -367,6 +367,64 @@ async fn past_a_layer_it_cannot_read<S: PeerSpace>(
     Ok(())
 }
 
+/// What a layer received while its tree did not read fires at the first
+/// commit through the stack at which it does, once: the commits before it
+/// land (#1370).
+async fn at_the_commit_the_layer_reads_again<S: PeerSpace>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let done = write(PRIMARY, "cmd/done", "doc:1", "a")?;
+    let minted = minted(&repo, &operator, done).await?;
+    for (name, fault) in [("absent", Fault::Absent), ("away", Fault::Away)] {
+        let branch = repo.branch(name).open().perform(&operator).await?;
+        declare(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack
+            .assert(effect(Some(NOTES), None)?)
+            .perform(&operator)
+            .await?;
+        stack
+            .assert(write(PRIMARY, "doc/title", "doc:1", "a")?)
+            .perform(&operator)
+            .await?;
+        point(&branch, &operator, &minted).await?;
+
+        let failing = Failing::new(operator.clone());
+        failing.fault(Blake3Hash::from(*minted.tree.hash()), fault);
+        let branch = repo.branch(name).open().perform(&failing).await?;
+        let commit = async |of: &str| -> Result<()> {
+            branch.refresh(&failing).await?;
+            let stack = branch.stack().perform(&failing).await?;
+            stack
+                .assert(write(PRIMARY, "doc/body", of, "b")?)
+                .perform(&failing)
+                .await?;
+            Ok(())
+        };
+        commit("doc:7").await?;
+        commit("doc:8").await?;
+        assert!(failing.failed() > 0, "{name}: the commits read the layer");
+        failing.heal();
+        commit("doc:9").await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let wrote = seen(&stack, &operator, None).await?;
+        assert_eq!(wrote, [row("doc:1", "a")], "{name}");
+
+        // Taken away, what it wrote does not come back: it fired once.
+        let mut taken = Changes::new();
+        let a = Value::String("a".into());
+        taken.dissociate("log/seen".parse()?, "doc:1".parse()?, a);
+        stack.assert(taken).perform(&operator).await?;
+        commit("doc:10").await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let wrote = seen(&stack, &operator, None).await?;
+        assert_eq!(wrote, Vec::<String>::new(), "{name}: once");
+    }
+    Ok(())
+}
+
 /// Each scenario on the volatile provider and on the filesystem one. The
 /// second is native only: in the browser a replica is kept in IndexedDB
 /// and OPFS, and the web run of the first pins the same scenario there.
@@ -401,4 +459,7 @@ on_both_providers! {
     past_a_layer_it_cannot_read:
         it_commits_past_a_layer_it_cannot_read_on_a_volatile_replica,
         it_commits_past_a_layer_it_cannot_read_on_a_filesystem_replica;
+    at_the_commit_the_layer_reads_again:
+        it_fires_at_the_commit_the_layer_reads_again_on_a_volatile_replica,
+        it_fires_at_the_commit_the_layer_reads_again_on_a_filesystem_replica;
 }
