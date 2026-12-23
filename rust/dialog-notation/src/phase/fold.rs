@@ -282,8 +282,8 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     })
 }
 
-/// A read among `others` of `variable`, or of a variable an equality
-/// ties to it, at a kind of number other than `kind`'s, with the type it
+/// A read among `others` of `variable`, or of a variable equalities tie
+/// to it, directly or along a chain, at a kind of number other than `kind`'s, with the type it
 /// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
 fn mistyped(
     variable: &str,
@@ -293,20 +293,11 @@ fn mistyped(
 ) -> Option<(String, String)> {
     let class = |word: &str| crate::primitive::sized(word).0.to_string();
     let numeric = |word: &str| matches!(class(word).as_str(), "natural" | "integer" | "float");
-    // The variables an equality ties to `variable`, and itself.
-    let mut tied = vec![variable.to_string()];
-    for premise in others {
-        if let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
-            super::formula_parts(premise)
-        {
-            if left == variable {
-                tied.push(right.clone());
-            } else if right == variable {
-                tied.push(left.clone());
-            }
-        }
-    }
-    let is_tied = |value: &Syntax| matches!(value, Syntax::Variable(name) if tied.contains(name));
+    let root = super::view::tied_classes(others.iter().copied());
+    let class_of = |name: &str| super::view::class_of(&root, name);
+    let tied = class_of(variable);
+    let is_tied =
+        |value: &Syntax| matches!(value, Syntax::Variable(name) if class_of(name) == tied);
     for premise in others {
         if premise.applies() == Some("unless") || folds(premise) {
             continue;
@@ -939,7 +930,7 @@ fn lift_head(
              read the claims the concept reads"
         ))));
     }
-    let types = super::view::bound_types(rest, relations);
+    let types = super::view::types_written(rest, relations);
     if let Some(bound) = types.get(&out)
         && let Some(unfit) = super::view::unfit(&claim.value, bound)
     {

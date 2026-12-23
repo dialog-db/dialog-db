@@ -37,7 +37,8 @@ const TYPES: [(&str, &str); 8] = [
 
 fn claims() -> String {
     let mut claims = String::from(
-        "(claim (:app/button {:html any}) :xyz.app/button) (claim (:c/label text) :xyz.c/label)",
+        "(claim (:app/button {:html any}) :xyz.app/button) (claim (:c/label text) :xyz.c/label)
+         (claim (:c/s* text) :xyz.c/s)",
     );
     for (name, kind) in TYPES {
         claims.push_str(&format!(
@@ -323,12 +324,12 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     assert_accepted(&analyzer, &fold("f"), &premises)
 }
 
-/// A value farther along a chain of ties than another, `?b` two ties from
-/// `?n` where `?a` is one, does not say what `?n` holds: whether it should
-/// is not decided (#1202). The verdict is one in every order meanwhile,
-/// as it is where the variable tied is itself read.
+/// A variable is checked by all that ties bind its class to, at whatever
+/// distance and where it is itself read (#1288): `?b`, two ties from `?n`,
+/// says what `?n` holds as `?a`, one tie from it, does. So a chain is
+/// checked as one variable read as both types, for every two types.
 #[dialog_common::test]
-fn it_checks_a_chain_of_ties_alike_in_every_order() -> Result<()> {
+fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
     let analyzer = analyzer()?;
     let chain = [
         "(?c :c/f ?a)",
@@ -337,17 +338,78 @@ fn it_checks_a_chain_of_ties_alike_in_every_order() -> Result<()> {
         "(?n = ?m)",
         "(?m = ?b)",
     ];
-    assert_accepted(&analyzer, &fold("f"), &chain)?;
-    assert_accepted(&analyzer, &send("f"), &chain)?;
-    let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
-    assert_accepted(&analyzer, &send("i"), &read)?;
     assert_mistyped(
         &analyzer,
-        &send("n"),
-        &read,
-        ":onclick (:send/n! {:x ?n})",
+        &fold("f"),
+        &chain,
+        "(?c :out/f (max ?n))",
         "integer",
-    )
+    )?;
+    assert_mistyped(
+        &analyzer,
+        &send("f"),
+        &chain,
+        ":onclick (:send/f! {:x ?n})",
+        "integer",
+    )?;
+    assert_accepted(&analyzer, &fold("i"), &chain)?;
+    // Read itself as an integer and tied to a natural, it is a natural.
+    let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &send("i"), &read)?;
+    assert_accepted(&analyzer, &send("n"), &read)?;
+    assert_accepted(&analyzer, &fold("n"), &read)?;
+    for (at, (a, _)) in TYPES.iter().enumerate() {
+        for (b, _) in &TYPES[at + 1..] {
+            let direct = format!("(?c :c/{a} ?n) (?c :c/{b} ?n)");
+            let far = format!("(?c :c/{a} ?n) (?n = ?m) (?m = ?l) (?l = ?b) (?c :c/{b} ?b)");
+            for out in ["n", "i", "f", "g", "t"] {
+                for form in [fold(out), send(out)] {
+                    let said = |premises: &str| -> Result<Option<String>> {
+                        let found = refusal(&analyzer, &form.replace('%', premises))?;
+                        Ok(found.map(|(_, message)| message))
+                    };
+                    assert_eq!(said(&direct)?, said(&far)?, "{a} and {b}: {form}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A count and an integer read tied to it are refused at any distance, in
+/// a rule and in a view, as they are where one variable is both: no count
+/// is an integer to Dialog-DB, so the rule would match nothing.
+#[dialog_common::test]
+fn it_refuses_a_count_tied_to_an_integer_at_any_distance() -> Result<()> {
+    let analyzer = analyzer()?;
+    let deduce = "(deduce (?c :out/i ?n) %)".to_string();
+    for premises in [
+        &["(?c :c/s* (count ?n))", "(?c :c/i ?n)"][..],
+        &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
+        &[
+            "(?c :c/s* (count ?a))",
+            "(?n = ?a)",
+            "(?c :c/i ?b)",
+            "(?n = ?b)",
+        ],
+    ] {
+        for form in [&deduce, &send("n")] {
+            let found = alike(&analyzer, form, premises)?;
+            assert!(
+                matches!(&found, Some((Error::Refused(why), _))
+                    if why.contains("is a count, a natural") && why.contains("reads it as integer")),
+                "{form} {premises:?}: {found:?}"
+            );
+        }
+    }
+    let natural = [
+        "(?c :c/s* (count ?a))",
+        "(?n = ?a)",
+        "(?c :c/n ?b)",
+        "(?n = ?b)",
+    ];
+    assert_accepted(&analyzer, &deduce, &natural)?;
+    assert_accepted(&analyzer, &send("n"), &natural)
 }
 
 /// A refusal of arithmetic lists the types a term is read as in one
@@ -476,8 +538,17 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
             "(?n = ?a)".to_string(),
             "(?n = ?b)".to_string(),
         ];
-        let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-        for (select, _) in spellings(&fold(out), &premises) {
+        let far = [
+            format!("(?c :c/{a} ?n)"),
+            format!("(?c :c/{b} ?b)"),
+            "(?n = ?m)".to_string(),
+            "(?m = ?b)".to_string(),
+        ];
+        let every = [&premises, &far].map(|premises| {
+            let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
+            spellings(&fold(out), &premises)
+        });
+        for (select, _) in every.into_iter().flatten() {
             let (mut rows, said) = notebook.submit(&select).await?;
             assert!(
                 said.iter().all(|said| said.refusal.is_none()),

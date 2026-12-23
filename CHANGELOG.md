@@ -2331,6 +2331,36 @@ What this changes for you:
 
 Why: an identity follows what a thing means, never how it is written.
 
+### Breaking: a variable is checked by everything `=` ties it to, at any distance
+
+Fixes [#1288](https://github.com/dialog-db/dialog-db/issues/1288).
+
+A write of `?n`, by a select's head, a page's event or a rule, was checked by
+what binds `?n` nearest. A tie one `=` farther said nothing of it, though
+the values are one. Every variable `=` joins is now checked as one variable
+that all their premises read.
+
+What this changes for you:
+
+- With `?a` a float and `?b` an integer, `(?n = ?a) (?n = ?m) (?m = ?b)`
+  holds an integer. A select or a page that puts `?n` into a `float` is
+  refused, `Error::Mistyped`, as it was with `(?n = ?a) (?n = ?b)`. Put it
+  into an `integer`.
+- An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
+  is a natural, so a select or a page may put it into one. It was refused.
+- A count tied to an integer through several `=` is refused, as it was
+  through one, `Error::Refused`: no count is an integer to Dialog-DB. Such a
+  rule was accepted and answered nothing. Declare the claim `natural`.
+
+Why: a tie means one thing wherever it is written.
+
+#### Compatibility and migration
+
+- Nothing stored changes and every rule keeps its identity: only the check of
+  a submitted text differs. A rule an earlier release stored that ties a
+  count to an integer stays, and answers nothing as before. Notation text an
+  app keeps is checked again when it is submitted.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;

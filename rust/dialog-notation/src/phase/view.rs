@@ -2199,7 +2199,50 @@ pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTree
 /// and nothing a rule compiles to, may rest on it: a concept can gain a
 /// definition of another type later, from a document or a peer.
 pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    types_by(premises, relations, Claim::reads)
+    let mut types = types_by(premises, relations, Claim::reads);
+    meet_ties(premises, &mut types);
+    types
+}
+
+/// [`bound_types`] for the check of a write, each variable typed by all
+/// that `=` ties it to ([`meet_ties`]).
+pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    let mut types = types_by(premises, relations, Claim::value);
+    meet_ties(premises, &mut types);
+    types
+}
+
+/// Give each variable of `types` what every variable that positive `=`
+/// ties it to holds, directly or along a chain: they are one value, so
+/// each holds a value of all that binds any of them ([`met`]), at whatever
+/// distance it is written (#1288).
+///
+/// Only the check of a write asks this. A rule compiles by what binds each
+/// variable nearest, as it did, so none stored is another rule for it.
+fn meet_ties(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
+    let root = tied_classes(premises);
+    if root.is_empty() {
+        return;
+    }
+    let tied: BTreeSet<&String> = root.keys().chain(root.values()).collect();
+    let mut classes: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
+    for name in &tied {
+        if let Some(bound) = types.get(*name) {
+            let held = classes.entry(class_of(&root, name)).or_default();
+            if !held.contains(bound) {
+                held.push(bound.clone());
+            }
+        }
+    }
+    let classes: BTreeMap<String, Bound> = classes
+        .into_iter()
+        .filter_map(|(class, bounds)| Some((class, met(bounds)?)))
+        .collect();
+    for name in tied {
+        if let Some(bound) = classes.get(&class_of(&root, name)) {
+            types.insert(name.clone(), bound.clone());
+        }
+    }
 }
 
 fn types_by(
@@ -2321,7 +2364,9 @@ fn types_by(
 
 /// The variables positive `=` among `premises` tie, directly or along a
 /// chain, each beside the one of its class it is told by ([`class_of`]).
-fn tied_classes(premises: &[Syntax]) -> BTreeMap<String, String> {
+pub(crate) fn tied_classes<'a>(
+    premises: impl IntoIterator<Item = &'a Syntax>,
+) -> BTreeMap<String, String> {
     let mut root: BTreeMap<String, String> = BTreeMap::new();
     for premise in premises {
         if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
@@ -2337,7 +2382,7 @@ fn tied_classes(premises: &[Syntax]) -> BTreeMap<String, String> {
 /// The variable the class of `name` is told by ([`tied_classes`]):
 /// `name` where nothing ties it. Which it is follows the order of the
 /// ties, so it is only compared with another's, never said.
-fn class_of(root: &BTreeMap<String, String>, name: &str) -> String {
+pub(crate) fn class_of(root: &BTreeMap<String, String>, name: &str) -> String {
     let mut at = name;
     while let Some(up) = root.get(at) {
         at = up;
