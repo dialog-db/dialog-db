@@ -1205,11 +1205,21 @@ impl Lowering {
                 && let Some((subject, value)) = form_premise(&member.form)
                 && let Some(pattern) = held(value)
             {
+                // The engine negates one premise, and a formula whose
+                // answer is read by a pattern is two: a pattern under
+                // `unless` shares no variable with the rest of the rule.
+                if self.taken_out(pattern).is_some() {
+                    return Err(unsupported(format!(
+                        "{}: a form read under `unless` by a pattern that names a variable the \
+                         rest of the rule names (the engine negates one premise, and a formula \
+                         whose answer is read by a pattern is two)",
+                        member.form
+                    )));
+                }
                 let value = self.value_of(subject, &mut premises, folds);
-                let is = self.taken_out(pattern).unwrap_or(Syntax::Blank);
                 premises.push(phase::apply(
                     "unless",
-                    vec![self.asked(&value, pattern, is)],
+                    vec![self.asked(&value, pattern, Syntax::Blank)],
                 ));
                 continue;
             }

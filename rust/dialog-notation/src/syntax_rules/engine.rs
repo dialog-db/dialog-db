@@ -223,6 +223,11 @@ impl Rules {
         })
     }
 
+    /// Every lowered rule, compiled, in the order lowered.
+    pub fn compiled(&self) -> &[DeductiveRule] {
+        &self.rules
+    }
+
     /// Each rule as it was lowered.
     pub fn lowered(&self) -> &[Lowered] {
         &self.lowered
@@ -288,6 +293,16 @@ impl Rules {
     pub async fn asked<E: Reader>(&self, memory: &Ephemeral, env: &E) -> Result<Answers, Error> {
         // The matcher and the filler a rule lowered by the formula asks.
         super::formula::supply(env);
+        self.asked_as_held(memory, env).await
+    }
+
+    /// [`Rules::asked`] with what `env` holds already: where it holds no
+    /// matcher, a rule lowered by the formula fails the query.
+    pub async fn asked_as_held<E: Reader>(
+        &self,
+        memory: &Ephemeral,
+        env: &E,
+    ) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         for (conclusion, select, laid) in &self.asks {
             let mut layer = QueryLayer::from(memory);
