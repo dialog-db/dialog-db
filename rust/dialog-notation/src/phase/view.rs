@@ -2844,10 +2844,9 @@ fn number(kind: &Type) -> Option<&str> {
 /// a value of each of ([`super::resolve::held`]), that holds every other:
 /// what one type, a concept's member, says of it, so a write of it is
 /// checked as a write of the variable is ([`Bound::All`]). `None` where no
-/// one holds the rest. Two listings are compared as written
-/// ([`says_of`]): of two that list the same cases neither is the one, so
-/// what a concept's member lists follows no order
-/// ([`super::claim::listed`]).
+/// one holds the rest. The kinds are met before they are asked of
+/// ([`super::resolve::met_types`]), so several listings are here only where
+/// they have no case in common, and then neither is the one.
 pub(crate) fn holding(kinds: &[Type]) -> Option<Type> {
     kinds
         .iter()

@@ -197,3 +197,229 @@ async fn it_concludes_a_case_of_a_listing_within_the_claims() -> Result<()> {
     }
     Ok(())
 }
+
+/// Whether `bounds`, what each order of one program's premises is refused
+/// with, is one text, which lists `:done` and `:todo`.
+fn one_bound(bounds: &[String]) -> bool {
+    bounds.windows(2).all(|pair| pair[0] == pair[1])
+        && bounds
+            .iter()
+            .all(|bound| listings(&[":done", ":todo"]).contains(bound))
+}
+
+/// The claims a concept of several reads is checked beside, `listing` one
+/// with the cases `:done` and `:todo` in the order it writes them.
+fn read_claims(listing: &str) -> String {
+    format!(
+        "(claim (:c/v* {listing}) :xyz.c/v)
+         (claim (:c/again* [:todo :done]) :xyz.c/again)
+         (claim (:c/done* [:done]) :xyz.c/done)
+         (claim (:c/over* [:other :done :todo]) :xyz.c/over)
+         (claim (:c/side* [:done :other]) :xyz.c/side)
+         (claim (:c/k* keyword) :xyz.c/k)
+         (claim (:c/e* entity) :xyz.c/e)
+         (claim (:c/huge* [:huge]) :xyz.c/huge)
+         (claim (:out/v* [:todo :done]) :xyz.out/v)
+         (claim (:out/done* [:done]) :xyz.out/done)
+         (claim (:out/huge* [:huge]) :xyz.out/huge)"
+    )
+}
+
+/// A concept's member that several premises read is of the cases every one
+/// of them lists, whatever order the premises and the cases are in: it is
+/// taken, and a rule may write it into a listing of those cases and no
+/// narrower one.
+#[dialog_common::test]
+fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
+    let into = |claim: &str| format!("(deduce (?t :out/{claim}* ?v) (?t :k/r* {{:a ?v}}))");
+    for listing in listings(&[":done", ":todo"]) {
+        let claims = read_claims(&listing);
+        for (reads, narrow) in [
+            (vec!["(?x :c/v* ?v)", "(?x :c/done* ?v)"], true),
+            (vec!["(?x :c/v* ?v)", "(?x :c/again* ?v)"], false),
+            (vec!["(?x :c/v* ?v)", "(?x :c/over* ?v)"], false),
+            (vec!["(?x :c/v* ?v)", "(?x :c/side* ?v)"], true),
+            (vec!["(?x :c/v* ?v)", "(?x :c/k* ?v)"], false),
+            (vec!["(?x :c/v* ?v)", "(?x :c/e* ?v)"], false),
+            (
+                vec!["(?x :c/v* ?v)", "(?x :c/over* ?v)", "(?x :c/side* ?v)"],
+                true,
+            ),
+        ] {
+            let mut bounds = Vec::new();
+            for order in orders(&reads) {
+                let concept = format!("(concept (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+                let refused = refusal(&claims, &format!("{concept} {}", into("v")))?;
+                assert!(refused.is_none(), "{listing} {concept}: {refused:?}");
+                let refused = refusal(&claims, &format!("{concept} {}", into("done")))?;
+                match &refused {
+                    None => assert!(narrow, "{listing} {concept}"),
+                    Some(Error::Unlisted(refused)) if !narrow => {
+                        bounds.push(refused.bound.clone());
+                    }
+                    refused => panic!("{listing} {concept}: {refused:?}"),
+                }
+            }
+            assert!(one_bound(&bounds), "{listing} {reads:?}: {bounds:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A member whose reads list no case in common can hold no value, so the
+/// concept is refused saying so, the same in every order of its premises.
+#[dialog_common::test]
+fn it_refuses_a_member_whose_reads_list_no_common_case() -> Result<()> {
+    for listing in listings(&[":done", ":todo"]) {
+        let claims = read_claims(&listing);
+        for order in orders(&["(?x :c/v* ?v)", "(?x :c/huge* ?v)"]) {
+            let concept = format!("(concept (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+            let refused = refusal(&claims, &concept)?;
+            assert!(
+                matches!(
+                    &refused,
+                    Some(Error::Disjoint(_, member, read))
+                        if member == ":a" && *read == ["[:done :todo]", "[:huge]"]
+                ),
+                "{concept}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Two definitions whose members list the same cases in other orders give
+/// one record, in either order and in one document or two.
+#[dialog_common::test]
+fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
+    let definitions = [
+        "(concept (?x :k/r* {:a ?v}) (?x :c/v* ?v))",
+        "(concept (?x :k/r* {:a ?v}) (?x :c/again* ?v))",
+        "(concept (?x :k/r* {:a ?v}) (?x :c/again* ?v) (?x :c/over* ?v))",
+    ];
+    let write = "(deduce (?t :out/v* ?v) (?t :k/r* {:a ?v}))";
+    for listing in listings(&[":done", ":todo"]) {
+        let claims = read_claims(&listing);
+        for order in orders(&definitions) {
+            let refused = refusal(&claims, &format!("{} {write}", order.join(" ")))?;
+            assert!(refused.is_none(), "{listing} {order:?}: {refused:?}");
+            let mut analyzer = Analyzer::new()?;
+            for document in [claims.as_str()]
+                .into_iter()
+                .chain(order.iter().map(String::as_str))
+                .chain([write])
+            {
+                let checked = check(&mut analyzer, document);
+                let refused = checked.refusals().next().map(|refused| &refused.message);
+                assert!(
+                    refused.is_none(),
+                    "{listing} {order:?} {document}: {refused:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A concept that reads a listing derives into a claim declared for it that
+/// lists the same cases in another order.
+#[dialog_common::test]
+fn it_derives_into_a_declared_claim_of_the_same_cases() -> Result<()> {
+    let concept = "(concept (?x :k/r* {:a ?v}) (?x :c/v* ?v))";
+    for listing in listings(&[":done", ":todo"]) {
+        for declared in listings(&[":done", ":todo"]) {
+            let claims = format!(
+                "{} (claim (:k/r* {{:a {declared}}}) :xyz.k/r)",
+                read_claims(&listing)
+            );
+            let refused = refusal(&claims, concept)?;
+            assert!(refused.is_none(), "{listing} {declared}: {refused:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A concept whose member two premises read answers the value both hold,
+/// and a rule stores it, in either order of the premises.
+#[dialog_common::test]
+async fn it_answers_a_member_of_the_cases_every_read_lists() -> Result<()> {
+    for listing in listings(&[":done", ":todo"]) {
+        for order in orders(&["(?x :c/v* ?v)", "(?x :c/done* ?v)"]) {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&read_claims(&listing)).await?;
+            notebook
+                .submit(&format!(
+                    "(concept (?x :k/r* {{:a ?v}}) {})
+                     (deduce (?t :out/done* ?v) (?t :k/r* {{:a ?v}}))",
+                    order.join(" ")
+                ))
+                .await?;
+            notebook
+                .submit(
+                    "(assert (c:1 :c/v* :todo)) (assert (c:1 :c/v* :done))
+                     (assert (c:1 :c/done* :done))",
+                )
+                .await?;
+            for (read, expected) in [
+                ("(select (?t :k/r* {:a ?v}))", "(c:1 :k/r* {:a :done})"),
+                ("(select (?t :out/done* ?v))", "(c:1 :out/done* :done)"),
+            ] {
+                assert_eq!(
+                    notebook.submit(read).await?.0,
+                    [expected],
+                    "{listing} {order:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule that writes a value several premises read is checked by the cases
+/// they have in common, directly as through a concept, and is refused in
+/// the same words in every order of the premises.
+#[dialog_common::test]
+fn it_checks_a_write_by_the_cases_every_read_lists() -> Result<()> {
+    for listing in listings(&[":done", ":todo"]) {
+        let claims = read_claims(&listing);
+        for (reads, narrow) in [
+            (["(?t :c/v* ?v)", "(?t :c/done* ?v)"], true),
+            (["(?t :c/v* ?v)", "(?t :c/side* ?v)"], true),
+            (["(?t :c/v* ?v)", "(?t :c/again* ?v)"], false),
+            (["(?t :c/v* ?v)", "(?t :c/over* ?v)"], false),
+        ] {
+            let mut bounds = Vec::new();
+            for order in orders(&reads) {
+                let write = format!("(deduce (?t :out/done* ?v) {})", order.join(" "));
+                let refused = refusal(&claims, &write)?;
+                match &refused {
+                    None => assert!(narrow, "{listing} {write}"),
+                    Some(Error::Unlisted(refused)) if !narrow => {
+                        bounds.push(refused.bound.clone());
+                    }
+                    refused => panic!("{listing} {write}: {refused:?}"),
+                }
+            }
+            assert!(one_bound(&bounds), "{listing} {reads:?}: {bounds:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Two claims of one attribute are two of what it may store, not two reads
+/// of one value: a case only one of them lists is refused still.
+#[dialog_common::test]
+fn it_does_not_take_two_claims_of_one_attribute_for_two_reads() -> Result<()> {
+    let claims = "(claim (:c/v* [:done :todo]) :xyz.c/v)
+         (claim (:c/w* [:done :huge]) :xyz.c/v)
+         (claim (:out/done* [:done]) :xyz.out/done)";
+    for name in ["v", "w"] {
+        let write = format!("(deduce (?t :out/done* ?v) (?t :c/{name}* ?v))");
+        let refused = refusal(claims, &write)?;
+        assert!(
+            matches!(&refused, Some(Error::Unlisted(_))),
+            "{write}: {refused:?}"
+        );
+    }
+    Ok(())
+}

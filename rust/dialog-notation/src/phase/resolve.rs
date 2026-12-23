@@ -1156,6 +1156,11 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
         Constant(Syntax),
         // The output of the formula or resolver named.
         Output(String),
+        // One premise's read, of which every claim kept under its
+        // attribute is a listing: the cases they list between them, any
+        // of which may be stored. A value several premises read is a case
+        // each of them may answer.
+        Cases(std::collections::BTreeSet<&'a String>),
     }
     let mut bound: Vec<(String, Bound)> = Vec::new();
     fn add<'a>(bound: &mut Vec<(String, Bound<'a>)>, name: &str, by: Bound<'a>) {
@@ -1169,11 +1174,26 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 let super::primitive::The::Attribute(attribute) = &fact.the else {
                     continue;
                 };
+                let mut read: std::collections::BTreeMap<String, Vec<&Type>> = Default::default();
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
                     kinds(&fact.is, claim.reads(), &mut found);
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind));
+                        read.entry(name).or_default().push(kind);
+                    }
+                }
+                for (name, kinds) in read {
+                    let listings: Option<Vec<&Vec<String>>> = kinds
+                        .iter()
+                        .map(|kind| match kind {
+                            Type::Enum(cases) => Some(cases),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(listings) = listings {
+                        let cases = listings.into_iter().flatten().collect();
+                        add(&mut bound, &name, Bound::Cases(cases));
                     }
                 }
             }
@@ -1252,10 +1272,38 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     .is_some_and(|case| listing.iter().any(|listed| listed == case)),
                 _ => false,
             };
-            if bindings.is_empty() || bindings.iter().any(listed) {
+            // The cases every read of it may answer, of several reads.
+            let common = bindings
+                .iter()
+                .filter_map(|by| match by {
+                    Bound::Cases(cases) => Some(cases.clone()),
+                    _ => None,
+                })
+                .reduce(|one, other| one.intersection(&other).copied().collect())
+                .filter(|cases| !cases.is_empty());
+            if bindings.is_empty()
+                || bindings.iter().any(listed)
+                || common
+                    .as_ref()
+                    .is_some_and(|cases| cases.iter().all(|case| listing.contains(case)))
+            {
                 continue;
             }
+            let reads = bindings
+                .iter()
+                .filter(|by| matches!(by, Bound::Read(Type::Enum(_))))
+                .count();
             let said = match bindings[0] {
+                // What several listings hold, whatever order they are read
+                // in.
+                _ if reads > 1 && common.is_some() => {
+                    let cases = common.iter().flatten().map(|case| (*case).clone());
+                    Type::Enum(cases.collect()).form().to_string()
+                }
+                Bound::Cases(cases) => {
+                    let cases = cases.iter().map(|case| (*case).clone());
+                    Type::Enum(cases.collect()).form().to_string()
+                }
                 Bound::Read(kind) => kind.form().to_string(),
                 Bound::Constant(constant) => constant.to_string(),
                 Bound::Output(name) if name == "entity/from" => "entity".to_string(),
@@ -2262,10 +2310,42 @@ pub(crate) fn variable_types(
 }
 
 /// `kinds`, what the premises binding one value give it, as the value
-/// holds them: a value of each ([`held`]), the number types kept to the
-/// narrowest ([`narrowest_numbers`]).
+/// holds them: a value of each ([`held`]), the number types and those of
+/// an entity kept to the narrowest ([`narrowest_numbers`],
+/// [`narrowest_entities`]).
 pub(crate) fn met_types(kinds: Vec<Type>) -> Vec<Type> {
-    narrowest_numbers(held(kinds))
+    narrowest_entities(narrowest_numbers(held(kinds)))
+}
+
+/// `kinds`, the types of the reads of one value, with those of an entity
+/// kept to the narrowest of them: a value a listing and a `keyword` or an
+/// `entity` read is a case of the listing, and one several listings read
+/// is a case each of them lists, in one order whatever order they are
+/// read or written in ([`super::claim::common`]). Listings with no case in
+/// common are kept as they are: no value is of both, so nothing holds
+/// what is read so.
+fn narrowest_entities(mut kinds: Vec<Type>) -> Vec<Type> {
+    let entity = |kind: &Type| *kind == Type::Word("entity".into());
+    let listings: Vec<Type> = kinds
+        .iter()
+        .filter(|kind| matches!(kind, Type::Enum(_)))
+        .cloned()
+        .collect();
+    if listings.is_empty() {
+        if kinds.contains(&Type::Keyword) {
+            kinds.retain(|kind| !entity(kind));
+        }
+        return kinds;
+    }
+    kinds.retain(|kind| !entity(kind) && *kind != Type::Keyword);
+    if listings.len() > 1
+        && let Some(Type::Enum(cases)) = super::claim::common(&listings)
+        && !cases.is_empty()
+    {
+        kinds.retain(|kind| !matches!(kind, Type::Enum(_)));
+        kinds.push(Type::Enum(cases));
+    }
+    kinds
 }
 
 /// `kinds`, the types of the reads of one value, with the number types
@@ -3243,6 +3323,52 @@ fn claimed(
     known
 }
 
+/// The types the reads `known` give `variable`, met ([`met_types`]).
+fn read_as(variable: &str, known: &[(String, Type, bool)]) -> Vec<Type> {
+    met_types(
+        known
+            .iter()
+            .filter(|(name, _, _)| name == variable)
+            .map(|(_, kind, _)| kind.clone())
+            .collect(),
+    )
+}
+
+/// The refusal of the first member, by name, of the record `head`
+/// concludes that facts of `written`, a concept's body, read by listings
+/// with no case in common, [`Error::Disjoint`]: no value is a case of each,
+/// so the concept would hold nothing.
+pub(crate) fn disjoint_member(
+    head: &Syntax,
+    written: &[Member],
+    relations: &Relations,
+) -> Option<Error> {
+    let known = claimed(written, relations, Claim::value);
+    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
+        return None;
+    };
+    let mut found: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .filter_map(|(key, value)| {
+            let Syntax::Variable(variable) = option(value).unwrap_or(value) else {
+                return None;
+            };
+            let mut listings: Vec<String> = read_as(variable, &known)
+                .iter()
+                .filter(|kind| matches!(kind, Type::Enum(_)))
+                .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
+                .map(|kind| kind.form().to_string())
+                .collect();
+            listings.sort();
+            (listings.len() > 1)
+                .then(|| (format!(":{}", member(key).unwrap_or_default()), listings))
+        })
+        .collect();
+    found.sort();
+    let (name, listings) = found.into_iter().next()?;
+    Some(Error::Disjoint(head.to_string(), name, listings))
+}
+
 /// The members of a concept's record, in the order its head writes them,
 /// `known` the types the claims its body fits say.
 fn typed_members(
@@ -3292,20 +3418,26 @@ fn typed_members(
             // every other, `float` of a `float` and an `any` read, so a
             // write of the member is checked against each. Of the number
             // types, the narrowest: a natural and an integer read meet at
-            // the naturals (#1078).
+            // the naturals (#1078). Of listings, the cases each of them
+            // lists, sorted, so a member is of one type whatever order the
+            // premises and the cases are in ([`met_types`]). Types none of
+            // which holds the rest are said by the first of their written
+            // forms: no value is of them all, and the write of the member
+            // is refused ([`mistyped`], [`disjoint_member`]).
             let found = variable.and_then(|variable| {
-                let kinds: Vec<Type> = narrowest_numbers(held(
-                    known
-                        .iter()
-                        .filter(|(name, _, _)| name == variable)
-                        .map(|(_, kind, _)| kind.clone()),
-                ));
-                known.iter().find(|(name, _, _)| name == variable).map(
-                    |(_, kind, bound_optional)| {
-                        let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());
-                        (kind, *bound_optional)
-                    },
-                )
+                let kinds = read_as(variable, &known);
+                let (_, _, bound_optional) = known.iter().find(|(name, _, _)| name == variable)?;
+                let kind = super::view::holding(&kinds)
+                    .or_else(|| {
+                        kinds
+                            .iter()
+                            .min_by_key(|kind| kind.form().to_string())
+                            .cloned()
+                    })
+                    .map(|kind| {
+                        super::claim::common(std::slice::from_ref(&kind)).unwrap_or(kind)
+                    })?;
+                Some((kind, *bound_optional))
             });
             let (kind, bound_optional) = match (found, value) {
                 (Some(found), _) => found,

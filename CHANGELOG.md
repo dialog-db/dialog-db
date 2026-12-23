@@ -77,7 +77,6 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
-- A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -1949,7 +1948,18 @@ What this changes for you:
 - A listing with a case the claim does not list is refused as before:
   `Error::Unlisted` where a rule or an effect asserts it,
   `Error::Mistyped` where an effect retracts it or a handler sends it.
-- Every rule accepted before is accepted still, with the same identity.
+- A value several premises read is of the cases each of them lists, in a
+  rule and in a concept's member, whatever order the premises and the
+  cases are in: read by `[:done :todo]` and by `[:done]` it is `:done`.
+  A concept of such a member was refused.
+- Two definitions of a concept whose members list the same cases in
+  other orders are one record, where the second was refused,
+  `Error::Unlike`. A concept derives into a claim declared for it that
+  lists the same cases in another order.
+- A concept whose member is read by listings with no case in common is
+  refused, `Error::Disjoint`, as it would hold nothing.
+- Every other rule accepted before is accepted still, with the same
+  identity.
 
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
@@ -11323,6 +11333,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a

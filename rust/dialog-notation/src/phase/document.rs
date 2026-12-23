@@ -765,6 +765,11 @@ fn declare_concept(
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
+    // A concept a claim of the document's declares keeps what that says.
+    let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
+    if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
+        return Err(error);
+    }
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
             .map(|mut claim| {
