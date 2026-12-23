@@ -44,9 +44,10 @@
 //! A claim reads when every read the stack makes of its tree on its own
 //! account reads: the revision's record, as the claims are resolved; the
 //! declarations the tree holds, once a tree ([`Durables::read_held`]);
-//! the rule triggers a dispatch looks up in it, once a head
-//! (`probe_lines`, which a commit runs before it reads the layers and a
-//! sync before it merges them); what a write into the layer settles
+//! the rule triggers a commit looks up in it, those of the relations it
+//! writes before it reads the layers and those of the relations its rules
+//! derive as it comes to them, and all of them before a sync merges it
+//! (`probe_lines`); what a write into the layer settles
 //! against and mints along; and what a merge reads of it
 //! ([`merge_claims`]). A tree whose root reads and whose block further
 //! down does not, at one of those reads, is held as a tree that does not

@@ -4522,8 +4522,8 @@ fn many_rules() -> Result<Changes> {
 
 /// The blocks of `tree`, a tree `replica` holds, that a commit into the
 /// primary reads and opening the stack does not: under a tree of
-/// [`many_rules`], the rule triggers, which the commit-time probe reads
-/// and nothing else a replica does on its own account before the
+/// [`many_rules`], the rule triggers the commit looks up, which nothing
+/// else a replica does on its own account before the
 /// commit's dispatch.
 async fn trigger_blocks<S: PeerSpace>(
     replica: &Apart<S>,
@@ -4566,7 +4566,7 @@ async fn trigger_blocks<S: PeerSpace>(
 /// primary alone, with no sync: the stack stands at `b`'s tree with
 /// nothing reported, since nothing it reads as it resolves the claim is
 /// missing. A commit into the primary through a `StackTransaction` lands
-/// the first time: the commit-time probe reads the triggers before the
+/// the first time: the commit looks up what its writes trigger before the
 /// layers are read, and the tree is held as not reading through. The
 /// claim naming it is the newest, so the layer stands at it and it is
 /// reported: a read of the layer fails with `UnreadLayer` and a write

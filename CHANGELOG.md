@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit looks up the rules it reaches, and no others
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+A commit asks which rules watch or read the relations it touches. The first
+commit after a branch was opened, or after a pull brought another rule, read
+the relations every rule of the branch watches or reads to answer that. It
+now looks up the relations the commit touches, and those its rules derive.
+
+What this changes for you:
+
+- A first commit on a partial replica fetches as much on a branch of many
+  rules as on one of few. With 3,000 rules it does not concern, it fetches
+  the blocks it fetched with 300.
+- A durable layer whose tree does not read is left out of a commit, and
+  reported, if the commit looks up a rule in a block that does not read. A
+  layer whose unreadable block the commit never needs is no longer reported
+  by it. The next sync still reads all of it, and reports it.
+- A commit refused because a rule it fires asks a layer that does not read
+  whether a fact is there answers `UnreadLayer`, whichever round of its rules
+  met the block.
+
+Why: rules are filed under the relations they watch, so what a commit needs
+of them is a few short lookups. Reading them all made the first commit cost
+what the number of rules costs.
+
 ### A read that looks up rules no longer fetches every rule ahead
 
 [#1315](https://github.com/dialog-db/dialog-db/pull/1315). Issue
@@ -39,8 +65,6 @@ What this changes for you:
   fetching on demand only. The first read of a stored relation takes 4,
   where it took 3 with everything fetched ahead.
 - A commit no longer leaves those ranges for the next read to fetch.
-- The first commit after a branch is opened still reads the relations every
-  rule watches or reads. #1305 stays open for that.
 
 Why: the ranges were fetched to make a chain of rules local before it was
 walked, but rules are looked up through other indexes than the one that was

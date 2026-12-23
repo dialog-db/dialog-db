@@ -79,6 +79,9 @@ const TAB: &str = "session:tab";
 /// The relation the command that starts a cascade writes, into the primary.
 const PING: &str = "cmd.ping/target";
 
+/// The relation [`tagged`] writes, into the primary, which no rule reads.
+const OTHER: &str = "doc/tag";
+
 /// `to` of an entity, in the layer `into`, is what `from` of it is. `from`
 /// is read where it was written and nowhere else: a rule that reads a layer
 /// that does not read is refused, wherever its triggers are.
@@ -146,7 +149,7 @@ async fn holding<S: PeerSpace>(replicas: Vec<Apart<S>>, layers: &[Entity]) -> Re
 }
 
 /// The relations a cascade steps through, from the ping that starts it,
-/// each looked up in blocks of `layers` none before it is looked up in,
+/// each looked up (as [`OTHER`] is not) in blocks of `layers` none before it is looked up in,
 /// and with each the block to fault of the layer it is paired with.
 async fn cascade<S: PeerSpace>(
     a: &Apart<S>,
@@ -154,7 +157,9 @@ async fn cascade<S: PeerSpace>(
 ) -> Result<Vec<(String, Blake3Hash)>> {
     let mut seen: BTreeSet<Blake3Hash> = BTreeSet::new();
     for layer in layers {
-        seen.extend(looked_up_in(a, layer, PING).await?);
+        for relation in [PING, OTHER] {
+            seen.extend(looked_up_in(a, layer, relation).await?);
+        }
     }
     let mut steps = Vec::new();
     'steps: for (at, layer) in layers.iter().enumerate() {
@@ -442,6 +447,57 @@ async fn it_refuses_a_derived_fact_beside_a_layer_that_does_not_read_on_the_file
     let root = tempfile::tempdir()?;
     let peers = filesystem_peers(&seed, 2, root.path()).await?;
     refuses_a_derived_fact(apart(&seed, peers).await?).await
+}
+
+/// The first link of a batch looks up nothing in the block that does not
+/// read, and the second does: the layer is left out from the second link
+/// on, and the batch lands with both, once.
+async fn later_link<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let a = holding(replicas, &[notes()]).await?;
+    let [(relation, block)] = cascade(&a, &[notes()]).await?.try_into().unwrap();
+    let mut rules = Changes::new();
+    step(PING, &relation, TAB)?.assert(&mut rules);
+    a.commit(rules).await?;
+    a.sync(Download::Everything).await?;
+    let theirs = a.stack.pointed(&notes()).context("a tree")?.tree;
+
+    let failing = Failing::new(a.operator.clone());
+    let branch = a.repository.branch("main").open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    failing.fault(block, Fault::Absent);
+    let first = stack
+        .transaction()
+        .assert(tagged("first"))
+        .commit()
+        .perform(&failing)
+        .await?;
+    assert_eq!(failing.failed(), 0, "the first link asks for other blocks");
+    let second = first.assert(ping("one")).commit().perform(&failing).await?;
+    assert!(failing.failed() > 0, "the second link asks for the block");
+    second.publish().perform(&failing).await?;
+
+    assert_eq!(claimed(&a, &stack, OTHER, "memory:").await?, 1);
+    assert_eq!(claimed(&a, &stack, PING, "memory:").await?, 1);
+    assert_eq!(claimed(&a, &stack, &relation, TAB).await?, 1);
+    let reported = reasons(&stack, &notes());
+    assert!(stands_unread(&reported, &theirs), "{reported:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_a_layer_out_in_a_later_link_of_a_batch() -> Result<()> {
+    let seed = Seed::new(13_094);
+    let _entropy = seed.entropy();
+    later_link(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_a_layer_out_in_a_later_link_of_a_batch_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(13_095);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_peers(&seed, 2, root.path()).await?;
+    later_link(apart(&seed, peers).await?).await
 }
 
 /// Every fault met at a write's own relation and in a later round, and one
