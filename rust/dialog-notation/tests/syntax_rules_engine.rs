@@ -195,10 +195,11 @@ fn a_rule_lowers_to_ordinary_rules() -> Result<()> {
         }
         assert_eq!(lowered.words, ["app/do"]);
     }
-    // A key the pattern may find left out makes two rules, one with the
-    // key and one without.
-    assert_eq!(lower(&tree(DO_RULES[0])?)?.rules.len(), 1);
-    assert_eq!(lower(&tree(DO_RULES[2])?)?.rules.len(), 2);
+    // A key the pattern may find left out is the matcher's to say, so a
+    // rule is one rule whatever its pattern.
+    for rule in DO_RULES {
+        assert_eq!(lower(&tree(rule)?)?.rules.len(), 1);
+    }
     Ok(())
 }
 
@@ -661,48 +662,16 @@ async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
     Ok(())
 }
 
-/// What the lowering cannot say yet is refused, naming it and saying
-/// that it is not yet supported on the engine: nothing is lowered to a
-/// rule that means something else.
+/// What is still refused when a rule is lowered, each by name. None is
+/// about how a pattern is matched: each is about what the rule means.
 #[dialog_common::test]
-fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
+fn what_a_rule_may_not_mean_is_refused_by_name() -> Result<()> {
     let refused = [
-        // A pattern each part not named is to match.
-        (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)}}))
-  (?f :syntax/form `(app/assert-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
-            "a part written after `... rest`",
-        ),
-        // A template written once for each part.
-        (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)}}))
-  (?f :syntax/form `(app/assert-each #{... ?fact})))"#,
-            "a template written once for each part",
-        ),
-        // Every member left once one is named, read elsewhere.
-        (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... ?effect} :assert #{?fact}}))
-  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?effect}})))"#,
-            "every member a pattern leaves once it has named one",
-        ),
-        // Several members of one set named in one pattern.
-        (
-            r#"(deduce (?f :app.do/pair* ?a)
-  (?f :syntax/form `(app/do {:effect #{(assert ?a) (retract ?b) ... ?others}})))"#,
-            "several members of one set named in a pattern",
-        ),
         // Today's relation of a rewrite, one a rule.
         (
             r#"(deduce (?f :syntax/expansion* `(app/do {:effect #{(assert ?x)}}))
   (?f :syntax/form `(app/one ?x)))"#,
             "`:syntax/expansion*`",
-        ),
-        // A variable only the template names, where the parts not
-        // named stand.
-        (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}}))
-  (?f :syntax/form `(app/one ?x)))"#,
-            "a variable only a template names",
         ),
         // A pattern that applies no word.
         (
@@ -716,6 +685,73 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
   (?f :syntax/form `(app/one ?x)))"#,
             "a conclusion that is no fact of a form",
         ),
+        // A premise that reads what the rules about syntax conclude.
+        (
+            r#"(deduce (?f :syntax/warning* "expanded")
+  (?f :syntax/form `(app/one ?x))
+  (?f :syntax/expansion ?any))"#,
+            "a premise that reads what the rules about syntax conclude",
+        ),
+        // A shape left to another rule that shares a variable with this
+        // one.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ?x))
+  (?f :syntax/form `(app/n ?x ... ?rest))
+  (unless (?f :syntax/form `(app/n ?x :skip))))"#,
+            "a variable of a pattern under `unless` that the rule names elsewhere",
+        ),
+        // A variable only the template names, named once.
+        (
+            r#"(deduce (?f :syntax/expansion `(out (?new :item/name ?x)))
+  (?f :syntax/form `(app/f ?x)))"#,
+            "names ?new once",
+        ),
+        // A variable only the template names, where the parts not named
+        // stand: it holds nothing to repeat.
+        (
+            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}}))
+  (?f :syntax/form `(app/one ?x)))"#,
+            "it repeats nothing",
+        ),
+        // A template that repeats a variable holding one form.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ... ?x))
+  (?f :syntax/form `(app/p ?x)))"#,
+            "it repeats nothing",
+        ),
+        // A repeat inside a repeat, which the notation's fill never
+        // fills.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ... [... ?x]))
+  (?f :syntax/form `(app/p ... ?x)))"#,
+            "`...` inside a template that is itself written after `...`",
+        ),
+        // A pattern no form fits: the matcher never matches `...` inside
+        // a pattern it repeats.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ... ?x))
+  (?f :syntax/form `(app/p ... [... ?x])))"#,
+            "`...` inside a pattern that is itself written after `...`",
+        ),
+        // A pattern no form fits: one variable one form and several.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ?x))
+  (?f :syntax/form `(app/p ?x ... ?x)))"#,
+            "a variable is one thing wherever it stands",
+        ),
+        // A pattern after `...` among the entries of a struct, which the
+        // matcher never looks at.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ?x))
+  (?f :syntax/form `(app/p ?x {:a 1 ... (b ?c)})))"#,
+            "among the entries of a struct in a pattern",
+        ),
+        // Syntax inside syntax.
+        (
+            r#"(deduce (?f :syntax/expansion `(out ?x))
+  (?f :syntax/form `(app/p `?x)))"#,
+            "a backtick inside a pattern",
+        ),
     ];
     for (rule, names) in refused {
         let error = match lower(&tree(rule)?) {
@@ -723,11 +759,173 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
             Ok(lowered) => bail!("{rule} lowered to {}", lowered.text()),
         };
         assert!(error.contains(names), "{rule}: {error}");
-        assert!(
-            error.contains("not yet supported on the engine"),
-            "{rule}: {error}"
-        );
     }
+    Ok(())
+}
+
+/// What the lowering refused while the engine's own patterns had to say
+/// a pattern, each with a form and what the rule makes of it now that
+/// the notation's matcher reads the pattern.
+const ONCE_REFUSED: [(&str, &str, &str, &[&str]); 13] = [
+    (
+        "a part after `... rest`, and a template for each part",
+        r#"(deduce (?f :syntax/expansion `(out [... (assert ?fact)] [... ?key] [... ?value] [... ?premise])) :name :r
+  (?f :syntax/form `(app/a #{... ?fact} ... {?key ?value} ... ?premise)))"#,
+        "(app/a #{1 2} :name :n (p) (q))",
+        &["(out [(assert 1) (assert 2)] [:name] [:n] [(p) (q)])"],
+    ),
+    (
+        "`... pattern`, a pattern for each remaining part",
+        r#"(deduce (?f :syntax/expansion `(out [... ?a])) :name :r
+  (?f :syntax/form `(app/i ... (item ?a))))"#,
+        "(app/i (item 1) (item 2))",
+        &["(out [1 2])"],
+    ),
+    (
+        "a set's rest read elsewhere",
+        r#"(deduce (?f :syntax/expansion `(out ?fact [... ?effect])) :name :r
+  (?f :syntax/form `(app/c #{(assert ?fact) ... ?effect})))"#,
+        "(app/c #{(assert 1) (retract 2)})",
+        &["(out 1 [(retract 2)])"],
+    ),
+    (
+        "several named members of one set",
+        r#"(deduce (?f :syntax/expansion `(out ?a ?b)) :name :r
+  (?f :syntax/form `(app/d #{(assert ?a) (retract ?b) ... ?others})))"#,
+        "(app/d #{(retract 2) (assert 1) (keep 3)})",
+        &["(out 1 2)"],
+    ),
+    (
+        "a set of several members with a variable among them and no `...`",
+        r#"(deduce (?f :syntax/claim* `(claim (?a ?b))) :name :r
+  (?f :syntax/form `(app/o #{?a ?b})))"#,
+        "(app/o #{1 2})",
+        &["(claim (1 2))", "(claim (2 1))"],
+    ),
+    (
+        "a variable map key",
+        r#"(deduce (?f :syntax/expansion `(out ?k ?v)) :name :r
+  (?f :syntax/form `(app/j [{?k ?v}])))"#,
+        "(app/j [{:a 1}])",
+        &["(out a 1)"],
+    ),
+    (
+        "an all-rest key nested inside the form",
+        r#"(deduce (?f :syntax/expansion `(out [... ?w])) :name :r
+  (?f :syntax/form `(app/k (inner {:when #{... ?w} ... _}))))"#,
+        "(app/k (inner {:other 1}))",
+        &["(out [])"],
+    ),
+    (
+        "more than 3 optional keys",
+        r#"(deduce (?f :syntax/expansion `(out [... ?a] [... ?b] [... ?c] [... ?d])) :name :r
+  (?f :syntax/form `(app/l {:a #{... ?a} :b #{... ?b} :c #{... ?c} :d #{... ?d}})))"#,
+        "(app/l {:a #{1}})",
+        &["(out [1] [] [] [])"],
+    ),
+    (
+        "a quote inside a pattern",
+        r#"(deduce (?f :syntax/expansion `(out ?x)) :name :r
+  (?f :syntax/form `(app/m '?x)))"#,
+        "(app/m '(a b))",
+        &["(out (a b))"],
+    ),
+    (
+        "`unless` of a form pattern, the form it lets through",
+        r#"(deduce (?f :syntax/expansion `(out ?x)) :name :r
+  (?f :syntax/form `(app/n ?x ... ?rest))
+  (unless (?f :syntax/form `(app/n ?y :skip))))"#,
+        "(app/n 1 2)",
+        &["(out 1)"],
+    ),
+    (
+        "`unless` of a form pattern, the form it stops",
+        r#"(deduce (?f :syntax/expansion `(out ?x)) :name :r
+  (?f :syntax/form `(app/n ?x ... ?rest))
+  (unless (?f :syntax/form `(app/n ?y :skip))))"#,
+        "(app/n 1 :skip)",
+        &[],
+    ),
+    (
+        "one variable taking the parts not named in two places of different kinds",
+        r#"(deduce (?f :syntax/expansion `(out [... ?r])) :name :r
+  (?f :syntax/form `(app/t [... ?r] #{... ?r})))"#,
+        "(app/t [1 2] #{1 2})",
+        &["(out [1 2])"],
+    ),
+    (
+        "a key left out whose members a premise reads",
+        r#"(deduce (?f :syntax/expansion `(out ?premises)) :name :r
+  (?f :syntax/form `(app/s {:when #{... ?premises} ... ?keys}))
+  (?premises = ?premises))"#,
+        "(app/s {:name :n})",
+        &["(out [])"],
+    ),
+];
+
+/// Each of them lowers to one rule now and gives what it should: the
+/// pattern is the notation's matcher's to read and the template the
+/// notation's to fill.
+#[dialog_common::test]
+async fn what_the_engine_could_not_say_is_said() -> Result<()> {
+    for (what, rule, form, expected) in ONCE_REFUSED {
+        let lowered = lower(&tree(rule)?).map_err(|error| anyhow::anyhow!("{what}: {error}"))?;
+        let gave: Vec<String> = match expanded(rule, &[form]).await?.remove(0) {
+            Ok(expanded) => expanded.forms.iter().map(ToString::to_string).collect(),
+            Err(Error::Unknown(_)) => Vec::new(),
+            Err(error) => bail!("{what}: {form} is refused: {error}"),
+        };
+        assert_eq!(gave, expected, "{what}: {}", lowered.text());
+    }
+    Ok(())
+}
+
+/// A pattern that fits one form in more ways than are kept fails that
+/// form, saying so, and the other forms of the text stand: here five
+/// members named out of twelve, 95040 ways, beside the same pattern over
+/// five members, 120 ways, and a form no rule takes.
+#[dialog_common::test]
+async fn a_form_matched_in_too_many_ways_is_refused_alone() -> Result<()> {
+    let rule = r#"(deduce (?f :syntax/claim* `(claim (?a ?b ?c ?d ?e))) :name :app/w
+  (?f :syntax/form `(app/w #{?a ?b ?c ?d ?e ... ?others})))"#;
+    let mut expanded = expanded(
+        rule,
+        &[
+            "(app/w #{1 2 3 4 5 6 7 8 9 10 11 12})",
+            "(app/w #{1 2 3 4 5})",
+            "(claim (:item/name text))",
+        ],
+    )
+    .await?;
+    let (many, few, other) = (expanded.remove(0), expanded.remove(0), expanded.remove(0));
+    let Err(Error::Refused(why)) = &many else {
+        bail!("{many:?}");
+    };
+    assert!(why.contains("more than 1024 ways"), "{why}");
+    assert!(why.contains("app/w"), "{why}");
+    assert_eq!(few?.forms.len(), 120);
+    assert_eq!(other?.forms, [tree("(claim (:item/name text))")?]);
+    Ok(())
+}
+
+/// A pattern that costs more work to match than one form is granted
+/// fails that form as endless, and the other forms of the text stand:
+/// here four members of forty wanted before one that is not there,
+/// more than two million tries that find no way.
+#[dialog_common::test]
+async fn a_form_that_costs_too_much_to_match_is_refused_alone() -> Result<()> {
+    let rule = r#"(deduce (?f :syntax/expansion `(out ?z)) :name :app/v
+  (?f :syntax/form `(app/v #{(a ?a) (a ?b) (a ?c) (a ?d) (z ?z) ... ?others})))"#;
+    let members: Vec<String> = (0..40).map(|at| format!("(a {at})")).collect();
+    let costly = format!("(app/v #{{{}}})", members.join(" "));
+    let mut expanded =
+        expanded(rule, &[&costly, "(app/v #{(a 1) (a 2) (a 3) (a 4) (z 9)})"]).await?;
+    let (costly, cheap) = (expanded.remove(0), expanded.remove(0));
+    let Err(error @ Error::Endless(_)) = &costly else {
+        bail!("{costly:?}");
+    };
+    assert!(error.to_string().contains("budget"), "{error}");
+    assert_eq!(cheap?.forms, [tree("(out 9)")?]);
     Ok(())
 }
 
@@ -1473,19 +1671,276 @@ async fn the_core_form_comes_to_what_todays_expander_gives() -> Result<()> {
     Ok(())
 }
 
-/// The keyword pairs after the effects of a form over `do` are keys of
-/// the `do`, which lets them be.
+/// The claims of the relations the port of `fixtures/core-form.clj`
+/// keeps the facts of a form under.
+const PORT_CLAIMS: &str = r#"
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:app.do/writes* boolean) :app.do.form/writes)
+(claim (:app.do/derives* boolean) :app.do.form/derives)
+"#;
+
+/// `app/do` of `fixtures/core-form.clj` in the new style: the facts of the form (each fact an effect asserts,
+/// retracts and derives, written as an effect or under a key of its
+/// kind), whether it writes and whether it derives, and one rule for
+/// each core form that gathers them.
+const PORT_DO: [(&str, &str); 11] = [
+    (
+        "app.do/assert",
+        r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
+  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/retract",
+        r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
+  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/derive",
+        r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
+  (?f :syntax/form `(app/do {:effect #{(derive ?fact) ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/assert-key",
+        r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert-key
+  (?f :syntax/form `(app/do {:assert #{?fact ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/retract-key",
+        r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract-key
+  (?f :syntax/form `(app/do {:retract #{?fact ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/deduce-key",
+        r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/deduce-key
+  (?f :syntax/form `(app/do {:deduce #{?fact ... ?others} ... ?keys})))"#,
+    ),
+    (
+        "app.do/writes-assert",
+        r#"(deduce (?f :app.do/writes* true) :name :app.do/writes-assert
+  (?f :app.do/assert* ?fact))"#,
+    ),
+    (
+        "app.do/writes-retract",
+        r#"(deduce (?f :app.do/writes* true) :name :app.do/writes-retract
+  (?f :app.do/retract* ?fact))"#,
+    ),
+    (
+        "app.do/derives",
+        r#"(deduce (?f :app.do/derives* true) :name :app.do/derives
+  (?f :app.do/derive* ?fact))"#,
+    ),
+    (
+        "app.do/induce",
+        r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+  :name :app.do/induce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :app.do/writes* true)
+  (?f :app.do/assert* (distinct ?asserts))
+  (?f :app.do/retract* (distinct ?retracts)))"#,
+    ),
+    (
+        "app.do/deduce",
+        r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
+  :name :app.do/deduce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :app.do/derives* true)
+  (?f :app.do/derive* (distinct ?derives)))"#,
+    ),
+];
+
+/// The forms over `app/do` of `fixtures/core-form.clj` in the new
+/// style: each is sugar for an `app/do`, so each concludes the one form
+/// compiled in its place, by the fixture's own pattern and template.
+/// `app/derive` leaves out the fixture's `(fact ?fact)`, a test of
+/// today's expander that is no relation a rule reads.
+const PORT_OVER: [(&str, &str); 4] = [
+    (
+        "app/assert-each",
+        r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}}))
+  :name :app/assert-each
+  (?f :syntax/form `(app/assert-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
+    ),
+    (
+        "app/retract-each",
+        r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (retract ?fact)} :when #{... ?premise} ... {?key ?value}}))
+  :name :app/retract-each
+  (?f :syntax/form `(app/retract-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
+    ),
+    (
+        "app/derive-each",
+        r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (derive ?fact)} :when #{... ?premise} ... {?key ?value}}))
+  :name :app/derive-each
+  (?f :syntax/form `(app/derive-each #{... ?fact} ... {?key ?value} ... ?premise)))"#,
+    ),
+    (
+        "app/derive",
+        r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(derive ?fact)} :when #{... ?premise} ... {?key ?value}}))
+  :name :app/derive
+  (?f :syntax/form `(app/derive ?fact ... {?key ?value} ... ?premise)))"#,
+    ),
+];
+
+/// The fifteen rules of the port with their claims, the rules in the
+/// order written or the opposite one.
+fn port(reversed: bool) -> String {
+    let mut rules: Vec<&str> = PORT_DO
+        .iter()
+        .chain(PORT_OVER.iter())
+        .map(|(_, rule)| *rule)
+        .collect();
+    if reversed {
+        rules.reverse();
+    }
+    format!("{PORT_CLAIMS}\n{}", rules.join("\n"))
+}
+
+/// Every form `tests/core_form.rs` writes, and more of each kind.
+const PORT_FORMS: [(&str, &str); 14] = [
+    (
+        "assert-each with keyword pairs",
+        r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#,
+    ),
+    (
+        "assert-each",
+        r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#,
+    ),
+    (
+        "retract-each",
+        r#"(app/retract-each #{(?i :item/tag* "new")} (_ :item/add! {:name ?n}) (?i :item/name ?n))"#,
+    ),
+    (
+        "derive",
+        r#"(app/derive (?i :item/fresh ?n)
+  (?i :item/name ?n)
+  (?i :item/tag* "new"))"#,
+    ),
+    (
+        "derive-each",
+        r#"(app/derive-each #{(?i :item/named ?n) (?i :item/known ?n)}
+  (?i :item/name ?n))"#,
+    ),
+    (
+        "do of effects",
+        r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
+     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#,
+    ),
+    (
+        "do of keys",
+        r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)}
+     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#,
+    ),
+    (
+        "do that writes and derives",
+        "(app/do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})",
+    ),
+    (
+        "do that derives alone",
+        "(app/do {:effect #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/name ?n)}})",
+    ),
+    (
+        "do with no when",
+        r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#,
+    ),
+    (
+        "do of effects that retracts and derives",
+        "(app/do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})",
+    ),
+    (
+        "do of keys that asserts and derives",
+        "(app/do {:assert #{(?i :item/tag* ?n)} :deduce #{(?i :item/named ?n)} :when #{(?i :item/name ?n)}})",
+    ),
+    (
+        "do of keys that retracts and derives",
+        "(app/do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
+    ),
+    (
+        "assert-each of one fact with keyword pairs",
+        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
+    ),
+];
+
+/// The core forms today's expander makes of `form` with the fixture's
+/// rules, in order, each compared as [`normal`] says.
+fn todays_cores(rules: &phase::Rules, form: &Syntax) -> Result<Vec<String>> {
+    let cores = rules
+        .expand_all(form)
+        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
+    cores.iter().map(|core| normal(&core.form())).collect()
+}
+
+/// The port is fifteen rules, each lowered to one rule.
 #[dialog_common::test]
-#[ignore = "`... {?key ?value}` among the parts of a call, a run of keyword pairs before the \
-            parts left, cannot be said on the engine: the reader keeps the pairs as parts in \
-            order, and a pattern over a list names a fixed number of parts and takes the rest \
-            whole. The rule here takes them for premises, so the `induce` holds `:name`, \
-            `:add`, `:doc` and the text among its premises"]
+fn the_port_of_the_core_form_lowers_a_rule_to_a_rule() -> Result<()> {
+    assert_eq!(PORT_DO.len() + PORT_OVER.len(), 15);
+    for (name, rule) in PORT_DO.iter().chain(PORT_OVER.iter()) {
+        let lowered = lower(&tree(rule)?).map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
+        assert_eq!(lowered.name, *name);
+        assert_eq!(lowered.rules.len(), 1, "{name}: {}", lowered.text());
+    }
+    assert_eq!(Rules::read(&port(false))?.lowered().len(), 15);
+    Ok(())
+}
+
+/// The port, with the patterns and templates of `fixtures/core-form.clj`
+/// as the fixture writes them, makes of every form of
+/// `tests/core_form.rs` the core forms today's expander makes of it with
+/// the fixture's rules, in the same order, whichever order the rules are
+/// written in.
+#[dialog_common::test]
+async fn the_port_of_the_core_form_gives_what_todays_expander_gives() -> Result<()> {
+    let todays_rules = expander()?;
+    let forms: Vec<&str> = PORT_FORMS.iter().map(|(_, form)| *form).collect();
+    for reversed in [false, true] {
+        let expanded = expanded(&port(reversed), &forms).await?;
+        for ((what, form), expanded) in PORT_FORMS.iter().zip(expanded) {
+            let expected = todays_cores(&todays_rules, &tree(form)?)?;
+            assert!(!expected.is_empty(), "{what}: today's expander takes it");
+            let expanded = expanded.map_err(|error| anyhow::anyhow!("{what}: {error}"))?;
+            let made: Vec<String> = expanded.forms.iter().map(normal).collect::<Result<_>>()?;
+            println!(
+                "SLICE port reversed={reversed} form=\"{what}\" forms={} through={:?} same_as_today={}",
+                expanded.forms.len(),
+                expanded.through,
+                made == expected
+            );
+            assert_eq!(
+                made,
+                expected,
+                "{what}, reversed={reversed}: {:?}",
+                expanded
+                    .forms
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The keyword pairs after the effects of a form over `do` are keys of
+/// the `do`, which lets them be: `... {?key ?value}` among the parts of
+/// a call is the matcher's to read.
+#[dialog_common::test]
 async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> {
     let form = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
   (_ :item/add! {:name ?n})
   ({:name ?n} entity/from ?i))"#;
-    same_as_today(&core_rules(false), form).await?;
+    for reversed in [false, true] {
+        let made = same_as_today(&port(reversed), form).await?;
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].applies(), Some("induce"));
+        let text = made[0].to_string();
+        // The pairs are keys of the `do`, not premises of the `induce`.
+        assert!(!text.contains(":add"), "{text}");
+        assert!(!text.contains("an item, tagged new"), "{text}");
+    }
     Ok(())
 }
 
@@ -2075,6 +2530,134 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
         let median = |times: &[Duration]| times[times.len() / 2];
         println!(
             "SLICE n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
+            median(&whole).as_secs_f64() * 1e6 / count as f64,
+            median(&today).as_secs_f64() * 1e6 / count as f64,
+            median(&whole).as_secs_f64() / median(&today).as_secs_f64()
+        );
+    }
+    Ok(())
+}
+
+/// The `at`th form of a run for the port: the forms of
+/// `tests/core_form.rs` in turn, each made distinct by a premise.
+fn nth_of_the_port(run: usize, at: usize) -> String {
+    let batch = format!("(?i :item/batch {})", run * 1_000_000 + at);
+    match at % 5 {
+        0 => format!(
+            r#"(app/assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
+  (_ :item/add! {{:name ?n}})
+  ({{:name ?n}} entity/from ?i)
+  {batch})"#
+        ),
+        1 => format!(
+            r#"(app/derive (?i :item/fresh ?n)
+  (?i :item/name ?n)
+  (?i :item/tag* "new")
+  {batch})"#
+        ),
+        2 => format!(
+            "(app/derive-each #{{(?i :item/named ?n) (?i :item/known ?n)}}
+  (?i :item/name ?n)
+  {batch})"
+        ),
+        3 => format!(
+            "(app/do {{:effect #{{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}}
+     :when #{{(_ :item/retag! {{:item ?i :from ?a :to ?b}}) {batch}}}}})"
+        ),
+        _ => format!(
+            "(app/do {{:assert #{{(?i :item/tag* ?b)}} :retract #{{(?i :item/tag* ?a)}}
+     :when #{{(_ :item/retag! {{:item ?i :from ?a :to ?b}}) {batch}}}}})"
+        ),
+    }
+}
+
+/// What the fifteen rules of the port cost beside today's expander with
+/// the fixture's rules, printed and not asserted: 1, 10, 100 and 1000
+/// distinct forms, the five kinds `tests/core_form.rs` writes in turn,
+/// through the driver whole and through today's expander
+/// (`expand_all`, every core form a form stands for). The two sides are
+/// checked to give the same for each form of the first run.
+#[dialog_common::test]
+async fn it_reports_what_the_port_costs() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = Rules::read(&port(false))?;
+    let todays_rules = expander()?;
+    for count in counts() {
+        let runs = if count >= 1000 { 3 } else { 5 };
+        let forms: Vec<Vec<Syntax>> = (0..=runs)
+            .map(|run| {
+                (0..count)
+                    .map(|at| tree(&nth_of_the_port(run, at)))
+                    .collect()
+            })
+            .collect::<Result<_>>()?;
+
+        // A run of forms no timed run holds, to warm both sides and to
+        // check them against each other.
+        let warm = rules.expand(&forms[0], &operator).await?;
+        for (form, expanded) in forms[0].iter().zip(warm) {
+            let made: Vec<String> = expanded?.forms.iter().map(normal).collect::<Result<_>>()?;
+            assert_eq!(made, todays_cores(&todays_rules, form)?, "{form}");
+        }
+
+        let (mut whole, mut today) = (Vec::new(), Vec::new());
+        let (mut held, mut stored, mut asked, mut concluded) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for forms in &forms[1..] {
+            let started = Instant::now();
+            for form in forms {
+                todays_rules
+                    .expand_all(form)
+                    .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
+            }
+            today.push(started.elapsed());
+
+            let started = Instant::now();
+            let expanded = rules.expand(forms, &operator).await?;
+            whole.push(started.elapsed());
+            for expanded in expanded {
+                expanded?;
+            }
+
+            // The first round, stage by stage.
+            let asking: Vec<&Syntax> = forms.iter().collect();
+            let started = Instant::now();
+            let facts = rules.held(&asking)?;
+            held.push(started.elapsed());
+            let started = Instant::now();
+            let (memory, kept) = rules.stored(facts)?;
+            stored.push(started.elapsed());
+            let started = Instant::now();
+            let answered = rules.asked(&memory, &operator).await?;
+            asked.push(started.elapsed());
+            let started = Instant::now();
+            rules.concluded(&asking, &kept, answered);
+            concluded.push(started.elapsed());
+        }
+        println!("SLICE port n={count} driver_whole {}", spread(&mut whole));
+        println!(
+            "SLICE port n={count} todays_expander {}",
+            spread(&mut today)
+        );
+        println!(
+            "SLICE port n={count} first_round stage values_and_entities {}",
+            spread(&mut held)
+        );
+        println!(
+            "SLICE port n={count} first_round stage storing {}",
+            spread(&mut stored)
+        );
+        println!(
+            "SLICE port n={count} first_round stage queries {}",
+            spread(&mut asked)
+        );
+        println!(
+            "SLICE port n={count} first_round stage decoding {}",
+            spread(&mut concluded)
+        );
+        let median = |times: &[Duration]| times[times.len() / 2];
+        println!(
+            "SLICE port n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
             median(&whole).as_secs_f64() * 1e6 / count as f64,
             median(&today).as_secs_f64() * 1e6 / count as f64,
             median(&whole).as_secs_f64() / median(&today).as_secs_f64()
