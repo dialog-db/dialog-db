@@ -49,6 +49,9 @@ struct Slot {
     ended: bool,
     /// The waker the next segment waits under.
     reader: Option<Waker>,
+    /// Whether it asked outside the poll of the segments, which then do not
+    /// poll it again on their own.
+    outside: bool,
 }
 
 /// What the segments of a plan and their inlets share. No lock is held
@@ -91,6 +94,7 @@ impl Stream for Inlet {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Item>> {
         let mut shared = lock(&self.shared);
+        let running = shared.running;
         let slot = &mut shared.slots[self.index];
         if let Some(item) = slot.ready.take() {
             return Poll::Ready(item);
@@ -99,10 +103,11 @@ impl Stream for Inlet {
             return Poll::Ready(None);
         }
         slot.wanted = true;
+        slot.outside = !running;
         keep(&mut slot.reader, cx);
         // Polled outside the poll of the segments, which will not see on
         // their own that a row is wanted.
-        let waker = match shared.running {
+        let waker = match running {
             true => None,
             false => shared.waker.take(),
         };
@@ -192,16 +197,17 @@ impl Stream for Segments<'_> {
                     }
                     // Left for the next segment, which is polled again. It
                     // may have asked from a stream that polls only what was
-                    // woken, so its waker is woken where it is another.
-                    let reader = {
+                    // woken, so its waker is woken where it is another, or
+                    // where it asked from outside this poll.
+                    let (reader, outside) = {
                         let slot = &mut lock(shared).slots[at];
                         slot.wanted = false;
                         slot.ended = item.is_none();
                         slot.ready = Some(item);
-                        slot.reader.take()
+                        (slot.reader.take(), slot.outside)
                     };
                     if let Some(reader) = reader
-                        && !reader.will_wake(cx.waker())
+                        && (outside || !reader.will_wake(cx.waker()))
                     {
                         reader.wake();
                     }
@@ -230,7 +236,9 @@ mod tests {
     use futures_util::future::{join, poll_fn};
     use futures_util::stream::FuturesUnordered;
     use futures_util::{StreamExt, TryStreamExt, stream};
+    use std::mem;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
 
     fn row(number: u128) -> Match {
         let mut row = Match::new();
@@ -320,22 +328,55 @@ mod tests {
         Ok(())
     }
 
+    /// Two segments, the last of which waits for ever, and the input of that
+    /// one, to be polled outside them.
+    fn parted() -> (Segments<'static>, Rows<'static>) {
+        let mut inputs = Vec::new();
+        let mut first = true;
+        let segments = Segments::over(rows(1), 2, |input| {
+            if mem::take(&mut first) {
+                return input;
+            }
+            inputs.push(input);
+            Box::pin(stream::pending())
+        });
+        let input = inputs.pop().expect("the last one's input");
+        (segments, input)
+    }
+
+    struct Woken(AtomicUsize);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A row left for an inlet polled outside the segments wakes it, though
+    /// both wait under one waker: the segments do not poll it again.
+    #[dialog_common::test]
+    fn it_wakes_an_inlet_polled_outside_under_the_same_waker() {
+        let (mut segments, mut input) = parted();
+        // The waker the segments were polled with before is another.
+        let mut idle = Context::from_waker(Waker::noop());
+        assert!(segments.poll_next_unpin(&mut idle).is_pending());
+        let woken = Arc::new(Woken(AtomicUsize::new(0)));
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(input.poll_next_unpin(&mut cx).is_pending());
+        assert!(segments.poll_next_unpin(&mut cx).is_pending());
+        assert_eq!(woken.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            input.poll_next_unpin(&mut cx),
+            Poll::Ready(Some(Ok(row(0))))
+        );
+    }
+
     /// An inlet polled outside the poll of the segments, as one a read was
     /// handed over with is, has them polled again.
     #[dialog_common::test]
     async fn it_is_woken_by_an_inlet_polled_outside() -> anyhow::Result<()> {
-        let outside: Arc<Mutex<Option<Rows<'static>>>> = Arc::default();
-        let mut inlet = None;
-        let mut segments = Segments::over(rows(1), 2, |input| {
-            if inlet.is_none() {
-                inlet = Some(());
-                return input;
-            }
-            *outside.lock().expect("the inlet") = Some(input);
-            // Waits for what is read of its input elsewhere.
-            Box::pin(stream::pending())
-        });
-        let mut input = outside.lock().expect("the inlet").take().expect("one");
+        let (mut segments, mut input) = parted();
         let mut idle = Context::from_waker(Waker::noop());
         assert!(segments.poll_next_unpin(&mut idle).is_pending());
         let run = poll_fn(|cx| {
