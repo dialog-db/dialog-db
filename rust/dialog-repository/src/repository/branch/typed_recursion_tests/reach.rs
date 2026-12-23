@@ -12,6 +12,10 @@
 
 use std::sync::atomic::Ordering;
 
+use dialog_common::Blake3Hash;
+use dialog_corpus::tree::CorpusNode;
+use dialog_search_tree::{NodeBody, nodes};
+
 use super::remote::Shared;
 use super::*;
 use crate::helpers::Counting;
@@ -35,12 +39,32 @@ struct Fetched {
 /// chain, of a rule reading what the one reading any relation concludes,
 /// and a read of the chain's end. The first is what a commit costs whatever
 /// it writes.
+#[derive(Debug)]
 struct Costs {
+    height: u64,
     fact: Fetched,
     apart: Fetched,
     chained: Fetched,
     any: Fetched,
     read: Fetched,
+}
+
+/// How many levels the tree `branch` stands at has.
+async fn height<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<u64> {
+    let revision = branch.revision().expect("the branch has a revision");
+    let mut at = Blake3Hash::from(*revision.tree.hash());
+    let mut levels = 1;
+    loop {
+        let node = nodes::Read::<CorpusNode>::new(branch.subject(), at)
+            .perform(operator)
+            .await?
+            .expect("the owner holds its tree");
+        match node.body() {
+            NodeBody::Index(index) if !index.is_empty() => at = index.hash_at(0)?.clone(),
+            _ => return Ok(levels),
+        }
+        levels += 1;
+    }
 }
 
 async fn costs<S: PeerSpace>(
@@ -107,6 +131,7 @@ async fn costs<S: PeerSpace>(
         anyhow::bail!("five replicas");
     };
     Ok(Costs {
+        height: height(&shared.main, &owner).await?,
         fact,
         apart,
         chained,
@@ -115,57 +140,52 @@ async fn costs<S: PeerSpace>(
     })
 }
 
-/// How many blocks more a lookup may read of a tree holding ten times the
-/// rules: a level more of it, on each of the few keys looked up.
-const DEEPER: u64 = 4;
+/// The keys the commit of a rule of two names looks up beside what the
+/// commit of a fact does.
+const LOOKUPS: u64 = 4;
 
-/// How many trees of one size are measured, the least of what they cost
-/// counting. Where a tree is cut follows the identities it is written by,
-/// which are new in each, and one in fifty stands a level taller.
-const TREES: usize = 3;
-
-/// The rules of the chain a commit reaches: each is a key looked up and a
-/// body read, each in a leaf of its own at most.
+/// The rules of the chain a commit reaches.
 const CHAIN: u64 = 5;
 
+/// The most blocks a commit that reaches `rules` rules may fetch beside what
+/// a commit of a fact does, over a tree of `height` levels. A lookup reads
+/// a path below the root, and the leaf beside it where its key is at an
+/// edge. A rule reached is a key and a body, each in a leaf of its own at
+/// most.
+fn bound(height: u64, rules: u64) -> u64 {
+    LOOKUPS * height + 2 * rules
+}
+
 /// The first commit of a rule on a fresh replica fetches the keys it looks
-/// up beside what a commit of a fact does, over ten times the rules as
-/// well, one that reads any relation among them. One at the end of a chain
-/// fetches what the chain is long beside that, whatever else is held, and
-/// no more than the first read of that end, and one that reaches the
-/// rule reading any relation reads that one alone.
+/// up beside what a commit of a fact does, and the rules it reaches: as
+/// many over ten times the rules held, but for the levels the tree has,
+/// and with one that reads any relation among them. Where a tree is cut
+/// follows the identities it is written by, so its height is read rather
+/// than assumed, and every tree has to hold to the bound of its own.
 #[dialog_common::test]
 async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
-    let mut beside = Vec::new();
     for held in [60, 600] {
-        let mut least = u64::MAX;
-        for _ in 0..TREES {
-            let mut replicas = Vec::new();
-            for _ in 0..5 {
-                replicas.push(test_session_with_peer().await);
-            }
-            let costs = costs(test_session_with_peer().await, replicas, held).await?;
-            let more = |of: Fetched| of.blocks.saturating_sub(costs.fact.blocks);
-            assert!(
-                more(costs.chained) <= costs.read.blocks,
-                "{held}: {:?} beside {:?}, a read {:?}",
-                costs.chained,
-                costs.fact,
-                costs.read
-            );
-            assert!(
-                costs.chained.blocks <= costs.apart.blocks + 2 * CHAIN,
-                "{held}: the chain costs what it is long: {:?} beside {:?}",
-                costs.chained,
-                costs.apart
-            );
-            least = least.min(more(costs.apart).max(more(costs.any)));
+        let mut replicas = Vec::new();
+        for _ in 0..5 {
+            replicas.push(test_session_with_peer().await);
         }
-        beside.push(least);
+        let costs = costs(test_session_with_peer().await, replicas, held).await?;
+        let more = |of: Fetched| of.blocks.saturating_sub(costs.fact.blocks);
+        for (name, of, rules) in [
+            ("apart", costs.apart, 0),
+            ("chained", costs.chained, CHAIN),
+            ("any", costs.any, 1),
+        ] {
+            assert!(
+                more(of) <= bound(costs.height, rules),
+                "{held} held, {name}: {} blocks more than a fact: {costs:?}",
+                more(of)
+            );
+        }
+        assert!(
+            more(costs.chained) <= costs.read.blocks,
+            "{held} held: more than the first read of the chain's end: {costs:?}"
+        );
     }
-    assert!(
-        beside[1] <= beside[0] + DEEPER,
-        "what a rule adds to a commit grows with the rules held: {beside:?}"
-    );
     Ok(())
 }
