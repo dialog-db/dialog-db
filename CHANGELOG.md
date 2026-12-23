@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A subscription to a recursion follows the derived rows its rules read
 
-(#1317)
+For [#1317](https://github.com/dialog-db/dialog-db/issues/1317).
 
 A standing read of a recursive relation is kept from poll to poll and moved by
 what changed. Where a rule of the recursion read a relation that other rules
