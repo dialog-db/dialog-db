@@ -1966,6 +1966,13 @@ What this changes for you:
   lists the same cases in another order.
 - A concept whose member is read by listings with no case in common is
   refused, `Error::Disjoint`, as it would hold nothing.
+- A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
+  read `?v` as a `keyword` and as a listing or an `entity`, is of the
+  narrower type, where it was of none. So what is written from it is
+  checked as it is without the concept: into a claim of `text`, or a
+  retraction from a listing without one of the cases, it is refused,
+  `Error::Mistyped`. The write into `text` was accepted and answered
+  nothing.
 - Every other rule accepted before is accepted still, with the same
   identity.
 

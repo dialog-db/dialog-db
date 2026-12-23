@@ -644,3 +644,45 @@ fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// A concept of a plain value read as a `keyword` and as a listing or an
+/// `entity` is of the narrower type, so a write of it is refused where the
+/// same write without the concept is, in every order of the premises.
+#[dialog_common::test]
+fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
+    for (one, other, into, bound) in [
+        ("[:done :todo]", "keyword", "text", "[:done :todo]"),
+        ("[:done :todo]", "entity", "text", "[:done :todo]"),
+        ("keyword", "entity", "text", "keyword"),
+        ("[:done :todo]", "keyword", "[:done]", "[:done :todo]"),
+        ("keyword", "entity", "[:done]", "keyword"),
+    ] {
+        let claims = format!(
+            "(claim (:c/a {one}) :xyz.c/a) (claim (:c/b {other}) :xyz.c/b)
+             (claim (:o/v* {into}) :xyz.o/v)"
+        );
+        for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
+            let concept = format!("(concept (?x :k/w* ?v) {})", order.join(" "));
+            let retract = "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))";
+            let refused = refusal(&claims, &format!("{concept} {retract}"))?;
+            assert!(
+                matches!(&refused, Some(Error::Mistyped(refused))
+                    if refused.bound == bound && refused.declared == into),
+                "{concept} {into}: {refused:?}"
+            );
+            if into == "text" {
+                for write in [
+                    format!("{concept} (deduce (?x :o/v* ?v) (?x :k/w* ?v))"),
+                    format!("(deduce (?x :o/v* ?v) {})", order.join(" ")),
+                ] {
+                    let refused = refusal(&claims, &write)?;
+                    assert!(
+                        matches!(&refused, Some(Error::Mistyped(_))),
+                        "{write}: {refused:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
