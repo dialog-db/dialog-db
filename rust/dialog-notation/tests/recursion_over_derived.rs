@@ -1,0 +1,461 @@
+//! A standing read of a recursive relation holds what the same read asked
+//! anew answers, also where a rule of the recursion reads rows that rules
+//! outside it derive: a change to what those are derived from moves the
+//! recursion with them (#1317).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result, bail};
+use dialog_notation::live::{Live, Standing};
+use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::{Peer, Session};
+use dialog_repository::{Branch, Download, Stack};
+use dialog_storage::provider::storage::VolatileSpace;
+
+struct Replica {
+    operator: Peer<VolatileSpace, Session>,
+    branch: Branch,
+    /// Another line of the repository, which holds nothing until
+    /// [`sibling`](Replica::sibling).
+    other: Branch,
+    stack: Stack,
+    analyzer: Analyzer,
+}
+
+impl Replica {
+    async fn open(text: &str) -> Result<Self> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let other = repo.branch("other").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let mut replica = Replica {
+            operator,
+            branch,
+            other,
+            stack,
+            analyzer: Analyzer::new()?,
+        };
+        replica.write(text).await?;
+        Ok(replica)
+    }
+
+    /// The other line, which has pulled what this one holds.
+    async fn sibling(&self) -> Result<Self> {
+        self.other
+            .pull(Download::MinimalRanges)
+            .from(&self.branch)
+            .perform(&self.operator)
+            .await?;
+        Ok(Replica {
+            operator: self.operator.clone(),
+            branch: self.other.clone(),
+            other: self.branch.clone(),
+            stack: self.other.stack().perform(&self.operator).await?,
+            analyzer: self.analyzer.clone(),
+        })
+    }
+
+    async fn write(&mut self, text: &str) -> Result<()> {
+        let checked = check(&mut self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&self.operator)
+            .await?;
+        self.branch.refresh(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rows `select` answers asked anew, sorted.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let checked = check(&mut self.analyzer.clone(), select);
+        let mut rows = Vec::new();
+        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
+            .await
+            .forms
+        {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// `select`, kept current.
+    fn keep(&self, select: &str) -> Result<Standing> {
+        let query = check(&mut self.analyzer.clone(), select)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{select} is kept"))?;
+        Ok(Live::over(self.stack.clone()).standing(query)?)
+    }
+
+    /// The rows `kept` holds, `held` when a poll moved nothing.
+    async fn poll(&self, kept: &mut Standing, held: &mut Vec<String>) -> Result<()> {
+        if let Some(rows) = kept.poll(&self.operator).await? {
+            *held = rows.iter().map(ToString::to_string).collect();
+            held.sort();
+        }
+        Ok(())
+    }
+}
+
+/// A small deterministic generator (xorshift64).
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+const CLAIMS: &str = "(claim (:n/w* natural) :app.n/w)
+(claim (:n/u* natural) :app.n/u)
+(claim (:n/v* natural) :app.n/v)
+(claim (:n/s* text) :app.n/s)
+(claim (:n/next* entity) :app.n/next)
+(claim (:n/to* entity) :app.n/to)
+(claim (:h/i* natural) :demo.h/i)
+(claim (:h/j* natural) :demo.h/j)
+(claim (:h/t* text) :demo.h/t)
+(claim (:h/one natural) :demo.h/one)
+(claim (:h/r* natural) :demo.h/r)
+(claim (:h/k* natural) :demo.h/k)";
+
+const READ: &str = "(select (?t :h/r* ?x))";
+
+const STEP: &str = "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x))";
+
+/// Write each of `writes` in turn; after each, the read kept from the
+/// start holds what is read anew. The number of rows held at the end.
+async fn followed(rules: &str, writes: &[&str]) -> Result<usize> {
+    let mut replica = Replica::open(&format!("{CLAIMS}\n{rules}\n{STEP}")).await?;
+    let mut kept = replica.keep(READ)?;
+    let mut held = Vec::new();
+    replica.poll(&mut kept, &mut held).await?;
+    for write in writes {
+        replica.write(write).await?;
+        replica.poll(&mut kept, &mut held).await?;
+        assert_eq!(
+            held,
+            replica.rows(READ).await?,
+            "after {write} of {writes:?}, over\n{rules}"
+        );
+    }
+    Ok(held.len())
+}
+
+/// The program of #1317, in both orders of the writes, and the row gone
+/// again when either fact is.
+#[dialog_common::test]
+async fn it_holds_a_row_a_derived_member_brings() -> Result<()> {
+    let rules = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
+(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))";
+    let (member, value) = ("(assert (n:2 :n/u* 1))", "(assert (n:2 :n/w* 1))");
+    let next = "(assert (n:3 :n/next* n:2))";
+    assert_eq!(followed(rules, &[value, member]).await?, 1);
+    assert_eq!(followed(rules, &[member, value]).await?, 1);
+    assert_eq!(followed(rules, &[next, value, member]).await?, 2);
+    for gone in ["(retract (n:2 :n/u* 1))", "(retract (n:2 :n/w* 1))"] {
+        assert_eq!(followed(rules, &[next, value, member, gone]).await?, 0);
+    }
+    // A second fact the member rests on keeps the row.
+    let other = "(assert (n:2 :n/u* 5))";
+    let gone = "(retract (n:2 :n/u* 1))";
+    assert_eq!(
+        followed(rules, &[next, value, member, other, gone]).await?,
+        2
+    );
+    Ok(())
+}
+
+/// A row that is gone is not kept: a member whose rule reads a fact of a
+/// constant entity and concludes one of the value it holds, and a rule of
+/// the recursion that reads its own conclusion.
+#[dialog_common::test]
+async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
+    let rules = "(claim (:n/f* entity) :app.n/f)
+(claim (:h/q* entity) :demo.h/q)
+(claim (:h/p* entity) :demo.h/p)
+(deduce (?z :h/q* ?z) (t:a :n/f* ?z))
+(deduce (?y :h/p* ?y) (?z :h/q* ?y))
+(deduce (?w :h/p* ?w) (?w :h/p* ?w))";
+    let read = "(select (?t :h/p* ?x))";
+    let mut replica = Replica::open(rules).await?;
+    let mut kept = replica.keep(read)?;
+    let mut held = Vec::new();
+    for (write, rows) in [("assert", 1), ("retract", 0)] {
+        replica.write(&format!("({write} (t:a :n/f* t:d))")).await?;
+        replica.poll(&mut kept, &mut held).await?;
+        assert_eq!(held.len(), rows, "{write}: {held:?}");
+        assert_eq!(held, replica.rows(read).await?, "{write}");
+    }
+    Ok(())
+}
+
+/// Facts another line holds, pulled into this one: one at a time, and
+/// several in one pull.
+#[dialog_common::test]
+async fn it_holds_a_row_a_pulled_member_brings() -> Result<()> {
+    let text = format!(
+        "{CLAIMS}
+(deduce (?a :h/i* ?x) (?a :n/u* ?x))
+(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))
+{STEP}"
+    );
+    let (next, value) = ("(assert (n:3 :n/next* n:2))", "(assert (n:2 :n/w* 1))");
+    let (member, gone) = ("(assert (n:2 :n/u* 1))", "(retract (n:2 :n/u* 1))");
+    for pulls in [
+        vec![(vec![next, value], 0), (vec![member], 2), (vec![gone], 0)],
+        vec![(vec![member, next], 0), (vec![value], 2)],
+        vec![(vec![next, member, value], 2), (vec![gone], 0)],
+    ] {
+        let ours = Replica::open(&text).await?;
+        let mut theirs = ours.sibling().await?;
+        let mut kept = ours.keep(READ)?;
+        let mut held = Vec::new();
+        ours.poll(&mut kept, &mut held).await?;
+        for (writes, rows) in pulls {
+            for write in &writes {
+                theirs.write(write).await?;
+            }
+            ours.branch
+                .pull(Download::MinimalRanges)
+                .from(&theirs.branch)
+                .perform(&ours.operator)
+                .await?;
+            ours.branch.refresh(&ours.operator).await?;
+            ours.poll(&mut kept, &mut held).await?;
+            assert_eq!(held.len(), rows, "{writes:?}: {held:?}");
+            assert_eq!(held, ours.rows(READ).await?, "{writes:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A text member, and one derived through a relation that is derived too.
+#[dialog_common::test]
+async fn it_follows_a_member_through_each_relation_it_is_derived_from() -> Result<()> {
+    assert_eq!(
+        followed(
+            "(deduce (?a :h/t* ?x) (?a :n/s* ?x))
+(deduce (?a :h/r* ?x) (?a :h/t* \"on\") (?a :n/w* ?x))",
+            &[
+                "(assert (n:2 :n/w* 1))",
+                "(assert (n:2 :n/s* \"on\"))",
+                "(assert (n:2 :n/s* \"off\"))",
+                "(retract (n:2 :n/s* \"off\"))",
+            ],
+        )
+        .await?,
+        1
+    );
+    // The member is another entity's, two relations away.
+    let rules = "(deduce (?a :h/j* ?x) (?a :n/u* ?x))
+(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))
+(deduce (?a :h/r* ?x) (?a :h/i* ?x))";
+    let (to, base) = ("(assert (n:2 :n/to* n:4))", "(assert (n:4 :n/u* 1))");
+    let next = "(assert (n:3 :n/next* n:2))";
+    assert_eq!(followed(rules, &[next, to, base]).await?, 2);
+    assert_eq!(followed(rules, &[base, to, next]).await?, 2);
+    assert_eq!(
+        followed(rules, &[next, to, base, "(retract (n:4 :n/u* 1))"]).await?,
+        0
+    );
+    Ok(())
+}
+
+/// A member read under `unless` takes a row away as it comes, and gives
+/// it back as it goes; one read as optional leaves the row.
+#[dialog_common::test]
+async fn it_follows_a_member_read_as_absent_or_optional() -> Result<()> {
+    let value = "(assert (n:2 :n/w* 1))";
+    let next = "(assert (n:3 :n/next* n:2))";
+    let (member, gone) = ("(assert (n:2 :n/u* 1))", "(retract (n:2 :n/u* 1))");
+    let absent = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
+(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* _)))";
+    assert_eq!(followed(absent, &[next, value]).await?, 2);
+    assert_eq!(followed(absent, &[next, value, member]).await?, 0);
+    assert_eq!(followed(absent, &[next, value, member, gone]).await?, 2);
+    let optional = "(deduce (?a :h/i* ?x) (?a :n/u* ?x))
+(deduce (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/i* (option ?y)))";
+    for writes in [&[next, value][..], &[next, value, member, gone][..]] {
+        assert_eq!(followed(optional, writes).await?, 2);
+    }
+    Ok(())
+}
+
+/// A member of one value, derived: another value it takes replaces the
+/// row the first led to, though nothing was retracted.
+#[dialog_common::test]
+async fn it_replaces_the_row_of_a_member_of_one_value() -> Result<()> {
+    let rules = "(deduce (?a :h/one ?x) (?a :n/u* (max ?x)))
+(deduce (?a :h/r* ?x) (?a :h/one ?x))";
+    let next = "(assert (n:3 :n/next* n:2))";
+    let (one, two) = ("(assert (n:2 :n/u* 1))", "(assert (n:2 :n/u* 2))");
+    let gone = "(retract (n:2 :n/u* 2))";
+    assert_eq!(followed(rules, &[next, one, two]).await?, 2);
+    assert_eq!(followed(rules, &[next, one, two, gone]).await?, 2);
+    Ok(())
+}
+
+/// A member that is a recursion of its own.
+#[dialog_common::test]
+async fn it_follows_a_member_that_recurs_itself() -> Result<()> {
+    let rules = "(deduce (?a :h/k* ?x) (?a :n/u* ?x))
+(deduce (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))
+(deduce (?a :h/r* ?x) (?a :h/k* ?x))";
+    let (next, to) = ("(assert (n:3 :n/next* n:2))", "(assert (n:2 :n/to* n:4))");
+    let (base, gone) = ("(assert (n:4 :n/u* 1))", "(retract (n:4 :n/u* 1))");
+    assert_eq!(followed(rules, &[next, to, base]).await?, 3);
+    assert_eq!(followed(rules, &[next, to, base, gone]).await?, 0);
+    Ok(())
+}
+
+/// Over generated rules and writes: a recursion whose members are derived
+/// in several shapes, read positively, under `unless` and as optional.
+#[dialog_common::test]
+async fn a_standing_recursion_over_derived_members_holds_what_is_read_anew() -> Result<()> {
+    let mut random = Random(0x5eed_1317);
+    let mut stale = Vec::new();
+    let mut held_rows = 0;
+    for program in 0..PROGRAMS {
+        let mut rules = vec![STEP.to_string()];
+        let members = [
+            "(deduce (?a :h/i* ?x) (?a :n/u* ?x))",
+            "(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :n/u* ?x))",
+            "(deduce (?a :h/i* ?x) (?a :n/to* ?b) (?b :h/j* ?x))",
+            "(deduce (?a :h/i* ?x) (?a :n/u* ?x) (unless (?a :n/v* ?x)))",
+            "(deduce (?a :h/j* ?x) (?a :n/v* ?x))",
+            "(deduce (?a :h/j* ?x) (?a :n/v* ?x) (unless (?a :n/to* _)))",
+            "(deduce (?a :h/one ?x) (?a :n/u* (max ?x)))",
+            "(deduce (?a :h/one ?x) (?a :h/j* (min ?x)))",
+            "(deduce (?a :h/k* ?x) (?a :n/v* ?x))",
+            "(deduce (?a :h/k* ?x) (?a :n/to* ?b) (?b :h/k* ?x))",
+        ];
+        let heads = [
+            "(deduce (?a :h/r* ?x) (?a :h/i* _) (?a :n/w* ?x))",
+            "(deduce (?a :h/r* ?x) (?a :h/i* ?x))",
+            "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/i* ?x))",
+            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/i* ?x)))",
+            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (unless (?a :h/j* _)))",
+            "(deduce (?a :h/r* ?x) (?a :n/w* ?x) (?a :h/j* (option ?y)))",
+            "(deduce (?a :h/r* ?x) (?a :h/one ?x))",
+            "(deduce (?a :h/r* ?x) (?a :h/one _) (?a :n/w* ?x))",
+            "(deduce (?a :h/r* ?x) (?a :h/k* ?x))",
+            "(deduce (?a :h/r* ?x) (?a :n/next* ?b) (?b :h/r* ?x) (?b :h/j* _))",
+        ];
+        for _ in 0..2 + random.below(4) {
+            rules.push(members[random.below(members.len())].to_string());
+        }
+        for _ in 0..1 + random.below(3) {
+            rules.push(heads[random.below(heads.len())].to_string());
+        }
+        for at in (1..rules.len()).rev() {
+            rules.swap(at, random.below(at + 1));
+        }
+        rules.dedup();
+        let text = format!("{CLAIMS}\n{}", rules.join("\n"));
+        let mut replica = Replica::open(&text).await?;
+        let mut kept = replica.keep(READ)?;
+        let mut held = Vec::new();
+        replica.poll(&mut kept, &mut held).await?;
+        let mut facts: Vec<String> = Vec::new();
+        for step in 0..14 {
+            let write = if !facts.is_empty() && random.below(5) < 2 {
+                format!("(retract {})", facts.swap_remove(random.below(facts.len())))
+            } else {
+                let subject = 1 + random.below(4);
+                let fact = match random.below(6) {
+                    0 | 1 => {
+                        let edge = ["n/next", "n/to"][random.below(2)];
+                        format!("(n:{subject} :{edge}* n:{})", 1 + random.below(4))
+                    }
+                    _ => {
+                        let name = ["n/w", "n/u", "n/v"][random.below(3)];
+                        format!("(n:{subject} :{name}* {})", 1 + random.below(2))
+                    }
+                };
+                if !facts.contains(&fact) {
+                    facts.push(fact.clone());
+                }
+                format!("(assert {fact})")
+            };
+            replica.write(&write).await?;
+            replica.poll(&mut kept, &mut held).await?;
+            let anew = replica.rows(READ).await?;
+            held_rows += anew.len();
+            if held != anew {
+                stale.push(format!(
+                    "program {program}, step {step}, {write}: holds {held:?}, anew {anew:?}, over\n{text}\nwith {facts:?}"
+                ));
+                break;
+            }
+        }
+    }
+    assert!(held_rows > PROGRAMS, "the programs answer something");
+    assert!(
+        stale.is_empty(),
+        "{} of {PROGRAMS} programs: {}",
+        stale.len(),
+        stale
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    Ok(())
+}
+
+const PROGRAMS: usize = 400;
+
+/// A record that a rule concludes of itself, over a value of one that is
+/// stored and derived both: the kept read holds what is read anew, in
+/// either order of the writes, whichever value is the greater.
+#[dialog_common::test]
+async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
+    let base = "(claim (:n/m text) :app.n/m)
+(claim (:n/s natural) :app.n/s)
+(claim (:h/m text) :demo.h/m)
+(claim (:h/v natural) :demo.h/v)
+(concept (?t :c/k* {:mark ?m :value ?v}) (?t :h/m ?m) (?t :h/v ?v))
+(deduce (?t :c/k* {:mark ?m :value ?v}) (?t :c/k* {:mark ?m :value ?v}))";
+    let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
+    for rule in [
+        "(deduce (?t :c/k* {:mark ?m :value ?v}) (?t :n/m ?m) (?t :n/s ?v))",
+        "(deduce (?t :h/v ?v) (?t :n/s ?v))",
+    ] {
+        for (stored, derived) in [(1, 2), (2, 1)] {
+            let stored = format!("(assert (n:1 :h/v {stored}))\n(assert (n:1 :h/m \"a\"))");
+            let derived = format!("(assert (n:1 :n/s {derived}))\n(assert (n:1 :n/m \"a\"))");
+            for writes in [[&stored, &derived], [&derived, &stored]] {
+                let mut replica = Replica::open(&format!("{base}\n{rule}")).await?;
+                let mut kept = replica.keep(read)?;
+                let mut held = Vec::new();
+                replica.poll(&mut kept, &mut held).await?;
+                for write in writes {
+                    replica.write(write).await?;
+                    replica.poll(&mut kept, &mut held).await?;
+                    let anew = replica.rows(read).await?;
+                    assert_eq!(held, anew, "after {write} of {writes:?}, over {rule}");
+                }
+                assert!(!held.is_empty(), "{writes:?}, over {rule}");
+            }
+        }
+    }
+    Ok(())
+}
