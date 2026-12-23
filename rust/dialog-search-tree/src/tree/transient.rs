@@ -1040,6 +1040,13 @@ where
     /// changes it hands over: enough that they name `OPEN_WIDTH` stored
     /// nodes, or all of them when the stream is short.
     ///
+    /// Under byte pacing a change that adds or removes a key in a piece of a
+    /// force-split run reads every other piece of the run, to check where its
+    /// cuts fall (see [`forced_run_quiet`]) or to merge it. So once the leaf
+    /// a path ends in shows that its change does, the pieces beside it are
+    /// queued too: the runs of changes that lie apart are read together and
+    /// not one after another.
+    ///
     /// Advisory: the reads are the environment's ordinary node reads, so an
     /// environment that keeps nodes has them when the `lift` that follows
     /// asks, and anything missing or failing is read again by the descent
@@ -1063,19 +1070,21 @@ where
             + ConditionalSync,
     {
         let (env, reading) = (storage, &self.reading);
-        let keys: Vec<&Key> = changes.map(Change::key).collect();
-        if keys.is_empty() {
+        let changes: Vec<&Change<Key, Value>> = changes.collect();
+        if changes.is_empty() {
             return;
         }
 
-        // The paths (by position in `keys`) stopped at each node not yet
+        // The paths (by position in `changes`) stopped at each node not yet
         // read, and the nodes waiting for a slot, in the order the paths
         // asked for them. A node is queued once however many paths stop
         // at it; the entry outlives the read so a path arriving while it
         // is in flight joins it instead of queueing it again.
         let mut stopped: HashMap<Blake3Hash, Vec<usize>> = HashMap::new();
         let mut queue: VecDeque<Blake3Hash> = VecDeque::new();
-        let mut depth = vec![0usize; keys.len()];
+        let mut depth = vec![0usize; changes.len()];
+        // The index each path went through last, and which child it took.
+        let mut above: Vec<Above<'_, Key, Value>> = Vec::with_capacity(changes.len());
         let stop_at = |at: usize,
                        hash: Blake3Hash,
                        stopped: &mut HashMap<Blake3Hash, Vec<usize>>,
@@ -1086,9 +1095,14 @@ where
             }
             waiting.push(at);
         };
-        for (at, key) in keys.iter().enumerate() {
-            if let Some(hash) = self.stored_on_path(key) {
-                stop_at(at, hash, &mut stopped, &mut queue);
+        for (at, change) in changes.iter().enumerate() {
+            let (hash, from) = match self.handed_over(change.key()) {
+                Some((hash, from)) => (Some(hash), from),
+                None => (None, Above::Nothing),
+            };
+            above.push(from);
+            if let Some(hash) = hash {
+                stop_at(at, hash.clone(), &mut stopped, &mut queue);
             }
         }
 
@@ -1118,21 +1132,40 @@ where
                 continue;
             };
             // A leaf ends every path that reached it: the descent reads
-            // nothing more there.
-            let crate::NodeBody::Index(index) = node.body() else {
-                continue;
+            // nothing more there but the rest of the run it is a piece of,
+            // for a change that adds or removes a key.
+            let index = match node.body() {
+                crate::NodeBody::Index(index) => index,
+                crate::NodeBody::Segment(leaf) => {
+                    let pieces = above[paths[0]].stored_pieces_beside(self.manifest.as_ref());
+                    if pieces.is_empty() {
+                        continue;
+                    }
+                    let reshapes = |at: &usize| {
+                        let held = leaf.find::<Key>(changes[*at].key().as_ref());
+                        match changes[*at] {
+                            Change::Add(_) => matches!(held, Ok(None)),
+                            Change::Remove(_) => matches!(held, Ok(Some(_))),
+                        }
+                    };
+                    if paths.iter().any(reshapes) {
+                        queue.extend(pieces);
+                    }
+                    continue;
+                }
             };
             for at in paths {
                 depth[at] += 1;
                 if depth[at] >= OPEN_LEVELS {
                     continue;
                 }
-                let Ok(child) = index.route(keys[at].as_ref()) else {
+                let Ok(child) = index.route(changes[at].key().as_ref()) else {
                     continue;
                 };
                 let Ok(next) = index.hash_at(child) else {
                     continue;
                 };
+                above[at] = Above::Stored(node.clone(), child);
                 stop_at(at, next.clone(), &mut stopped, &mut queue);
             }
         }
@@ -1146,10 +1179,15 @@ where
     /// (`child_for`) and reads no storage, so it can never name a node the
     /// descent would not read.
     fn stored_on_path(&self, key: &Key) -> Option<Blake3Hash> {
+        self.handed_over(key).map(|(hash, _)| hash.clone())
+    }
+
+    /// That node, with the index of the spine that hands the path to it.
+    fn handed_over(&self, key: &Key) -> Option<(&Blake3Hash, Above<'_, Key, Value>)> {
         let mut node = match &self.root {
             // An empty tree has no node to descend into.
             TransientRoot::Empty => return None,
-            TransientRoot::Unloaded(hash) => return Some(hash.clone()),
+            TransientRoot::Unloaded(hash) => return Some((hash, Above::Nothing)),
             TransientRoot::Loaded(node) => node,
         };
 
@@ -1158,7 +1196,9 @@ where
                 TransientNode::Index(index) => {
                     let at = child_for::<Key, Value>(&index.children, key).ok()?;
                     match &index.children[at] {
-                        Node::Persistent(link) => return Some(link.node.clone()),
+                        Node::Persistent(link) => {
+                            return Some((&link.node, Above::Spine(&index.children, at)));
+                        }
                         Node::Transient(child) => node = child,
                     }
                 }
@@ -4215,6 +4255,87 @@ fn land<Key, Value>(
         }
         true
     });
+}
+
+/// The index a path went through last, and which of its children the path
+/// took.
+enum Above<'a, Key, Value> {
+    /// None: the path is at the root.
+    Nothing,
+    /// One the batch holds in memory, by its children.
+    Spine(&'a [Node<Key, Value>], usize),
+    /// A stored one.
+    Stored(PersistentNode<Key, Value>, usize),
+}
+
+impl<Key, Value> Above<'_, Key, Value>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+{
+    /// The stored pieces beside the child the path took, where that child
+    /// is a piece of a force-split run. None where it is not, or where the
+    /// index does not read, which the descent reports. `manifest` is the
+    /// batch's, which a stored index carries itself.
+    fn stored_pieces_beside(&self, manifest: Option<&Manifest>) -> Vec<Blake3Hash> {
+        let bound = |manifest: &Manifest| match manifest.max_segment {
+            0 => None,
+            _ => Some(manifest.max_separator as usize),
+        };
+        match self {
+            Above::Nothing => Vec::new(),
+            Above::Spine(children, at) => {
+                let Some(bound) = manifest.and_then(bound) else {
+                    return Vec::new();
+                };
+                let forced = |at: usize| {
+                    children[at]
+                        .separator()
+                        .is_ok_and(|separator| separator.len() > bound)
+                };
+                let (lo, hi) = forced_run_around(*at, children.len(), forced);
+                (lo..=hi)
+                    .filter(|piece| piece != at)
+                    .filter_map(|piece| match &children[piece] {
+                        Node::Persistent(link) => Some(link.node.clone()),
+                        Node::Transient(_) => None,
+                    })
+                    .collect()
+            }
+            Above::Stored(node, at) => {
+                let (Ok(index), Ok(manifest)) = (node.as_index(), node.manifest()) else {
+                    return Vec::new();
+                };
+                let Some(bound) = bound(&manifest) else {
+                    return Vec::new();
+                };
+                let forced = |at: usize| index.separator_len(at).is_ok_and(|len| len > bound);
+                let (lo, hi) = forced_run_around(*at, index.len(), forced);
+                (lo..=hi)
+                    .filter(|piece| piece != at)
+                    .filter_map(|piece| index.hash_at(piece).ok().cloned())
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The children of an index around the one at `at`, both ends included,
+/// that a force-split run joins: neighbors joined where the later one's
+/// separator is a `forced` one. Of `at` alone where it is no piece of a run.
+fn forced_run_around(at: usize, len: usize, forced: impl Fn(usize) -> bool) -> (usize, usize) {
+    let mut lo = at;
+    while lo > 0 && forced(lo) {
+        lo -= 1;
+    }
+    let mut hi = at;
+    while hi + 1 < len && forced(hi + 1) {
+        hi += 1;
+    }
+    (lo, hi)
 }
 
 /// The children `lo..=hi` of the leaf's parent that make up the
