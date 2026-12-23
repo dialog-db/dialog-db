@@ -504,6 +504,14 @@ pub struct Rule {
     /// `pattern))``: the rule takes no form that one of them matches. It
     /// is how a rule is kept apart from another of its word.
     unlike: Vec<Syntax>,
+    /// The formulas over syntax under `(unless …)`, `(input name
+    /// output)`: the rule takes no form one of them gives an output for.
+    without: Vec<(Syntax, String, Syntax)>,
+    /// Whether it refuses only a form no rule expands, `(unless (?f
+    /// :syntax/expansion* _))` among its premises: it says what is wrong
+    /// with a form of its word that nothing takes, and is asked after
+    /// every rule that does not say so.
+    otherwise: bool,
     /// The formulas over syntax among its premises, `(input name
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
@@ -702,25 +710,30 @@ impl Rule {
             .iter()
             .filter_map(|member| Some((fact_of(&member.form, EXPANSION)?.0, member)))
             .collect();
+        // A formula over syntax among the premises, `(input name
+        // output)`.
+        let formula_in = |premise: &Syntax| {
+            let (input, name, output) =
+                super::formula_parts(premise).filter(|(_, name, _)| formula::is_formula(name))?;
+            // A record's keys are its members' names, as a template
+            // fills them and a formula gives them.
+            let output = match output {
+                Syntax::Map(entries) if !crate::select::is_set(output) => Syntax::Map(
+                    entries
+                        .iter()
+                        .map(|(key, value)| match key.as_label() {
+                            Some(label) => (Syntax::Reference(label.into()), value.clone()),
+                            None => (key.clone(), value.clone()),
+                        })
+                        .collect(),
+                ),
+                other => other.clone(),
+            };
+            Some((input.clone(), name.to_string(), output))
+        };
         for premise in &core.when {
-            if let Some((input, name, output)) =
-                super::formula_parts(&premise.form).filter(|(_, name, _)| formula::is_formula(name))
-            {
-                // A record's keys are its members' names, as a template
-                // fills them and a formula gives them.
-                let output = match output {
-                    Syntax::Map(entries) if !crate::select::is_set(output) => Syntax::Map(
-                        entries
-                            .iter()
-                            .map(|(key, value)| match key.as_label() {
-                                Some(label) => (Syntax::Reference(label.into()), value.clone()),
-                                None => (key.clone(), value.clone()),
-                            })
-                            .collect(),
-                    ),
-                    other => other.clone(),
-                };
-                formulas.push((input.clone(), name.to_string(), output));
+            if let Some(formula) = formula_in(&premise.form) {
+                formulas.push(formula);
                 continue;
             }
             if let Some((subject, value)) = fact_of(&premise.form, FORM) {
@@ -769,7 +782,40 @@ impl Rule {
         // nothing of the rule.
         let mut unless = Vec::new();
         let mut unlike = Vec::new();
+        let mut without = Vec::new();
+        let mut otherwise = false;
         for premise in &core.unless {
+            // A formula that gives nothing of this form.
+            if let Some(formula) = formula_in(&premise.form) {
+                without.push(formula);
+                continue;
+            }
+            // No rule expands the form: what a refusal of a form that
+            // nothing takes says, and only a refusal, since an expansion
+            // that held where there is none would take itself away.
+            if let Some((subject, _)) = fact_of(&premise.form, EXPANSION) {
+                if !matches!(answer, Answer::Refusal(..)) {
+                    return refuse(
+                        premise,
+                        "it concludes an expansion where the form has none, and so would \
+                         take its own premise away: only a rule that refuses reads \
+                         `(unless (?f :syntax/expansion* _))`"
+                            .into(),
+                    );
+                }
+                if about.last().is_some_and(|(form, _)| *form != subject) {
+                    return refuse(
+                        premise,
+                        format!(
+                            "{} is about {subject}, and a rule about syntax is about one \
+                             form, the variable its pattern names",
+                            premise.form
+                        ),
+                    );
+                }
+                otherwise = true;
+                continue;
+            }
             let Some((subject, value)) = fact_of(&premise.form, FORM) else {
                 unless.push(test(premise).map_err(|why| refusal(premise, why))?);
                 continue;
@@ -899,6 +945,8 @@ impl Rule {
             when,
             unless,
             unlike,
+            without,
+            otherwise,
             formulas,
             answer,
             prelude: false,
@@ -1054,6 +1102,33 @@ impl Rule {
                 None => return Ok(None),
             }
         }
+        // A formula that gives nothing of this form. One that refuses
+        // refuses here as it does in the rule that reads it, so that the
+        // form is refused alike whichever of the rules is asked first.
+        for (input, name, output) in &self.without {
+            let given = match fill_in(input, &bindings, fresh, Order::Written) {
+                _ if crate::pattern::exhausted() => return Err(self.spent(form)),
+                given => given.map_err(refused)?,
+            };
+            let given = bound.hold(given, form, &self.name)?;
+            if !crate::pattern::burn_with(|left| formula::cost(name, &given, left)) {
+                return Err(self.spent(form));
+            }
+            let made = formula::evaluate(name, &given);
+            if crate::pattern::exhausted() {
+                return Err(self.spent(form));
+            }
+            let Some(made) = made.map_err(refused)? else {
+                continue;
+            };
+            let gives = matches_in(&made, output, bindings.clone(), Order::Written).is_some();
+            if crate::pattern::exhausted() {
+                return Err(self.spent(form));
+            }
+            if gives {
+                return Ok(None);
+            }
+        }
         Ok(Some(bindings))
     }
 }
@@ -1184,12 +1259,12 @@ fn elect<'r>(
 /// that ran out of fuel refuses the form, never taken as a clause that
 /// does not apply.
 fn candidates<'r>(
-    clauses: &'r [Rule],
+    clauses: impl Iterator<Item = &'r Rule> + 'r,
     site: &'r Syntax,
     tag: &'r str,
     bound: &'r Bound,
 ) -> impl Iterator<Item = Result<(&'r Rule, Bindings), Box<Refused>>> + 'r {
-    clauses.iter().filter_map(move |rule| {
+    clauses.filter_map(move |rule| {
         if !rule.metered(|| crate::pattern::burn(1)) {
             return Some(Err(rule.spent(site)));
         }
@@ -1874,6 +1949,19 @@ fn notation_word(word: &str) -> bool {
 }
 
 impl Rules {
+    /// These rules, those of each word asked in the opposite order: what
+    /// a test compares with, since the prelude's rules of one word take
+    /// forms apart from one another and none is preferred for where it
+    /// was written.
+    #[doc(hidden)]
+    pub fn reversed(&self) -> Rules {
+        let mut rules = self.clone();
+        for definition in rules.words.values_mut() {
+            definition.clauses.reverse();
+        }
+        rules
+    }
+
     /// The prelude's rules alone, and the built-in macro of the HTML
     /// display, `view/html` ([`super::view::Html`]).
     pub fn prelude() -> Rules {
@@ -2252,7 +2340,19 @@ impl Rules {
         else {
             return Ok(None);
         };
-        let elected = elect(word, candidates(&definition.clauses, site, tag, bound))?;
+        // A rule that refuses a form nothing takes is asked after the
+        // others, whatever order they were written in.
+        let asked = |last: bool| {
+            let clauses = definition
+                .clauses
+                .iter()
+                .filter(move |rule| rule.otherwise == last);
+            elect(word, candidates(clauses, site, tag, bound))
+        };
+        let mut elected = asked(false)?;
+        if elected.is_empty() {
+            elected = asked(true)?;
+        }
         if elected.is_empty() {
             return Ok(None);
         }

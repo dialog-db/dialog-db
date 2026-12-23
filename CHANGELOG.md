@@ -27,6 +27,12 @@ variable of that pattern binds nothing in the rule.
   (unless (?f :syntax/form `(app/tagged ?any :urgent))))
 ```
 
+A rule that refuses can say that it refuses only a form no rule expands, with
+`(unless (?f :syntax/expansion* _))`. It is asked after the rules that expand,
+in whatever order they were written. Dialog's own rules for `concept` and
+`effect` are written so, and no two of them take one form: a form compiles
+alike in whichever order they are asked.
+
 ### Breaking: a rule about syntax is written as relations of a form
 
 The milestone "Macros as data", task

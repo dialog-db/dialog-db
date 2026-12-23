@@ -352,3 +352,44 @@ fn a_shape_a_form_does_not_have_is_a_pattern_of_the_rules_form() {
     );
     assert!(why.contains("is about one form"), "{why}");
 }
+
+/// Dialog's own rules of one word take forms apart from one another: a
+/// form compiles alike, or is refused alike, in whichever order they are
+/// asked.
+#[dialog_common::test]
+fn dialogs_own_rules_give_the_same_in_the_opposite_order() {
+    let written = phase::Rules::prelude();
+    let opposite = written.reversed();
+    for form in [
+        // A concept of a short name, and of a relation written in full.
+        "(concept (?t :todo/card {:title ?x}) (?t :todo/title ?x))",
+        "(concept (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))",
+        // A head field bound to a list among the premises.
+        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+        // A field that elects the greatest, and the least.
+        "(concept (?p :app/latest {:at (max ?at) :title ?x}) (?p :app/at ?at) (?p :app/title ?x))",
+        "(concept (?p :app/first {:at (min ?at) :title ?x}) (?p :app/at ?at) (?p :app/title ?x))",
+        // A head that is no relation of one subject.
+        "(concept (?t ?r {:title ?x}) (?t :todo/title ?x))",
+        // An effect, and each way one is refused.
+        "(effect (?t :todo/toggle! {}) :name :app.todo/flip (assert (?t :todo/done true)))",
+        "(effect (?t :todo/toggle! {}) :name :app.todo/flip)",
+        "(effect (?t :todo/toggle! {}) :name \"flip\" (assert (?t :todo/done true)))",
+        "(effect (?t :todo/toggle! {}) (assert (?t :todo/done true)))",
+        "(effect :todo/toggle! :name :app.todo/flip)",
+        "(effect)",
+        // The short forms of `deduce`.
+        "(deduce (?t :todo/late true) (?t :todo/due ?d))",
+        "(deduce* [(?t :todo/late true) (?t :todo/soon false)] (?t :todo/due ?d))",
+        "(deduce* (?t :todo/late true) (?t :todo/due ?d))",
+    ] {
+        let shown = |rules: &phase::Rules| match rules.steps(&one(form)) {
+            Ok(steps) => steps
+                .iter()
+                .map(|step| step.form.to_string())
+                .collect::<Vec<_>>(),
+            Err((at, error)) => vec![format!("refused at {at:?}: {error}")],
+        };
+        assert_eq!(shown(&written), shown(&opposite), "{form}");
+    }
+}

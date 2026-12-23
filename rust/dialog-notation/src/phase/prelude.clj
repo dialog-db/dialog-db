@@ -76,17 +76,23 @@
                                     :name    ?name
                                     ... {?key ?value}}))}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head) (keyword ?name)}
+(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head) (keyword ?name)
+                   (unless (?form :syntax/expansion* _))}
          :assert #{(refusal ?head "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`")}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head)}
+(deduce {:when   #{(?form :syntax/form `(effect ?head :name ?name ... _)) (fact ?head)
+                   (unless (keyword ?name))}
          :assert #{(refusal ?name "names an effect, and is no keyword: an effect is called by a relation's name, `:name :app.todo/flip`")}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ?head ... _)) (fact ?head)}
+(deduce {:when   #{(?form :syntax/form `(effect ?head ... _)) (fact ?head)
+                   (unless (?form :syntax/form `(effect _ :name _ ... _)))}
          :assert #{(refusal ?head "is the head of an effect with no name: `:name` follows its head, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
          :name   :effect})
-(deduce {:when   #{(?form :syntax/form `(effect ... ?parts))}
-         :assert #{(refusal (effect ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+(deduce {:when   #{(?form :syntax/form `(effect ?head ... ?parts)) (unless (fact ?head))}
+         :assert #{(refusal (effect ?head ... ?parts) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
+         :name   :effect})
+(deduce {:when   #{(?form :syntax/form `(effect))}
+         :assert #{(refusal (effect) "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) :name :app.todo/flip …)`")}
          :name   :effect})
 
 ; Deducing a fact while the premises hold: the short form of `deduce`.
@@ -146,7 +152,8 @@
                              ... {?key ?attribute} ... ?premise))
                    (keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/max-field
-                    [?rank ?record ?ranks ?records])}
+                    [?rank ?record ?ranks ?records])
+                   (unless ({:head (?subject ?relation ?value) :body [... ?premise]} syntax/bound _))}
          :assert #{(?form :syntax/expansion* `(deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
                                      (_ claim/many {:the ?records :of ?slot :is ?record})]
                              ... ?premise
@@ -165,7 +172,9 @@
                              ... {?key ?attribute} ... ?premise))
                    (keyword ?relation)
                    ({:relation ?relation :record ?value} syntax/min-field
-                    [?rank ?record ?ranks ?records])}
+                    [?rank ?record ?ranks ?records])
+                   (unless ({:head (?subject ?relation ?value) :body [... ?premise]} syntax/bound _))
+                   (unless ({:relation ?relation :record ?value} syntax/max-field _))}
          :assert #{(?form :syntax/expansion* `(deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
                                      (_ claim/many {:the ?records :of ?slot :is ?record})]
                              ... ?premise
@@ -180,7 +189,10 @@
 
 (deduce {:when   #{(?form :syntax/form `(concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
-                   (relation ?relation)}
+                   (relation ?relation)
+                   (unless ({:head (?subject ?relation ?value) :body [... ?premise]} syntax/bound _))
+                   (unless ({:relation ?relation :record ?value} syntax/max-field _))
+                   (unless ({:relation ?relation :record ?value} syntax/min-field _))}
          :assert #{(?form :syntax/expansion* `(claim (?relation ?value)
                              {:the ?relation :cardinality :one}))
                    (?form :syntax/expansion* `(deduce {:when   #{... ?premise}
@@ -194,7 +206,10 @@
 ; itself, its record typed by its premises (`document.rs`).
 (deduce {:when   #{(?form :syntax/form `(concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
-                   (keyword ?relation) (unless (relation ?relation))}
+                   (keyword ?relation) (unless (relation ?relation))
+                   (unless ({:head (?subject ?relation ?value) :body [... ?premise]} syntax/bound _))
+                   (unless ({:relation ?relation :record ?value} syntax/max-field _))
+                   (unless ({:relation ?relation :record ?value} syntax/min-field _))}
          :assert #{(?form :syntax/expansion* `(deduce {:when   #{... ?premise}
                                     :assert #{(?subject ?relation ?value)}
                                     :name   ?relation
@@ -202,8 +217,12 @@
          :name   :concept})
 
 ; Any other fact as its head is refused: a concept derives one relation
-; of one subject.
-(deduce {:when   #{(?form :syntax/form `(concept ?head ... _)) (fact ?head)}
+; of one subject. The rules of `concept` above take forms apart from one
+; another, each saying under `unless` the formula of the rules before
+; it, so that no two take one form in whatever order they are asked;
+; this one is asked where none of them expands the form.
+(deduce {:when   #{(?form :syntax/form `(concept ?head ... _)) (fact ?head)
+                   (unless (?form :syntax/expansion* _))}
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
 

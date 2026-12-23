@@ -324,7 +324,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             .collect()
     };
     let words: [(&str, &[&str]); 4] = [
-        ("effect", &["effect"; 5]),
+        ("effect", &["effect"; 6]),
         ("deduce", &["deduce", "the"]),
         ("deduce*", &["deduce*", "deduce*"]),
         (
