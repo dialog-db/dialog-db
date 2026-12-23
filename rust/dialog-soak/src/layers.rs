@@ -23,6 +23,12 @@
 //! three layers from 6 round trips to 4 on demand, and from 3 to 4
 //! fetching ahead.
 //!
+//! One read runs over no layer at all: **few-n** reads a relation one rule
+//! away in a space of one small relation, a chain of [`FEW_CHAIN`] rules
+//! over it and `n` rules nothing reads, all in the primary. Its whole tree
+//! is a root and a few leaves, so where the lookup of a rule and the rule's
+//! body lie in it decides whether they arrive together.
+//!
 //! Each phase adds up [`TREES`] trees, so that where the seams of one tree
 //! fall does not decide what is measured.
 // Measures the one-shot `.commit().publish().perform(..)` as the other
@@ -52,6 +58,12 @@ pub const UNUSED: usize = 300;
 /// The rules of the chain, each a copy of the one before and the first of
 /// the stored relation.
 pub const CHAIN: usize = 3;
+
+/// The rules nothing reads in each space with no layer.
+pub const FEW: [usize; 2] = [60, 100];
+
+/// The rules of the chain in the spaces with no layer.
+pub const FEW_CHAIN: usize = 30;
 
 /// Entities with a fact in each stored relation.
 const ENTITIES: usize = 40;
@@ -95,6 +107,35 @@ fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
         },
         Cardinality::One,
     ))
+}
+
+/// Fill `site` with a space with no layer: one relation, a chain of
+/// [`FEW_CHAIN`] rules over it and `unused` rules nothing reads.
+async fn fill_few(site: &Site, unused: usize) -> Result<Space> {
+    let (operator, branch) = (&site.operator, &site.branch);
+    let mut written = (0..ENTITIES)
+        .map(|index| text("stuff/name", &format!("id:{index}"), &index.to_string()))
+        .collect::<Result<Changes>>()?;
+    for links in 1..=FEW_CHAIN {
+        copy(&link_of(links - 1), &link_of(links))?.assert(&mut written);
+    }
+    for index in 0..unused {
+        copy(
+            &format!("source-{index}/name"),
+            &format!("unrelated-{index}/name"),
+        )?
+        .assert(&mut written);
+    }
+    let stack = branch.stack().perform(operator).await?;
+    commit(&stack, operator, written).await?;
+    branch
+        .push()
+        .perform(operator)
+        .await?
+        .context("the push ships the branch")?;
+    let mut space = site.space()?;
+    (space.entities, space.facts, space.commits) = (ENTITIES, ENTITIES, 1);
+    Ok(space)
 }
 
 /// Fill `site` with a space whose primary declares `depth` layers.
@@ -194,10 +235,11 @@ enum Operation {
     Fact,
     Rule,
     Sync,
+    Few,
 }
 
 impl Operation {
-    /// Every operation, the one that moves the upstream last.
+    /// Every operation over layers, the one that moves the upstream last.
     const ALL: [Self; 7] = [
         Self::Open,
         Self::Stored,
@@ -217,6 +259,7 @@ impl Operation {
             Self::Fact => "fact",
             Self::Rule => "rule",
             Self::Sync => "sync",
+            Self::Few => "few",
         }
     }
 
@@ -224,7 +267,7 @@ impl Operation {
         match self {
             Self::Open => Ok(()),
             Self::Stored => read(stack, operator, "plain/name").await,
-            Self::Derived => read(stack, operator, &link_of(1)).await,
+            Self::Derived | Self::Few => read(stack, operator, &link_of(1)).await,
             Self::Chained => read(stack, operator, &link_of(CHAIN)).await,
             Self::Fact => {
                 let fact = text("plain/name", "id:new", "new")?;
@@ -289,11 +332,20 @@ async fn cold(site: &Site, operation: Operation, ahead: bool) -> Result<PhaseRep
     phases.pop().context("the phase reports")
 }
 
-/// Every operation over a stack of `depth` layers in the tree `tree`, in
-/// the order of the phases.
+/// What a space holds, and so which operations run over it.
+#[derive(Debug, Clone, Copy)]
+enum Shape {
+    /// As many durable layers, over which every operation runs.
+    Layers(usize),
+    /// No layer and as many rules nothing reads, over which one read runs.
+    Few(usize),
+}
+
+/// Every operation over a space of `shape` in the tree `tree`, in the order
+/// of the phases.
 async fn operations(
     scenario: &Scenario,
-    depth: usize,
+    shape: Shape,
     tree: u64,
 ) -> Result<(Vec<PhaseReport>, Space)> {
     let seed = Seed::new(scenario.seed.wrapping_add(tree));
@@ -301,16 +353,23 @@ async fn operations(
     unlink();
     let site = Site::create(scenario, seed).await?;
     let outcome = async {
-        let space = fill(&site, depth).await?;
+        let (space, operations, size) = match shape {
+            Shape::Layers(depth) => (fill(&site, depth).await?, Operation::ALL.as_slice(), depth),
+            Shape::Few(unused) => (
+                fill_few(&site, unused).await?,
+                [Operation::Few].as_slice(),
+                unused,
+            ),
+        };
         link(scenario);
         let mut reports = Vec::new();
-        for operation in Operation::ALL {
+        for &operation in operations {
             for ahead in [false, true] {
                 let mut report = cold(&site, operation, ahead)
                     .await
-                    .with_context(|| format!("{operation:?} over {depth} layers, tree {tree}"))?;
+                    .with_context(|| format!("{operation:?} over {shape:?}, tree {tree}"))?;
                 let ahead = if ahead { "-ahead" } else { "" };
-                report.name = format!("{}-{depth}{ahead}", report.name);
+                report.name = format!("{}-{size}{ahead}", report.name);
                 reports.push(report);
             }
         }
@@ -324,10 +383,11 @@ async fn operations(
 /// The layers' phases, each over sites of its own.
 pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -> Result<Space> {
     let mut spaces = Space::default();
-    for depth in DEPTHS {
+    let few = FEW.into_iter().map(Shape::Few);
+    for shape in DEPTHS.into_iter().map(Shape::Layers).chain(few) {
         let mut trees = Vec::new();
         for tree in 0..TREES {
-            let (reports, space) = operations(scenario, depth, tree).await?;
+            let (reports, space) = operations(scenario, shape, tree).await?;
             trees.push(reports);
             spaces = spaces.and(space);
         }

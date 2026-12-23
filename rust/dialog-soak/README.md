@@ -86,7 +86,9 @@ and repeatable.
   `rule-n`, `sync-n`), added up over four trees. `none` turns fetching
   ahead off everywhere else; here each phase also runs with it on
   (`stored-n-ahead`), since a change can shorten one and lengthen the
-  other.
+  other. `few-n` and `few-n-ahead` read a relation one rule away over no
+  layer, in a space of 40 facts, a chain of 30 rules and 60 or 100 more
+  that nothing reads, whose tree is a root and a few leaves.
 
 `merge` and `layers` run on `none` alone: they exist for the chain, which
 no link model changes.
