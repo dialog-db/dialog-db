@@ -309,6 +309,13 @@ impl InMemoryAnswerTable {
         answers(self.delta.get(concept))
     }
 
+    /// Whether the total holds the row of `key` ([`row_key`]).
+    fn holds(&self, concept: &Entity, key: &[u8]) -> bool {
+        self.total
+            .get(concept)
+            .is_some_and(|rows| rows.contains_key(key))
+    }
+
     /// Remove a row from the total (DRed's over-delete step), wherever it
     /// lies. Between evaluations the delta and staging areas are drained,
     /// so the total is the only place a retained row lives.
@@ -1225,7 +1232,7 @@ where
                 // every occurrence: a round reads the tables the previous
                 // round left either way, and they are borrowed while it
                 // fires.
-                let mut derived = Vec::new();
+                let mut derived = Vec::with_capacity(split.occurrences.len());
                 // One occurrence alone reads the delta, and no total. The
                 // totals grow with the rounds, so a long recursion would
                 // gather every row it holds once for each of its rounds.
@@ -1245,22 +1252,27 @@ where
                     if delta.is_empty() {
                         continue;
                     }
-                    for (index, answer) in
+                    let rows =
                         fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
-                            .await?
-                    {
-                        let from = growth
-                            .as_ref()
-                            .map(|growth| growth.key(&read, &delta[index].row));
-                        derived.push((from, answer));
-                    }
+                            .await?;
+                    let from: Option<Vec<_>> = growth.as_ref().map(|growth| {
+                        rows.iter()
+                            .map(|(index, _)| growth.key(&read, &delta[*index].row))
+                            .collect()
+                    });
+                    derived.push((from, rows));
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
-                for (from, answer) in derived {
-                    let row = growth.as_ref().map(|growth| growth.key(&node, &answer.row));
-                    let staged = table.insert(&node, answer);
-                    if let (Some(growth), Some(row), Some(from)) = (&mut growth, row, from) {
-                        growth.derivations.derived(row, &from, staged);
+                for (from, rows) in derived {
+                    let mut from = from.into_iter().flatten();
+                    for (_, answer) in rows {
+                        let row = growth.as_ref().map(|growth| growth.key(&node, &answer.row));
+                        let staged = table.insert(&node, answer);
+                        if let (Some(growth), Some(row), Some(from)) =
+                            (&mut growth, row, from.next())
+                        {
+                            growth.derivations.derived(row, &from, staged);
+                        }
                     }
                 }
             }
@@ -1271,7 +1283,8 @@ where
 
 /// Fire `split` once per row of `delta` standing in its `delta_index`th
 /// recursive occurrence, returning the rows it derives, each with the
-/// index of the row it was derived from. The row is bound first; the rest of the body joins through [`join_rest`].
+/// index of the row it was derived from. The row is bound first; the rest
+/// of the body joins through [`join_rest`].
 async fn fire_occurrence<'a, Env>(
     member: &Member,
     split: &SplitRule,
@@ -1973,7 +1986,10 @@ where
                             let known = suspects
                                 .get(&entity)
                                 .is_some_and(|rows| rows.contains_key(&key));
-                            if !known {
+                            // A row the table does not hold, which the facts
+                            // as they are now derive, loses no support. There
+                            // may be no end of those.
+                            if !known && table.holds(&entity, &key) {
                                 suspects
                                     .entry(entity.clone())
                                     .or_default()
