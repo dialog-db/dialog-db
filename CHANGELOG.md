@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### In a browser, a read of a large object goes on when nobody waits for it
+
+For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes over HTTP/1.1 in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- At most 16 MB of bodies are taken for readers that have not come back. Past
+  that a body waits in the browser: any number of up to 2 MB, and five larger
+  ones a host. Only one past all of these is given up and asked for again when
+  its reader comes back, one request more. A reader that waits for its answers
+  asks for each once, however large they are.
+- A block read that is dropped ends its request, in a browser and natively.
+  The site kept it, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
