@@ -69,7 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::{Refusal, is_type_word, member, option, typed};
+use super::{Refusal, is_type_word, member, option, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +326,10 @@ impl Type {
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
+        }
+        if let Some(("any", _)) = written_type(value) {
+            return (*self != Type::Any)
+                .then(|| format!("{value} is typed any, and the value is {}", self.form()));
         }
         if let Some((word, _)) = typed(value) {
             return match self.word() {
