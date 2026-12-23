@@ -284,6 +284,12 @@ const GATHERED_AS_PARTS: &str = "7. a gathered set written as parts in order";
 /// and its named parts in another.
 const REST_TWO_KINDS: &str = "8. one variable taking parts of two kinds";
 
+/// `... {?key ?value}` among the parts of a call: the keyword pairs
+/// written after them. A form keeps them as parts in order, a keyword
+/// and then its value, and no pattern reads a list two items at a time,
+/// while the first is a keyword, into named parts.
+const KEYWORD_PAIRS: &str = "4. keyword pairs written after the parts of a call";
+
 /// A key of a map that is a variable.
 const MAP_KEY_VARIABLE: &str = "9. a map key that is a variable";
 
@@ -315,15 +321,15 @@ const GAPS: &[(&str, &str)] = &[
         "a_form_that_costs_too_much_to_match_is_refused_alone#1",
         SET_SEVERAL_MEMBERS,
     ),
-    ("it_reports_what_the_port_costs#1", MAP_KEY_VARIABLE),
-    ("it_reports_what_the_port_costs#2", MAP_KEY_VARIABLE),
-    ("it_reports_what_the_port_costs#3", MAP_KEY_VARIABLE),
-    ("it_reports_what_the_port_costs#4", MAP_KEY_VARIABLE),
-    ("it_reports_what_the_port_costs#5", MAP_KEY_VARIABLE),
-    ("it_reports_what_the_port_costs#6", MAP_KEY_VARIABLE),
+    ("it_reports_what_the_port_costs#1", KEYWORD_PAIRS),
+    ("it_reports_what_the_port_costs#2", KEYWORD_PAIRS),
+    ("it_reports_what_the_port_costs#3", KEYWORD_PAIRS),
+    ("it_reports_what_the_port_costs#4", KEYWORD_PAIRS),
+    ("it_reports_what_the_port_costs#5", KEYWORD_PAIRS),
+    ("it_reports_what_the_port_costs#6", KEYWORD_PAIRS),
     ("own/formula/supplied-in-rule/rules", WORDING),
     ("own/keys/left-out", SET_REST_READ),
-    ("own/keys/pairs-after-parts", MAP_KEY_VARIABLE),
+    ("own/keys/pairs-after-parts", KEYWORD_PAIRS),
     ("own/same/sets/0", SAME_BY_VALUE),
     ("own/set/all-members-no-rest", SET_SEVERAL_MEMBERS),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
@@ -332,35 +338,35 @@ const GAPS: &[(&str, &str)] = &[
     ("own/ways/several", SET_SEVERAL_MEMBERS),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#1",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#2",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#1",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#2",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#10",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#11",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#12",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#13",
-        MAP_KEY_VARIABLE,
+        KEYWORD_PAIRS,
     ),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
@@ -390,7 +396,7 @@ const GAPS: &[(&str, &str)] = &[
         "what_a_rule_may_not_mean_is_refused_by_name#9/rules",
         WORDING,
     ),
-    ("what_the_engine_could_not_say_is_said#1", MAP_KEY_VARIABLE),
+    ("what_the_engine_could_not_say_is_said#1", KEYWORD_PAIRS),
     ("what_the_engine_could_not_say_is_said#12", REST_TWO_KINDS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),

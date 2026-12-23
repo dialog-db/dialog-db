@@ -774,6 +774,20 @@ impl Lowering {
                 ],
             ));
         }
+        // `... {?key ?value}` among the parts takes the keyword pairs
+        // written after them, which the form keeps as parts in order, a
+        // keyword and then its value: nothing reads a list two items at
+        // a time, while the first is a keyword, into named parts.
+        if let Some(at) = (0..operand.items.len().saturating_sub(1))
+            .find(|at| dots(&operand.items[*at]) && pair(&operand.items[at + 1]))
+        {
+            return Err(unsupported(format!(
+                "`... {}` among the parts of a call, the keyword pairs written after them (a \
+                 form keeps them as parts in order, a keyword and then its value, and no \
+                 pattern reads a list two items at a time into named parts)",
+                operand.items[at + 1]
+            )));
+        }
         let items = self.parts(
             operand.items.iter().collect(),
             &Syntax::Tuple(operand.items.clone()),
@@ -1288,5 +1302,17 @@ fn ended(items: Vec<Syntax>, rest: Option<Syntax>, last: Vec<Syntax>) -> Syntax 
             Syntax::Tuple(items)
         }
         other => other,
+    }
+}
+
+/// Whether `entry` is one entry of two variables, `{?key ?value}`: what
+/// `... {?key ?value}` says of a call, its keyword pairs.
+fn pair(entry: &Syntax) -> bool {
+    match entry {
+        Syntax::Map(entries) if !crate::select::is_set(entry) => matches!(
+            entries.as_slice(),
+            [(Syntax::Variable(_), Syntax::Variable(_))]
+        ),
+        _ => false,
     }
 }
