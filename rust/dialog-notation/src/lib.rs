@@ -210,6 +210,8 @@ mod declare;
 mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
+mod landed;
+#[cfg(feature = "repository")]
 pub mod live;
 mod parse;
 mod pattern;
@@ -235,6 +237,8 @@ pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
+#[cfg(feature = "repository")]
+pub use landed::landed;
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
 pub use syntax::{Parameters, Syntax};
@@ -380,6 +384,8 @@ impl Error {
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
+            Error::Unheld(a, rules) => Error::Unheld(a, rules),
+            Error::Unfounded(a, form, why) => Error::Unfounded(a, form, why),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -568,6 +574,17 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
              declare it as before"
         ),
     }
+}
+
+/// What [`Error::Unheld`] says: the branch holds none of `rules`, which
+/// `form` comes to.
+fn unheld(form: &str, rules: &[String]) -> String {
+    format!(
+        "the branch holds no rule of {form}, which would be {}: retracted since, it defines \
+         nothing; stored by an earlier release, it is found once the branch's rules are upgraded \
+         (`Branch::upgrade_rules`)",
+        rules.join(", ")
+    )
 }
 
 /// A write of a relation a concept derives ([`Error::Derived`]).
@@ -976,6 +993,26 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
+    /// A form of a document a host said is on its branch
+    /// ([`landed()`]), of which the branch holds no rule: the form, and the
+    /// rules it comes to. It defines nothing. The rules were retracted, or
+    /// the branch holds them in the format, and so under the identity, of an
+    /// earlier release: `Branch::upgrade_rules` first, and then
+    /// [`landed()`] again.
+    #[error("{}", unheld(.0, .1))]
+    Unheld(String, Vec<String>),
+    /// A form of a document on a branch ([`landed()`]) reads a relation, the
+    /// one given as written, that a document of the branch defines in a form
+    /// set aside. The second is the form it began with, which the relation is
+    /// defined through, itself or by way of others, and the third what was
+    /// said of that one. To declare the relation anew, as
+    /// [`Undeclared`](Error::Undeclared) advises, would be a second claim of
+    /// its name.
+    #[error(
+        "{0} is defined through {1}, which is set aside, so nothing defines it for documents to \
+         come: {2}"
+    )]
+    Unfounded(String, String, String),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.

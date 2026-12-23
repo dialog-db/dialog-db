@@ -738,6 +738,23 @@ pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
     }
 }
 
+/// [`check_forms`], of a document already on the branch, by an analyzer
+/// that reads it so ([`Analyzer::landed`]).
+#[cfg(feature = "repository")]
+pub(crate) fn check_landed(reading: &Analyzer, text: &str) -> Checked {
+    let mut checked = check_forms(reading, text);
+    let shapes = checked
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Shaped(shaped) => Some((**shaped).clone()),
+            _ => None,
+        })
+        .collect();
+    checked.landing = std::mem::take(&mut checked.landing).shaping(shapes);
+    checked
+}
+
 /// [`check_forms`], of a document that lets go definitions of the concepts
 /// `leaving` ([`checked_leaving`]). Where it lets go some and `leaving`
 /// names none, they are given back in place of the document.
@@ -765,6 +782,7 @@ fn check_forms_leaving(
             _ => None,
         })
         .collect();
+    let unread_forms = refused.clone();
     let failed = checked.declare(&trees, analyzer, &refused);
     refused.extend(failed);
     let mut compiled: Vec<(usize, Syntax, Vec<Step>)> = Vec::new();
@@ -933,6 +951,7 @@ fn check_forms_leaving(
     }
     unread(&mut checked, &trees, analyzer, &refused);
     checked.landing = trial.landing(before, &trees, &refused);
+    checked.landing.uncompiled = refused.difference(&unread_forms).copied().collect();
     Ok(checked)
 }
 
@@ -1334,6 +1353,8 @@ mod tests {
             Error::Endless(..) => "endless",
             Error::Cardinality(..) => "cardinality",
             Error::Uncardinal(..) => "uncardinal",
+            Error::Unheld(..) => "unheld",
+            Error::Unfounded(..) => "unfounded",
             Error::Mistyped(..) => "mistyped",
             Error::EventType(..) => "event-type",
             Error::Starred(_) => "starred",

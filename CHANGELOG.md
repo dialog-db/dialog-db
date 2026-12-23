@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### A host tells an analyzer every document a branch holds, whoever wrote them
+
+Fixes [#1385](https://github.com/dialog-db/dialog-db/issues/1385).
+
+Two replicas may each land a document that claims one name, neither knowing
+the other. A host that opened the branch again and checked the documents one
+after the other had the second refused, `Error::Supplants`, though both were
+on the branch and in force for a host that was open. `landed` reads the
+documents together:
+
+```rust
+let mut analyzer = Analyzer::new()?;
+let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
+```
+
+What this changes for you:
+
+- Call `landed` where you opened a branch by checking its documents and
+  calling `applied` for each, and for documents that arrive with a pull.
+  `applied` stays for a document you commit.
+- No document is refused for what another defines, and the order of the
+  texts tells nothing, but for a word of the notation or a view's shape that
+  two documents define: the later in `texts` stands.
+- A form that uses a name two documents claim, and is in neither, does not
+  say which it means. It is set aside and is among the refusals of its
+  document, and the rest of the document is in force. Its rules answer as
+  before.
+- A form that reads what a form set aside defines is set aside with it, and
+  names the form it began with and why, `Error::Unfounded`, which is new,
+  however many are between them.
+- Two documents that each define one concept by reading it within a record,
+  `(concept (?t :x/a {:left ?n}) (?t :x/a ?n))`, type it by each other's
+  without end. Both forms are set aside, `Error::Unsupported`.
+- A rule is taken to stand where the branch holds it, not where a text says
+  so. A form whose rules the branch does not hold defines nothing,
+  `Error::Unheld`, which is new. Rules an earlier release stored are held
+  under other identities: run `Branch::upgrade_rules` first.
+- An author who writes a second claim knowing the first is refused as before.
+
+Why: a document accepted on one replica has to be usable on every one that
+holds it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: `landed` reads the branch and writes nothing.
+
 ### Breaking: a check defines nothing until its document is on the branch
 
 Fixes [#1167](https://github.com/dialog-db/dialog-db/issues/1167).
@@ -39,9 +85,8 @@ What this changes for you:
   The same after `stage` and a commit of your own. A host that forgets is
   refused where a later document uses the definition,
   `Error::Undeclared`, and never answered wrong.
-- Opening a branch that already holds a document, check the document and
-  call `applied` without applying it. The analyzer does not read the branch:
-  what it is told is there must be.
+- Opening a branch that already holds documents, tell the analyzer with
+  `landed` (above).
 - `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
   analyzer by shared reference. A clone made to preview a document can go.
   To define something from trees, call `check_trees` and then `applied`;

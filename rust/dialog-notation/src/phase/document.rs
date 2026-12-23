@@ -640,7 +640,9 @@ fn infer(
                     let earlier = prior
                         .claims(&claim.name)
                         .iter()
-                        .filter(|known| known.concept && known.the == claim.the)
+                        .filter(|known| {
+                            known.concept && known.the == claim.the && prior.answers_to(known)
+                        })
                         .find(|known| !alike(&known.value))
                         .map(|known| (known.name.clone(), known.form.clone(), known.value.clone()));
                     let unlike = heads

@@ -1308,11 +1308,25 @@ pub struct Relations {
     /// reads as its claim says while it is read, whatever is held of it
     /// ([`leave`](Self::leave)).
     leaving: Uncompared<BTreeSet<Concept>>,
+    /// Where the document being read is on the branch already, what it has
+    /// given so far ([`landed`](Self::landed)).
+    own: Uncompared<Option<Own>>,
+}
+
+/// What a document already on the branch gives, by what each is found by.
+#[derive(Clone, Debug, Default)]
+struct Own {
+    /// The claims it declares and its concepts infer.
+    claims: BTreeSet<Concept>,
+    /// The attributes it derives into.
+    derived: BTreeSet<String>,
+    /// The folds it answers.
+    folded: BTreeSet<String>,
 }
 
 /// What a document changed of the relations declared: what putting it in
 /// force ([`Relations::admit`]) changes of whatever is declared then.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Declared {
     /// By name, the claims the document took the place of, and the ones
     /// it gave.
@@ -1324,6 +1338,19 @@ pub(crate) struct Declared {
 }
 
 impl Declared {
+    /// Every name and attribute it declares or derives into.
+    #[cfg(feature = "repository")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        let claims = self
+            .claims
+            .values()
+            .flat_map(|(_, given)| given)
+            .flat_map(|claim| [claim.name.as_str(), claim.the.as_str()]);
+        claims
+            .chain(self.derived.keys().map(String::as_str))
+            .chain(self.folded.keys().map(String::as_str))
+    }
+
     /// Whether it changes no claim.
     pub(crate) fn claims_nothing(&self) -> bool {
         self.claims.is_empty()
@@ -1357,8 +1384,10 @@ impl Relations {
     /// apart from its own claimed the name for ([`admit`](Self::admit)).
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
         let claims = self.claims.get(&claim.name)?;
-        let replaced =
-            |known: &&Claim| known.same_signature(claim) || (claim.concept && known.concept);
+        let replaced = |known: &&Claim| {
+            self.answers_to(known)
+                && (known.same_signature(claim) || (claim.concept && known.concept))
+        };
         let mut replaced = claims.iter().filter(replaced);
         match replaced.clone().any(|known| known.the == claim.the) {
             true => None,
@@ -1389,6 +1418,16 @@ impl Relations {
     pub fn declare(&mut self, claim: Claim) {
         let name = claim.name.clone();
         let claims = self.claims.entry(name.clone()).or_default();
+        if let Some(own) = &mut self.own.0 {
+            // What other documents claimed the name for is covered.
+            own.claims.insert((name.clone(), claim.the.clone()));
+            claims.retain(|known| {
+                !(known.same_signature(&claim) || (claim.concept && known.concept))
+            });
+            claims.push(claim);
+            self.rechannel_name(&name);
+            return;
+        }
         // Several of one signature stand where documents read apart each
         // claimed the name ([`admit`](Self::admit)): of those, its own.
         let replaced =
@@ -1402,6 +1441,26 @@ impl Relations {
             None => claims.push(claim),
         }
         self.rechannel_name(&name);
+    }
+
+    /// Read the next document as one already on the branch. It was accepted
+    /// where it was written, knowing nothing of what other documents claim:
+    /// a claim of its own covers theirs while it is read, and what it is
+    /// said to give ([`declared_since`](Self::declared_since)) is all it
+    /// gives, whether another gives it too.
+    #[cfg(feature = "repository")]
+    pub(crate) fn landed(&mut self) {
+        self.own = Uncompared(Some(Own::default()));
+    }
+
+    /// Whether a claim of the document being read answers to `known`: to
+    /// every claim in force, or, of a document already on the branch, to
+    /// its own alone.
+    pub(crate) fn answers_to(&self, known: &Claim) -> bool {
+        self.own.as_ref().is_none_or(|own| {
+            own.claims
+                .contains(&(known.name.clone(), known.the.clone()))
+        })
     }
 
     /// Derive [`channels`](Self::channels) from the claims declared.
@@ -1465,6 +1524,13 @@ impl Relations {
     /// member typed where the other's is `any`, is declared alone; two
     /// that differ otherwise are both kept, as two claims of one name.
     pub(crate) fn infer(&mut self, inferred: Vec<Claim>) {
+        if let Some(own) = &mut self.own.0 {
+            own.claims.extend(
+                inferred
+                    .iter()
+                    .map(|claim| (claim.name.clone(), claim.the.clone())),
+            );
+        }
         for claim in &inferred {
             if let Some(claims) = self.claims.get_mut(&claim.name) {
                 claims.retain(|known| !known.concept);
@@ -1491,6 +1557,9 @@ impl Relations {
     /// no part of it.
     pub(crate) fn declared_since(mut self, before: &Relations) -> Declared {
         self.forget_transient();
+        if let Some(own) = self.own.0.take() {
+            return self.given(&own);
+        }
         let mut known = before.clone();
         known.forget_transient();
         let missing = |from: &[Claim], of: &[Claim]| -> Vec<Claim> {
@@ -1522,6 +1591,34 @@ impl Relations {
             claims,
             derived,
             folded,
+        }
+    }
+
+    /// What these relations declare that is `own`, a document's already on
+    /// the branch. It takes the place of nothing: what it covered while it
+    /// was read stands beside it.
+    fn given(self, own: &Own) -> Declared {
+        let claims = self
+            .claims
+            .into_iter()
+            .filter_map(|(name, mut claims)| {
+                claims.retain(|claim| own.claims.contains(&(name.clone(), claim.the.clone())));
+                (!claims.is_empty()).then_some((name, (Vec::new(), claims)))
+            })
+            .collect();
+        Declared {
+            claims,
+            derived: self
+                .derived
+                .0
+                .into_iter()
+                .filter(|(attribute, _)| own.derived.contains(attribute))
+                .collect(),
+            folded: self
+                .folded
+                .into_iter()
+                .filter(|(fold, _)| own.folded.contains(fold))
+                .collect(),
         }
     }
 
@@ -1656,7 +1753,10 @@ impl Relations {
             return None;
         }
         self.claims.values().flatten().find(|known| {
-            !known.concept && known.the == claim.the && known.cardinality != claim.cardinality
+            !known.concept
+                && known.the == claim.the
+                && known.cardinality != claim.cardinality
+                && self.answers_to(known)
         })
     }
 
@@ -1673,6 +1773,9 @@ impl Relations {
     /// Keep that a concept or a view of `name` derives into `attribute`,
     /// reading `reads`; the reads of each definition are kept, each once.
     pub(crate) fn derive(&mut self, attribute: String, name: String, reads: Vec<String>) {
+        if let Some(own) = &mut self.own.0 {
+            own.derived.insert(attribute.clone());
+        }
         let kept = self
             .derived
             .entry(attribute)
@@ -1681,6 +1784,11 @@ impl Relations {
             if !kept.1.contains(&read) {
                 kept.1.push(read);
             }
+        }
+        // Documents read together each add theirs to the others', round
+        // after round: in no order but one would they come to rest.
+        if self.own.0.is_some() {
+            kept.1.sort();
         }
     }
 
@@ -1733,6 +1841,9 @@ impl Relations {
     /// Answer a select reporting the fold of Dialog-DB's domain `fold`
     /// as the relation folded, `domain` and `name`.
     pub(crate) fn answer_fold(&mut self, fold: String, domain: String, name: String) {
+        if let Some(own) = &mut self.own.0 {
+            own.folded.insert(fold.clone());
+        }
         self.folded.insert(fold, (domain, name));
     }
 
