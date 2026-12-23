@@ -194,6 +194,9 @@ mod derived_constant_cost_tests;
 mod lazy_rows_tests;
 #[cfg(test)]
 mod optional_premise_tests;
+/// A relation and a collection's entry under its name, read alike.
+#[cfg(test)]
+mod relation_entry_tests;
 /// Concept fields that elect their claim, pinned as tests.
 #[cfg(test)]
 mod selective_tests;
