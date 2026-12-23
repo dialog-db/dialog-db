@@ -47,6 +47,9 @@ What this changes for you:
 - `dialog_query::type_system::Refinement` has a new public field, `among`: code
   that builds one by its fields has to name it. `Type::with_among` types a
   term by the entities it may be.
+- `Refinement::conforms` is a `Conformance`, which reads as the
+  `BTreeSet<ConceptRef>` it was and is collected from one. It is kept beside
+  the refinement, so a rule that lists nothing does not pay for the new field.
 
 Why: what a claim may declare, a read has to be able to name.
 

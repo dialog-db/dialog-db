@@ -34,6 +34,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter::from_fn;
+use std::ops::Deref;
 use std::sync::Arc;
 
 /// A bitfield over [`ValueType`] variants plus a `Nothing` bit:
@@ -466,8 +467,8 @@ pub struct Refinement {
     /// conjoins the target concept's premises on the field — while
     /// this set feeds inclusion ordering, demand covers, and
     /// diagnostics.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub conforms: BTreeSet<ConceptRef>,
+    #[serde(default, skip_serializing_if = "Conformance::is_unconstrained")]
+    pub conforms: Conformance,
     /// An interval a comparison predicate proved about the
     /// value. Carried as *information*, like `conforms`: enforcement
     /// stays with the comparison premise itself (whose literal-
@@ -497,6 +498,56 @@ pub struct Refinement {
     /// Shared, since a plan clones its types with its terms.
     #[serde(skip)]
     pub among: Option<Arc<BTreeSet<Entity>>>,
+}
+
+/// The concepts a value's entity must conform to
+/// ([`Refinement::conforms`]), read as the set it holds.
+///
+/// A plan moves a refinement with each term it types, and few name a
+/// concept: the set is kept beside the refinement rather than in it, and
+/// an empty one is always `None`, so equal sets are equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize), serde(into = "BTreeSet<ConceptRef>"))]
+#[serde(from = "BTreeSet<ConceptRef>")]
+pub struct Conformance(Option<Box<BTreeSet<ConceptRef>>>);
+
+impl Conformance {
+    /// Adds `concept` to the concepts conformed to.
+    fn insert(&mut self, concept: ConceptRef) {
+        self.0.get_or_insert_default().insert(concept);
+    }
+
+    #[cfg(test)]
+    fn is_unconstrained(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl Deref for Conformance {
+    type Target = BTreeSet<ConceptRef>;
+
+    fn deref(&self) -> &BTreeSet<ConceptRef> {
+        static NONE: BTreeSet<ConceptRef> = BTreeSet::new();
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl From<BTreeSet<ConceptRef>> for Conformance {
+    fn from(concepts: BTreeSet<ConceptRef>) -> Self {
+        Self((!concepts.is_empty()).then(|| Box::new(concepts)))
+    }
+}
+
+impl From<Conformance> for BTreeSet<ConceptRef> {
+    fn from(conformance: Conformance) -> Self {
+        conformance.0.map(|concepts| *concepts).unwrap_or_default()
+    }
+}
+
+impl FromIterator<ConceptRef> for Conformance {
+    fn from_iter<I: IntoIterator<Item = ConceptRef>>(concepts: I) -> Self {
+        concepts.into_iter().collect::<BTreeSet<_>>().into()
+    }
 }
 
 /// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
@@ -919,7 +970,7 @@ impl Refinement {
             }
             _ => None,
         };
-        let conforms: BTreeSet<ConceptRef> = self
+        let conforms = self
             .conforms
             .intersection(&other.conforms)
             .cloned()
@@ -1063,7 +1114,7 @@ impl Display for Refinement {
             }
             separate = true;
         }
-        for concept in &self.conforms {
+        for concept in self.conforms.iter() {
             if separate {
                 write!(f, " & ")?;
             }
@@ -2043,6 +2094,15 @@ mod tests {
         );
         assert_eq!(o(ValueType::String).as_value_type(), None);
         assert_eq!(Type::from(Primitive::NUMERIC).as_value_type(), None);
+    }
+
+    /// A refinement stays within seven words. Each term a plan moves
+    /// holds one inline, so one constraint more, put beside the others,
+    /// would be paid by the rules that do not use it.
+    #[cfg(target_pointer_width = "64")]
+    #[dialog_common::test]
+    fn it_keeps_a_refinement_within_seven_words() {
+        assert!(size_of::<Refinement>() <= 56);
     }
 
     /// `with_prefix` narrows membership to the TEXTUAL kinds and
