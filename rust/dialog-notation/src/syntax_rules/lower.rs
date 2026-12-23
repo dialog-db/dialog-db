@@ -9,26 +9,43 @@
 //!   (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))
 //! ```
 //!
-//! Nothing in it says how a form is kept. A form is kept as facts of
-//! its entity: the word it applies, under [`OPERATOR`], the value its
-//! tree is kept as ([`Syntax::value`]), under [`VALUE`], and the name of
-//! each of its named parts, under [`KEY`]. Lowering
-//! writes the pattern as what it says of that value:
+//! Nothing in it says how a form is kept, and how it is kept is not as
+//! any other fact is: a form is a tree the driver holds, and each
+//! pattern of the form's word reads it once, outside the engine. What
+//! is kept of the form is what the rest of a rule reads, as facts:
 //!
-//! - the word the pattern applies is a premise of its own, read by the
-//!   index, so that a rule looks at the forms of its word alone;
-//! - the parts of the form are a pattern over the value, a record for a
-//!   node, a list for its parts in order;
-//! - a member of a set, and an entry of a map, is a premise of the
-//!   engine's `collection/member` over the entries the value keeps;
-//! - a template is the value its form is kept as, built from what the
-//!   premises bind; a variable only the templates name is the node of a
-//!   variable that says it is the expansion's own ([`FRESH`]).
+//! - that the form fits a pattern ([`Pattern::fits`]);
+//! - the part each variable of the pattern took, where a premise or a
+//!   conclusion of the rule's own reads it ([`Pattern::part`]), as the
+//!   value its tree is kept as ([`Syntax::value`]): one fact for each
+//!   member of a set the pattern names one member of;
+//! - each way the form fits, an entity the parts are facts of, where a
+//!   pattern that fits in several ways binds several things that have to
+//!   be told together ([`Pattern::way`]).
 //!
-//! What a rule concludes about a form by one of the notation's own
-//! relations ([`Conclusion`]) is concluded with the name of the rule,
-//! `{:rule "name" :is value}`, so that what two rules conclude can be
-//! told from what one rule concludes twice.
+//! So a premise that reads a form is lowered to reads of those facts,
+//! and no rule takes the value of a whole form apart. A pattern two
+//! rules write the same and read the same is kept once ([`Pattern::id`]).
+//!
+//! A template of what a rule concludes about a form by one of the
+//! notation's own relations ([`Conclusion`]) is not built by the engine
+//! either. Nothing reads those relations but the driver, so the rule
+//! concludes what fills the template, `{:rule "name" :by "template" :is
+//! [values]}`, and the driver fills it as a tree ([`Head`]). A variable
+//! that is a part a pattern took and that only such templates name
+//! beside it is not kept at all: the driver reads it from the form
+//! again. The name of the rule tells what two rules conclude from what
+//! one rule concludes twice.
+//!
+//! A template of a relation of the author's own is the value its form
+//! is kept as, built by the engine from what the premises bind, as
+//! before: a variable only the templates name is the node of a variable
+//! that says it is the expansion's own ([`FRESH`]).
+//!
+//! The pattern is still written as what it says of a form's value, a
+//! record for a node and a list for its parts in order, to say what
+//! each variable holds and to refuse what cannot be said; that writing
+//! is not part of the rule.
 //!
 //! What cannot be said so yet is refused, naming what it is and saying
 //! that it is not yet supported on the engine. Nothing is lowered to a
@@ -47,31 +64,9 @@ use crate::syntax::{Parameters, Syntax};
 /// The relation an author reads the form a rule is about by.
 pub const FORM: &str = "syntax/form";
 
-/// The relation the word a form applies is kept under, as text.
-pub const OPERATOR: &str = "syntax-form/operator";
-
-/// The relation the value a form's tree is kept as is kept under.
-pub const VALUE: &str = "syntax-form/value";
-
-/// The relation each name of a named part of a form is kept under, as
-/// text: `(app/do {:effect … :when …})` has the keys `effect` and
-/// `when`. A rule that takes a form which leaves a key out says so by
-/// it, since the engine negates one premise and a pattern over the value
-/// is several.
-pub const KEY: &str = "syntax-form/key*";
-
-/// The attribute the facts of [`KEY`] are kept under.
-pub const KEY_ATTRIBUTE: &str = "syntax.form/key";
-
 /// The layer the facts of a form are held in while the rules are asked
 /// about it: a store in memory, read as the session's own layer.
 pub const LAYER: &str = "session";
-
-/// The attribute the facts of [`OPERATOR`] are kept under.
-pub const OPERATOR_ATTRIBUTE: &str = "syntax.form/operator";
-
-/// The attribute the facts of [`VALUE`] are kept under.
-pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 
 /// The relation a form is said to fit a pattern by, the pattern as text:
 /// what a rule that leaves a shape to another, `(unless (?f :syntax/form
@@ -85,9 +80,6 @@ pub const FITS: &str = "syntax-rule/fits*";
 /// concludes about a form, each with the name of the rule that concluded
 /// it.
 pub const CLAIMS: &str = r#"
-(claim (:syntax-form/operator text) :syntax.form/operator)
-(claim (:syntax-form/value any) :syntax.form/value)
-(claim (:syntax-form/key* text) :syntax.form/key)
 (claim (:syntax-rule/fits* text) :syntax.rule/fits)
 (claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
 (claim (:syntax-rule/claim* any) :syntax.rule/claim)
@@ -203,7 +195,7 @@ fn rewrite(conclusion: &Syntax) -> Error {
 
 /// Whether `node` is `...`, which stands before what takes the parts
 /// not named.
-fn dots(node: &Syntax) -> bool {
+pub(super) fn dots(node: &Syntax) -> bool {
     matches!(node, Syntax::Reference(name) if name == REST)
 }
 
@@ -237,7 +229,7 @@ fn quoted(node: &Syntax) -> bool {
 
 /// Whether `node` says one tree: no variable takes a part of it, and no
 /// `...` takes several. A blank of a template is the blank it writes.
-fn fixed(node: &Syntax, blank: bool) -> bool {
+pub(super) fn fixed(node: &Syntax, blank: bool) -> bool {
     match node {
         Syntax::Variable(_) => false,
         Syntax::Blank => blank,
@@ -331,7 +323,7 @@ fn run<'a>(parts: Vec<&'a Syntax>, of: &Syntax) -> Result<Run<'a>, Error> {
 /// `...`, `(app/do {:effect ?e ... ?keys})`: the reader leaves it a
 /// struct, and it says the named parts of a call, as the reader makes
 /// of a struct that says no `...`.
-fn struct_call(operand: &Parameters) -> Option<&[(Syntax, Syntax)]> {
+pub(super) fn struct_call(operand: &Parameters) -> Option<&[(Syntax, Syntax)]> {
     let ([fields @ Syntax::Map(entries)], true) =
         (operand.items.as_slice(), operand.terms.is_empty())
     else {
@@ -572,6 +564,140 @@ pub struct Lowered {
     /// The ordinary rules it is, each a `deduce` the notation checks and
     /// compiles as any rule.
     pub rules: Vec<Syntax>,
+    /// The patterns its rules read a form by, each kept as facts of the
+    /// forms that fit it.
+    pub patterns: Vec<Pattern>,
+    /// The templates of what it concludes about a form by the
+    /// notation's own relations, each filled from what its rule
+    /// concludes.
+    pub heads: Vec<Head>,
+}
+
+/// A pattern a rule reads a form by, and how the forms that fit it are
+/// kept: see the [module](self).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    /// What names it: the relations its facts are kept under are named
+    /// by it. It is of the reference of everything else here, so the
+    /// same pattern read the same way by two rules is kept once.
+    pub id: String,
+    /// The word it applies.
+    pub word: String,
+    /// The pattern, as its rule writes it after the backtick.
+    pub tree: Syntax,
+    /// The named parts a form that fits it leaves out.
+    pub absent: Vec<String>,
+    /// The variables whose parts are kept as facts, in the order of
+    /// their relations: the ones the rest of the rule reads.
+    pub kept: Vec<String>,
+    /// Whether each way a form fits is kept as an entity of its own,
+    /// which the parts are facts of; otherwise they are facts of the
+    /// form.
+    pub each: bool,
+}
+
+impl Pattern {
+    /// The relation that says a form fits, where no variable is kept
+    /// and no way of fitting is told from another.
+    pub fn fits(&self) -> String {
+        format!("syntax-match/{}", self.id)
+    }
+
+    /// The relation each way a form fits is kept under, where each is
+    /// an entity of its own.
+    pub fn way(&self) -> String {
+        format!("syntax-match.{}/way*", self.id)
+    }
+
+    /// The relation what the kept variable number `at` took is kept
+    /// under.
+    pub fn part(&self, at: usize) -> String {
+        format!("syntax-match.{}/v{at}*", self.id)
+    }
+
+    /// The attribute the facts of the relation `relation` of this are
+    /// kept under.
+    pub fn attribute(relation: &str) -> String {
+        relation
+            .trim_end_matches('*')
+            .replacen("syntax-match", "syntax.match", 1)
+    }
+
+    /// The claims of the relations its facts are kept under.
+    pub fn claims(&self) -> Vec<String> {
+        let claim = |relation: String, kind: &str| {
+            format!(
+                "(claim (:{relation} {kind}) :{})",
+                Pattern::attribute(&relation)
+            )
+        };
+        let mut claims = Vec::new();
+        match (self.each, self.kept.is_empty()) {
+            (true, _) => claims.push(claim(self.way(), "entity")),
+            (false, true) => claims.push(claim(self.fits(), "boolean")),
+            (false, false) => {}
+        }
+        for at in 0..self.kept.len() {
+            claims.push(claim(self.part(at), "any"));
+        }
+        claims
+    }
+}
+
+/// The template of a conclusion about a form by one of the notation's
+/// own relations, and what fills it: see the [module](self).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    /// What names it in what its rule concludes, under `by`.
+    pub key: String,
+    /// The template, as its rule writes it after the backtick.
+    pub template: Syntax,
+    /// The variables the rule concludes the values of, under `is`, in
+    /// that order.
+    pub concluded: Vec<String>,
+    /// The variables that are parts a pattern took, each with its
+    /// pattern: they are read from the form again and never concluded.
+    pub carried: Vec<(String, String)>,
+    /// The patterns of [`Head::carried`] whose way of fitting the rule
+    /// concludes, under `of`, in that order.
+    pub ways: Vec<String>,
+}
+
+/// A name of the reference of `said`, after `letter`: twelve digits.
+fn named_by(letter: char, said: String) -> String {
+    let reference = Value::String(said).reference();
+    let digits: String = reference.as_bytes()[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{letter}{digits}")
+}
+
+/// Whether a pattern may fit one form in several ways: it names one
+/// member of a set, or one entry of a map, and lets the others be.
+fn choosy(pattern: &Syntax) -> bool {
+    match pattern {
+        Syntax::Application(operator, operand) => {
+            choosy(operator)
+                || operand.items.iter().any(choosy)
+                || operand.terms.values().any(choosy)
+        }
+        Syntax::Map(entries) => {
+            let named = match crate::select::is_set(pattern) {
+                true => entries
+                    .iter()
+                    .position(|(_, member)| dots(member))
+                    .is_some_and(|at| at > 0),
+                false => entries.iter().any(|(key, _)| dots(key)) && entries.len() > 1,
+            };
+            named
+                || entries
+                    .iter()
+                    .any(|(key, value)| choosy(key) || choosy(value))
+        }
+        Syntax::Tuple(items) => items.iter().any(choosy),
+        _ => false,
+    }
 }
 
 impl Lowered {
@@ -597,9 +723,13 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut words = Vec::new();
     let mut concludes = Vec::new();
     let mut rules = Vec::new();
+    let mut patterns = Vec::new();
+    let mut heads = Vec::new();
     for variant in variants(&rule.core)? {
         let mut lowering = Lowering::of(&variant.core);
         let made = lowering.rule(&variant, &rule.name, survey)?;
+        patterns.append(&mut lowering.patterns);
+        heads.append(&mut lowering.heads);
         for word in lowering.words {
             if !words.contains(&word) {
                 words.push(word);
@@ -617,6 +747,8 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
         words,
         concludes,
         rules,
+        patterns,
+        heads,
     })
 }
 
@@ -816,6 +948,18 @@ struct Lowering {
     uses: BTreeMap<String, usize>,
     /// How often the templates of its conclusions name each variable.
     templated: BTreeMap<String, usize>,
+    /// How often the templates of what it concludes by the notation's
+    /// own relations name each variable: those are filled outside the
+    /// engine.
+    filled: BTreeMap<String, usize>,
+    /// The variables that are parts a pattern took and that only such
+    /// templates name beside it, each with its pattern.
+    carried: BTreeMap<String, String>,
+    /// The variable that holds the way a form fits, for each pattern
+    /// that keeps one.
+    ways: BTreeMap<String, Syntax>,
+    patterns: Vec<Pattern>,
+    heads: Vec<Head>,
     holds: BTreeMap<String, Holds>,
     /// The premises the patterns add beside the pattern over the value.
     added: Vec<Syntax>,
@@ -834,6 +978,7 @@ impl Lowering {
             *uses.entry(name.clone()).or_default() += 1;
         }
         let mut templated: BTreeMap<String, usize> = BTreeMap::new();
+        let mut filled: BTreeMap<String, usize> = BTreeMap::new();
         for member in &rule.assert {
             let mut inside = Vec::new();
             if let Some(template) = member
@@ -844,7 +989,13 @@ impl Lowering {
             {
                 template.variables(&mut inside);
             }
+            let own = phase::fact_parts(&member.form)
+                .and_then(|(_, relation, _)| relation.as_label())
+                .is_some_and(|label| Conclusion::of(label).is_some());
             for name in inside {
+                if own {
+                    *filled.entry(name.clone()).or_default() += 1;
+                }
                 *templated.entry(name).or_default() += 1;
             }
         }
@@ -852,6 +1003,11 @@ impl Lowering {
             taken: named.into_iter().collect(),
             uses,
             templated,
+            filled,
+            carried: BTreeMap::new(),
+            ways: BTreeMap::new(),
+            patterns: Vec::new(),
+            heads: Vec::new(),
             holds: BTreeMap::new(),
             added: Vec::new(),
             words: Vec::new(),
@@ -933,20 +1089,77 @@ impl Lowering {
             if !self.words.iter().any(|known| known == word) {
                 self.words.push(word.to_string());
             }
-            let applies = fact(
-                subject,
-                OPERATOR,
-                Syntax::Constant(Value::String(word.to_string())),
-            );
-            let operand = self.operand(operand, true)?;
-            let shaped = fact(subject, VALUE, record(vec![("operand", operand)], None));
-            for read in [applies, shaped] {
+            // The pattern is checked as what it says of a form's
+            // value, which says what each variable holds and refuses
+            // what cannot be said. The form is read by it outside the
+            // engine, and the rule reads what is kept of that.
+            self.operand(operand, true)?;
+            self.added.clear();
+            let mut inside = Vec::new();
+            pattern.variables(&mut inside);
+            let mut kept: Vec<String> = Vec::new();
+            let mut carried: Vec<String> = Vec::new();
+            for name in &inside {
+                if kept.contains(name) || carried.contains(name) {
+                    continue;
+                }
+                let here = inside.iter().filter(|other| *other == name).count();
+                let filled = self.filled.get(name).copied().unwrap_or(0);
+                if self.uses.get(name).copied().unwrap_or(0) > here + filled {
+                    kept.push(name.clone());
+                } else if filled > 0 {
+                    carried.push(name.clone());
+                }
+            }
+            let absent: Vec<String> = variant
+                .absent
+                .iter()
+                .filter(|(of, _)| of == subject)
+                .map(|(_, key)| key.clone())
+                .collect();
+            let each = choosy(pattern) && kept.len() + usize::from(!carried.is_empty()) > 1;
+            let said = Pattern {
+                id: named_by('p', format!("{pattern}\n{absent:?}\n{kept:?}\n{each}")),
+                word: word.to_string(),
+                tree: pattern.clone(),
+                absent,
+                kept,
+                each,
+            };
+            let mut reads = Vec::new();
+            let holder = match said.each {
+                true => {
+                    let way = self.fresh("way");
+                    reads.push(fact(subject, &said.way(), way.clone()));
+                    self.ways.insert(said.id.clone(), way.clone());
+                    way
+                }
+                false => subject.clone(),
+            };
+            if !said.each && said.kept.is_empty() {
+                reads.push(fact(
+                    subject,
+                    &said.fits(),
+                    Syntax::Constant(Value::Boolean(true)),
+                ));
+            }
+            for (at, name) in said.kept.iter().enumerate() {
+                reads.push(fact(
+                    &holder,
+                    &said.part(at),
+                    Syntax::Variable(name.clone()),
+                ));
+            }
+            for read in reads {
                 premises.push(match folds {
                     true => placed(&read, session.clone()),
                     false => read,
                 });
             }
-            premises.append(&mut self.added);
+            for name in carried {
+                self.carried.insert(name, said.id.clone());
+            }
+            self.patterns.push(said);
         }
         // Then the premises that are no pattern, as written.
         for member in &rule.when {
@@ -1026,7 +1239,9 @@ impl Lowering {
                         ..Core::new(Kind::Deduce)
                     };
                     for variant in variants(&helper)? {
-                        fitting.extend(Lowering::of(&variant.core).rule(&variant, name, survey)?);
+                        let mut shape = Lowering::of(&variant.core);
+                        fitting.extend(shape.rule(&variant, name, survey)?);
+                        self.patterns.append(&mut shape.patterns);
                     }
                     match folds {
                         true => placed(&fits, session.clone()),
@@ -1036,18 +1251,6 @@ impl Lowering {
                 None => self.negated(&member.form, survey, folds)?,
             };
             premises.push(phase::apply("unless", vec![negated]));
-        }
-        // A key left out of the form: the rule takes no form that has
-        // it.
-        for (subject, key) in &variant.absent {
-            let has = fact(subject, KEY, Syntax::Constant(Value::String(key.clone())));
-            premises.push(phase::apply(
-                "unless",
-                vec![match folds {
-                    true => placed(&has, session.clone()),
-                    false => has,
-                }],
-            ));
         }
         let mut rules = Vec::new();
         for member in &rule.assert {
@@ -1157,7 +1360,8 @@ impl Lowering {
                 "{conclusion}: a conclusion that names a layer"
             )));
         }
-        let value = match held(written) {
+        let template = held(written);
+        let value = match template {
             Some(template) => self.template(template)?,
             None if quoted(written) => {
                 return Err(unsupported(format!(
@@ -1174,17 +1378,70 @@ impl Lowering {
                 if !self.concludes.contains(&conclusion) {
                     self.concludes.push(conclusion);
                 }
-                Ok(fact(
-                    subject,
-                    conclusion.concluded(),
-                    record(
-                        vec![
-                            ("rule", Syntax::Constant(Value::String(name.to_string()))),
-                            ("is", value),
-                        ],
-                        None,
+                let rule = Syntax::Constant(Value::String(name.to_string()));
+                let Some(template) = template else {
+                    return Ok(fact(
+                        subject,
+                        conclusion.concluded(),
+                        record(vec![("rule", rule), ("is", value)], None),
+                    ));
+                };
+                // A template is filled outside the engine: the rule
+                // concludes what fills it.
+                let mut inside = Vec::new();
+                template.variables(&mut inside);
+                let mut head = Head {
+                    key: String::new(),
+                    template: template.clone(),
+                    concluded: Vec::new(),
+                    carried: Vec::new(),
+                    ways: Vec::new(),
+                };
+                for name in inside {
+                    if let Some(pattern) = self.carried.get(&name) {
+                        if !head.carried.iter().any(|(held, _)| *held == name) {
+                            head.carried.push((name, pattern.clone()));
+                        }
+                        if self.ways.contains_key(pattern) && !head.ways.contains(pattern) {
+                            head.ways.push(pattern.clone());
+                        }
+                    } else if self.holds.contains_key(&name) && !head.concluded.contains(&name) {
+                        head.concluded.push(name);
+                    }
+                }
+                head.key = named_by(
+                    'h',
+                    format!(
+                        "{name}\n{template}\n{:?}\n{:?}\n{:?}",
+                        head.concluded, head.carried, head.ways
                     ),
-                ))
+                );
+                let mut fields = vec![
+                    ("rule", rule),
+                    ("by", Syntax::Constant(Value::String(head.key.clone()))),
+                    (
+                        "is",
+                        Syntax::Tuple(
+                            head.concluded
+                                .iter()
+                                .map(|name| Syntax::Variable(name.clone()))
+                                .collect(),
+                        ),
+                    ),
+                ];
+                if !head.ways.is_empty() {
+                    fields.push((
+                        "of",
+                        Syntax::Tuple(
+                            head.ways
+                                .iter()
+                                .map(|pattern| self.ways[pattern].clone())
+                                .collect(),
+                        ),
+                    ));
+                }
+                self.heads.push(head);
+                Ok(fact(subject, conclusion.concluded(), record(fields, None)))
             }
             None => Ok(fact(subject, label, value)),
         }
