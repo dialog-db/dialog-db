@@ -1471,8 +1471,6 @@ impl DeductiveRule {
         // The rule's own operands that stand for a concept field, under
         // either name: these are never captured variables.
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
-        // The concept's layer variables its fields are read in.
-        let mut layers: BTreeSet<String> = BTreeSet::new();
         // The head fields a concept field stands for already.
         let mut paired: BTreeSet<&str> = BTreeSet::new();
         let heads: Vec<(&str, &ConceptFieldDescriptor, Reach)> = self
@@ -1500,8 +1498,10 @@ impl DeductiveRule {
             }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
-            // nothing for, which the rule's body never yields.
-            if field.is_optional() || head.is_optional() {
+            // nothing for, which the rule's body never yields. Nor does the
+            // body say which layer a row lies in, so a field naming one
+            // layer is not its answer either.
+            if field.is_optional() || head.is_optional() || field.descriptor().layer().is_some() {
                 return Ok(None);
             }
             shared.push(name);
@@ -1515,27 +1515,6 @@ impl DeductiveRule {
                     map.insert(The::key_operand(mine), The::key_operand(name));
                 }
             }
-            // A concept field read in a variable layer is derived into
-            // the layer the rule's head writes it into: the head's layer
-            // variable is the concept's. Any other layer the concept
-            // names (a constant one, or a variable the head writes no
-            // layer into, or one the head's value is) is not a renaming,
-            // so the rule is not the concept's exact evaluation.
-            if let Some(layer) = field.descriptor().layer() {
-                let (Some(theirs), Some(mine)) =
-                    (layer.name(), head.descriptor().layer().and_then(Term::name))
-                else {
-                    return Ok(None);
-                };
-                if map.get(mine).is_some_and(|known| known != theirs) || kept.contains(mine) {
-                    return Ok(None);
-                }
-                kept.insert(mine.to_string());
-                layers.insert(theirs.to_string());
-                if mine != theirs {
-                    map.insert(mine.to_string(), theirs.to_string());
-                }
-            }
         }
         if shared.is_empty() {
             return Ok(None);
@@ -1543,8 +1522,7 @@ impl DeductiveRule {
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
         for variable in &taken {
-            if (targets.contains(variable) || layers.contains(variable)) && !kept.contains(variable)
-            {
+            if targets.contains(variable) && !kept.contains(variable) {
                 let fresh = fresh_name(variable, &taken, &map);
                 map.insert(variable.clone(), fresh);
             }
