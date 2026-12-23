@@ -12,8 +12,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
+    Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, FactStream, FactView, LayerIndex, Layered,
+    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement,
     sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -2696,6 +2696,24 @@ impl<'a> QueryEnv<'a> {
             // rule set assembled from it depends on.
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
+        }
+        // The facts of the relation are read once its rules are known,
+        // whatever they are, so the blocks they start and end in are asked
+        // for beside the rules and not a round trip after them.
+        if let Some(the) = key
+            .as_str()
+            .strip_prefix("on:")
+            .and_then(|the| the.parse::<CorpusRelation>().ok())
+        {
+            Provider::<Preload>::execute(
+                self,
+                PreloadRequest {
+                    selector: Selector::new().the(the),
+                    extent: Extent::Edges,
+                    likelihood: Likelihood::Likely,
+                },
+            )
+            .await;
         }
         // Nothing of any other rule is asked for: a branch may hold
         // thousands no read here reaches, and a replica fetches on demand,

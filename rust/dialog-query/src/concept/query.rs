@@ -42,8 +42,11 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use dialog_corpus::{
+    Entity, Extent, LayerId, Likelihood, Preload, PreloadRequest, Selector, encode_value_owned,
+    memory_layer,
+};
+use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut, poll, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -923,7 +926,20 @@ impl ConceptQuery {
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            let rules = {
+                let asked = Provider::<SelectRules>::execute(env, query.predicate.clone());
+                pin_mut!(asked);
+                // Where the rules are not at hand, what the read names of
+                // its own facts is asked for while they arrive: it reads
+                // those facts whatever the rules are.
+                match poll!(asked.as_mut()) {
+                    Poll::Ready(rules) => rules,
+                    Poll::Pending => {
+                        query.foretell(&first, env).await;
+                        asked.await
+                    }
+                }?
+            };
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -2154,6 +2170,42 @@ impl ConceptQuery {
                 exact_fields,
                 unseeded,
             }))
+        }
+    }
+
+    /// Hint the facts this read of `row` names by their entity or their
+    /// value: a short range each, read whatever rules derive the concept.
+    /// A field it names neither of is left to whoever resolves its rules,
+    /// who knows the relations they reach.
+    async fn foretell<Env: Provider<Preload>>(&self, row: &Match, env: &Env) {
+        let named = |field: &str| {
+            let term = self.terms.get(field)?;
+            row.lookup(term).ok()?.content().ok()
+        };
+        let of = match named("this") {
+            Some(Value::Entity(of)) => Some(of),
+            _ => None,
+        };
+        for (name, field) in self.predicate.with().iter() {
+            let Some(the) = field.the().attribute() else {
+                continue;
+            };
+            let selector = Selector::new().the(the);
+            let selector = match (&of, named(name)) {
+                (Some(of), _) => selector.of(of.clone()),
+                // A number is stored in more than one way, which its scan
+                // reads as a range.
+                (None, Some(is)) if !is.data_type().is_number() => selector.is(is),
+                _ => continue,
+            };
+            let hint = PreloadRequest {
+                selector,
+                extent: Extent::Whole,
+                likelihood: Likelihood::Likely,
+            };
+            if !Provider::<Preload>::execute(env, hint).await {
+                return;
+            }
         }
     }
 

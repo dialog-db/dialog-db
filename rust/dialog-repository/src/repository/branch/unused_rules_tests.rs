@@ -534,7 +534,8 @@ async fn brought<'a, S: PeerSpace>(
     let cache = branch.rule_cache();
     let queue = Provider::<Speculation>::execute(env, ()).await;
     let mut hinted = Vec::new();
-    while let Some((hint, _)) = queue.next(true, true) {
+    while let Some(request) = queue.next(true, true) {
+        let hint = request.selector;
         if let Some(attribute) = hint.attribute()
             && attribute.to_string().starts_with("dialog.rule/")
             && hint.entity().is_none()
@@ -724,18 +725,19 @@ impl Origin {
     }
 }
 
-/// The rules a cold read of a stack looks up are looked up in its durable
-/// layers together, not in each in turn: over three layers they take the
-/// round trips they take over one, fetching ahead or on demand only.
-///
-/// The facts are still read a layer after another, and each layer more is
-/// a round for them.
+/// A cold read of a stack looks rules up in its durable layers together,
+/// and reads the first facts of each together: over three layers it takes
+/// the round trips it takes over one, two and then two for each rule on the
+/// way to a stored relation, fetching ahead or on demand only.
 #[dialog_common::test]
-async fn it_looks_rules_up_in_every_layer_at_once() -> Result<()> {
+async fn it_reads_every_layer_at_once() -> Result<()> {
     let one = Origin::layered(&LAYERS[..1]).await?;
     let three = Origin::layered(&LAYERS).await?;
-    let for_the_facts = LAYERS.len() as u64 - 1;
-    for the in ["plain/name".to_string(), link(1), link(CHAIN)] {
+    for (the, expected) in [
+        ("plain/name".to_string(), 2),
+        (link(1), 4),
+        (link(CHAIN), 6),
+    ] {
         for ahead in [false, true] {
             let mut rounds = Vec::new();
             for origin in [&one, &three] {
@@ -751,15 +753,18 @@ async fn it_looks_rules_up_in_every_layer_at_once() -> Result<()> {
                     .try_vec()
                     .await?;
                 assert_eq!(rows.len(), 40, "fixture: {the} answers a row an entity");
+                eprintln!(
+                    "SAY {the} {ahead} {} rounds {} blocks",
+                    env.rounds(),
+                    env.fetched().len()
+                );
                 rounds.push(env.rounds());
             }
-            assert!(rounds[0] > 0, "fixture: a cold read of {the} fetches");
             assert_eq!(
-                rounds[1],
-                rounds[0] + for_the_facts,
-                "the rounds of a cold read of {the} over three layers, beside {} over one, \
-                 fetching ahead: {ahead}",
-                rounds[0]
+                rounds,
+                [expected, expected],
+                "the rounds of a cold read of {the} over one layer and over three, \
+                 fetching ahead: {ahead}"
             );
         }
     }

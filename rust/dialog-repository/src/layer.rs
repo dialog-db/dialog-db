@@ -27,8 +27,10 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::future::poll_fn;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::task::Poll;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
@@ -249,17 +251,7 @@ where
         // (the pre-view code re-encoded each head's value once per
         // competing stream per yielded item; the peekable-based merge
         // after it still cloned the winning key on every beat).
-        let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
-        for stream in &mut streams {
-            heads.push(match stream.next().await {
-                None => None,
-                Some(row) => {
-                    let view = row?;
-                    let key = keys.of(&view, &manifest)?;
-                    Some((key, view))
-                }
-            });
-        }
+        let mut heads = first_heads(&mut streams, keys, &manifest).await?;
 
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
@@ -312,6 +304,73 @@ where
                 yield emit(view, idx);
             }
         }
+    }
+}
+
+/// The first row of each of `streams`, with its sort key, `None` for one
+/// that has none. A merge yields nothing before it holds all of them, so
+/// they are asked for together: over layers that are not local, the merge
+/// waits as long as the slowest of them takes, not for one after another.
+///
+/// When some fail, the error is that of the earliest of them in the order
+/// of `streams`, whichever arrives first.
+async fn first_heads(
+    streams: &mut [FactStream<'_>],
+    keys: MergeKeys,
+    manifest: &Manifest,
+) -> Result<Vec<Option<(SortKey, FactView)>>, DialogCorpusError> {
+    let mut heads: Vec<Option<(SortKey, FactView)>> = Vec::with_capacity(streams.len());
+    // The streams that have not answered yet, in order. Empty, and never
+    // allocated, where every one is local.
+    let mut waiting: Vec<usize> = Vec::new();
+    let mut failed: Option<(usize, DialogCorpusError)> = None;
+    let mut asked = false;
+    let count = streams.len();
+    poll_fn(|context| {
+        let mut ask = |index: usize, heads: &mut Vec<Option<(SortKey, FactView)>>| {
+            let Poll::Ready(row) = streams[index].poll_next_unpin(context) else {
+                return false;
+            };
+            let head = row.transpose().and_then(|row| {
+                row.map(|view| Ok((keys.of(&view, manifest)?, view)))
+                    .transpose()
+            });
+            match head {
+                Ok(head) => heads[index] = head,
+                Err(error) if failed.as_ref().is_none_or(|(first, _)| index < *first) => {
+                    failed = Some((index, error));
+                }
+                Err(_) => {}
+            }
+            true
+        };
+        if asked {
+            waiting.retain(|index| !ask(*index, &mut heads));
+        } else {
+            asked = true;
+            for index in 0..count {
+                heads.push(None);
+                if !ask(index, &mut heads) {
+                    waiting.push(index);
+                }
+            }
+        }
+        // An error is the answer once no earlier stream can still fail.
+        let settled = match (&failed, waiting.first()) {
+            (_, None) => true,
+            (Some((first, _)), Some(earliest)) => first < earliest,
+            (None, Some(_)) => false,
+        };
+        if settled {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    match failed {
+        Some((_, error)) => Err(error),
+        None => Ok(heads),
     }
 }
 

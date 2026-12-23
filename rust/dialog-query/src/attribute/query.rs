@@ -19,7 +19,7 @@ use async_stream::try_stream;
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Likelihood, Preload, PreloadRequest, Selector};
+use dialog_corpus::{Extent, Likelihood, Preload, PreloadRequest, Selector};
 use futures_util::StreamExt as _;
 
 use crate::selection::{Match, Selection};
@@ -83,6 +83,7 @@ where
                         env,
                         PreloadRequest {
                             selector,
+                            extent: Extent::Whole,
                             likelihood: Likelihood::Likely,
                         },
                     )
