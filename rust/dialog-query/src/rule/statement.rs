@@ -27,7 +27,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::is_rule_storage;
+use dialog_corpus::tree::{is_rule_storage, is_source_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -381,7 +381,11 @@ fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
 /// beside it, [`dialog_corpus::tree::RULE_STORAGE`]), written as the
 /// engine's own ([`Update::record`]): what an upgrade or a `(retract
 /// rule:…)` withdraws one fact at a time, having read it from a branch.
-/// A fact under any other attribute is written as an application's, so a
+/// A fact of a rule's source map
+/// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
+/// own too, but asserted as an application's: no rule a commit installs
+/// carries a map, so a map asserted one fact at a time is no rule's. A
+/// fact under any other attribute is written as an application's, so a
 /// commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
@@ -403,7 +407,7 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) || is_source_storage(self.the.as_str()) {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
@@ -416,8 +420,11 @@ impl Statement for RuleFact {
 /// resolution looks the rule up by, the `conclusion` concept it was
 /// written against, the `source` body, and the `reads` reverse index
 /// over the body's attributes that lets commit-time dispatch close its
-/// trigger footprint over derivation. Retracting the same rule erases
-/// those facts, uninstalling it.
+/// trigger footprint over derivation. Beside them, the rule's source
+/// map, where it has one ([`SourceMap`](crate::rule::source::SourceMap)):
+/// its variables as its author wrote them, one `dialog.source/names` fact
+/// on the rule's own entity that is no part of the rule's identity.
+/// Retracting the same rule erases those facts, uninstalling it.
 ///
 /// A rule that holds a pattern is stored as any other, its body in
 /// format 5 (see [`body`](crate::rule::body)).
@@ -461,6 +468,9 @@ impl Statement for &DeductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
+        if let Some(map) = self.source_map() {
+            map.record(&rule_entity, update);
+        }
     }
 
     fn retract(self, update: &mut impl Update) {
@@ -481,6 +491,9 @@ impl Statement for &DeductiveRule {
         for derives in derives_entities(self) {
             update.unrecord(derives_attr(), rule_entity.clone(), Value::Entity(derives));
         }
+        if let Some(map) = self.source_map() {
+            map.unrecord(&rule_entity, update);
+        }
     }
 }
 
@@ -496,8 +509,9 @@ impl Statement for DeductiveRule {
 
 /// Asserting an [`InductiveRule`] installs it as `dialog.rule/*` facts:
 /// the `source` body (shared attribute with deductive rules — hydration
-/// dispatches on the head field), the `induces` head index, and the
-/// `on` trigger index dispatch probes by touched attribute. Retracting
+/// dispatches on the head field), the `induces` head index, and the `on`
+/// trigger index dispatch probes by touched attribute. No report prints
+/// an induction's variables, so it writes no source map. Retracting
 /// the same rule erases those facts, uninstalling it. A rule that holds
 /// a pattern is stored in format 5.
 impl Statement for &InductiveRule {

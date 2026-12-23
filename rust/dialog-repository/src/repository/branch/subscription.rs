@@ -69,6 +69,7 @@
 //! [`AnalyzedRule::is_entity_local`]: dialog_query::rule::analyzer::AnalyzedRule::is_entity_local
 
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::is_source_storage;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
@@ -139,9 +140,11 @@ pub struct Demand {
     /// Ranges of the facts that decided what the evaluation read, rather
     /// than being read as rows of its answer, again on their own because
     /// a change of one can change any row: it invalidates the whole
-    /// result, not one entity's slice. Three kinds are recorded here: the
+    /// result, not one entity's slice. Four kinds are recorded here: the
     /// rule-discovery scans (`dialog.rule/*`), since a change there can
-    /// install a rule, and, through a stack, the pointer facts of each
+    /// install a rule, the reads of source maps (`dialog.source/names`),
+    /// since a change there can change what is said of a rule left out,
+    /// and, through a stack, the pointer facts of each
     /// durable layer the evaluation read ([`record_pointer`](Self::record_pointer)),
     /// since a change there moves the tree the layer is read at, and what
     /// decides what each layer name the evaluation read stands for
@@ -343,8 +346,8 @@ impl Demand {
             .insert(entity);
     }
 
-    /// Record a rule-discovery scan's demanded range, built under
-    /// `manifest` as in [`Demand::record`].
+    /// Record the demanded range of a rule-discovery scan, or of a read
+    /// of source maps, built under `manifest` as in [`Demand::record`].
     pub(crate) fn record_rules(
         &self,
         selector: &Selector<Constrained>,
@@ -675,8 +678,12 @@ impl<Q: Application> Subscription<Q> {
     /// make, each once and in one order, so the order they were laid in
     /// does not name it apart. Two
     /// subscriptions of one query with different statements laid answer
-    /// differently, and are named apart. `None` when the query, or what
-    /// is laid, has no encoding to hash.
+    /// differently, and are named apart. A rule's source map is no part
+    /// of what names it ([`laid_writes`]): one rule laid under two
+    /// spellings is one identity, and the two subscriptions answer alike,
+    /// though a refusal of the rule may be said in either spelling
+    /// (`EvaluationError::RefusedRule`'s text differs). `None` when the
+    /// query, or what is laid, has no encoding to hash.
     pub fn identity(&self) -> Option<QueryHash>
     where
         Q: Serialize,
@@ -697,11 +704,20 @@ impl<Q: Application> Subscription<Q> {
 /// were made, which is no part of what is laid. `None` when a write has
 /// no such encoding.
 pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
+    // A rule's source map is how it was written, never what it is: two
+    // spellings of one rule laid are one subscription.
+    let names = |relation: &dialog_corpus::Relation| is_source_storage(relation.as_str());
     let mut writes = Vec::new();
     for (entity, relation, change) in laid.iter() {
+        if names(relation) {
+            continue;
+        }
         writes.push(serde_ipld_dagcbor::to_vec(&(None::<&Entity>, entity, relation, change)).ok()?);
     }
     for (layer, entity, relation, change) in laid.iter_in() {
+        if names(relation) {
+            continue;
+        }
         writes.push(serde_ipld_dagcbor::to_vec(&(Some(layer), entity, relation, change)).ok()?);
     }
     for asset in laid.assets() {

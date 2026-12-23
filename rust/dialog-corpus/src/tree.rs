@@ -1672,6 +1672,23 @@ pub fn is_rule_storage(the: &str) -> bool {
     RULE_STORAGE.contains(&the)
 }
 
+/// The attribute a source map is stored as: `dialog.source/names`, on
+/// the entity the map describes (a rule's today), each value a map of
+/// the names it holds, as stored and as written. It is no part of the
+/// entity's identity: the engine writes it beside a rule's body through
+/// the rule's statement ([`Update::record`](crate::Update::record)), and
+/// reads it only to say a stored name as its author wrote it. No
+/// application writes one ([`is_reserved`]), and a local commit that
+/// asserts one is refused: what holds one is a query's overlay, where a
+/// rule is laid, or a peer's data.
+pub const SOURCE_STORAGE: [&str; 1] = ["dialog.source/names"];
+
+/// Whether `the` is one of the attributes a source map is stored as
+/// ([`SOURCE_STORAGE`]).
+pub fn is_source_storage(the: &str) -> bool {
+    SOURCE_STORAGE.contains(&the)
+}
+
 /// The names under `dialog.` outside rule storage that the engine writes
 /// as its own through a statement ([`Update::record`](crate::Update::record)):
 /// a command's marker, a rule's set-aside report, a command's lifecycle
@@ -1717,14 +1734,15 @@ pub fn is_attribute_storage(the: &str) -> bool {
 
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]) or one of
+/// [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
 pub fn is_engine_written(the: &str) -> bool {
-    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
+    is_rule_storage(the) || is_source_storage(the) || ENGINE_WRITTEN.contains(&the)
 }
 
 /// The names under `dialog.` an application still writes, each a
