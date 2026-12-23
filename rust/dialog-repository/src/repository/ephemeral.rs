@@ -37,6 +37,7 @@
 //! [`selector_range`]: dialog_corpus::tree::selector_range
 //! [`Branch::overlay`]: crate::Branch::overlay
 
+use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -122,6 +123,12 @@ impl Moment {
 pub(crate) struct Row {
     pub(crate) fact: Fact,
     pub(crate) written: Moment,
+}
+
+impl Borrow<Fact> for Row {
+    fn borrow(&self) -> &Fact {
+        &self.fact
+    }
 }
 
 impl Row {
@@ -472,21 +479,34 @@ impl Facts {
         selector: &Selector<Constrained>,
         manifest: &Manifest,
     ) -> Vec<Fact> {
-        self.select_within(&Window::new(selector), manifest)
-            .into_iter()
-            .map(|row| row.fact)
-            .collect()
+        self.select_facts(&Window::new(selector), manifest)
     }
 
     /// [`select`](Self::select) over a window shared with the other
-    /// stores one read meets, so the range is built once per read. Each
-    /// row says when it was written.
+    /// stores one read meets, so the range is built once per read.
+    pub(crate) fn select_facts(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
+        self.select_as(window, manifest, |row| row.fact.clone())
+    }
+
+    /// [`select_facts`](Self::select_facts), each fact with when it was
+    /// written.
     pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Row> {
-        let mut rows = self.scan_within(window, Row::clone);
+        self.select_as(window, manifest, Row::clone)
+    }
+
+    /// What `take` makes of each row a window's selector matches, in the
+    /// order of a tree written under `manifest`.
+    fn select_as<T: Borrow<Fact>>(
+        &self,
+        window: &Window<'_>,
+        manifest: &Manifest,
+        take: impl Fn(&Row) -> T,
+    ) -> Vec<T> {
+        let mut rows = self.scan_within(window, take);
         if !rows.is_empty() && *manifest != self.manifest {
             let range = selector_range(window.selector, manifest);
             rows.sort_by_cached_key(|row| {
-                index_keys(&row.fact, manifest)
+                index_keys(row.borrow(), manifest)
                     .into_iter()
                     .find(|key| range.contains(key))
             });
