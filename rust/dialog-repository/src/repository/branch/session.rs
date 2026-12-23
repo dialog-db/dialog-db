@@ -1158,13 +1158,6 @@ impl<'a> QueryEnv<'a> {
         self.layers.iter().filter(|layer| layer.layer().is_none())
     }
 
-    /// The staged layers holding writes bound for the layer `name`.
-    pub(crate) fn writes_into(&self, name: &Entity) -> impl Iterator<Item = &Staged> {
-        self.layers
-            .iter()
-            .filter(move |layer| layer.layer() == Some(name))
-    }
-
     /// What a read settlement observes of this environment: the lines'
     /// heads, then the revision of every overlay read with them (see
     /// [`overlays`](Self::overlays)).

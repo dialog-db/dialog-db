@@ -299,9 +299,7 @@ impl ReadSettlement {
 ///
 /// Answers the facts the writes under one assert that a read of the view
 /// does not return. Each is news even where the view holds a claim of it,
-/// an older one: the write makes it the newest. Once a commit: a fact the
-/// commit has written already is left to whether the view holds it, so two
-/// rules writing one cell over each other settle as before.
+/// an older one: the write makes it the newest.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
@@ -323,14 +321,11 @@ pub(crate) async fn resolve_against(
                 && cardinality.elects()
                 && !written.is_empty()
             {
-                let fact = Fact {
+                news.push(Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: value.clone(),
-                };
-                if !writes(view.primary_writes(), &fact) {
-                    news.push(fact);
-                }
+                });
             }
             cell.settled.extend(written);
         }
@@ -349,31 +344,21 @@ pub(crate) async fn resolve_against(
 }
 
 /// Whether a write of `fact` under cardinality one into `layer`, which
-/// holds it, is news: a read of the layer returns another value, and the
-/// commit has not written the fact there yet (see [`resolve_against`]).
-/// Never into a session layer, whose rows have no order: writing one it
-/// holds changes nothing there.
+/// holds it, is news: a read of the layer returns another value. Never
+/// into a session layer, whose rows have no order: writing one it holds
+/// changes nothing there.
 pub(crate) async fn succeeds_in(
     view: &QueryEnv<'_>,
     fact: &Fact,
     layer: &Entity,
 ) -> Result<bool, CommitError> {
-    if is_session(layer) || writes(view.writes_into(layer), fact) {
+    if is_session(layer) {
         return Ok(false);
     }
     let stratum = fact.is.stratum();
     let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
     claims.retain(|claim| claim.value.stratum() == stratum);
     Ok(elected(claims.iter()).is_some_and(|claim| !claim.value.reads_as(&fact.is)))
-}
-
-/// Whether one of `layers` holds a write of `fact`.
-fn writes<'a>(mut layers: impl Iterator<Item = &'a Staged>, fact: &Fact) -> bool {
-    let selector = Selector::new()
-        .the(fact.the.clone())
-        .of(fact.of.clone())
-        .is(fact.is.clone());
-    layers.any(|layer| !layer.scan(&selector).is_empty())
 }
 
 /// The candidate a read returns of `pool`: the newest.
@@ -472,9 +457,15 @@ async fn claims_in(
         // A row the commit's own writes hold is a claim the commit
         // makes: a later write under one succeeds it, as a transaction's
         // later write succeeds its earlier one.
-        let claim = row.key().is_some()
-            || durable(&row) && primary.contains(&fact.is)
-            || writes(view.primary_writes(), &fact);
+        let written = || {
+            let selector = Selector::new()
+                .the(the.clone())
+                .of(of.clone())
+                .is(fact.is.clone());
+            view.primary_writes()
+                .any(|layer| !layer.scan(&selector).is_empty())
+        };
+        let claim = row.key().is_some() || durable(&row) && primary.contains(&fact.is) || written();
         claims.push(Candidate {
             standing: Some(Standing::new(row.standing())),
             value: fact.is,

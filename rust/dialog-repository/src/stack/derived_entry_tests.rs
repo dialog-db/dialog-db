@@ -23,7 +23,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, CommitError, LayerDeclaration, LayerType, Stack, session_layer};
 
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
@@ -168,7 +168,7 @@ fn text(is: &str) -> Vec<Value> {
 
 /// Where a program commits: a branch on its own, or a stack over it.
 enum Line {
-    Branch(Branch),
+    Branch(Box<Branch>),
     Stack(Stack),
 }
 
@@ -286,7 +286,7 @@ async fn line<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(session).await?;
     let line = match stacked {
         true => Line::Stack(branch.stack().perform(session).await?),
-        false => Line::Branch(branch),
+        false => Line::Branch(Box::new(branch)),
     };
     let mut rules = Changes::new();
     cell.deriving()?.assert(&mut rules);
@@ -384,36 +384,26 @@ async fn writes_a_held_value_by_a_rule<S: PeerSpace>(
         .into_iter()
         .flat_map(|layer| [(layer, false), (layer, true)])
     {
-        let repo = test_repo(&peers.0, &peers.1).await;
-        let branch = repo.branch("main").open().perform(env).await?;
-        let stack = branch.stack().perform(env).await?;
-        let notes = LayerDeclaration::new(entity("memory:notes"), LayerType::Branch);
-        stack.assert(notes).perform(env).await?;
+        let stack = holding(&peers, layer, &["w", "y"]).await?;
         stack
             .assert(Cell::Attribute.writing("assert!", layer)?)
             .perform(env)
             .await?;
-        let write = |is: &str, cardinality| -> Result<Changes> {
-            let mut changes = Changes::new();
-            AttributeStatement {
-                the: Relation::from(Cell::Attribute.relation()?),
-                of: entity("doc:1"),
-                is: Value::String(is.into()),
-                cardinality: Some(cardinality),
-            }
-            .at(entity(layer))
-            .assert(&mut changes);
-            Ok(changes)
-        };
-        for held in ["w", "y"] {
-            let held = write(held, Cardinality::Many)?;
-            stack.assert(held).perform(env).await?;
-        }
         let line = Line::Stack(stack.clone());
         assert_eq!(line.read(env, Cell::Attribute).await?, text("y"));
         match by_rule {
             true => line.dispatch(env, command("w")).await?,
-            false => line.commit(env, write("w", Cardinality::One)?).await?,
+            false => {
+                let mut changes = Changes::new();
+                let written = AttributeStatement {
+                    the: Relation::from(Cell::Attribute.relation()?),
+                    of: entity("doc:1"),
+                    is: Value::String("w".into()),
+                    cardinality: Some(Cardinality::One),
+                };
+                written.at(entity(layer)).assert(&mut changes);
+                line.commit(env, changes).await?;
+            }
         }
         assert_eq!(
             line.read(env, Cell::Attribute).await?,
@@ -435,4 +425,166 @@ async fn it_writes_a_held_value_by_a_rule() -> Result<()> {
 async fn it_writes_a_held_value_by_a_rule_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     writes_a_held_value_by_a_rule(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// `is` as one more tag of `doc:1` in `layer`, beside those it holds.
+fn tagged(is: &str, layer: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    AttributeStatement {
+        the: Relation::from(Cell::Attribute.relation()?),
+        of: entity("doc:1"),
+        is: Value::String(is.into()),
+        cardinality: Some(Cardinality::Many),
+    }
+    .at(entity(layer))
+    .assert(&mut changes);
+    Ok(changes)
+}
+
+/// A stack with the layer `memory:notes`, whose `layer` holds `held` as the
+/// tags of `doc:1`, each committed after the one before it.
+async fn holding<S: PeerSpace>(
+    (session, peer): &(Peer<S, Session>, Peer<S>),
+    layer: &str,
+    held: &[&str],
+) -> Result<Stack> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    let notes = LayerDeclaration::new(entity("memory:notes"), LayerType::Branch);
+    stack.assert(notes).perform(session).await?;
+    for is in held {
+        stack.assert(tagged(is, layer)?).perform(session).await?;
+    }
+    Ok(stack)
+}
+
+/// A rule's write of the value a read returns already is no news: the
+/// commit stores nothing, whatever older values the layer holds.
+async fn stores_nothing_for_a_value_a_read_returns<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for layer in ["memory:", "memory:notes"] {
+        for held in [&["w"][..], &["y", "w"]] {
+            let stack = holding(&peers, layer, held).await?;
+            stack
+                .assert(Cell::Attribute.writing("assert!", layer)?)
+                .perform(env)
+                .await?;
+            let line = Line::Stack(stack.clone());
+            let before = stack.primary().revision();
+            line.dispatch(env, command("w")).await?;
+            assert_eq!(line.read(env, Cell::Attribute).await?, text("w"));
+            assert_eq!(
+                stack.primary().revision(),
+                before,
+                "{layer} holding {held:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_nothing_for_a_value_a_read_returns() -> Result<()> {
+    stores_nothing_for_a_value_a_read_returns(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_nothing_for_a_value_a_read_returns_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    stores_nothing_for_a_value_a_read_returns(filesystem_session_with_peer(root.path()).await?)
+        .await
+}
+
+/// Rules that write the tag in a ring, `w` over `v` and `v` over `w`, and
+/// `w` when a command names the document.
+fn ring(layer: &str) -> Result<Vec<InductiveRule>> {
+    let command = json!({
+        "assert": { "with": { "target": { "the": "cmd.write/target", "as": "Entity" } } },
+        "where": { "this": var("command"), "target": var("this") }
+    });
+    let tag = json!({ "the": "doc/tag", "as": "Text", "cardinality": "one", "in": layer });
+    let holds = |is: &str| {
+        json!({
+            "assert": { "with": { "tag": tag } },
+            "where": { "this": var("this"), "tag": is }
+        })
+    };
+    [(command, "w"), (holds("w"), "v"), (holds("v"), "w")]
+        .into_iter()
+        .map(|(when, to)| {
+            Ok(serde_json::from_value(json!({
+                "assert!": { "with": { "tag": tag } },
+                "when": [when, {
+                    "assert": "==",
+                    "where": { "this": var("tag"), "is": to }
+                }]
+            }))?)
+        })
+        .collect()
+}
+
+/// Rules that write over each other without end are judged alike whether or
+/// not the layer holds the values they write: the commit that fires them
+/// lands with one set aside, and one that installs them where they fire at
+/// once is refused.
+async fn judges_a_ring_alike_over_held_values<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for layer in ["memory:", "memory:notes"] {
+        for held in [&[][..], &["w", "v", "y"], &["v", "w", "y"]] {
+            let stack = holding(&peers, layer, held).await?;
+            let rules = ring(layer)?;
+            let mut changes = Changes::new();
+            for rule in rules.clone() {
+                rule.assert(&mut changes);
+            }
+            stack.assert(changes).perform(env).await?;
+            let line = Line::Stack(stack.clone());
+            line.dispatch(env, command("w")).await?;
+            let session = stack.session(&session_layer()).expect("the session layer");
+            let aside: usize = rules
+                .iter()
+                .map(|rule| {
+                    let reasons = Selector::new()
+                        .the("dialog.rule/set-aside".parse().expect("a relation"))
+                        .of(rule.this());
+                    session.scan(&reasons).len()
+                })
+                .sum();
+            assert_eq!(aside, 1, "{layer} holding {held:?}");
+            assert_eq!(line.read(env, Cell::Attribute).await?, text("w"));
+        }
+        for held in [["w", "v"], ["v", "w"]] {
+            let stack = holding(&peers, layer, &held).await?;
+            let before = stack.primary().revision();
+            let mut changes = Changes::new();
+            for rule in ring(layer)? {
+                rule.assert(&mut changes);
+            }
+            let refused = stack.assert(changes).perform(env).await;
+            assert!(
+                matches!(refused, Err(CommitError::InductionDivergence(_))),
+                "{layer} holding {held:?}: {refused:?}"
+            );
+            assert_eq!(stack.primary().revision(), before);
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_judges_a_ring_alike_over_held_values() -> Result<()> {
+    judges_a_ring_alike_over_held_values(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_judges_a_ring_alike_over_held_values_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    judges_a_ring_alike_over_held_values(filesystem_session_with_peer(root.path()).await?).await
 }

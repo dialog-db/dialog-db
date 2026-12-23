@@ -247,6 +247,11 @@ What this changes for you:
 - The value written is what a read answers next, staged and landed.
 - A write of an entry that takes the place of a derived value withdraws no
   stored claim, as a write of a plain relation does not.
+- Inductive rules that write over each other without end (`w` over `v`, `v`
+  over `w`) settled by chance where the store held both values. They are now
+  judged as over an empty store: the commit that fires them lands with a rule
+  set aside, and a commit that installs them where they fire at once is
+  refused with `CommitError::InductionDivergence`.
 
 Why: a write must not be lost without an error.
 
