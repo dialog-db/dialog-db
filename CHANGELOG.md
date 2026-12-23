@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read after a write that landed finds it, also when writers race
+
+[#1387](https://github.com/dialog-db/dialog-db/issues/1387). A cell, a
+branch's head among them, keeps what its store last answered. The store can
+answer the requests callers make at the same time in another order than it
+applied them, and the last answer was kept: that of an older write could
+put an older head back over a newer one.
+
+What this changes for you:
+
+- A branch or a stack that callers write through at the same time stands
+  at the newest head they published. Until its next write or refresh it
+  could stand at an older one, and a read then missed a write that had
+  reported it landed. Nothing was lost from the store.
+- A durable layer of the stack, and the revision of the primary that
+  `session:` records, follow the newest head in the same way.
+
+Why: a write that reports it landed is there for the next read.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

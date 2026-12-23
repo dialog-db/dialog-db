@@ -970,6 +970,9 @@ mod later_links_tests;
 mod layout_race_tests;
 
 #[cfg(test)]
+mod late_answers_tests;
+
+#[cfg(test)]
 mod withdrawn_layers_tests;
 
 #[cfg(test)]

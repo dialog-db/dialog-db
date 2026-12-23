@@ -5,7 +5,7 @@ use dialog_common::time::{self, Duration, SystemTime};
 use dialog_effects::memory::prelude::CellScope;
 use dialog_effects::memory::{self, Edition, Version};
 use dialog_storage::{CborEncoder, DialogStorageError, Encoder};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -95,9 +95,143 @@ pub struct Cache<T, Codec: Clone = CborEncoder> {
     pub codec: Codec,
     /// Shared state holding the last-known edition for this cell.
     pub state: SharedState<T>,
+    /// The order the store applied the requests of this cell in, as far
+    /// as their answers tell it. Locked before `state`, which is written
+    /// while it is held.
+    pub order: Arc<Mutex<Order>>,
+}
+
+/// What a cell knows of the order its store applied its requests in.
+///
+/// The clones of a cell share one cache and make their requests at the
+/// same time, and a store may answer them in another order than it
+/// applied them: the answer of a write can arrive after that of the write
+/// built on it, and a read can answer what a write has replaced since.
+/// Such an answer must not take the place of a newer one, or a read after
+/// a write that landed does not find it.
+///
+/// A version is the hash of a content, so two of them do not say which is
+/// newer. What does is each write that landed: it names the version it
+/// replaces, so it began after the write that put that one there.
+///
+/// Every write of a head puts a content of its own, and for those the
+/// order is exact. Of a cell emptied and filled again while older requests
+/// are out, an empty answer does not say which time it found the cell
+/// empty: the cache can then hold the older state, as it can hold one
+/// another process has replaced, until the cell is next resolved. No write
+/// lands on it: a publish names the version it replaces.
+#[derive(Debug, Default)]
+pub struct Order {
+    /// Counts the requests begun and the writes landed.
+    clock: u64,
+    /// When the last request began that answered what the cache holds.
+    since: u64,
+    /// When each request out began.
+    out: Vec<u64>,
+    /// The writes that landed, each kept while a request is out that began
+    /// before its answer.
+    landed: Vec<Landed>,
+}
+
+/// A write that landed, as [`Order`] keeps it.
+#[derive(Debug)]
+struct Landed {
+    /// The version it replaced; `None`: the cell was empty.
+    replaced: Option<Version>,
+    /// The version it put there; `None`: it emptied the cell.
+    put: Option<Version>,
+    /// When it began.
+    began: u64,
+    /// When its answer arrived.
+    answered: u64,
+}
+
+impl Order {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+}
+
+/// One request of a cell to its store, from before it is made until its
+/// answer is taken into the cache, or is dropped with this.
+pub(super) struct Request<T, Codec: Clone> {
+    cache: Cache<T, Codec>,
+    began: u64,
+}
+
+impl<T, Codec: Clone> Request<T, Codec> {
+    /// The store answered a read with `edition`, `None` for an empty cell.
+    ///
+    /// Not held when a write replaced it while the read was out, or when
+    /// the cache holds the answer of a request begun after this one: what
+    /// is held is then as new as anything this read is asked for.
+    pub(super) fn read(self, edition: Option<Edition<T>>) {
+        let mut order = self.cache.order.lock();
+        let found = edition.as_ref().map(|edition| &edition.version);
+        let replaced = (order.landed.iter())
+            .any(|write| write.answered > self.began && write.replaced.as_ref() == found);
+        if replaced || order.since > self.began {
+            return;
+        }
+        order.since = self.began;
+        *self.cache.state.write() = edition.map(Observed::now);
+    }
+
+    /// The store replaced the version `from` by `edition`, each `None` for
+    /// an empty cell.
+    ///
+    /// Not held when a write begun after this one replaced what this one
+    /// put, or put again what this one replaced, since that one came
+    /// after. Nor when the cache holds what a request begun after this one
+    /// found, unless that is the version this one replaced.
+    pub(super) fn landed(self, from: Option<Version>, edition: Option<Edition<T>>) {
+        let mut order = self.cache.order.lock();
+        let mut state = self.cache.state.write();
+        let to = edition.as_ref().map(|edition| edition.version.clone());
+        let followed = (order.landed.iter())
+            .any(|write| write.began > self.began && (write.replaced == to || write.put == from));
+        let held = state.as_ref().map(|held| &held.edition.version);
+        let passed = followed || (order.since > self.began && held != from.as_ref());
+        // Only a request still out asks what landed.
+        if from != to && order.out.len() > 1 {
+            let answered = order.tick();
+            order.landed.push(Landed {
+                replaced: from,
+                put: to,
+                began: self.began,
+                answered,
+            });
+        }
+        if !passed {
+            order.since = order.since.max(self.began);
+            *state = edition.map(Observed::now);
+        }
+    }
+}
+
+impl<T, Codec: Clone> Drop for Request<T, Codec> {
+    fn drop(&mut self) {
+        let mut order = self.cache.order.lock();
+        let Order { out, landed, .. } = &mut *order;
+        out.retain(|began| *began != self.began);
+        let oldest = out.iter().min();
+        landed.retain(|write| oldest.is_some_and(|began| *began < write.answered));
+    }
 }
 
 impl<T, Codec: Clone> Cache<T, Codec> {
+    /// A request about to be made of the store this caches a cell of.
+    pub(super) fn request(&self) -> Request<T, Codec> {
+        let mut order = self.order.lock();
+        let began = order.tick();
+        order.out.push(began);
+        Request {
+            began,
+            cache: self.clone(),
+        }
+    }
+
     /// How long ago this cell's value was confirmed.
     ///
     /// Reads only the stamp, so it asks nothing of `T`: a caller
@@ -116,6 +250,7 @@ impl<T, Codec: Clone> Clone for Cache<T, Codec> {
         Self {
             codec: self.codec.clone(),
             state: Arc::clone(&self.state),
+            order: Arc::clone(&self.order),
         }
     }
 }
@@ -144,11 +279,15 @@ impl<T: Clone, Codec: Clone> Cache<T, Codec> {
 
     /// Update the cache with a new edition, observed now.
     pub fn update(&self, edition: Edition<T>) {
+        let mut order = self.order.lock();
+        order.since = order.tick();
         *self.state.write() = Some(Observed::now(edition));
     }
 
     /// Clear the cache.
     pub fn clear(&self) {
+        let mut order = self.order.lock();
+        order.since = order.tick();
         *self.state.write() = None;
     }
 }
@@ -172,21 +311,20 @@ where
     T: DeserializeOwned + Clone + ConditionalSync,
     Codec: Encoder + Clone,
 {
-    /// Apply a raw edition to the cache, decoding the content in place.
-    /// Clears the cache if the edition is empty.
-    pub async fn apply(
+    /// Take what `request`, a read, was answered with, decoding the
+    /// content. An empty edition clears the cache.
+    pub(super) async fn apply(
         &self,
+        request: Request<T, Codec>,
         edition: Option<memory::Edition<Vec<u8>>>,
     ) -> Result<(), ResolveError> {
-        match edition {
-            None => self.clear(),
-            Some(raw) => {
-                self.update(memory::Edition {
-                    content: self.decode(&raw.content).await?,
-                    version: raw.version,
-                });
-            }
-        }
+        request.read(match edition {
+            None => None,
+            Some(raw) => Some(memory::Edition {
+                content: self.decode(&raw.content).await?,
+                version: raw.version,
+            }),
+        });
         Ok(())
     }
 }
@@ -247,6 +385,7 @@ impl<T> From<CellScope> for Cell<T> {
             cache: Cache {
                 codec: CborEncoder,
                 state: SharedState::default(),
+                order: Arc::default(),
             },
         }
     }
@@ -427,13 +566,14 @@ where
         Env: dialog_capability::Provider<memory::Publish>,
     {
         let bytes = self.cell.cache.encode(&content).await?;
+        let request = self.cell.cache.request();
         let version = self
             .cell
             .capability
-            .publish(bytes, self.expected)
+            .publish(bytes, self.expected.clone())
             .perform(env)
             .await?;
-        self.cell.cache.update(Edition { content, version });
+        request.landed(self.expected, Some(Edition { content, version }));
         Ok(())
     }
 }
