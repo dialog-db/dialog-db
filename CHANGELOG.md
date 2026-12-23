@@ -232,7 +232,7 @@ can replace. One author's later definition is an edit, and replaces.
 [#1300](https://github.com/dialog-db/dialog-db/pull/1300).
 
 A write under cardinality one of a value the store held already, under a
-newer one, could be dropped without an error in two cases:
+newer one, could be dropped without an error in three cases:
 
 - The relation is an entry of a keyed collection, and a rule concludes
   entries of the collection. The commit looked for rules deriving the
@@ -241,22 +241,36 @@ newer one, could be dropped without an error in two cases:
 - An inductive rule makes the write, and the newer value is a derived one,
   or stands in the durable layer the rule writes into. The engine took a
   value the store holds for no news. It now asks whether a read returns it.
+- The newer value is one the store holds as well and a rule concludes again,
+  for a relation or an entry. The commit took the older stored claim for the
+  value's standing. It now takes the newest of the two, as a read does.
 
 What this changes for you:
 
 - The value written is what a read answers next, staged and landed.
+- A rule deriving what is written stops no write. Where evaluating it raises
+  an error (a rule that never settles, `n + 1` for every `n`, is one), the
+  write lands as if the rule concluded nothing, and `dialog.rule/set-aside`
+  of the rule says why in `session:`. Before, a write of an attribute such a
+  rule derives failed with `CommitError::Read`. A read of what the rule
+  derives fails as before, and a block or a layer that cannot be read still
+  fails the commit.
+- An inductive rule's write lands so too beside a rule that never settles.
+  For any other error the match that makes it is set aside, as before.
 - A commit still looks up the rules deriving what it writes by key: it never
   reads the index of what every rule derives. The answer is kept until a rule
   changes, not until the next commit.
 - A write of an entry that takes the place of a derived value withdraws no
   stored claim, as a write of a plain relation does not.
-- Inductive rules that write over each other without end (`w` over `v`, `v`
-  over `w`) settled by chance where the store held both values. They are now
-  judged as over an empty store: the commit that fires them lands with a rule
-  set aside, and a commit that installs them where they fire at once is
-  refused with `CommitError::InductionDivergence`.
+- A commit that installs inductive rules writing over each other without end
+  (`w` over `v`, `v` over `w`) is refused with
+  `CommitError::InductionDivergence` where the store holds both values and one
+  is the newest, as it was where the store held one. Before, it landed: the
+  second write was lost, so the rules seemed to settle. A replica that holds
+  such rules commits as before, with a rule set aside.
 
-Why: a write must not be lost without an error.
+Why: a write must not be lost without an error, and a rule a peer wrote must
+not stop a replica from writing.
 
 #### Compatibility and migration
 

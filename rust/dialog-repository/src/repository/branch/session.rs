@@ -4249,6 +4249,17 @@ impl<'a> QueryEnv<'a> {
             .any(|layer| !layer.scan(&selector).is_empty()))
     }
 
+    /// The rules filed under the `derives` key `on`, by the entities they
+    /// are stored under. The rules a bundle holds do not say: one that reads
+    /// a keyed collection is held as it is evaluated, which is another rule
+    /// than the one stored.
+    pub(crate) async fn rules_deriving(&self, on: &Entity) -> Result<Vec<Entity>, EvaluationError> {
+        let rules = self
+            .resolve_rules(Index::Deriving, on, &mut Vec::new())
+            .await?;
+        Ok(rules.into_iter().map(|(rule, _)| rule.this()).collect())
+    }
+
     /// The rule bundle for `descriptor`, resolved from every layer.
     ///
     /// A built-in concept is exact: nothing stores or derives its

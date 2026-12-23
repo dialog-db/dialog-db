@@ -1142,6 +1142,29 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         said[0].contains("succession") && said[0].contains("no order"),
         "{said:?}"
     );
+    // A write of the mark itself lands without the deduction, which is
+    // reported.
+    let mut direct = Changes::new();
+    direct.associate(
+        "log/mark".parse()?,
+        entity("id:d"),
+        Value::Entity(entity("cmd:3")),
+        Cardinality::One,
+    );
+    stack
+        .transaction()
+        .assert(direct)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stored(&branch, session, "log/mark").await?,
+        vec![seen("id:d", "cmd:3"), seen("id:e", "cmd:2")]
+    );
+    let said = reasons(&own(&stack), &marked()?.this());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("no order"), "{said:?}");
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }

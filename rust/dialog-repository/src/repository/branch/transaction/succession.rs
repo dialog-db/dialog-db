@@ -54,6 +54,7 @@ use dialog_query::{
     Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
+use futures_util::future::try_join;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
@@ -67,15 +68,19 @@ use std::fmt::Display;
 /// write, over the line and the writes before it, in the order the
 /// transaction made them, so the commit applies what the transaction
 /// read.
+///
+/// Answers beside the settled writes the rules set aside, each with why:
+/// one that raises an error where the write is settled against what it
+/// concludes stops no write, which settles as if it concluded nothing.
 #[tracing::instrument(skip_all, name = "settle")]
 pub(crate) async fn settle(
     composite: Composite,
     overlay: Ephemeral,
     staged: &Staged,
     env: &Erased,
-) -> Result<Changes, CommitError> {
+) -> Result<(Changes, Vec<(Entity, String)>), CommitError> {
     if !staged.has_successions() {
-        return Ok(staged.export());
+        return Ok((staged.export(), Vec::new()));
     }
 
     // What every write observed of the line: its claims, read once per
@@ -111,7 +116,7 @@ pub(crate) async fn settle(
             }
         }
         if !unseen {
-            return Ok(staged.export());
+            return Ok((staged.export(), Vec::new()));
         }
     }
     // Some write needs the transactor: the settlement a read of the
@@ -130,8 +135,9 @@ pub(crate) async fn settle(
         settled.take_cell(the, of);
         settled.put_cell(the.clone(), of.clone(), cell.clone().squashed());
     }
+    let aside = settlement.aside.clone();
     staged.put_settlement(&observed, settlement);
-    Ok(settled)
+    Ok((settled, aside))
 }
 
 /// A transaction's writes settled in the order it made them, as far as
@@ -157,6 +163,8 @@ pub(crate) struct ReadSettlement {
     prefix: Staged,
     /// Which relations rules derive as the settlement proceeds.
     derives: Derives,
+    /// The rules a write was settled without, each with why.
+    aside: Vec<(Entity, String)>,
 }
 
 impl ReadSettlement {
@@ -167,6 +175,7 @@ impl ReadSettlement {
             cells: HashMap::new(),
             prefix: Staged::default(),
             derives: Derives::default(),
+            aside: Vec::new(),
         }
     }
 
@@ -193,18 +202,42 @@ impl ReadSettlement {
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
-            if !self.cells.contains_key(&key) {
-                if !change.elects() {
-                    // A cell no cardinality one write has written yet: the
-                    // write settles to itself.
-                    self.derives.gained(the, change);
-                    self.prefix.apply_change(the, of, change);
-                    continue;
+            let fresh = !self.cells.contains_key(&key);
+            if fresh && !change.elects() {
+                // A cell no cardinality one write has written yet: the
+                // write settles to itself.
+                self.derives.gained(the, change);
+                self.prefix.apply_change(the, of, change);
+                continue;
+            }
+            // The cell's claims as the line holds them in `within`, and what
+            // rules conclude for it: neither waits for the other.
+            let claims = async {
+                match fresh {
+                    true => claims_in(&line, the, of, within).await.map(Some),
+                    false => Ok(None),
                 }
-                // The cell's claims as the line holds them in `within`,
-                // with the cell's earlier writes, all settling to
-                // themselves, replayed over them.
-                let mut cell = Cell::over(claims_in(&line, the, of, within).await?);
+            };
+            let (known, prefix) = (&mut self.derives, &self.prefix);
+            let concluded = async {
+                let derived = match change {
+                    Change::Assert(_, cardinality) if cardinality.elects() => {
+                        known.at(&line, the).await?
+                    }
+                    _ => Derived::default(),
+                };
+                if !(derived.own || derived.entries) {
+                    return Ok(Concluded::default());
+                }
+                let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
+                    .with_layers(vec![prefix.clone()]);
+                derived_candidates(&view, the, of, derived).await
+            };
+            let (claims, concluded) = try_join(claims, concluded).await?;
+            if let Some(claims) = claims {
+                // The cell's earlier writes, all settling to themselves,
+                // replayed over its claims.
+                let mut cell = Cell::over(claims);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
                         let written = cell.stage(earlier, &[], self.edition)?;
@@ -213,24 +246,11 @@ impl ReadSettlement {
                 }
                 self.cells.insert(key.clone(), cell);
             }
-            let derives = match change {
-                Change::Assert(_, cardinality) if cardinality.elects() => {
-                    self.derives.at(&line, the).await?
-                }
-                _ => Derived::default(),
-            };
-            let derived = match derives.own || derives.entries {
-                true => {
-                    let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
-                        .with_layers(vec![self.prefix.clone()]);
-                    let candidates = derived_candidates(&view, the, of, derives).await?;
-                    drop(view);
-                    candidates
-                }
-                false => Vec::new(),
-            };
+            for raised in &concluded.raised {
+                raised.set_aside(&mut self.aside);
+            }
             let cell = self.cells.get_mut(&key).expect("cell loaded above");
-            for written in cell.stage(change, &derived, self.edition)? {
+            for written in cell.stage(change, &concluded.candidates, self.edition)? {
                 self.derives.gained(the, &written);
                 self.prefix.apply_change(the, of, &written);
                 cell.settled.push(written);
@@ -304,6 +324,10 @@ impl ReadSettlement {
 /// `derives` keeps which rules derive the relations written, for as long as
 /// the view stands.
 ///
+/// Rules that do not settle conclude nothing for the writes, and join
+/// `aside` with why; any other error a rule raises is the caller's, as
+/// [`CommitError::Read`].
+///
 /// Answers the facts the writes under one assert that the view holds and a
 /// read of it does not return, an older claim of each being held. Each is
 /// news all the same: the write makes it the newest.
@@ -312,6 +336,7 @@ pub(crate) async fn resolve_against(
     head: &mut Changes,
     held_claims: &mut Changes,
     derives: &mut Derives,
+    aside: &mut Vec<(Entity, String)>,
 ) -> Result<Vec<Fact>, CommitError> {
     let mut news = Vec::new();
     let cells = head.cells_with_successions();
@@ -321,7 +346,11 @@ pub(crate) async fn resolve_against(
     let edition = view.pending_edition();
     for (the, of) in cells {
         let list = head.take_cell(&the, &of);
-        let claims = claims_of(view, &the, &of).await?;
+        let concluded = async {
+            let derived = derives.at(view, &the).await?;
+            derived_candidates(view, &the, &of, derived).await
+        };
+        let (claims, concluded) = try_join(claims_of(view, &the, &of), concluded).await?;
         // The values written that the view holds already.
         let held: Vec<&Value> = list
             .iter()
@@ -332,10 +361,14 @@ pub(crate) async fn resolve_against(
             .filter(|value| claims.iter().any(|claim| claim.value == **value))
             .collect();
         let mut cell = Cell::over(claims);
-        let derived = derives.at(view, &the).await?;
-        let derived = derived_candidates(view, &the, &of, derived).await?;
+        for raised in concluded.raised {
+            match raised.error {
+                EvaluationError::FixpointDivergence { .. } => raised.set_aside(aside),
+                error => return Err(CommitError::Read(error)),
+            }
+        }
         for change in &list {
-            let written = cell.write(change, &derived, edition)?;
+            let written = cell.write(change, &concluded.candidates, edition)?;
             if let Change::Assert(value, cardinality) = change
                 && cardinality.elects()
                 && !written.is_empty()
@@ -638,6 +671,48 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
 
+/// What the rules deriving a cell conclude for it.
+#[derive(Default)]
+struct Concluded {
+    /// Every candidate they offer.
+    candidates: Vec<Candidate>,
+    /// The reads of them that raised an error, and offer nothing.
+    raised: Vec<Raised>,
+}
+
+/// A read of what rules conclude for a cell that raised an error of theirs
+/// or of the data they read, not of the store.
+struct Raised {
+    /// The rules read.
+    rules: Vec<Entity>,
+    /// The relation or keyed collection they conclude.
+    concludes: The,
+    /// What the read raised.
+    error: EvaluationError,
+}
+
+impl Raised {
+    /// Note each rule in `aside` with why, once however many cells it is
+    /// read for.
+    fn set_aside(&self, aside: &mut Vec<(Entity, String)>) {
+        let Self {
+            rules,
+            concludes,
+            error,
+        } = self;
+        for rule in rules {
+            let reason = format!(
+                "rule {rule} was set aside in settling a write against what rules conclude for \
+                 {concludes}, which raised: {error}"
+            );
+            let said = (rule.clone(), reason);
+            if !aside.contains(&said) {
+                aside.push(said);
+            }
+        }
+    }
+}
+
 /// Every candidate a read of the relation sees for the entity through
 /// `view`, from the rules `derived` says derive it; nothing where none does,
 /// as the claims are then all there is. A derived one is what the read
@@ -647,64 +722,89 @@ async fn derived_candidates(
     the: &CorpusRelation,
     of: &Entity,
     derived: Derived,
-) -> Result<Vec<Candidate>, CommitError> {
+) -> Result<Concluded, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let own = derived
-        .own
-        .then(|| relation_read(The::Relation(Relation::from(the.clone())), None, of));
+    let keys = Keys::of(the);
+    let own = derived.own.then(|| {
+        let relation = The::Relation(Relation::from(the.clone()));
+        (
+            keys.own,
+            relation.clone(),
+            relation_read(relation, None, of),
+        )
+    });
     let entries = match the.split() {
         Ok((domain, name)) if derived.entries => {
             let collection = The::collection(domain, Keyed::from(name.shape()));
             let key = the.name().to_string();
-            Some(relation_read(collection, Some(key), of))
+            let read = relation_read(collection.clone(), Some(key), of);
+            Some((keys.entries, collection, read))
         }
         _ => None,
     };
-    let mut candidates = Vec::new();
-    for read in own.into_iter().chain(entries) {
+    let mut concluded = Concluded::default();
+    for (on, concludes, read) in own.into_iter().chain(entries) {
         let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
             .await
             .map_err(|error| failed(&error))?;
-        if !rules.installed().is_empty() {
-            candidates.extend(candidates_of(view, &read).await?);
+        if rules.installed().is_empty() {
+            continue;
+        }
+        match candidates_of(view, &read).await? {
+            Ok(candidates) => concluded.candidates.extend(candidates),
+            Err(error) => {
+                let rules = match &on {
+                    Some(on) => view
+                        .rules_deriving(on)
+                        .await
+                        .map_err(|error| failed(&error))?,
+                    None => Vec::new(),
+                };
+                concluded.raised.push(Raised {
+                    rules,
+                    concludes,
+                    error,
+                });
+            }
         }
     }
-    Ok(candidates)
+    Ok(concluded)
 }
 
-/// The candidates `read` sees through `view`.
+/// The candidates `read` sees through `view`, or, inside, what the rules or
+/// the data they read raise.
 async fn candidates_of(
     view: &QueryEnv<'_>,
     read: &ConceptQuery,
-) -> Result<Vec<Candidate>, CommitError> {
+) -> Result<Result<Vec<Candidate>, EvaluationError>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let rows: Vec<Match> = view
+    let read = view
         .setting_aside(|| {
             // Run again once a rule of a cycle the read went round is set
             // aside.
             Box::pin(read.clone().evaluate(Match::new().seed(), view).try_vec())
         })
-        .await
-        .map_err(|error| match error {
-            // The store's failure is the succession's.
-            EvaluationError::Store(_) => failed(&error),
-            // A layer standing at a claim this replica cannot read fails the
-            // read, naming the layer and the block.
-            EvaluationError::UnreadLayer {
+        .await;
+    let rows: Vec<Match> = match read {
+        Ok(rows) => rows,
+        // The store's failure is the succession's.
+        Err(error @ EvaluationError::Store(_)) => return Err(failed(&error)),
+        // A layer standing at a claim this replica cannot read fails the
+        // read, naming the layer and the block.
+        Err(EvaluationError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        }) => {
+            return Err(CommitError::Fact(DialogCorpusError::UnreadLayer {
                 layer,
                 tree,
                 reason,
-            } => CommitError::Fact(DialogCorpusError::UnreadLayer {
-                layer,
-                tree,
-                reason,
-            }),
-            // What the rules deriving the cell raise is what a read of the
-            // relation raises: a commit's rules set the match it settles
-            // aside for it (see `induce`'s `Judge`).
-            error => CommitError::Read(error),
-        })?;
-    Ok(rows
+            }));
+        }
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {
             Some(Binding::Present(value)) => Some(Candidate {
@@ -716,7 +816,7 @@ async fn candidates_of(
             }),
             _ => None,
         })
-        .collect())
+        .collect()))
 }
 
 /// One cell's live claims as the writes replayed so far leave them,
@@ -782,9 +882,11 @@ impl Cell {
     /// Replay one write: an assertion under many adds a claim, standing
     /// at the commit's edition, as every write of the transaction does;
     /// a retraction removes one; an assertion under one elects the
-    /// newest among the live claims and the derived candidates that are
-    /// not claims, retracts the elected claim when it is one and adds
-    /// its value, or adds nothing when the cell holds the value already.
+    /// newest among the live claims and the derived candidates, retracts
+    /// the elected claim when it is one and adds its value, or adds
+    /// nothing when the claim elected reads as the value already. A value
+    /// both claimed and derived stands twice, and where the two stand
+    /// equal the claim is elected.
     /// Returns what the write settles to.
     fn write(
         &mut self,
@@ -820,9 +922,7 @@ impl Cell {
                 let elected = elected(
                     self.live
                         .iter()
-                        .chain(derived.iter().filter(|candidate| {
-                            !self.live.iter().any(|claim| claim.value == candidate.value)
-                        }))
+                        .chain(derived)
                         .filter(|candidate| candidate.value.stratum() == stratum),
                 )
                 .map(|elected| (elected.value.clone(), elected.claim));

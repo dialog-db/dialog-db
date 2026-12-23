@@ -577,6 +577,7 @@ where
             let mut derived = Changes::new();
             let mut held = Changes::new();
             let mut emitted = Changes::new();
+            let mut without = Vec::new();
             let mut emits = Emits {
                 rule: &entity,
                 novelty: &mut derived,
@@ -585,6 +586,7 @@ where
                 derives: &mut derives,
                 judge,
                 aside: &mut reasons,
+                without: &mut without,
             };
             match full {
                 true => fire(&rule, transient_head, &view, &mut emits).await?,
@@ -593,6 +595,7 @@ where
                 }
             }
             aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
+            aside.extend(without);
             if !derived.is_empty() || !emitted.is_empty() {
                 contributed.insert(entity.clone());
             }
@@ -1713,6 +1716,8 @@ struct Emits<'e> {
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
+    /// The deductive rules a head was settled without, each with why.
+    without: &'e mut Vec<(Entity, String)>,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -2525,6 +2530,7 @@ async fn emit_matches<'a>(
             &mut asserted,
             &mut kept,
             emits.derives,
+            emits.without,
         ))
         .await
         {
@@ -2930,6 +2936,7 @@ mod oracle {
                 derives: &mut Derives::default(),
                 judge: emits.judge,
                 aside: &mut aside,
+                without: &mut Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }

@@ -1764,7 +1764,7 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
-    let mut changes = Box::pin(succession::settle(
+    let (mut changes, mut aside) = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
         &written,
@@ -1796,7 +1796,7 @@ where
         }
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted) = induce(
+    let (induced, rounds, ran, induced_aside, asserted) = induce(
         &view,
         &composite,
         &mut changes,
@@ -1810,6 +1810,7 @@ where
         env,
     )
     .await?;
+    aside.extend(induced_aside);
     // What the rules derived is not checked against the place limit. A
     // rule can copy a peer's decimal past it, and refusing the commit
     // would refuse every later one too, since the fact stays in the
@@ -1892,22 +1893,6 @@ where
     if !shares.is_empty() {
         ticks.insert(0, shares);
     }
-    // What a rule derived and was set aside is reported in `session:`,
-    // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
-    // commit said of the rule: the stack's own layer, or a branch alone's
-    // overlay. It lands with the commit, a query sees it once the commit
-    // lands, and it is read by no rule of this commit.
-    if !aside.is_empty() {
-        let source = view.to_source();
-        let session = match stack {
-            Some(stack) => &stack.own,
-            None => source.overlay(),
-        };
-        let report = set_aside_report(aside, session);
-        if !report.is_empty() {
-            ticks.push(vec![(session_layer(), report)]);
-        }
-    }
     // The durable layers' pointers are the stack's to write, as machinery,
     // past the refusal of a `dialog.` relation the link's own writes and
     // its rules meet: a sync's merge names them (`StackContext::pointers`),
@@ -1931,6 +1916,7 @@ where
                 &stack.durables,
                 &mut ticks,
                 &mut pointers,
+                &mut aside,
                 staged,
                 &operator,
                 env,
@@ -1939,6 +1925,23 @@ where
         }
         None => staged,
     };
+    // What a rule derived and was set aside, and a rule a write was settled
+    // without, is reported in `session:`,
+    // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
+    // commit said of the rule: the stack's own layer, or a branch alone's
+    // overlay. It lands with the commit, a query sees it once the commit
+    // lands, and it is read by no rule of this commit.
+    if !aside.is_empty() {
+        let source = view.to_source();
+        let session = match stack {
+            Some(stack) => &stack.own,
+            None => source.overlay(),
+        };
+        let report = set_aside_report(aside, session);
+        if !report.is_empty() {
+            ticks.push(vec![(session_layer(), report)]);
+        }
+    }
     let Machinery {
         triggers: touches,
         rules: touches_rule_facts,
@@ -2156,6 +2159,7 @@ async fn mint_durables<Env>(
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     pointers: &mut Changes,
+    aside: &mut Vec<(Entity, String)>,
     mut staged: Vec<Stood>,
     operator: &Capability<Operator>,
     env: &Env,
@@ -2215,6 +2219,7 @@ where
                 &share,
                 earlier.clone(),
                 pointers,
+                aside,
                 operator,
                 &mut answered,
                 env,
@@ -2268,6 +2273,7 @@ async fn mint_durable<Env>(
     share: &Changes,
     earlier: Option<Stood>,
     pointers: &mut Changes,
+    aside: &mut Vec<(Entity, String)>,
     operator: &Capability<Operator>,
     answered: &mut bool,
     env: &Env,
@@ -2424,7 +2430,7 @@ where
     }
     let minting = async {
         let view = durable.view_at(base.as_ref());
-        let settled = Box::pin(succession::settle(
+        let (settled, without) = Box::pin(succession::settle(
             Composite::of(view.to_source()),
             shared_metadata(from_ref(&view), operator),
             &Staged::from(share.clone()),
@@ -2432,10 +2438,14 @@ where
         ))
         .await?;
         drop(view);
-        Box::pin(durable.mint(base.as_ref(), settled, lineage, env)).await
+        let minted = Box::pin(durable.mint(base.as_ref(), settled, lineage, env)).await?;
+        Ok((minted, without))
     };
     let minted = match minting.await {
-        Ok(minted) => minted,
+        Ok((minted, without)) => {
+            aside.extend(without);
+            minted
+        }
         Err(error) => {
             // Nothing to build on, nothing of a claim to read: the
             // failure is the write's own.

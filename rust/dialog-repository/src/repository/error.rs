@@ -787,9 +787,10 @@ pub enum CommitError {
     /// A read the transaction made failed with what the rules or the data
     /// it read raise, the store aside: one the body of a
     /// [`Stack::transact`](crate::Stack::transact) made through the stack,
-    /// or the read of what rules derive of a cell a write of cardinality
-    /// one succeeds. The transaction writes nothing. A rule's firing that
-    /// meets one is set aside instead and never fails the commit.
+    /// which writes nothing. A write settled against what rules derive of
+    /// its cell never fails with one: the rules are set aside for it and
+    /// reported, or, for a write an inductive rule makes, the match that
+    /// makes it.
     #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 

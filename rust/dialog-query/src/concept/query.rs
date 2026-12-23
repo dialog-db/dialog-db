@@ -46,6 +46,7 @@ use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
@@ -3141,19 +3142,31 @@ impl Election {
     }
 
     /// Resolve one entity's candidates. Under many every distinct value
-    /// is kept, a keyed collection every distinct (value, key) pair;
-    /// under one the newest.
+    /// is kept, a keyed collection every distinct (value, key) pair, by
+    /// the candidate of it that stands newest, whichever source offered
+    /// it first; under one the newest.
     fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
         if !self.elects() {
-            let mut seen: HashSet<Vec<u8>> = HashSet::new();
-            let mut chosen = Vec::new();
+            let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
+            let mut chosen: Vec<Entry<T>> = Vec::new();
             for entry in entries {
-                let distinct = [encode_value(&entry.value)?, entry.identity].concat();
-                if seen.insert(distinct) {
-                    chosen.push(entry.carrier);
+                let distinct = [encode_value(&entry.value)?, entry.identity.clone()].concat();
+                match seen.entry(distinct) {
+                    MapEntry::Vacant(vacant) => {
+                        vacant.insert(chosen.len());
+                        chosen.push(entry);
+                    }
+                    MapEntry::Occupied(held) => {
+                        let held = &mut chosen[*held.get()];
+                        if entry.standing > held.standing {
+                            *held = entry;
+                        }
+                    }
                 }
             }
-            return Ok(Resolved(chosen));
+            return Ok(Resolved(
+                chosen.into_iter().map(|entry| entry.carrier).collect(),
+            ));
         }
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
