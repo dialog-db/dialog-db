@@ -110,6 +110,11 @@ impl Rules {
     /// form of `text` that is neither is refused, and so is a rule that
     /// says what the engine cannot evaluate yet.
     pub fn read(text: &str) -> Result<Rules, Error> {
+        Rules::read_by(text, lower::Way::Patterns)
+    }
+
+    /// [`Rules::read`], the patterns lowered in `way`.
+    pub fn read_by(text: &str, way: lower::Way) -> Result<Rules, Error> {
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
@@ -130,7 +135,7 @@ impl Rules {
         let survey = lower::Survey::of(&read);
         let mut lowered = Vec::new();
         for rule in &read {
-            lowered.push(lower::lowered(rule, &survey)?);
+            lowered.push(lower::lowered(rule, &survey, way)?);
         }
 
         // The lowered rules are checked and compiled as any rule is.
@@ -281,6 +286,8 @@ impl Rules {
     /// What the rules conclude about the forms `memory` holds: one
     /// query a relation, over every form.
     pub async fn asked<E: Reader>(&self, memory: &Ephemeral, env: &E) -> Result<Answers, Error> {
+        // The matcher and the filler a rule lowered by the formula asks.
+        super::formula::supply(env);
         let mut rows = Vec::new();
         for (conclusion, select, laid) in &self.asks {
             let mut layer = QueryLayer::from(memory);
@@ -718,6 +725,14 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
                     }
                 }
                 "tuple" => Syntax::Tuple(members(part("items")?)?),
+                // What `syntax/fill` gives where a template cannot be
+                // filled.
+                super::formula::REFUSED => {
+                    return Err(Error::Refused(match node.get("message") {
+                        Some(Value::String(message)) => message.clone(),
+                        _ => "a template could not be filled".into(),
+                    }));
+                }
                 other => {
                     return Err(Error::Read(format!(
                         "a form a rule concluded has a node of no type this reads: {other}"

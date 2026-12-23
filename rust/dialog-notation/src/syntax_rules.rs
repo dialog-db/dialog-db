@@ -39,10 +39,11 @@
 //! form of Dialog's own spelling, which the compiler takes as it does a
 //! form a document writes.
 
+pub mod formula;
 pub mod lower;
 
 pub use crate::select::empty_set;
-pub use lower::{CLAIMS, Conclusion, Lowered, lower};
+pub use lower::{CLAIMS, Conclusion, Lowered, Way, lower, lower_by};
 
 #[cfg(feature = "repository")]
 mod engine;

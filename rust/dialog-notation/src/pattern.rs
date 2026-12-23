@@ -11,6 +11,8 @@ use dialog_corpus::Value;
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 
+pub mod every;
+
 /// What a pattern's variable took.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Binding {

@@ -939,6 +939,18 @@ pub enum EvaluationError {
         formula: String,
     },
 
+    /// The implementation of a declared formula another crate supplies
+    /// ([`crate::supplied`]) could not say what it gives: `syntax/match`
+    /// out of budget, or a pattern with more ways than it keeps. A
+    /// spike (`spike/syntax-match-formula`).
+    #[error("The formula \"{formula}\" gave up: {reason}")]
+    GaveUp {
+        /// The formula's name.
+        formula: String,
+        /// Why it gave up.
+        reason: String,
+    },
+
     /// An implementation supplied from outside the engine gave a value
     /// for a cell its formula does not declare as an output: a fault in
     /// the code that supplies it.

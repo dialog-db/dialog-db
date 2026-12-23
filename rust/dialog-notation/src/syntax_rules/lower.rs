@@ -87,6 +87,33 @@ pub const CLAIMS: &str = r#"
 (claim (:syntax-rule/warning* any) :syntax.rule/warning)
 "#;
 
+/// How the pattern a rule reads a form by is lowered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// As patterns of the engine over the value the form is kept as,
+    /// with a `collection/member` for a member of a set. What cannot be
+    /// said so is refused.
+    #[default]
+    Patterns,
+    /// As one premise asking `syntax/match`, the notation's matcher
+    /// ([`super::formula`]), with the pattern as a constant; a template
+    /// is filled by `syntax/fill`. The engine sees neither.
+    Formula,
+}
+
+impl Way {
+    /// Both ways.
+    pub const ALL: [Way; 2] = [Way::Patterns, Way::Formula];
+
+    /// The way as a word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Way::Patterns => "patterns",
+            Way::Formula => "formula",
+        }
+    }
+}
+
 /// What a rule about syntax may conclude about a form by a relation of
 /// the notation's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -241,6 +268,14 @@ fn fixed(node: &Syntax, blank: bool) -> bool {
 /// `'tree`: the value `tree` is kept as, a constant.
 fn quote(tree: &Syntax) -> Syntax {
     phase::apply(QUOTE, vec![tree.clone()])
+}
+
+/// `tree` as its text, a constant: how a pattern and a template are
+/// given to the notation's matcher and filler. The value a tree is kept
+/// as keeps a set's members in an order of its own, and a pattern says
+/// which of a set's members follows `...` by where it is written.
+fn written(tree: &Syntax) -> Syntax {
+    Syntax::Constant(Value::String(tree.to_string()))
 }
 
 /// A record of `fields`, and what takes the fields it does not name.
@@ -518,17 +553,30 @@ impl Lowered {
 /// The rule about syntax `form` is, lowered on its own: a relation it
 /// reads is taken to be concluded by no rule that gathers.
 pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
+    lower_by(form, Way::Patterns)
+}
+
+/// [`lower`], the patterns lowered in `way`.
+pub fn lower_by(form: &Syntax, way: Way) -> Result<Lowered, Error> {
     let read = read(form, &phase::Rules::prelude())?;
-    lowered(&read, &Survey::of(std::slice::from_ref(&read)))
+    lowered(&read, &Survey::of(std::slice::from_ref(&read)), way)
 }
 
 /// `rule` lowered, among the rules `survey` read.
-pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
+pub(super) fn lowered(rule: &Read, survey: &Survey, way: Way) -> Result<Lowered, Error> {
     let mut words = Vec::new();
     let mut concludes = Vec::new();
     let mut rules = Vec::new();
-    for variant in variants(&rule.core)? {
-        let mut lowering = Lowering::of(&variant.core);
+    let variants = match way {
+        Way::Patterns => variants(&rule.core)?,
+        // The matcher takes a key left out of a form itself.
+        Way::Formula => vec![Variant {
+            core: rule.core.clone(),
+            absent: Vec::new(),
+        }],
+    };
+    for variant in variants {
+        let mut lowering = Lowering::of(&variant.core, way);
         let made = lowering.rule(&variant, &rule.name, survey)?;
         for word in lowering.words {
             if !words.contains(&word) {
@@ -749,10 +797,80 @@ struct Lowering {
     added: Vec<Syntax>,
     words: Vec<String>,
     concludes: Vec<Conclusion>,
+    way: Way,
+    /// By the formula: the variable that holds the value of each form a
+    /// premise reads, by the form's variable.
+    values: BTreeMap<String, Syntax>,
+    /// By the formula: the variable that holds what each pattern bound.
+    matches: Vec<Syntax>,
+    /// By the formula: the variables the patterns name.
+    patterned: BTreeSet<String>,
+    /// By the formula: the variables named outside every pattern and
+    /// template, and those two patterns name.
+    read: BTreeSet<String>,
+    /// By the formula: the variables a premise that is no pattern names.
+    bound: BTreeSet<String>,
+}
+
+/// The variables `node` names outside what it writes after a backtick.
+fn unquoted(node: &Syntax, names: &mut Vec<String>) {
+    match node {
+        Syntax::Variable(name) => names.push(name.clone()),
+        Syntax::Application(operator, operand) => {
+            if node.applies() == Some(QUASIQUOTE) {
+                return;
+            }
+            unquoted(operator, names);
+            operand.items.iter().for_each(|item| unquoted(item, names));
+            operand
+                .terms
+                .values()
+                .for_each(|term| unquoted(term, names));
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                unquoted(key, names);
+                unquoted(value, names);
+            }
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|item| unquoted(item, names)),
+        _ => {}
+    }
 }
 
 impl Lowering {
-    fn of(rule: &Core) -> Lowering {
+    fn of(rule: &Core, way: Way) -> Lowering {
+        let mut read: Vec<String> = Vec::new();
+        let mut bound: Vec<String> = Vec::new();
+        let mut patterned: BTreeMap<String, usize> = BTreeMap::new();
+        for member in rule.when.iter().chain(&rule.unless) {
+            match form_premise(&member.form).and_then(|(_, value)| held(value)) {
+                Some(pattern) => {
+                    let mut named = Vec::new();
+                    pattern.variables(&mut named);
+                    named.sort();
+                    named.dedup();
+                    for name in named {
+                        *patterned.entry(name).or_default() += 1;
+                    }
+                }
+                None => unquoted(&member.form, &mut read),
+            }
+        }
+        for member in &rule.when {
+            if form_premise(&member.form).is_none() {
+                unquoted(&member.form, &mut bound);
+            }
+        }
+        for member in &rule.assert {
+            unquoted(&member.form, &mut read);
+        }
+        read.extend(
+            patterned
+                .iter()
+                .filter(|(_, patterns)| **patterns > 1)
+                .map(|(name, _)| name.clone()),
+        );
         let mut named = Vec::new();
         for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
             member.form.variables(&mut named);
@@ -768,7 +886,59 @@ impl Lowering {
             added: Vec::new(),
             words: Vec::new(),
             concludes: Vec::new(),
+            way,
+            values: BTreeMap::new(),
+            matches: Vec::new(),
+            patterned: patterned.into_keys().collect(),
+            read: read.into_iter().collect(),
+            bound: bound.into_iter().collect(),
         }
+    }
+
+    /// By the formula: the premise asking the matcher for `pattern` of
+    /// the value `of`, giving `is`.
+    fn asked(of: &Syntax, pattern: &Syntax, is: Syntax) -> Syntax {
+        phase::apply_parts(
+            record(
+                vec![("of", of.clone()), ("pattern", written(pattern))],
+                None,
+            ),
+            "syntax/match",
+            is,
+        )
+    }
+
+    /// By the formula: the record that reads, out of what `pattern`
+    /// bound, each variable the rule names outside its patterns and
+    /// templates; `None` where it names none.
+    fn taken_out(&self, pattern: &Syntax) -> Option<Syntax> {
+        let mut named = Vec::new();
+        pattern.variables(&mut named);
+        named.sort();
+        named.dedup();
+        let fields: Vec<(&str, Syntax)> = named
+            .iter()
+            .filter(|name| self.read.contains(*name))
+            .map(|name| (name.as_str(), Syntax::Variable(name.clone())))
+            .collect();
+        (!fields.is_empty()).then(|| record(fields, Some(Syntax::Blank)))
+    }
+
+    /// By the formula: the variable that holds the value of the form
+    /// `subject` names, and the premise that reads it where none did.
+    fn value_of(&mut self, subject: &Syntax, premises: &mut Vec<Syntax>, folds: bool) -> Syntax {
+        let key = subject.to_string();
+        if let Some(value) = self.values.get(&key) {
+            return value.clone();
+        }
+        let value = self.fresh("value");
+        let read = fact(subject, VALUE, value.clone());
+        premises.push(match folds {
+            true => placed(&read, phase::keyword(LAYER)),
+            false => read,
+        });
+        self.values.insert(key, value.clone());
+        value
     }
 
     /// A variable the rule does not name, called after `what` it holds.
@@ -850,6 +1020,20 @@ impl Lowering {
                 OPERATOR,
                 Syntax::Constant(Value::String(word.to_string())),
             );
+            if self.way == Way::Formula {
+                premises.push(match folds {
+                    true => placed(&applies, session.clone()),
+                    false => applies,
+                });
+                let value = self.value_of(subject, &mut premises, folds);
+                let matched = self.fresh("match");
+                premises.push(Self::asked(&value, pattern, matched.clone()));
+                if let Some(taken) = self.taken_out(pattern) {
+                    premises.push(phase::apply_parts(matched.clone(), "=", taken));
+                }
+                self.matches.push(matched);
+                continue;
+            }
             let operand = self.operand(operand, true)?;
             let shaped = fact(subject, VALUE, record(vec![("operand", operand)], None));
             for read in [applies, shaped] {
@@ -926,6 +1110,21 @@ impl Lowering {
         }
         // What must not hold.
         for member in &rule.unless {
+            // By the formula, a pattern that must not match is the one
+            // premise asking the matcher, negated; what it shares with
+            // the rest of the rule is read out of what it gives.
+            if self.way == Way::Formula
+                && let Some((subject, value)) = form_premise(&member.form)
+                && let Some(pattern) = held(value)
+            {
+                let value = self.value_of(subject, &mut premises, folds);
+                let is = self.taken_out(pattern).unwrap_or(Syntax::Blank);
+                premises.push(phase::apply(
+                    "unless",
+                    vec![Self::asked(&value, pattern, is)],
+                ));
+                continue;
+            }
             premises.push(phase::apply(
                 "unless",
                 vec![self.negated(&member.form, survey, folds)?],
@@ -948,6 +1147,8 @@ impl Lowering {
             let head = self.conclusion(&member.form, name)?;
             let mut items = vec![head];
             items.extend(premises.iter().cloned());
+            // What the conclusion's template is filled by.
+            items.append(&mut self.added);
             rules.push(phase::apply(Kind::Deduce.word(), items));
         }
         Ok(rules)
@@ -1021,6 +1222,7 @@ impl Lowering {
             )));
         }
         let value = match held(written) {
+            Some(template) if self.way == Way::Formula => self.filled(template),
             Some(template) => self.template(template)?,
             None if quoted(written) => {
                 return Err(unsupported(format!(
@@ -1051,6 +1253,40 @@ impl Lowering {
             }
             None => Ok(fact(subject, label, value)),
         }
+    }
+
+    /// By the formula: the value the template `node` builds, a variable
+    /// a premise asking `syntax/fill` binds. It is filled with what each
+    /// pattern bound and, over that, what the premises that are no
+    /// pattern bind of the variables it names.
+    fn filled(&mut self, node: &Syntax) -> Syntax {
+        if fixed(node, true) {
+            return quote(node);
+        }
+        let mut named = Vec::new();
+        node.variables(&mut named);
+        named.sort();
+        named.dedup();
+        let others: Vec<(&str, Syntax)> = named
+            .iter()
+            .filter(|name| self.bound.contains(*name) && !self.patterned.contains(*name))
+            .map(|name| (name.as_str(), Syntax::Variable(name.clone())))
+            .collect();
+        let mut with = self.matches.clone();
+        if !others.is_empty() {
+            with.push(record(others, None));
+        }
+        let with = match with.len() {
+            1 => with.remove(0),
+            _ => Syntax::Tuple(with),
+        };
+        let made = self.fresh("made");
+        self.added.push(phase::apply_parts(
+            record(vec![("of", written(node)), ("with", with)], None),
+            "syntax/fill",
+            made.clone(),
+        ));
+        made
     }
 
     /// The pattern over the value of what a call is applied to. `top` is

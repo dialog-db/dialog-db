@@ -88,6 +88,20 @@ pub const EXPAND: &str = "syntax/expand";
 /// of it without refusing.
 pub const ANALYZE: &str = "syntax/analyze";
 
+/// The formula that matches a form against a pattern, each kept as
+/// data: a row for each way the pattern matches.
+///
+/// A spike (`spike/syntax-match-formula`): unlike the three above it is
+/// not refused inside a rule, so that a rule about syntax can be an
+/// ordinary rule that asks it. See the note on
+/// [`TypeError::SuppliedInRule`](crate::error::TypeError::SuppliedInRule)
+/// in the rule analyzer for what that leaves open.
+pub const MATCH: &str = "syntax/match";
+
+/// The formula that fills a template, kept as data, from a record of
+/// what its variables hold. A spike, as [`MATCH`] is.
+pub const FILL: &str = "syntax/fill";
+
 /// One row an implementation gives: the value of each output cell, by
 /// the cell's name.
 pub type Output = Vec<(&'static str, Value)>;
@@ -148,6 +162,22 @@ pub trait SyntaxAnalyze: fmt::Debug + ConditionalSend + ConditionalSync {
     fn analyze<'s>(&'s self, forms: &'s [Value], facts: &'s dyn Facts) -> Selected<'s>;
 }
 
+/// The implementation of `syntax/match`: a record of what the
+/// pattern's variables took, for each way `pattern` matches `tree`.
+/// What it gives is a function of the two values alone.
+pub trait SyntaxMatch: fmt::Debug + ConditionalSend + ConditionalSync {
+    /// Each way `pattern` matches `tree`, as a record of bindings.
+    fn matched(&self, tree: &Value, pattern: &Value) -> Result<Vec<Value>, EvaluationError>;
+}
+
+/// The implementation of `syntax/fill`: the form `template` is once
+/// each of its variables is replaced by what `with` holds for it. What
+/// it gives is a function of the two values alone.
+pub trait SyntaxFill: fmt::Debug + ConditionalSend + ConditionalSync {
+    /// `template` filled from `with`, as data.
+    fn fill(&self, template: &Value, with: &Value) -> Result<Value, EvaluationError>;
+}
+
 /// The key the environment holds a reader under.
 const READER: &str = "dialog-query/supplied/syntax/read";
 
@@ -156,6 +186,43 @@ const EXPANDER: &str = "dialog-query/supplied/syntax/expand";
 
 /// The key the environment holds an analyzer under.
 const ANALYZER: &str = "dialog-query/supplied/syntax/analyze";
+
+/// The key the environment holds a matcher under.
+const MATCHER: &str = "dialog-query/supplied/syntax/match";
+
+/// The key the environment holds a filler under.
+const FILLER: &str = "dialog-query/supplied/syntax/fill";
+
+struct Matcher(Arc<dyn SyntaxMatch>);
+
+struct Filler(Arc<dyn SyntaxFill>);
+
+/// Hold `implementation` in `env` as what `syntax/match` asks. For
+/// dialog's own crates alone, as [`supply_read`] is.
+#[doc(hidden)]
+pub fn supply_match(env: &(impl Holds + ?Sized), implementation: Arc<dyn SyntaxMatch>) {
+    env.hold(MATCHER.into(), Arc::new(Matcher(implementation)));
+}
+
+/// Hold `implementation` in `env` as what `syntax/fill` asks. For
+/// dialog's own crates alone, as [`supply_read`] is.
+#[doc(hidden)]
+pub fn supply_fill(env: &(impl Holds + ?Sized), implementation: Arc<dyn SyntaxFill>) {
+    env.hold(FILLER.into(), Arc::new(Filler(implementation)));
+}
+
+/// The matcher `env` holds, if one.
+pub(crate) fn matcher(env: &(impl Holds + ?Sized)) -> Option<Arc<dyn SyntaxMatch>> {
+    let held = env.held(MATCHER)?;
+    held.downcast_ref::<Matcher>()
+        .map(|matcher| matcher.0.clone())
+}
+
+/// The filler `env` holds, if one.
+pub(crate) fn filler(env: &(impl Holds + ?Sized)) -> Option<Arc<dyn SyntaxFill>> {
+    let held = env.held(FILLER)?;
+    held.downcast_ref::<Filler>().map(|filler| filler.0.clone())
+}
 
 struct Reader(Arc<dyn SyntaxRead>);
 
@@ -290,6 +357,43 @@ pub(crate) static EXPAND_CELLS: LazyLock<Cells> = LazyLock::new(|| {
 });
 
 const EXPAND_OUTPUTS: [&str; 2] = ["expanded", "said"];
+
+pub(crate) static MATCH_CELLS: LazyLock<Cells> = LazyLock::new(|| {
+    Cells::define(|builder| {
+        builder
+            .cell("of", None)
+            .the("the form as data, as `syntax/read` gives a form's `tree`")
+            .required();
+        builder
+            .cell("pattern", None)
+            .the("the pattern as data: a form with variables in it")
+            .required();
+        builder
+            .cell("is", None)
+            .the(
+                "a record of what each variable of the pattern took, for one way the \
+                 pattern matches the form",
+            )
+            .output(0);
+    })
+});
+
+pub(crate) static FILL_CELLS: LazyLock<Cells> = LazyLock::new(|| {
+    Cells::define(|builder| {
+        builder
+            .cell("of", None)
+            .the("the template as data: a form with variables in it")
+            .required();
+        builder
+            .cell("with", None)
+            .the("a record of what each variable of the template holds")
+            .required();
+        builder
+            .cell("is", None)
+            .the("the form the template is, filled, as data")
+            .output(0);
+    })
+});
 
 pub(crate) static ANALYZE_CELLS: LazyLock<Cells> = LazyLock::new(|| {
     Cells::define(|builder| {
@@ -524,6 +628,138 @@ impl TryFrom<Parameters> for SyntaxExpandQuery {
 
 impl From<SyntaxExpandQuery> for Parameters {
     fn from(query: SyntaxExpandQuery) -> Self {
+        query.terms
+    }
+}
+
+/// A premise asking `syntax/match`: the terms of its cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Parameters", into = "Parameters")]
+pub struct SyntaxMatchQuery {
+    terms: Parameters,
+}
+
+impl SyntaxMatchQuery {
+    /// `syntax/match` applied to `terms`, held to its cells.
+    pub fn new(terms: Parameters) -> Result<Self, TypeError> {
+        Ok(Self {
+            terms: MATCH_CELLS.conform(terms)?,
+        })
+    }
+
+    /// The terms of its cells.
+    pub fn terms(&self) -> &Parameters {
+        &self.terms
+    }
+
+    /// What one row in costs, for planning.
+    pub(crate) fn cost() -> usize {
+        PARAM_COST * MATCH_CELLS.count()
+    }
+
+    /// A match for each way the pattern matches the form `matched`
+    /// binds. A row in that binds no form or no pattern does not match.
+    pub(crate) fn expand(
+        &self,
+        matched: Match,
+        matcher: &dyn SyntaxMatch,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut bindings = Bindings::new(
+            Arc::new(FormulaQuery::SyntaxMatch(self.clone())),
+            matched,
+            self.terms.clone(),
+        );
+        let mut input = |cell: &str| match bindings.resolve(cell) {
+            Ok(value) => Ok(Some(value)),
+            Err(EvaluationError::Conflict { .. } | EvaluationError::Absent { .. }) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let (Some(tree), Some(pattern)) = (input("of")?, input("pattern")?) else {
+            return Ok(Vec::new());
+        };
+        let rows = matcher
+            .matched(&tree, &pattern)?
+            .into_iter()
+            .map(|record| vec![("is", record)])
+            .collect();
+        written(&bindings, rows)
+    }
+}
+
+impl TryFrom<Parameters> for SyntaxMatchQuery {
+    type Error = TypeError;
+
+    fn try_from(terms: Parameters) -> Result<Self, TypeError> {
+        Self::new(terms)
+    }
+}
+
+impl From<SyntaxMatchQuery> for Parameters {
+    fn from(query: SyntaxMatchQuery) -> Self {
+        query.terms
+    }
+}
+
+/// A premise asking `syntax/fill`: the terms of its cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Parameters", into = "Parameters")]
+pub struct SyntaxFillQuery {
+    terms: Parameters,
+}
+
+impl SyntaxFillQuery {
+    /// `syntax/fill` applied to `terms`, held to its cells.
+    pub fn new(terms: Parameters) -> Result<Self, TypeError> {
+        Ok(Self {
+            terms: FILL_CELLS.conform(terms)?,
+        })
+    }
+
+    /// The terms of its cells.
+    pub fn terms(&self) -> &Parameters {
+        &self.terms
+    }
+
+    /// What one row in costs, for planning.
+    pub(crate) fn cost() -> usize {
+        PARAM_COST * FILL_CELLS.count()
+    }
+
+    /// The match the filled template makes of `matched`. A row in that
+    /// binds no template or no record does not match.
+    pub(crate) fn expand(
+        &self,
+        matched: Match,
+        filler: &dyn SyntaxFill,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut bindings = Bindings::new(
+            Arc::new(FormulaQuery::SyntaxFill(self.clone())),
+            matched,
+            self.terms.clone(),
+        );
+        let mut input = |cell: &str| match bindings.resolve(cell) {
+            Ok(value) => Ok(Some(value)),
+            Err(EvaluationError::Conflict { .. } | EvaluationError::Absent { .. }) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let (Some(template), Some(with)) = (input("of")?, input("with")?) else {
+            return Ok(Vec::new());
+        };
+        let rows = vec![vec![("is", filler.fill(&template, &with)?)]];
+        written(&bindings, rows)
+    }
+}
+
+impl TryFrom<Parameters> for SyntaxFillQuery {
+    type Error = TypeError;
+
+    fn try_from(terms: Parameters) -> Result<Self, TypeError> {
+        Self::new(terms)
+    }
+}
+
+impl From<SyntaxFillQuery> for Parameters {
+    fn from(query: SyntaxFillQuery) -> Self {
         query.terms
     }
 }

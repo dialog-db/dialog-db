@@ -613,6 +613,14 @@ pub(crate) fn analyze_head(
     // replica holding no implementation judges such a rule when its rule
     // set is assembled (a `RuleError`, quarantined as every rule it cannot
     // compile is), not when a query asks it (an `EvaluationError`).
+    //
+    // A spike (`spike/syntax-match-formula`): `syntax/match` and
+    // `syntax/fill` are supplied the same way and are NOT refused here,
+    // so that a rule about syntax can be an ordinary rule asking them.
+    // Neither condition above is met for them: nothing versions what
+    // they do, and a replica holding no implementation fails the query
+    // that reaches such a rule (`EvaluationError::Unsupplied`) rather
+    // than setting the rule aside.
     if let Some(formula) = premises.iter().find_map(|premise| {
         let proposition = match premise {
             Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,

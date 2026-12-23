@@ -1631,6 +1631,13 @@ impl TryFrom<&Value> for Syntax {
     }
 }
 
+/// The tree `value` keeps, a variable the notation made or a name under
+/// its namespace among them: what a form a rule about syntax concluded
+/// may hold, and no document does.
+pub(crate) fn kept(value: &Value) -> Result<Syntax, Error> {
+    from_value(value)
+}
+
 /// The tree `value` keeps, as it keeps it.
 fn from_value(value: &Value) -> Result<Syntax, Error> {
     {

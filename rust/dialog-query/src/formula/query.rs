@@ -12,7 +12,8 @@ use crate::formula::number::Numeric;
 use crate::formula::string::{Concatenate, Length, Like, Lowercase, Uppercase};
 use crate::selection::{Match, Selection};
 use crate::supplied::{
-    self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
+    self, EXPAND, EXPAND_CELLS, FILL, FILL_CELLS, MATCH, MATCH_CELLS, READ, READ_CELLS,
+    SyntaxExpandQuery, SyntaxFillQuery, SyntaxMatchQuery, SyntaxReadQuery,
 };
 use crate::term::Term;
 use crate::type_system::Type as Kind;
@@ -69,12 +70,22 @@ macro_rules! define_formulas {
             /// ([`crate::supplied`]). No rule may hold it.
             #[serde(rename = "syntax/expand")]
             SyntaxExpand(SyntaxExpandQuery),
+            /// Formula `syntax/match`: declared here, its implementation
+            /// supplied by the notation through the environment
+            /// ([`crate::supplied`]). A spike: a rule may hold it.
+            #[serde(rename = "syntax/match")]
+            SyntaxMatch(SyntaxMatchQuery),
+            /// Formula `syntax/fill`: declared here, its implementation
+            /// supplied by the notation through the environment
+            /// ([`crate::supplied`]). A spike: a rule may hold it.
+            #[serde(rename = "syntax/fill")]
+            SyntaxFill(SyntaxFillQuery),
         }
 
         impl FormulaQuery {
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
-                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
+                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND, Self::SyntaxMatch(_) => MATCH, Self::SyntaxFill(_) => FILL }
             }
 
             /// Every formula a rule can hold, by its formal name, with
@@ -86,7 +97,7 @@ macro_rules! define_formulas {
 
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
-                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }
+                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS, Self::SyntaxMatch(_) => &MATCH_CELLS, Self::SyntaxFill(_) => &FILL_CELLS }
             }
 
             /// Runs the formula's resolve logic against the given bindings.
@@ -95,7 +106,7 @@ macro_rules! define_formulas {
                     $( Self::$variant(_) => <$ty>::resolve(bindings), )*
                     // Asked of its implementation, which only the
                     // environment holds: `evaluate` finds it there.
-                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
+                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) | Self::SyntaxMatch(_) | Self::SyntaxFill(_) => Err(EvaluationError::Unsupplied {
                         formula: self.name().into(),
                     }),
                 }
@@ -110,7 +121,7 @@ macro_rules! define_formulas {
             ) -> Result<Vec<Match>, EvaluationError> {
                 match self {
                     $( Self::$variant(_) => <$ty>::resolve_with(bindings, cache), )*
-                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
+                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) | Self::SyntaxMatch(_) | Self::SyntaxFill(_) => Err(EvaluationError::Unsupplied {
                         formula: self.name().into(),
                     }),
                 }
@@ -118,12 +129,12 @@ macro_rules! define_formulas {
 
             /// Returns the base cost of evaluating this formula.
             pub fn cost(&self) -> usize {
-                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost(), Self::SyntaxExpand(_) => SyntaxExpandQuery::cost() }
+                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost(), Self::SyntaxExpand(_) => SyntaxExpandQuery::cost(), Self::SyntaxMatch(_) => SyntaxMatchQuery::cost(), Self::SyntaxFill(_) => SyntaxFillQuery::cost() }
             }
 
             /// Returns the parameters for this formula application.
             pub fn parameters(&self) -> Parameters {
-                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone(), Self::SyntaxExpand(q) => q.terms().clone() }
+                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone(), Self::SyntaxExpand(q) => q.terms().clone(), Self::SyntaxMatch(q) => q.terms().clone(), Self::SyntaxFill(q) => q.terms().clone() }
             }
 
             /// This formula applied to `terms` instead of its own: the
@@ -136,6 +147,12 @@ macro_rules! define_formulas {
                     }
                     Self::SyntaxExpand(_) => {
                         Ok(Self::SyntaxExpand(SyntaxExpandQuery::new(terms)?))
+                    }
+                    Self::SyntaxMatch(_) => {
+                        Ok(Self::SyntaxMatch(SyntaxMatchQuery::new(terms)?))
+                    }
+                    Self::SyntaxFill(_) => {
+                        Ok(Self::SyntaxFill(SyntaxFillQuery::new(terms)?))
                     }
                 }
             }
@@ -376,6 +393,8 @@ impl FormulaQuery {
         let held = match &formula {
             FormulaQuery::SyntaxRead(_) => Held::Read(supplied::reader(env)),
             FormulaQuery::SyntaxExpand(_) => Held::Expand(supplied::expander(env)),
+            FormulaQuery::SyntaxMatch(_) => Held::Match(supplied::matcher(env)),
+            FormulaQuery::SyntaxFill(_) => Held::Fill(supplied::filler(env)),
             _ => Held::Builtin,
         };
         try_stream! {
@@ -405,6 +424,24 @@ impl FormulaQuery {
                     }
                     return;
                 }
+                (FormulaQuery::SyntaxMatch(query), Held::Match(matcher)) => {
+                    let matcher = matcher.ok_or_else(unsupplied)?;
+                    for await candidate in selection {
+                        for row in query.expand(candidate?, matcher.as_ref())? {
+                            yield row;
+                        }
+                    }
+                    return;
+                }
+                (FormulaQuery::SyntaxFill(query), Held::Fill(filler)) => {
+                    let filler = filler.ok_or_else(unsupplied)?;
+                    for await candidate in selection {
+                        for row in query.expand(candidate?, filler.as_ref())? {
+                            yield row;
+                        }
+                    }
+                    return;
+                }
                 _ => {}
             }
             for await candidate in selection {
@@ -423,6 +460,8 @@ enum Held {
     Builtin,
     Read(Option<Arc<dyn supplied::SyntaxRead>>),
     Expand(Option<Arc<dyn supplied::SyntaxExpand>>),
+    Match(Option<Arc<dyn supplied::SyntaxMatch>>),
+    Fill(Option<Arc<dyn supplied::SyntaxFill>>),
 }
 
 impl Display for FormulaQuery {

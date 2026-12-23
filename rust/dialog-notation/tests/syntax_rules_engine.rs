@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase::{self, Rule};
-use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, lower};
+use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, Way, lower};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -140,10 +140,20 @@ fn normal(form: &Syntax) -> Result<String> {
     Ok(read.entity()?.to_string())
 }
 
+/// How the tests here lower a pattern: as patterns of the engine, or,
+/// with `SLICE_WAY=formula`, as a premise asking the notation's matcher.
+/// The measurement prints both whichever is chosen.
+fn way() -> Way {
+    match std::env::var("SLICE_WAY").as_deref() {
+        Ok("formula") => Way::Formula,
+        _ => Way::Patterns,
+    }
+}
+
 /// What the rules `text` writes make of each of `forms`.
 async fn expanded(text: &str, forms: &[&str]) -> Result<Vec<Result<Expanded, Error>>> {
     let (operator, _profile) = test_session_with_peer().await;
-    let rules = Rules::read(text)?;
+    let rules = Rules::read_by(text, way())?;
     let forms: Vec<Syntax> = forms.iter().map(|form| tree(form)).collect::<Result<_>>()?;
     Ok(rules.expand(&forms, &operator).await?)
 }
