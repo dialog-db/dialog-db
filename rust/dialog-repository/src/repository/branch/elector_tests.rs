@@ -486,6 +486,7 @@ async fn it_elects_within_the_layers_a_read_names() -> Result<()> {
         (Some(json!("memory:a")), vec!["5"]),
         (Some(json!("memory:b")), vec!["7"]),
         (Some(variable("where")), vec!["3", "5", "7"]),
+        (Some(json!({ "?": {} })), vec!["7"]),
     ] {
         let rows = stack
             .query()
@@ -496,6 +497,34 @@ async fn it_elects_within_the_layers_a_read_names() -> Result<()> {
         let mut found: Vec<String> = rows.iter().map(|row| at(row.get("value"))).collect();
         found.sort();
         assert_eq!(found, expected, "in {layer:?}");
+    }
+    // A concept's member reads as the relation does: one written `:in _`
+    // elects over every layer.
+    for (layer, expected) in [(None, vec!["7"]), (Some(json!({ "?": {} })), vec!["7"])] {
+        let mut value = json!({ "the": LATEST, "cardinality": "one" });
+        if let Some(layer) = &layer {
+            value["in"] = layer.clone();
+        }
+        let premise = json!({
+            "assert": { "with": { "value": value } },
+            "where": { "this": variable("p"), "value": variable("value") }
+        });
+        let query = PremiseQuery::new(
+            vec![Premise::Assert(serde_json::from_value::<Proposition>(
+                premise,
+            )?)],
+            ["p", "value"],
+        )?
+        .this("p")?;
+        let rows = stack
+            .query()
+            .select(query)
+            .perform(&session)
+            .try_vec()
+            .await?;
+        let mut found: Vec<String> = rows.iter().map(|row| at(row.get("value"))).collect();
+        found.sort();
+        assert_eq!(found, expected, "a member in {layer:?}");
     }
     Ok(())
 }
@@ -1609,11 +1638,8 @@ async fn it_sets_aside_no_rule_of_another_entry_for_an_elector_reading_itself() 
                 install(&theirs, &session, first).await?;
                 install(&mine, &session, second).await?;
                 pull(&mine, &theirs, &session).await?;
-                assert_eq!(
-                    rules_set_aside(&mine, &session).await?,
-                    vec![faulty.this()],
-                    "{why}"
-                );
+                // The faulty rule: every other answers, below.
+                assert_eq!(set_aside(&mine, &session).await?, 1, "{why}");
                 assert_eq!(entries(&mine, &session, "a").await?, both(7, 7), "{why}");
                 assert_eq!(entries(&mine, &session, "b").await?, both(9, 3), "{why}");
                 if read {
@@ -1636,7 +1662,7 @@ async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<
     let elector = entry(text("b"), Some("max"), vec![best_of("p", "a")])?;
     let reader = entry(text("c"), None, vec![best_of("p", "b")])?;
     let sevens = vec![("p:1".to_string(), 7), ("p:2".to_string(), 7)];
-    let mut rules = vec![elector.clone(), reader];
+    let mut rules = vec![elector, reader];
     rules.extend(ascent()?);
     let reversed: Vec<_> = rules.iter().rev().cloned().collect();
     for (rules, electing) in [(rules, true), (reversed, false)] {
@@ -1644,9 +1670,7 @@ async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<
         let branch = repo.branch("main").open().perform(&session).await?;
         ascending(&branch, &session).await?;
         install(&branch, &session, &rules).await?;
-        let gone = rules_set_aside(&branch, &session).await?;
-        assert_eq!(gone.len(), 1, "{electing}: {gone:?}");
-        assert_eq!(gone.contains(&elector.this()), !electing);
+        assert_eq!(set_aside(&branch, &session).await?, 1, "{electing}");
         assert_eq!(entries(&branch, &session, "a").await?, sevens);
         let b = if electing { sevens.clone() } else { Vec::new() };
         assert_eq!(entries(&branch, &session, "b").await?, b);
@@ -1656,7 +1680,9 @@ async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<
 }
 
 /// An elector of a plain relation that reads that relation is reported
-/// under the identity it was installed by.
+/// under the identity it was installed by. One of a keyed collection that
+/// reads the collection is reported by the rule it is rewritten as, elector
+/// or none, which #1229 corrects.
 #[dialog_common::test]
 async fn it_reports_an_elector_set_aside_by_its_own_identity() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
