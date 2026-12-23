@@ -161,7 +161,7 @@ pub(crate) mod formula;
 pub use builtin::Macro;
 
 use crate::Error;
-use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in};
+use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in, matches_made};
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
@@ -959,12 +959,12 @@ impl Rule {
     /// only the rule names is named apart by `fresh`, as the template
     /// names it. A formula that gives nothing leaves the rule unapplied;
     /// one that refuses refuses the form.
-    fn applies(
+    fn applies<'t>(
         &self,
-        form: &Syntax,
+        form: &'t Syntax,
         fresh: &str,
         bound: &Bound,
-    ) -> Result<Option<Bindings>, Box<Refused>> {
+    ) -> Result<Option<Bindings<'t>>, Box<Refused>> {
         self.metered(|| self.applying(form, fresh, bound))
     }
 
@@ -1017,12 +1017,12 @@ impl Rule {
 
     /// [`applies`](Self::applies), its work burning budget where it is
     /// bounded.
-    fn applying(
+    fn applying<'t>(
         &self,
-        form: &Syntax,
+        form: &'t Syntax,
         fresh: &str,
         bound: &Bound,
-    ) -> Result<Option<Bindings>, Box<Refused>> {
+    ) -> Result<Option<Bindings<'t>>, Box<Refused>> {
         let refused = |error: Error| {
             Box::new(Refused {
                 part: form.clone(),
@@ -1042,7 +1042,7 @@ impl Rule {
         let holds = |(kind, part): &(String, Syntax)| {
             let part = match part {
                 Syntax::Variable(name) => match bindings.get(name) {
-                    Some(Binding::One(part)) => part,
+                    Some(Binding::One(part)) => &**part,
                     _ => return Some(false),
                 },
                 part => part,
@@ -1093,7 +1093,9 @@ impl Rule {
                 return Ok(None);
             };
             let made = bound.hold(made, form, &self.name)?;
-            let matched = matches_in(&made, output, bindings, Order::Written);
+            // What the formula made is dropped here: the variables bound
+            // of it keep copies of their own.
+            let matched = matches_made(&made, output, bindings, Order::Written);
             if crate::pattern::exhausted() {
                 return Err(self.spent(form));
             }
@@ -1241,8 +1243,8 @@ fn starred(word: &str) -> bool {
 /// until the election decides between a word's candidates.
 fn elect<'r>(
     word: &str,
-    mut candidates: impl Iterator<Item = Result<(&'r Rule, Bindings), Box<Refused>>>,
-) -> Result<Vec<(&'r Rule, Bindings)>, Box<Refused>> {
+    mut candidates: impl Iterator<Item = Result<(&'r Rule, Bindings<'r>), Box<Refused>>>,
+) -> Result<Vec<(&'r Rule, Bindings<'r>)>, Box<Refused>> {
     match word {
         word if starred(word) => candidates.collect(),
         // Interim, replaced by later macro work (#1127).
@@ -1263,7 +1265,7 @@ fn candidates<'r>(
     site: &'r Syntax,
     tag: &'r str,
     bound: &'r Bound,
-) -> impl Iterator<Item = Result<(&'r Rule, Bindings), Box<Refused>>> + 'r {
+) -> impl Iterator<Item = Result<(&'r Rule, Bindings<'r>), Box<Refused>>> + 'r {
     clauses.filter_map(move |rule| {
         if !rule.metered(|| crate::pattern::burn(1)) {
             return Some(Err(rule.spent(site)));
