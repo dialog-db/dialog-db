@@ -229,7 +229,7 @@ can replace. One author's later definition is an edit, and replaces.
 
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
-Fixes #1285.
+[#1300](https://github.com/dialog-db/dialog-db/pull/1300).
 
 A write under cardinality one of a value the store held already, under a
 newer one, could be dropped without an error in two cases:
