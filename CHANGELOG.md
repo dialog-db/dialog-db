@@ -2257,6 +2257,45 @@ relation form, any other at most a prelude macro.
   older pipeline made of a send in a rule), refused as an unbound head
   variable.
 
+### A read of one layer finds a subject by what that layer holds
+
+[#1304](https://github.com/dialog-db/dialog-db/pull/1304), fixes #1260.
+
+A read of a one-valued claim that names a layer, or names none and so
+reads the primary, and that finds its subject by the value, `(?t
+:todo/title "Milk")`, by a range of it, `(?t :todo/rank ?r) (?r < 5)`, or
+by an entry of a keyed relation, `(?t :rec/keyed {"k" ?x})`, left out
+every subject whose value another layer overruled. The read found the
+claim in the layer it names, and then elected its cell again across every
+layer: a title written in the session, or carried by a command in the
+channel, hid the primary's from a read of the primary, and nothing was
+reported. The cell is now elected in the
+layer the read names.
+
+What this changes for you:
+
+- Such a read answers the subjects it left out, in a `select`, a view, a
+  subscription and a rule's premise. The same read with the subject
+  written out or bound by another premise answered them already.
+- In Rust, so does an attribute query of cardinality one whose layer is a
+  constant. 0.5.0 leaves them out too.
+- It reads less: the claims of one layer are read to elect the cell,
+  where every layer's were. A value read of 1,500 subjects in the primary,
+  each held by three other layers too, reads 23 blocks cold, from 52.
+- A read `:in _`, and one `:in ?layer`, answer as before.
+
+Why: a read of one layer answers what that layer holds, and which premise
+binds the subject is the planner's choice, which may not change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity changes, and an older release
+  reads what this one writes. An inductive rule or an `effect` with such a
+  premise did not fire for the subjects left out, so what it would have
+  written is missing, and this release does not fire it again for a
+  command already sent: send the command again. A deduction is computed as
+  it is read, and answers at once.
+
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
 Milestone 1.2, C1 (R45 in `design/notation-requirements.md`; the

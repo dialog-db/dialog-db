@@ -344,6 +344,14 @@ impl AttributeQueryAll {
         self.held_layer().filter(|layer| layer.name().is_some())
     }
 
+    /// The layer term a cardinality-one read elects within: the constant
+    /// it names, or the variable it binds each row's layer to. `None` for
+    /// a read that names no layer, which elects across every layer.
+    pub(crate) fn elected_layer(&self) -> Option<&Term<Entity>> {
+        self.held_layer()
+            .filter(|layer| layer.is_constant() || layer.name().is_some())
+    }
+
     /// The one layer this scan reads, when it names one (`in:` a
     /// constant): what a row read by it binds `in` to, the selector
     /// having read that layer alone.
