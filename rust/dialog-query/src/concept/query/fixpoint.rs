@@ -55,7 +55,7 @@ use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
-use crate::matching::{Asked, reads_several};
+use crate::matching::{self, Asked};
 use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::planner::{Conjunction, Planner};
@@ -74,6 +74,7 @@ use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
 use futures_util::TryStreamExt;
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -494,6 +495,25 @@ fn number_fields(descriptor: &ConceptDescriptor) -> Vec<(String, Kind)> {
         .collect()
 }
 
+/// Whether some field of `descriptor` has a type that reads several numbers
+/// as one.
+pub(crate) fn reads_several(descriptor: &ConceptDescriptor) -> bool {
+    number_fields(descriptor)
+        .iter()
+        .any(|(_, kind)| matching::reads_several(kind))
+}
+
+/// The type `descriptor` declares for a field, where it is a number.
+pub(crate) fn declared(descriptor: &ConceptDescriptor) -> impl Fn(&str) -> Option<Kind> {
+    let fields = number_fields(descriptor);
+    move |name| {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, kind)| kind.clone())
+    }
+}
+
 /// `occurrence` with each number field read through the type its concept
 /// declares: the table holds a number as it was stored or concluded, and
 /// a premise reads it as the stored scan of the field would.
@@ -589,22 +609,38 @@ pub(crate) fn mark_repeats(rows: &mut [Answer]) {
 }
 
 /// `input` joined with `answer`'s row, standing as it stands; `None` where
-/// they do not meet. `written` names the operands `terms` asks for by a
-/// number written out ([`written_in`]): each is met by what the row was
-/// read from ([`Answer::held`]) and holds that number, whatever type reads
-/// the row. Any other operand is met by what the row reads as.
+/// they do not meet ([`meet`]).
 pub(crate) fn met(
     answer: &Answer,
     input: &Match,
     terms: &Parameters,
     written: &[(String, Value)],
 ) -> Result<Option<Match>, EvaluationError> {
-    let asked;
+    let Some((mut merged, row)) = meet(answer, input, terms, written)? else {
+        return Ok(None);
+    };
+    if let Some(standing) = &answer.standing {
+        cite(&mut merged, terms, &row, standing);
+    }
+    Ok(Some(merged))
+}
+
+/// `input` joined with `answer`'s row, and the row it was joined with;
+/// `None` where they do not meet. `written` names the operands `terms` asks
+/// for by a number written out ([`written_in`]): each is met by what the row
+/// was read from ([`Answer::held`]) and holds that number, whatever type
+/// reads the row. Any other operand is met by what the row reads as.
+fn meet<'a>(
+    answer: &'a Answer,
+    input: &Match,
+    terms: &Parameters,
+    written: &[(String, Value)],
+) -> Result<Option<(Match, Cow<'a, Row>)>, EvaluationError> {
     let row = if written.is_empty() {
         if answer.repeats {
             return Ok(None);
         }
-        &answer.row
+        Cow::Borrowed(&answer.row)
     } else {
         let held = answer.held.as_deref().unwrap_or(&answer.row);
         let mut row = answer.row.clone();
@@ -617,16 +653,33 @@ pub(crate) fn met(
             }
             row.insert(operand.clone(), number.clone());
         }
-        asked = row;
-        &asked
+        Cow::Owned(row)
     };
-    let Some(mut merged) = join(input, terms, row)? else {
-        return Ok(None);
-    };
-    if let Some(standing) = &answer.standing {
-        cite(&mut merged, terms, row, standing);
+    Ok(join(input, terms, &row)?.map(|merged| (merged, row)))
+}
+
+/// `input` joined with each row of `folded` it meets ([`meet`]), two rows
+/// that read as one being one answer.
+pub(crate) fn meeting(
+    folded: &[Answer],
+    input: &Match,
+    terms: &Parameters,
+) -> Result<Vec<Match>, EvaluationError> {
+    let written = written_in(input, terms);
+    // Rows that read as one may each meet a number written out.
+    let mut answered =
+        (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
+    let mut merged = Vec::new();
+    for answer in folded {
+        if let Some((row, _)) = meet(answer, input, terms, &written)?
+            && answered
+                .as_mut()
+                .is_none_or(|answered| answered.insert(row_key(&answer.row)))
+        {
+            merged.push(row);
+        }
     }
-    Ok(Some(merged))
+    Ok(merged)
 }
 
 /// The numbers written out that `input` asks `terms` for, by operand.
@@ -888,7 +941,7 @@ where
         let mut rules = Vec::new();
         for (at, rule) in bundle.rules().enumerate() {
             // The concept's own rule comes first.
-            let stored = at == 0 && rule.reduce().is_empty();
+            let stored = at == 0;
             let mut occurrences = Vec::new();
             let mut own = Vec::new();
             let mut base = Vec::new();
@@ -1315,6 +1368,11 @@ where
             }
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
             let results: Vec<Match> = match split.rule.reducer() {
+                Some(reducer) if split.stored => {
+                    reducer
+                        .fold_held(body, declared(&member.descriptor))
+                        .await?
+                }
                 Some(reducer) => reducer.fold(body).await?,
                 None => body.try_collect().await?,
             };
@@ -1485,7 +1543,7 @@ where
     let Some(name) = term.name() else {
         return true;
     };
-    if value.data_type().is_number() && !term.kind().as_ref().is_some_and(reads_several) {
+    if value.data_type().is_number() && !term.kind().as_ref().is_some_and(matching::reads_several) {
         return true;
     }
     if matched.bind(&Term::<Any>::from(term), value).is_err() {

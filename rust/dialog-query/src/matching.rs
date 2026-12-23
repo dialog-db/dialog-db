@@ -16,6 +16,7 @@
 use crate::Value;
 use crate::type_system::{Primitive, Type as Kind};
 use dialog_corpus::ValueDataType;
+use std::borrow::Cow;
 
 /// The number a row is met with, and how the row is read to meet it.
 #[derive(Debug, Clone, Copy)]
@@ -180,6 +181,22 @@ fn following(number: &Value) -> Option<Value> {
             let whole = number.clone().viewed_as(ValueDataType::SignedInt)?;
             following(&whole)
         }
+    }
+}
+
+/// `value` as `kind` reads it, for a comparison that leaves it as it is:
+/// borrowed where that is `value` itself, or `kind` does not read it, and
+/// where there is no `kind`.
+pub(crate) fn as_read<'a>(kind: Option<&Kind>, value: &'a Value) -> Cow<'a, Value> {
+    let Some(kind) = kind else {
+        return Cow::Borrowed(value);
+    };
+    if matches!(kind, Kind::Primitive(_)) && kind.admits(value) {
+        return Cow::Borrowed(value);
+    }
+    match kind.view(value.clone()) {
+        Some(read) if read != *value => Cow::Owned(read),
+        _ => Cow::Borrowed(value),
     }
 }
 

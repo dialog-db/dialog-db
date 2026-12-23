@@ -30,6 +30,8 @@
 //! Ties fall to standing and then to the value's hash
 //! ([`Cardinality::newer`]).
 
+use crate::matching::as_read;
+use crate::type_system::Type as Kind;
 use std::cmp::Ordering;
 use std::fmt::{self, Display};
 use std::hash::{Hash, Hasher};
@@ -89,7 +91,30 @@ impl Selective {
         candidate: Contender<'_>,
         incumbent: Contender<'_>,
     ) -> bool {
-        match self.order(listed, candidate.0, incumbent.0) {
+        self.prefers_as(listed, None, candidate, incumbent)
+    }
+
+    /// [`prefers`](Self::prefers) between two values held as stored, where
+    /// `declared`, if any, is the type that reads them: it is what they read
+    /// as that is ranked. Where that does not decide, as between a `1` and a
+    /// `1.5` that `natural` reads as one, the claims held do, by standing and
+    /// then by the hash of the value held, as a scan of stored claims elects.
+    pub(crate) fn prefers_as(
+        self,
+        listed: &[Value],
+        declared: Option<&Kind>,
+        candidate: Contender<'_>,
+        incumbent: Contender<'_>,
+    ) -> bool {
+        let ranked = match self {
+            Selective::Last => Ordering::Equal,
+            _ => self.order(
+                listed,
+                &as_read(declared, candidate.0),
+                &as_read(declared, incumbent.0),
+            ),
+        };
+        match ranked {
             Ordering::Greater => true,
             Ordering::Less => false,
             Ordering::Equal => Cardinality::newer(candidate, incumbent),

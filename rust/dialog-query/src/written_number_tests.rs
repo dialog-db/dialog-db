@@ -662,12 +662,12 @@ fn picked(declared: Option<&str>, pick: &str) -> anyhow::Result<ConceptDescripto
 }
 
 /// Two numbers of one cell, of one revision and so of one standing, are
-/// elected between by what the field's type reads, and by what is held
-/// where that reads them as one. So a concept on a cycle of rules answers
-/// the number that it answers off the cycle and that the relation answers
-/// alone, meets the same numbers written out, and swapping which source
-/// holds which number changes no answer, whether the read elects or picks.
-/// Under many both stand.
+/// elected between by the numbers held, and a pick ranks first what the
+/// field's type reads. So a concept on a cycle of rules answers the number
+/// that it answers off the cycle and that the relation answers alone, meets
+/// the same numbers written out, and swapping which source holds which
+/// number changes no answer, whether the read elects or picks. Under many
+/// both stand.
 async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
@@ -725,9 +725,11 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                     // A component elects nothing for a field that a rule
                     // concluding the whole concept gives: under one it
                     // answers both numbers, whatever type declares them
-                    // (#1292). A pick over a relation on a cycle folds what
-                    // the cycle's fixpoint answers, and is asked off it.
-                    if (cycle == Cycle::Whole && policy == "one") || (picks && cycle != Cycle::None)
+                    // (#1292). It does not fold either, so a concept with
+                    // a pick answers nothing where the cycle runs through
+                    // another of its fields, numbers or not.
+                    if (cycle == Cycle::Whole && policy == "one")
+                        || (picks && matches!(cycle, Cycle::Whole | Cycle::Mark))
                     {
                         continue;
                     }
@@ -751,17 +753,21 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                         continue;
                     }
                     let mut answers = Vec::new();
+                    // A fold refuses to order a float beside a whole number,
+                    // which only a field of no type gives it. A pick of
+                    // several fields is one, and any pick on a cycle.
+                    let refuses = picks && policy != "last" && declared.is_none();
                     for (cycle, source) in &reads {
+                        if refuses && *cycle != Cycle::None {
+                            continue;
+                        }
                         let relation = match picks {
                             true => picked(declared, policy)?,
                             false => concept("cell/value", declared, cardinality),
                         };
                         let query = read(relation, value.clone()).conformed();
                         answers.push(("the relation", cycle, rows(source, query).await?));
-                        // The fold a pick of several fields is refuses to
-                        // order a float beside a whole number past 2^53,
-                        // which only a field of no type holds.
-                        if picks && policy != "last" && declared.is_none() {
+                        if refuses {
                             continue;
                         }
                         let query = read_pair(pair.clone(), "this", value.clone()).conformed();
@@ -789,11 +795,7 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                              and {:?}",
                             numbers[*at], numbers[*beside]
                         );
-                        // A pick of several fields is a fold where a rule
-                        // concludes one, and does not yet meet a number
-                        // written out by the number held.
-                        let folds = picks && sources != Sources::Stored && value.is_constant();
-                        for (what, cycle, found) in answers[1..].iter().filter(|_| !folds) {
+                        for (what, cycle, found) in &answers[1..] {
                             if found.get(of) != off.get(of) {
                                 wrong.push(format!(
                                     "{case}, {what} cycle: {cycle:?}: {:?}, not {:?}",
@@ -856,4 +858,94 @@ async fn a_field_elects_alike_between_two_numbers_of_one_rule() -> anyhow::Resul
 #[dialog_common::test]
 async fn a_field_elects_alike_between_two_numbers_of_a_covering_rule() -> anyhow::Result<()> {
     elects_alike(Sources::Covered).await
+}
+
+/// A pick beside another number field of the concept: each is met by the
+/// number held where it is written out, one field, the other or both, and
+/// is given as its type reads it where it is not. Two numbers of the other
+/// field that read as one are one answer.
+#[dialog_common::test]
+async fn a_pick_beside_another_number_meets_the_numbers_held() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let of = Entity::new()?;
+    let mut transaction = branch.transaction();
+    for (the, is) in [
+        (the!("copied/value"), Value::Float(1.5)),
+        (the!("cell/value"), Value::UnsignedInt(3)),
+        (the!("size/value"), Value::Float(2.5)),
+        (the!("size/value"), Value::UnsignedInt(2)),
+        (the!("size/value"), Value::Float(7.5)),
+    ] {
+        transaction = transaction.assert(AttributeStatement {
+            the,
+            of: of.clone(),
+            is,
+            cardinality: None,
+        });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(concluding("copied/value", None, "many")?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    let sized: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
+        "size": { "the": "size/value", "as": "natural:", "cardinality": "many" },
+        "value": { "the": "cell/value", "as": "natural:", "cardinality": "many", "pick": "min" }
+    } }))?;
+    let natural = Value::UnsignedInt;
+    let written = |number: Value| Term::Constant(number);
+    for (size, value, expected) in [
+        (None, None, vec![(2, 1), (7, 1)]),
+        // The least is the 1.5, which is no 1.
+        (None, Some(natural(1)), vec![]),
+        (None, Some(Value::Float(1.5)), vec![(2, 1), (7, 1)]),
+        (Some(natural(2)), None, vec![(2, 1)]),
+        (Some(Value::Float(2.5)), None, vec![(2, 1)]),
+        (Some(natural(7)), None, vec![]),
+        (Some(natural(2)), Some(Value::Float(1.5)), vec![(2, 1)]),
+        (Some(natural(7)), Some(Value::Float(1.5)), vec![]),
+        (Some(natural(2)), Some(natural(1)), vec![]),
+    ] {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert(
+            "size".into(),
+            size.clone().map_or(Term::var("size"), written),
+        );
+        terms.insert(
+            "value".into(),
+            value.clone().map_or(Term::var("value"), written),
+        );
+        let query = ConceptQuery {
+            predicate: sized.clone(),
+            terms,
+        };
+        let rows = query
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        // A field written out binds nothing: the row stands for what it asks.
+        let mut found: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.value_of("size").cloned(),
+                    row.value_of("value").cloned(),
+                )
+            })
+            .collect();
+        found.sort_by_key(|row| format!("{row:?}"));
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(at, picked)| {
+                (
+                    size.is_none().then_some(natural(at)),
+                    value.is_none().then_some(natural(picked)),
+                )
+            })
+            .collect();
+        assert_eq!(found, expected, "size {size:?}, value {value:?}");
+    }
+    Ok(())
 }

@@ -329,8 +329,8 @@ impl Accumulator {
                 }
                 let candidate = (&input.0, input.1.as_ref());
                 let incumbent = (value, standing.as_ref());
-                let ahead = prefers(entry, candidate, incumbent);
-                let behind = prefers(entry, incumbent, candidate);
+                let ahead = prefers(entry, None, candidate, incumbent);
+                let behind = prefers(entry, None, incumbent, candidate);
                 // What a fold of the rows keeps between the two: its
                 // choice over every row is the greatest under one total
                 // order (the value, its standing, then its bytes), so
