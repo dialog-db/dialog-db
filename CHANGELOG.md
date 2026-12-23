@@ -983,7 +983,9 @@ from the fewest layers, then by the layers' names. A value that two members
 bind stands as the newer of their two facts; it stood as the one joined
 last. With `(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/v* ?x :in _))`
 and the `:n/v*` written last, the row stood as the older `:n/w*`, and could
-be placed by a deduction older than itself. Two writes of one
+be placed by a deduction older than itself. For the same reason a relation
+of one value that a rule derives could answer an older value, where the rule
+also reads an unrelated concept; it answers the newest (#1302). Two writes of one
 edition in different layers are told apart by the hash of their versions,
 so which of them is the newer is not yours to foresee. Where such a row
 lies in no one layer, the report names every layer its derivations of that

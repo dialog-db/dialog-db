@@ -133,6 +133,8 @@ mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
+mod derived_standing_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod dormancy_tests;
