@@ -61,6 +61,10 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
+    /// Whether two steps or more answer what they keep once for each
+    /// place ([`Plan::by_place`]), and so multiply each other's rows. Said
+    /// by the plan, which is evaluated far more often than it is made.
+    pub(crate) placed: bool,
 }
 
 impl Conjunction {
@@ -261,28 +265,51 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        // A step answering once for each place multiplies the rows of one
-        // before it that does, so what comes out of it is kept to one row
-        // for each place.
-        let first = self.steps.iter().position(Plan::by_place);
-        let settles =
-            |index: usize, plan: &Plan| first.is_some_and(|first| index > first) && plan.by_place();
-        let step = |selection, (index, plan): (usize, Plan)| {
-            let settles = settles(index, &plan);
-            let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-            match settles {
-                true => settled(rows),
-                false => rows,
-            }
-        };
+        if self.placed {
+            return self.fold_placed(selection, env, descent);
+        }
         let Some(checks) = self.checks else {
-            return self.steps.into_iter().enumerate().fold(selection, step);
+            return self.steps.into_iter().fold(selection, |selection, plan| {
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            });
         };
         self.steps
             .into_iter()
             .enumerate()
             .fold(selection, |selection, (index, plan)| {
-                step(fitting(selection, checks.step(index)), (index, plan))
+                let selection = fitting(selection, checks.step(index));
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            })
+    }
+
+    /// [`fold_within`](Self::fold_within) where several steps answer once
+    /// for each place: each multiplies the rows of the ones before it, so
+    /// what comes out of it is kept to one row for each place.
+    fn fold_placed<'a, Env>(
+        self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let first = self.steps.iter().position(Plan::by_place);
+        let checks = self.checks;
+        self.steps
+            .into_iter()
+            .enumerate()
+            .fold(selection, |selection, (index, plan)| {
+                let selection = match &checks {
+                    Some(checks) => fitting(selection, checks.step(index)),
+                    None => selection,
+                };
+                let settles = first.is_some_and(|first| index > first) && plan.by_place();
+                let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
+                match settles {
+                    true => settled(rows),
+                    false => rows,
+                }
             })
     }
 
@@ -539,7 +566,7 @@ impl Conjunction {
                 return;
             }
 
-            let placed = self.steps.iter().any(Plan::by_place);
+            let placed = self.placed;
             let scans: Vec<MergeInput> = self
                 .steps
                 .iter()
