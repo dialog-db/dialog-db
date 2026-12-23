@@ -929,6 +929,9 @@ mod keyed_read_layers_tests;
 mod derived_errors_tests;
 
 #[cfg(test)]
+mod retractions_tests;
+
+#[cfg(test)]
 mod staged_retraction_tests;
 
 #[cfg(test)]

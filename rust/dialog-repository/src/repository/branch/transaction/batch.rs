@@ -20,6 +20,7 @@
 //! versions; nothing staged is ever rewritten.
 
 use super::induce::{induce, succession_in_own};
+use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
 use super::{
@@ -777,7 +778,8 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        self.once(env).await
+        // Boxed: a large future, which every caller's holds and moves.
+        Box::pin(self.once(env)).await
     }
 
     /// [`perform`](Self::perform), for the commands that build on it.
@@ -982,6 +984,7 @@ impl TransactionCommit<&Branch> {
             None,
             stack.as_ref(),
             Vec::new(),
+            self.tell,
             env,
         ))
         .await;
@@ -1136,6 +1139,7 @@ impl TransactionCommit<TransactionBatch> {
             amend,
             self.stack.as_ref(),
             staged,
+            self.tell,
             env,
         ))
         .await;
@@ -1571,6 +1575,9 @@ pub(super) fn refuse_unwritable<'a>(
 /// minted and returned as the shares, tick by tick: the link's own
 /// writes first, then each induction round's that wrote a layer. The
 /// tree never holds a fact placed on a memory layer.
+///
+/// Asked to `tell`, it puts there what it found of the facts the link's own
+/// writes retract, once it has minted them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn mint_link<Env>(
     view: View<'_>,
@@ -1582,6 +1589,7 @@ pub(super) async fn mint_link<Env>(
     amend: Option<Amended>,
     stack: Option<&StackContext>,
     staged: Vec<Stood>,
+    tell: Option<Retractions>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -1683,6 +1691,22 @@ where
     let mut written = changes;
     let mut transients = transients;
     let shares = written.take_shares();
+    let mut asked = tell.map(Asked::new);
+    if let Some(asked) = &mut asked {
+        let primary = memory_layer();
+        for (the, of, change) in written.log() {
+            asked.wrote(&primary, the, of, change);
+        }
+        for (layer, share) in &shares {
+            for (of, the, change) in share.iter() {
+                asked.wrote(layer, the, of, change);
+            }
+        }
+        // The publish takes these out of the overlay.
+        for fact in overlay_retractions(&written, view.to_source().overlay()) {
+            asked.found(&primary, fact, true);
+        }
+    }
     // A declaration is read from the primary alone: one written into a
     // layer is refused before anything is settled.
     refuse_layered_declarations(&shares, through_stack)?;
@@ -1731,6 +1755,7 @@ where
             &composite,
             shared_metadata(from_ref(&view), &operator),
             shares,
+            asked.as_mut().map(|asked| (asked, durable.as_slice())),
             env,
         ))
         .await?
@@ -1932,6 +1957,7 @@ where
                 &mut ticks,
                 &mut pointers,
                 staged,
+                asked.as_mut(),
                 &operator,
                 env,
             ))
@@ -1982,6 +2008,7 @@ where
         WriteScope::Application
     };
     let rule_cache = view.rule_cache();
+    let mut told = Vec::new();
     let outcome = Mint {
         view,
         changes: changes.into_stream(),
@@ -1991,10 +2018,17 @@ where
         allow_empty,
         canonicalize,
         amend,
+        told: asked.is_some().then_some(&mut told),
         rebuild: None,
     }
     .perform(env, line)
     .await?;
+    if let Some(mut asked) = asked {
+        for (fact, held) in told {
+            asked.found(&memory, fact, held);
+        }
+        asked.tell();
+    }
     if let Outcome::Minted(minted) = &outcome {
         if let Some(stack) = stack {
             for durable in repointed {
@@ -2044,10 +2078,13 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// kept: that is the what-if a session layer is for.
 ///
 /// Called for `shares` that [retract](retracts_into_layers) something.
+/// `asked`, with the durable layers, is told what was found of the facts
+/// retracted from the other ones; a durable layer's mint tells its own.
 async fn without_deduced_retractions(
     composite: &Composite,
     metadata: Ephemeral,
     shares: Vec<(Entity, Changes)>,
+    mut asked: Option<(&mut Asked, &[Entity])>,
     env: &Erased,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
     let view = QueryEnv::over(composite.clone(), metadata, env);
@@ -2061,7 +2098,18 @@ async fn without_deduced_retractions(
             })
             .collect();
         for (of, the, is) in retracted {
-            if held_only_by_deduction(&view, &the, &of, &is).await? {
+            let stands = stands(&view, &the, &of, &is).await?;
+            if let Some((asked, durable)) = &mut asked
+                && !durable.contains(&layer)
+            {
+                let fact = Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is: is.clone(),
+                };
+                asked.found(&layer, fact, stands == Stands::Written);
+            }
+            if stands == Stands::Deduced {
                 let cell = share
                     .take_cell(&the, &of)
                     .into_iter()
@@ -2075,21 +2123,32 @@ async fn without_deduced_retractions(
     Ok(kept)
 }
 
-/// Whether `the` of `of` is `is` by deduction alone: no layer `view`
-/// reads holds it written, and a read of deduced facts finds it.
-async fn held_only_by_deduction(
+/// How a fact reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    /// Some layer holds it written.
+    Written,
+    /// By deduction alone.
+    Deduced,
+    /// Not at all.
+    Nowhere,
+}
+
+/// How `the` of `of` is `is` as `view` reads: [`Stands::Deduced`] where no
+/// layer holds it written and a read of deduced facts finds it.
+async fn stands(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
     of: &Entity,
     is: &Value,
-) -> Result<bool, CommitError> {
+) -> Result<Stands, CommitError> {
     let selector = Selector::new()
         .the(the.clone())
         .of(of.clone())
         .is(is.clone());
     let mut written = Provider::<Select<'_>>::execute(view, selector).await?;
     if written.next().await.is_some() {
-        return Ok(false);
+        return Ok(Stands::Written);
     }
     let read = AttributeQuery::new(
         Term::from(Relation::from(the.clone())),
@@ -2102,7 +2161,10 @@ async fn held_only_by_deduction(
     let deduced = Box::pin(Application::perform(read, view).try_vec())
         .await
         .map_err(|error| CommitError::Induction(error.to_string()))?;
-    Ok(!deduced.is_empty())
+    Ok(match deduced.is_empty() {
+        true => Stands::Nowhere,
+        false => Stands::Deduced,
+    })
 }
 
 /// What [`mint_link`] mints: the link's outcome on the primary, the
@@ -2157,6 +2219,7 @@ async fn mint_durables<Env>(
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     pointers: &mut Changes,
     mut staged: Vec<Stood>,
+    mut asked: Option<&mut Asked>,
     operator: &Capability<Operator>,
     env: &Env,
 ) -> Result<Vec<Stood>, CommitError>
@@ -2208,7 +2271,9 @@ where
         // asked of the local archive.
         let mut again = durable.contested.len() + durable.unread.len() + 3;
         let mut answered = false;
+        let mut told = Vec::new();
         let stood = loop {
+            told.clear();
             let minting = mint_durable(
                 state,
                 durable,
@@ -2216,6 +2281,7 @@ where
                 earlier.clone(),
                 pointers,
                 operator,
+                asked.is_some().then_some(&mut told),
                 &mut answered,
                 env,
             );
@@ -2225,6 +2291,11 @@ where
                 Err(_) => again -= 1,
             }
         };
+        if let Some(asked) = &mut asked {
+            for (fact, held) in told {
+                asked.found(&durable.layer, fact, held);
+            }
+        }
         staged.extend(stood);
     }
     Ok(staged)
@@ -2269,6 +2340,7 @@ async fn mint_durable<Env>(
     earlier: Option<Stood>,
     pointers: &mut Changes,
     operator: &Capability<Operator>,
+    told: Option<&mut Vec<(Fact, bool)>>,
     answered: &mut bool,
     env: &Env,
 ) -> Result<Result<Option<Stood>, CommitError>, CommitError>
@@ -2432,7 +2504,7 @@ where
         ))
         .await?;
         drop(view);
-        Box::pin(durable.mint(base.as_ref(), settled, lineage, env)).await
+        Box::pin(durable.mint(base.as_ref(), settled, lineage, told, env)).await
     };
     let minted = match minting.await {
         Ok(minted) => minted,
