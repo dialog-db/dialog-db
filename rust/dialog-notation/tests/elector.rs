@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Error, Result, bail};
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, check};
+use dialog_notation::{Analyzer, Error as Refused, Step, check};
 use dialog_query::query::Output as _;
 use dialog_query::{Composite, ConceptQuery, DeductiveRule, Parameters, Term, Value};
 use dialog_repository::{Branch, Download, Transaction};
@@ -309,5 +309,125 @@ async fn it_answers_by_the_rules_an_older_release_stored() -> Result<()> {
     assert_eq!(ranks(&notebook).await?, [record]);
     notebook.submit(GREATEST_LO).await?;
     assert_eq!(rows(&mut notebook, SELECT).await?, latest(8));
+    Ok(())
+}
+
+/// The rules `definition` compiles to, evaluated after [`CLAIMS`].
+fn compiled(definition: &str) -> Result<Vec<DeductiveRule>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, &format!("{CLAIMS} {definition}"));
+    if let Some(refusal) = checked.refusals().next() {
+        bail!("{definition}: {}", refusal.message);
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// What the check refuses `last` with, evaluated after `before`.
+fn refusals(before: &str, last: &str) -> Result<Vec<Refused>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    if let Some(refusal) = check(&mut analyzer, before).refusals().next() {
+        bail!("{before}: {}", refusal.message);
+    }
+    Ok(check(&mut analyzer, last)
+        .refusals()
+        .filter_map(|refusal| refusal.refusal.clone())
+        .collect())
+}
+
+/// An electing definition is one rule, which holds the elector in its
+/// head.
+#[dialog_common::test]
+fn it_stores_the_elector_in_one_rule() -> Result<()> {
+    for definition in [GREATEST, LEAST_LO] {
+        let rules = compiled(definition)?;
+        let [rule] = rules.as_slice() else {
+            bail!("{definition} is {} rules", rules.len());
+        };
+        let stored = rule.encode();
+        assert!(
+            stored.windows(5).any(|word| word == b"elect"),
+            "{definition} stores no elector"
+        );
+    }
+    Ok(())
+}
+
+/// A head that a macro of the document's own writes keeps its elector: it
+/// is the rule the head written out is, and it ranks a plain definition.
+#[dialog_common::test]
+async fn it_keeps_the_elector_of_a_head_a_macro_writes() -> Result<()> {
+    const MACRO: &str = "(deduce {:when #{(expand (app/newest ?relation ?source))}
+              :assert #{(syntax (concept (?p ?relation {:at (max ?t)}) (?p ?source ?t)))}
+              :name :newest})";
+    const USED: &str = "(app/newest :app/latest :e/at*)";
+    let identities =
+        |rules: Vec<DeductiveRule>| -> Vec<_> { rules.iter().map(DeductiveRule::this).collect() };
+    assert_eq!(
+        identities(compiled(&format!("{MACRO} {USED}"))?),
+        identities(compiled(GREATEST)?)
+    );
+    assert_eq!(answered(&[MACRO, USED, PLAIN]).await?, latest(5));
+    Ok(())
+}
+
+/// The refusal of a second elector is one of its own, and so is that of
+/// an elector where the relation holds every record.
+#[dialog_common::test]
+fn it_says_which_elector_it_refuses() -> Result<()> {
+    let second = refusals(&format!("{CLAIMS} {GREATEST}"), LEAST_LO)?;
+    assert!(
+        matches!(second.as_slice(), [Refused::Electors(_, first, second)]
+            if first.contains("max") && second.contains("min")),
+        "{second:?}"
+    );
+    let starred = refusals(
+        CLAIMS,
+        "(concept (?p :app/latest* {:at (max ?t)}) (?p :e/at* ?t))",
+    )?;
+    assert!(
+        matches!(starred.as_slice(), [Refused::ElectsEvery(relation, elector)]
+            if relation == ":app/latest*" && elector.contains("max")),
+        "{starred:?}"
+    );
+    Ok(())
+}
+
+/// A document that retracts the rule electing by one end and defines the
+/// relation by the other is accepted, in either order.
+#[dialog_common::test]
+async fn it_takes_another_elector_with_the_first_retracted() -> Result<()> {
+    let rules = compiled(GREATEST)?;
+    let retract = format!("(retract {})", rules[0].this());
+    for swap in [
+        format!("{retract} {LEAST_LO}"),
+        format!("{LEAST_LO} {retract}"),
+    ] {
+        assert_eq!(answered(&[GREATEST, &swap]).await?, latest(3), "{swap}");
+    }
+    Ok(())
+}
+
+/// A definition evaluated again is the rule it is, after a pull brought
+/// one with another elector.
+#[dialog_common::test]
+async fn it_evaluates_a_definition_again_beside_a_peers_elector() -> Result<()> {
+    let (mut one, mut other) = Notebook::open_two().await?;
+    for notebook in [&mut one, &mut other] {
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(FACTS).await?;
+    }
+    one.submit(GREATEST).await?;
+    other.submit(LEAST_LO).await?;
+    pull(&one, &other).await?;
+    let before = rows(&mut one, SELECT).await?;
+    one.submit(GREATEST).await?;
+    assert_eq!(rows(&mut one, SELECT).await?, before);
     Ok(())
 }

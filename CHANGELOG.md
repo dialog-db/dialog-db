@@ -26,8 +26,12 @@ candidates, and a read elects among all of them, those of a rule that names
 no elector included. Every fact stored in a cell is a candidate too, in every
 layer, whichever of them would stand in a relation with no elector. In a
 keyed collection a rule says it of the entry whose key it writes, or of every
-entry where its key is a variable. The notation's `(max ?t)` in a head does
-not store it yet.
+entry where its key is a variable.
+
+In the notation the elector is written where it was, `(concept (?p
+:app/latest {:at (max ?t)}) …)`, and is stored in that definition's one rule.
+It was a pair of rules electing among that definition's own matches, so a
+second definition with no elector could answer over a greater one.
 
 What this changes for you:
 
@@ -37,6 +41,12 @@ What this changes for you:
   induction, in a retraction, beside a fold, for an aggregate other than
   `max` and `min`, on a relation that holds every value, and by a member that
   the value written never holds.
+- In the notation, a `deduce` may name an elector in its head as a `concept`
+  does. A second definition of a relation that names another elector is
+  refused, `Error::Electors`, in one document and in a later one. To change
+  the elector, retract the rule that names it in the same document. An elector
+  on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
+  accepted, and the relation answered one record of the many its name says.
 - Two replicas that each stored a value in such a relation without having
   seen the other's elect among both. A smaller value stored in a layer does
   not hide a greater one in another under `max`. A write still replaces the
@@ -69,6 +79,10 @@ its own, so a second rule of the relation was not compared with it.
 
 - Nothing is rewritten, and a rule that names no elector keeps its body and
   its identity.
+- The pair of rules an earlier release stored for `(max ?t)` or `(min ?t)`
+  answers as it did. Evaluating the same text again stores the new rule beside
+  the pair, and the pair's record is one candidate among the others: retract
+  the pair with `(retract rule:…)` to be rid of it.
 - A rule that names one is stored in format 6. A release that does not read
   that format, 0.5.0 included, sets the whole rule aside and reports it, so
   the relation answers there without its candidates.
