@@ -361,8 +361,8 @@ impl DynamicAttributeQuery {
     ///
     /// A read of a named relation first asks the environment whether
     /// any rule derives the relation ([`DerivesRelation`]), which it
-    /// answers from the relations its rule set derives, kept beside that
-    /// set, without reading storage. While none does, the read is the
+    /// looks up by the relation's own keys and keeps while its rules are
+    /// unchanged. While none does, the read is the
     /// scan of the written facts, which each cardinality variant boxes
     /// where it builds it, and asks for no rules. When one may, it asks
     /// for the rules deducing into the relation, as a concept read of

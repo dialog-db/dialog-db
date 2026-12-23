@@ -1816,6 +1816,31 @@ Why: premises are a set and variables' names are the author's, so
 neither may change a verdict or a refusal. A tie and a direct read say
 the same thing of a variable, so they are checked alike.
 
+### A read looks up the rules of the relations it reads, and fetches nothing of the others
+
+[#0000](https://github.com/dialog-db/dialog-db/pull/0000). Part of
+[#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+To learn whether a rule derives a relation, a branch looks up the
+relation's own key in the `dialog.rule/derives` index and the key of the
+keyed collection it is an entry of. It read the whole index before, so the
+first read on a replica that fetches on demand fetched an entry of every
+rule the head holds, and read it again after each change of any rule. The
+first read of a relation's rules also asked for the bodies of all rules to
+be fetched ahead; it now fetches the bodies of the rules it uses.
+
+What this changes for you:
+
+- No answer changes, and nothing in the API.
+- A replica that holds part of a tree fetches less on its first read, by
+  how many rules have nothing to do with the read.
+- Rules that read each other are fetched one after another as the read
+  reaches them, not ahead of it, so the first read of a long chain of
+  rules may wait for more round trips to the remote.
+
+Why: replicas hold part of a tree and fetch the rest on demand, so what a
+read fetches may not grow with rules it has nothing to do with.
+
 ### A select's head fold is named by what it folds, not by how it is written
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing

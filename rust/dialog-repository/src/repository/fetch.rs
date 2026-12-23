@@ -344,7 +344,7 @@ mod tests {
     use dialog_storage::DialogStorageError;
     use dialog_varsig::did;
     use futures_util::future::poll_fn;
-    use futures_util::stream;
+    use futures_util::{TryStreamExt as _, stream};
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -859,35 +859,50 @@ mod tests {
     /// A replica that adopted, by reference, the head an origin pushed to
     /// a filesystem remote, so it holds none of the tree: 4 rounds of 40
     /// entities' `a/name` and `b/name`. Returns the replica's counting env
-    /// and its branch, which has learned which relations its head's rules
-    /// derive (none).
+    /// and its branch, which holds what the `derives` index says of the
+    /// relations the tests here read (that no rule derives them).
     ///
-    /// A replica's first read of a head learns that once, by one read of
-    /// the `derives` index, and on a partial replica the index's leaf may
-    /// lie outside every range the tests here walk, wherever the tree's
-    /// leaf boundaries fall. The walks and reads these tests pin are
-    /// theirs alone, so the fixture learns the rules first; what learning
-    /// them costs a cold replica is pinned by
-    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica`.
+    /// A replica's first read of a relation looks up the relation's key
+    /// and its collection's in the `derives` index, and on a partial
+    /// replica their leaf may lie outside every range the tests here
+    /// walk, wherever the tree's leaf boundaries fall. The walks and
+    /// reads these tests pin are theirs alone, so the fixture reads the
+    /// keys first; what they cost a cold replica is pinned by
+    /// `it_pays_the_lookups_of_its_own_keys_on_a_cold_replica`.
     async fn partial_replica() -> Result<(Replica, crate::Branch)> {
-        let origin = Origin::publish(None, None).await?;
+        let origin = Origin::publish(None, &[]).await?;
         let (env, replica) = origin.replica().await?;
         learn_rules(&env, &replica).await?;
         Ok((env, replica))
     }
 
-    /// Have `replica` learn which relations its head's rules derive, as
-    /// its first read of the head does: a read of the rules' `derives`
-    /// index, which is what learning them reads, and which leaves the
-    /// set kept for the head.
+    /// Have `replica` hold what the `derives` index says of `a/name` and
+    /// `b/name`: the keys a read of either looks up.
     async fn learn_rules(env: &Replica, replica: &crate::Branch) -> Result<()> {
-        replica
-            .query()
-            .select(attribute_query("dialog.rule/derives"))
-            .perform(env)
-            .try_vec()
-            .await?;
+        for relation in ["a/name", "b/name"] {
+            look_up(env, replica, relation).await?;
+        }
         Ok(())
+    }
+
+    /// Read the two keys of the `derives` index a read of `relation`
+    /// looks up, its own and its collection's, and nothing else; the
+    /// facts found there.
+    async fn look_up(env: &Replica, replica: &crate::Branch, relation: &str) -> Result<Vec<Fact>> {
+        let (domain, _) = relation.split_once('/').expect("a domain and a name");
+        let mut found = Vec::new();
+        for on in [format!("on:{relation}"), format!("on:{domain}/_symbol")] {
+            let facts: Vec<Fact> = replica
+                .claims()
+                .select(selector("dialog.rule/derives").is(Value::Entity(on.parse()?)))
+                .to_owned()
+                .perform(env)
+                .await?
+                .try_collect()
+                .await?;
+            found.extend(facts);
+        }
+        Ok(found)
     }
 
     /// An origin that pushed 4 rounds of 40 entities' `a/name` and
@@ -901,7 +916,7 @@ mod tests {
     impl Origin {
         /// Under `seed`, when one is given, every identity the origin
         /// mints is the seed's, so its tree is the same in every run.
-        async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
+        async fn publish(seed: Option<&Seed>, rules: &[DeductiveRule]) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -948,14 +963,12 @@ mod tests {
             let source = repository.branch("main").open().perform(&operator).await?;
             let remote = origin.branch("main").open().perform(&operator).await?;
             source.set_upstream(remote).perform(&operator).await?;
-            if let Some(rule) = rule {
-                source
-                    .transaction()
-                    .assert(rule)
-                    .commit()
-                    .publish()
-                    .perform(&operator)
-                    .await?;
+            if !rules.is_empty() {
+                let mut transaction = source.transaction();
+                for rule in rules {
+                    transaction = transaction.assert(rule);
+                }
+                transaction.commit().publish().perform(&operator).await?;
             }
             for batch in rounds(4, 40)? {
                 source
@@ -1060,7 +1073,7 @@ mod tests {
         hydrations: u64,
         assembled: usize,
         reused: usize,
-        gathered: usize,
+        looked_up: usize,
     }
 
     async fn cost_of(env: &Replica, replica: &crate::Branch, read: AttributeQuery) -> Result<Cost> {
@@ -1069,7 +1082,7 @@ mod tests {
         let hydrations = env.count("hydrate::Hydrate");
         let assembled = cache.assembled();
         let reused = cache.reused();
-        let gathered = cache.gathered();
+        let looked_up = cache.looked_up();
         let rows = replica.query().select(read).perform(env).try_vec().await?;
         Ok(Cost {
             rows: rows.len(),
@@ -1077,38 +1090,33 @@ mod tests {
             hydrations: env.count("hydrate::Hydrate") - hydrations,
             assembled: cache.assembled() - assembled,
             reused: cache.reused() - reused,
-            gathered: cache.gathered() - gathered,
+            looked_up: cache.looked_up() - looked_up,
         })
     }
 
     /// A read of a relation no rule derives costs what the read of its
     /// written facts alone costs, which is what it cost before a read saw
     /// deduced facts, while the head's rules derive another relation:
-    /// once a replica knows which relations its head's rules derive, the
-    /// read asks for no rules and reads nothing beyond its range.
+    /// once a replica holds what the `derives` index says of the
+    /// relation, the read asks for no rules and reads nothing beyond its
+    /// range.
     ///
     /// Two partial replicas of one origin hold the same tree and read
-    /// alike, the first plainly and the second written facts alone, so
-    /// each holds the blocks the other does: the `derives` index, which
-    /// the first reads, learning its rules, and the second reads as
-    /// written facts. Then the first
+    /// alike, the first plainly and the second written facts alone, and
+    /// both look the relation's keys up first, so each holds the blocks
+    /// the other does. Then the first
     /// reads `b/name` plainly and the second reads its written facts
     /// alone: the block reads and the fetches are equal, and the plain
     /// read neither assembles nor is served a rule set.
     #[dialog_common::test]
     async fn it_reads_a_relation_no_rule_derives_at_the_cost_of_its_written_facts() -> Result<()> {
         let rule = naming_rule()?;
-        let origin = Origin::publish(None, Some(&rule)).await?;
+        let origin = Origin::publish(None, &[rule]).await?;
         let (plain_env, plain) = origin.replica().await?;
         let (written_env, written) = origin.replica().await?;
 
-        cost_of(&plain_env, &plain, attribute_query("dialog.rule/derives")).await?;
-        cost_of(
-            &written_env,
-            &written,
-            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
-        )
-        .await?;
+        look_up(&plain_env, &plain, "b/name").await?;
+        look_up(&written_env, &written, "b/name").await?;
 
         let read = cost_of(&plain_env, &plain, attribute_query("b/name")).await?;
         let written_read = cost_of(
@@ -1168,23 +1176,23 @@ mod tests {
     /// head's rules derive `c/name`.
     ///
     /// - A read of written facts alone (`deduced: false`) is the base: it
-    ///   asks nothing about rules, gathers no set of derived relations
-    ///   and assembles no rule set, cold or warm.
-    /// - The first plain read costs the base and one read of the
-    ///   `derives` index: exactly what a replica that reads the index's
-    ///   written facts and then the base pays, block for block.
-    /// - The second plain read costs nothing: the set is kept for the
-    ///   head, and the range is held.
+    ///   asks nothing about rules, looks no key of theirs up and
+    ///   assembles no rule set, cold or warm.
+    /// - The first plain read costs the base and the lookups of two keys
+    ///   of the `derives` index: exactly what a replica that reads those
+    ///   two keys and then the base pays, block for block.
+    /// - The second plain read costs nothing: that no rule is filed under
+    ///   either key is kept for the head, and the range is held.
     ///
     /// The origin's identities are a fixed seed's, so its tree, and where
     /// its leaf boundaries fall, is the same in every run, and the counts
     /// are pinned.
     #[dialog_common::test]
-    async fn it_pays_one_read_of_the_rule_index_on_a_cold_replica() -> Result<()> {
+    async fn it_pays_the_lookups_of_its_own_keys_on_a_cold_replica() -> Result<()> {
         let seed = Seed::new(COLD_SEED);
         let _entropy = seed.entropy();
         let rule = naming_rule()?;
-        let origin = Origin::publish(Some(&seed), Some(&rule)).await?;
+        let origin = Origin::publish(Some(&seed), &[rule]).await?;
         let written_only = || attribute_query("b/name").with_deduced(Term::from(false));
 
         // The base, cold and then warm: no question about rules.
@@ -1194,22 +1202,17 @@ mod tests {
         assert_eq!(base.rows, 4 * 40);
         for (read, cost) in [("cold", &base), ("warm", &warm)] {
             assert_eq!(
-                (cost.gathered, cost.assembled, cost.reused),
+                (cost.looked_up, cost.assembled, cost.reused),
                 (0, 0, 0),
                 "a {read} read of written facts asks nothing about rules"
             );
         }
         assert_eq!((warm.gets, warm.hydrations), (0, 0));
 
-        // The index's written facts, then the base, on a replica of its
-        // own: what the first plain read should cost.
+        // The two keys, then the base, on a replica of its own: what the
+        // first plain read should cost.
         let (index_env, index_replica) = origin.replica().await?;
-        let index = cost_of(
-            &index_env,
-            &index_replica,
-            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
-        )
-        .await?;
+        let index = cost_of_lookup(&index_env, &index_replica, "b/name").await?;
         let after_index = cost_of(&index_env, &index_replica, written_only()).await?;
 
         let (plain_env, plain) = origin.replica().await?;
@@ -1218,17 +1221,14 @@ mod tests {
         assert_eq!(first.rows, 4 * 40);
         assert_eq!(second.rows, 4 * 40);
         assert_eq!(
-            (first.gathered, first.assembled),
-            (1, 0),
-            "the first read gathers the derived relations and asks for no rules"
+            (first.looked_up, first.assembled),
+            (2, 0),
+            "the first read looks its two keys up and asks for no rules"
         );
         assert_eq!(
             (first.gets, first.hydrations),
-            (
-                index.gets + after_index.gets,
-                index.hydrations + after_index.hydrations
-            ),
-            "the first read costs the base and one read of the `derives` index"
+            (index.0 + after_index.gets, index.1 + after_index.hydrations),
+            "the first read costs the base and the lookups of its two keys"
         );
         assert_eq!(
             (base.gets, base.hydrations, first.gets, first.hydrations),
@@ -1243,7 +1243,7 @@ mod tests {
             (
                 second.gets,
                 second.hydrations,
-                second.gathered,
+                second.looked_up,
                 second.assembled
             ),
             (0, 0, 0, 0),
@@ -1255,6 +1255,119 @@ mod tests {
     /// The base's block reads and fetches and the first plain read's, on
     /// the tree [`COLD_SEED`] writes.
     const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 4, 4);
+
+    /// The block reads and fetches of [`look_up`].
+    async fn cost_of_lookup(
+        env: &Replica,
+        replica: &crate::Branch,
+        relation: &str,
+    ) -> Result<(u64, u64)> {
+        let gets = env.count("archive::Get");
+        let hydrations = env.count("hydrate::Hydrate");
+        look_up(env, replica, relation).await?;
+        Ok((
+            env.count("archive::Get") - gets,
+            env.count("hydrate::Hydrate") - hydrations,
+        ))
+    }
+
+    /// Rules having nothing to do with `a`, `b` or `c`: `u<n>/name` from
+    /// `v<n>/name`.
+    fn unrelated_rules(count: usize) -> Result<Vec<DeductiveRule>> {
+        (0..count)
+            .map(|n| {
+                let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+                    "when": [{
+                        "assert": { "with": { "name": { "the": format!("v{n}/name"), "as": "text:" } } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "name": { "?": { "name": "name" } }
+                        }
+                    }],
+                    "deduce": [{
+                        "attribute": { "the": format!("u{n}/name"), "as": "text:", "cardinality": "many" },
+                        "of": { "?": { "name": "this" } },
+                        "is": { "?": { "name": "name" } }
+                    }]
+                }))?;
+                Ok(descriptor.compile()?)
+            })
+            .collect()
+    }
+
+    /// The rules a read has nothing to do with cost it nothing, however
+    /// many the head holds: on a replica holding none of the tree, with
+    /// 1,000 of them, a read of a relation no rule derives reads and
+    /// fetches the blocks of the lookups of its own two keys and of its
+    /// written facts, and a read of one a rule derives reads besides
+    /// those only that rule's body, and what the body reads.
+    ///
+    /// Both are measured against a replica of the same head reading just
+    /// those ranges, one by one.
+    #[dialog_common::test]
+    async fn it_fetches_nothing_of_the_rules_a_read_has_nothing_to_do_with() -> Result<()> {
+        let naming = naming_rule()?;
+        let mut rules = unrelated_rules(1000)?;
+        rules.push(naming.clone());
+        let origin = Origin::publish(None, &rules).await?;
+        let written = |the: &str| attribute_query(the).with_deduced(Term::from(false));
+
+        // How much of the tree the index of every rule is: what a read
+        // must stay far below for this fixture to say anything.
+        let (env, replica) = origin.replica().await?;
+        let whole = cost_of(&env, &replica, written("dialog.rule/derives")).await?;
+
+        let (env, replica) = origin.replica().await?;
+        let lookups = cost_of_lookup(&env, &replica, "b/name").await?;
+        assert!(
+            whole.hydrations > lookups.1 + 2,
+            "fixture: the whole index is {} blocks and the lookups {}",
+            whole.hydrations,
+            lookups.1
+        );
+        let facts = cost_of(&env, &replica, written("b/name")).await?;
+        let (env, replica) = origin.replica().await?;
+        let read = cost_of(&env, &replica, attribute_query("b/name")).await?;
+        assert_eq!(read.rows, 4 * 40);
+        assert_eq!(
+            (read.gets, read.hydrations),
+            (lookups.0 + facts.gets, lookups.1 + facts.hydrations),
+            "a relation no rule derives: its two lookups and its facts"
+        );
+
+        let (env, replica) = origin.replica().await?;
+        let hydrations = env.count("hydrate::Hydrate");
+        for relation in ["c/name", "a/name"] {
+            look_up(&env, &replica, relation).await?;
+            cost_of(&env, &replica, written(relation)).await?;
+        }
+        let body: Vec<Fact> = replica
+            .claims()
+            .select(selector("dialog.rule/source").of(naming.this()))
+            .to_owned()
+            .perform(&env)
+            .await?
+            .try_collect()
+            .await?;
+        assert_eq!(body.len(), 1, "fixture: the rule's body");
+        let concerned = env.count("hydrate::Hydrate") - hydrations;
+        let (env, replica) = origin.replica().await?;
+        let query = AttributeQuery::new(
+            Term::from("c/name".parse::<dialog_query::Relation>()?),
+            Term::var("this"),
+            Term::var("name"),
+            Term::blank(),
+            None,
+        );
+        let derived = cost_of(&env, &replica, query).await?;
+        assert_eq!(derived.rows, 4 * 40);
+        assert!(
+            derived.hydrations <= concerned,
+            "a relation a rule derives fetched {} blocks, and what concerns it is {concerned}",
+            derived.hydrations
+        );
+        Ok(())
+    }
 
     /// Enqueue a `Likely` hint for `attribute` through the env.
     async fn hint(env: &Replica, attribute: &str) {
@@ -1321,11 +1434,11 @@ mod tests {
     /// never yields, until the driver is idle, so it pins what a walk
     /// fetches rather than how long a query happens to last.
     ///
-    /// The replica learns which relations its head's rules derive before
+    /// The replica holds what the `derives` index says of the relation before
     /// the walk ([`partial_replica`]): the read the test pins then fetches
-    /// its range alone. A cold replica's first read also reads the
-    /// `derives` index once, which
-    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica` pins.
+    /// its range alone. A cold replica's first read also looks its
+    /// keys up in the `derives` index, which
+    /// `it_pays_the_lookups_of_its_own_keys_on_a_cold_replica` pins.
     #[dialog_common::test]
     async fn it_fetches_a_hinted_range_a_partial_replica_lacks() -> Result<()> {
         let (env, replica) = partial_replica().await?;
