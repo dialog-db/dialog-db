@@ -1818,7 +1818,7 @@ the same thing of a variable, so they are checked alike.
 
 ### A read looks up the rules of the relations it reads, and fetches nothing of the others
 
-[#0000](https://github.com/dialog-db/dialog-db/pull/0000). Part of
+[#1318](https://github.com/dialog-db/dialog-db/pull/1318). Part of
 [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
 
 To learn whether a rule derives a relation, a branch looks up the
