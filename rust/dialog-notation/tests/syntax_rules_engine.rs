@@ -697,9 +697,10 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
   (?f :syntax/form `(app/one ?x)))"#,
             "`:syntax/expansion*`",
         ),
-        // A variable only the template names.
+        // A variable only the template names, where the parts not
+        // named stand.
         (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (?new :item/name ?x))}}))
+            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}}))
   (?f :syntax/form `(app/one ?x)))"#,
             "a variable only a template names",
         ),
@@ -1127,6 +1128,156 @@ async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
         ["app/open is the old word for app/pending"]
     );
     assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/done false)"]);
+    Ok(())
+}
+
+/// `(app/not-late ?t)`: its expansion names `?due`, which no part of
+/// its pattern is.
+const NOT_LATE: &str = r#"(deduce (?f :syntax/expansion `(unless (?t :todo/due ?due) (?due :due/late true)))
+  :name :app/not-late
+  (?f :syntax/form `(app/not-late ?t)))"#;
+
+/// `(app/late-rule relation)`: the rule it stands for names `?t` and
+/// `?due`, which no part of its pattern is.
+const LATE_RULE: &str = r#"(deduce (?f :syntax/deduction* `(deduce (?t ?relation true) (?t :todo/due ?due) (?due :due/late true)))
+  :name :app/late-rule
+  (?f :syntax/form `(app/late-rule ?relation)))"#;
+
+/// The variables of `form` that an expansion named apart, as often as
+/// they are named: each ends in `-` and twelve digits of hexadecimal.
+fn own(form: &Syntax) -> Vec<String> {
+    let mut named = Vec::new();
+    form.variables(&mut named);
+    named.retain(|name| {
+        name.rsplit_once('-').is_some_and(|(_, tag)| {
+            tag.len() == 12 && tag.chars().all(|digit| digit.is_ascii_hexdigit())
+        })
+    });
+    named
+}
+
+/// A variable only the template names is new at each use of the rule:
+/// three uses inside one form, two of them the same form at two places,
+/// share no variable, and the two places one use names its variable at
+/// share it.
+#[dialog_common::test]
+async fn a_variable_only_the_template_names_is_new_at_each_use() -> Result<()> {
+    let form = "(deduce (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+                [(app/not-late ?a)])";
+    let made = one(NOT_LATE, form).await?;
+    println!("SLICE own variables: {form}\n  comes to {made}");
+    let named = own(&made);
+    assert_eq!(named.len(), 6, "{made}");
+    let distinct: std::collections::BTreeSet<&String> = named.iter().collect();
+    assert_eq!(distinct.len(), 3, "{made}");
+    for name in &distinct {
+        assert!(name.starts_with("due-"), "{name}");
+        assert_eq!(named.iter().filter(|other| other == name).count(), 2);
+    }
+
+    // Two written forms that use one rule share no variable, and each
+    // of them names every variable of its own.
+    let mut expanded = expanded(
+        LATE_RULE,
+        &["(app/late-rule :app/late)", "(app/late-rule :app/overdue)"],
+    )
+    .await?;
+    let (late, overdue) = (expanded.remove(0)?, expanded.remove(0)?);
+    let (late, overdue) = (own(&late.forms[0]), own(&overdue.forms[0]));
+    assert_eq!(late.len(), 4, "{late:?}");
+    assert_eq!(overdue.len(), 4, "{overdue:?}");
+    assert!(late.iter().all(|name| !overdue.contains(name)));
+    Ok(())
+}
+
+/// The name a variable is given is the same wherever and whenever the
+/// written form is expanded: alone, among other forms in any place,
+/// twice in one text, and with the rules written in another order
+/// beside other rules.
+#[dialog_common::test]
+async fn a_variable_named_apart_is_named_the_same_wherever_its_form_is() -> Result<()> {
+    let inside = "(deduce (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+                  [(app/not-late ?a)])";
+    let whole = "(app/late-rule :app/late)";
+    let rules = format!("{NOT_LATE}\n{LATE_RULE}");
+    let alone_inside = one(&rules, inside).await?;
+    let alone_whole = one(&rules, whole).await?;
+    assert!(!own(&alone_inside).is_empty() && !own(&alone_whole).is_empty());
+    // What is made is a form like any other: its text reads back as a
+    // form that names the same variables.
+    for made in [&alone_inside, &alone_whole] {
+        let sorted = |form: &Syntax| {
+            let mut named = own(form);
+            named.sort();
+            named
+        };
+        assert_eq!(sorted(&tree(&made.to_string())?), sorted(made));
+    }
+
+    let other = "(deduce (?x :app/fine true) (app/not-late ?x))";
+    let among = expanded(
+        &format!("{OVERDUE}\n{LATE_RULE}\n{NOT_LATE}"),
+        &[
+            other,
+            whole,
+            inside,
+            "(app/late-rule :app/x)",
+            inside,
+            whole,
+        ],
+    )
+    .await?;
+    let among: Vec<Syntax> = among
+        .into_iter()
+        .map(|expanded| expanded.map(|mut expanded| expanded.forms.remove(0)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(among[1], alone_whole);
+    assert_eq!(among[5], alone_whole);
+    assert_eq!(among[2], alone_inside);
+    assert_eq!(among[4], alone_inside);
+    Ok(())
+}
+
+/// A variable the expansion names once, which no part of the pattern
+/// is, refuses the rule: it joins nothing, a variable of the pattern
+/// misspelt or a part that `_` says.
+#[dialog_common::test]
+fn a_variable_only_the_template_names_once_refuses_the_rule() -> Result<()> {
+    let rule = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (?new :item/name ?x))}}))
+  (?f :syntax/form `(app/one ?x)))"#;
+    for error in [lower(&tree(rule)?).err(), Rules::read(rule).err()] {
+        let Some(Error::Refused(why)) = &error else {
+            bail!("{error:?}");
+        };
+        for part in ["names ?new once", "new at each use of the rule", "`_`"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule whose variables were named apart compiles as any rule does.
+#[dialog_common::test]
+async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
+    let made = one(LATE_RULE, "(app/late-rule :todo/late)").await?;
+    let mut analyzer = Analyzer::new()?;
+    let claims = r#"
+(claim (:todo/late boolean) :xyz.todo/late)
+(claim (:todo/due entity) :xyz.todo/due)
+(claim (:due/late boolean) :xyz.due/late)"#;
+    let mut trees = dialog_notation::parse(claims)?;
+    trees.push(made.clone());
+    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("{made} is refused: {}", refused.message);
+    }
+    assert!(
+        checked
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Deduce(_))),
+        "{made} compiles to a deduction"
+    );
     Ok(())
 }
 

@@ -53,6 +53,19 @@
 //! first, and is given as that core form where a form inside it was
 //! expanded; a form with no such form inside is given as it was written.
 //!
+//! # A variable only a template names
+//!
+//! A variable that the templates of a rule name and no pattern or
+//! premise of it does is the expansion's own, new at each use of the
+//! rule; one the templates name once refuses the rule. The lowered rule
+//! builds the node of such a variable with a field that says so, and the
+//! driver names it apart where it puts the form in its place:
+//! `?due-3ec40e43f933`, the name and twelve digits. The digits are of
+//! the reference of the written form, the place of the use inside it and
+//! the step of the chain, so the name does not depend on what other
+//! forms a text holds or on the order anything is asked in, and it is
+//! one a document can write, so the form made is a form like any other.
+//!
 //! Two rules that conclude different expansions of one form, or
 //! different results by one relation, are refused naming both: which of
 //! them stands is their authors' to say. A form its rules conclude both

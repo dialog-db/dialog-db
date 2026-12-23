@@ -22,7 +22,8 @@
 //! - a member of a set, and an entry of a map, is a premise of the
 //!   engine's `collection/member` over the entries the value keeps;
 //! - a template is the value its form is kept as, built from what the
-//!   premises bind.
+//!   premises bind; a variable only the templates name is the node of a
+//!   variable that says it is the expansion's own ([`FRESH`]).
 //!
 //! What a rule concludes about a form by one of the notation's own
 //! relations ([`Conclusion`]) is concluded with the name of the rule,
@@ -149,6 +150,13 @@ impl Conclusion {
             .find(|conclusion| conclusion.written() == label)
     }
 }
+
+/// The field that says a variable of a template is the expansion's own:
+/// one no pattern and no premise of the rule names. Such a variable is
+/// new at each use of the rule, so the value a template builds for it is
+/// the node of a variable with this field beside its name, and whoever
+/// reads the value back names it apart for the use it stands in.
+pub const FRESH: &str = "fresh";
 
 /// The relation today's rules about syntax conclude an expansion by,
 /// one rewrite a rule. A rule on the engine concludes one form in the
@@ -744,6 +752,8 @@ struct Lowering {
     taken: BTreeSet<String>,
     /// How often the rule names each variable.
     uses: BTreeMap<String, usize>,
+    /// How often the templates of its conclusions name each variable.
+    templated: BTreeMap<String, usize>,
     holds: BTreeMap<String, Holds>,
     /// The premises the patterns add beside the pattern over the value.
     added: Vec<Syntax>,
@@ -761,9 +771,25 @@ impl Lowering {
         for name in &named {
             *uses.entry(name.clone()).or_default() += 1;
         }
+        let mut templated: BTreeMap<String, usize> = BTreeMap::new();
+        for member in &rule.assert {
+            let mut inside = Vec::new();
+            if let Some(template) = member
+                .form
+                .operand()
+                .and_then(|operand| operand.items.get(1))
+                .and_then(held)
+            {
+                template.variables(&mut inside);
+            }
+            for name in inside {
+                *templated.entry(name).or_default() += 1;
+            }
+        }
         Lowering {
             taken: named.into_iter().collect(),
             uses,
+            templated,
             holds: BTreeMap::new(),
             added: Vec::new(),
             words: Vec::new(),
@@ -1362,10 +1388,25 @@ impl Lowering {
                     "?{name}, which takes the parts a pattern does not name, written where \
                      one form stands"
                 ))),
-                None => Err(unsupported(format!(
-                    "?{name}, a variable only a template names (one new at each use of the \
-                     rule),"
-                ))),
+                // A variable only the templates name is the expansion's
+                // own, new at each use of the rule: the node says so,
+                // and whoever puts the expansion in its place names it
+                // apart ([`FRESH`]). One named once joins nothing.
+                None if self.templated.get(name).copied().unwrap_or(0) < 2 => {
+                    Err(Error::Refused(format!(
+                        "the expansion of a rule about syntax names ?{name} once, and no part \
+                         of its pattern is ?{name}. A variable that only the expansion names \
+                         is new at each use of the rule, and one named once joins nothing: it \
+                         is a variable of the pattern misspelt, or a part that `_` says"
+                    )))
+                }
+                None => Ok(kept(
+                    "variable",
+                    vec![
+                        ("name", Syntax::Constant(Value::String(name.clone()))),
+                        (FRESH, Syntax::Constant(Value::Boolean(true))),
+                    ],
+                )),
             },
             Syntax::Application(operator, operand) => {
                 if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
@@ -1521,7 +1562,8 @@ impl Lowering {
                 }
             ))),
             None => Err(unsupported(format!(
-                "?{name}, a variable only a template names (one new at each use of the rule),"
+                "{of}: `... ?{name}` where ?{name} is a variable only a template names, which \
+                 holds no parts,"
             ))),
         }
     }
