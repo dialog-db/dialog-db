@@ -378,6 +378,9 @@ fn merge_parameters(
             }
         }
 
+        let held = user_param
+            .name()
+            .and_then(|name| merged.bound_standing(name));
         // The slot moves over as it is: a binding a scan made in place
         // stays in place in the caller's row.
         match merged.bind_slot_of(user_param, result, param_name) {
@@ -390,7 +393,7 @@ fn merge_parameters(
                 if let Some(name) = user_param.shared_name()
                     && let Some(standing) = result.standing_of(param_name)
                 {
-                    merged.cite_variable_standing(name, standing);
+                    merged.cite_joined(name, held, standing);
                 }
             }
             Err(error) => {
@@ -2782,14 +2785,15 @@ fn merge_candidate(
     merged.read_from(candidate.layer);
     // The value stands as the claim it was elected as, stored or derived,
     // so a fold over the caller's variable ranks it as that claim, as it
-    // ranks a value a scan bound.
+    // ranks a value a scan bound: the newer, where the caller's row has
+    // the variable from another claim.
     if let (Some(standing), Some(name)) = (
         candidate.standing,
         terms
             .get(ConceptDescriptor::VALUE)
             .and_then(|term| term.shared_name()),
     ) {
-        merged.cite_variable_standing(name, standing);
+        merged.cite_joined(name, input.bound_standing(name), standing);
     }
     Ok(Some(merged))
 }

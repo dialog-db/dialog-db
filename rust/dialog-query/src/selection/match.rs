@@ -451,6 +451,8 @@ impl Match {
     ) {
         match held {
             Some(held) if held >= standing => self.layers.add(standing.layer),
+            // Only what was held says the standing is not the newer: a
+            // nested scope's citation of the name counts for nothing.
             _ => self.cite_variable_standing(variable, standing),
         }
     }

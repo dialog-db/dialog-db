@@ -1469,48 +1469,66 @@ impl Kept {
 
 /// A value two members bind stands as the newer of the two facts, whichever
 /// member that is and however they are written, so of two deductions of it
-/// the newer places it. Here the primary's stands on `:n/w*` and `:n/v*`, one
-/// written before and one after what the other layer's stands on.
+/// the newer places it. Here the primary's stands on a `w` and a `v`, one
+/// written before and one after what the other layer's stands on. Each is
+/// read as stored, through a rule, or as the one value a rule derives.
 #[dialog_common::test]
 async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
-    const CLAIMS: &str = "(claim (:n/w* integer) :app.n/w)
+    const PROGRAM: &str = "(claim (:n/w* integer) :app.n/w)
 (claim (:n/v* integer) :app.n/v)
 (claim (:n/z* integer) :app.n/z)
+(claim (:o/w integer) :app.o/w)
+(claim (:o/v integer) :app.o/v)
+(claim (:m/w* integer) :demo.m/w)
+(claim (:m/v* integer) :demo.m/v)
+(claim (:k/w integer) :demo.k/w)
+(claim (:k/v integer) :demo.k/v)
 (claim (:h/r* integer) :demo.h/r)
 (claim (:h/d* integer) :demo.h/d)
+(deduce (?t :m/w* ?x) (?t :n/w* ?x))
+(deduce (?t :m/v* ?x) (?t :n/v* ?x))
+(deduce (?t :k/w ?x) (?t :o/w ?x))
+(deduce (?t :k/v ?x) (?t :o/v ?x))
 (deduce (?t :h/r* ?x) (?t :n/z* ?x :in _))
 (deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
 (concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
-    for body in [
-        "(?t :n/w* ?x :in _) (?t :n/v* ?x :in _)",
-        "(?t :n/v* ?x :in _) (?t :n/w* ?x :in _)",
+    let mut wrong = Vec::new();
+    for (w, v) in [
+        (":n/w*", ":n/v*"),
+        (":m/w*", ":m/v*"),
+        (":k/w", ":k/v"),
+        (":n/w*", ":m/v*"),
+        (":k/w", ":n/v*"),
     ] {
-        for (early, late) in [("w", "v"), ("v", "w")] {
-            let mut replica =
-                Replica::open(&format!("{CLAIMS}\n(deduce (?t :h/r* ?x) {body})")).await?;
-            replica
-                .write(&format!("(assert (n:1 :n/{early}* 1))"))
-                .await?;
-            // The layer's edition is past the first write and not the last.
-            for at in 0..4 {
-                replica
-                    .write(&format!("(assert (n:9 :n/z* {at} :in memory:b))"))
-                    .await?;
+        for body in [
+            format!("(?t {w} ?x :in _) (?t {v} ?x :in _)"),
+            format!("(?t {v} ?x :in _) (?t {w} ?x :in _)"),
+        ] {
+            for (early, late) in [("w", "v"), ("v", "w")] {
+                let mut replica =
+                    Replica::open(&format!("{PROGRAM}\n(deduce (?t :h/r* ?x) {body})")).await?;
+                let fact =
+                    |name: &str| format!("(assert (n:1 :n/{name}* 1)) (assert (n:1 :o/{name} 1))");
+                replica.write(&fact(early)).await?;
+                // The layer's edition is past the first write and not the last.
+                for at in 0..4 {
+                    replica
+                        .write(&format!("(assert (n:9 :n/z* {at} :in memory:b))"))
+                        .await?;
+                }
+                replica.write("(assert (n:1 :n/z* 1 :in memory:b))").await?;
+                for at in 0..12 {
+                    replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
+                }
+                replica.write(&fact(late)).await?;
+                let rows = replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?;
+                if rows != ["(n:1 :c/d* {:l :memory :x 1})"] {
+                    wrong.push(format!("{body}, {late} written last: {rows:?}"));
+                }
             }
-            replica.write("(assert (n:1 :n/z* 1 :in memory:b))").await?;
-            for at in 0..12 {
-                replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
-            }
-            replica
-                .write(&format!("(assert (n:1 :n/{late}* 1))"))
-                .await?;
-            assert_eq!(
-                replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?,
-                ["(n:1 :c/d* {:l :memory :x 1})"],
-                "{body}, {late} written last"
-            );
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
