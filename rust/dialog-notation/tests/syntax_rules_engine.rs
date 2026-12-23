@@ -2671,3 +2671,109 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
     }
     Ok(())
 }
+
+/// How many rules of how many words each measured text of rules holds:
+/// 3 and 20, or the numbers `SLICE_RULES` lists, `SLICE_RULES=50,100`.
+fn rule_counts() -> Vec<usize> {
+    match std::env::var("SLICE_RULES") {
+        Ok(listed) => listed
+            .split(',')
+            .filter_map(|count| count.trim().parse().ok())
+            .collect(),
+        Err(_) => vec![3, 20],
+    }
+}
+
+/// The rule of the `at`th word of a text of many: one pattern and one
+/// expansion, to an `app/do`. `relation` is the relation of a rewrite,
+/// which the driver and today's expander spell apart.
+fn nth_rule(at: usize, relation: &str) -> String {
+    format!(
+        "(deduce (?f :{relation} `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+  :name :many/w{at}
+  (?f :syntax/form `(many/w{at} ?fact ... ?premise)))"
+    )
+}
+
+/// A form of the `at`th word.
+fn nth_use(at: usize) -> String {
+    format!("(many/w{at} (?i :item/tag* ?b) (_ :item/retag! {{:item ?i :from ?a :to ?b}}))")
+}
+
+/// What reading a text of many rules costs, printed and not asserted:
+/// the three rules of `app/do` and `rules` rules of as many words, read
+/// by the driver (`Rules::read`: parse, lower, check, compile), then
+/// the first form compiled after it, of one word, and a second of
+/// another; beside it, today's expander defining the same rules after
+/// the fixture's (`define_all`) and expanding the same two forms. The
+/// two sides are checked to give the same.
+#[dialog_common::test]
+async fn it_reports_what_reading_many_rules_costs() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    for count in rule_counts() {
+        let mut text = do_rules(false);
+        for at in 0..count {
+            text.push('\n');
+            text.push_str(&nth_rule(at, "syntax/expansion"));
+        }
+        let started = Instant::now();
+        let rules = Rules::read(&text)?;
+        let reading = started.elapsed();
+        let lowered: usize = rules.lowered().iter().map(|rule| rule.rules.len()).sum();
+        let (first, second) = (tree(&nth_use(0))?, tree(&nth_use(count / 2))?);
+        let started = Instant::now();
+        let one = rules
+            .expand(std::slice::from_ref(&first), &operator)
+            .await?;
+        let first_compile = started.elapsed();
+        let started = Instant::now();
+        let two = rules
+            .expand(std::slice::from_ref(&second), &operator)
+            .await?;
+        let second_compile = started.elapsed();
+        println!(
+            "SLICE rules={} read lowered={lowered} read_ms={} per_rule_us={:.1} \
+             first_compile_ms={} second_compile_ms={}",
+            count + DO_RULES.len(),
+            ms(reading),
+            reading.as_secs_f64() * 1e6 / (count + DO_RULES.len()) as f64,
+            ms(first_compile),
+            ms(second_compile),
+        );
+
+        let written: Vec<Syntax> = (0..count)
+            .map(|at| tree(&nth_rule(at, "syntax/expansion*")))
+            .collect::<Result<_>>()?;
+        let mut todays_rules = expander()?;
+        let started = Instant::now();
+        let refused = todays_rules.define_all(written.iter().enumerate());
+        let defining = started.elapsed();
+        if !refused.is_empty() {
+            bail!("today's expander refused the rules: {refused:?}");
+        }
+        let started = Instant::now();
+        let todays_first = todays_cores(&todays_rules, &first)?;
+        let todays_first_compile = started.elapsed();
+        let started = Instant::now();
+        let todays_second = todays_cores(&todays_rules, &second)?;
+        let todays_second_compile = started.elapsed();
+        println!(
+            "SLICE rules={} todays_expander define_ms={} per_rule_us={:.1} \
+             first_compile_ms={} second_compile_ms={}",
+            count + DO_RULES.len(),
+            ms(defining),
+            defining.as_secs_f64() * 1e6 / count as f64,
+            ms(todays_first_compile),
+            ms(todays_second_compile),
+        );
+        for (expanded, today) in one
+            .into_iter()
+            .chain(two)
+            .zip([todays_first, todays_second])
+        {
+            let made: Vec<String> = expanded?.forms.iter().map(normal).collect::<Result<_>>()?;
+            assert_eq!(made, today);
+        }
+    }
+    Ok(())
+}
