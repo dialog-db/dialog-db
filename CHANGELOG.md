@@ -14,37 +14,49 @@ says how to cut a release.
 
 ## Unreleased
 
-### A read that looks up rules no longer fetches every rule ahead
+### Breaking: a read that looks up rules fetches the rules it reaches and not all of them, in fewer round trips
 
-[#1315](https://github.com/dialog-db/dialog-db/pull/1315). Issue
-[#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+[#1315](https://github.com/dialog-db/dialog-db/pull/1315), for
+[#1305](https://github.com/dialog-db/dialog-db/issues/1305) and
+[#1332](https://github.com/dialog-db/dialog-db/issues/1332).
 
 A replica that holds only part of a branch fetches the rest as it reads.
 Its first lookup of rules asked for three whole ranges of rule facts to be
 fetched ahead, so a cold read brought something of every rule the branch
-holds. It now fetches the rules the read reaches and no others.
+holds. It now fetches the rules the read reaches, and asks beside them for
+what the read is known to need next: the facts it is bound to, and the
+blocks that the facts of each relation it reaches start and end in. A stack
+asks all its durable layers at once, for rules and for facts, where it
+asked one after another.
 
 What this changes for you:
 
 - A cold read fetches less, the more so the more rules the branch holds.
-  With 10,000 unrelated rules, the first read of a derived relation fetches
-  6 blocks (0.58 MB) where it fetched 161 (7.16 MB).
-- On a branch without durable layers it may take one or two more round
-  trips. At 50 ms a request, the end of a chain of 100 rules answers in
-  3.50 s where it took 3.45 s on a link of unlimited bandwidth, and in
-  5.5 s where it took 8.1 s at 20 Mbit/s.
-- A stack looks rules up in all its durable layers at once, where it asked
-  one after another. Over three layers of 300 rules, the first read of a
-  relation three rules away takes 8 round trips where it took 9, or 12 when
-  fetching on demand only. The first read of a stored relation takes 4,
-  where it took 3 with everything fetched ahead.
-- A commit no longer leaves those ranges for the next read to fetch.
-- The first commit after a branch is opened still reads the relations every
-  rule watches or reads. #1305 stays open for that.
+  With 3,000 unrelated rules, the first read of a relation one rule away
+  fetches 6 blocks (0.4 MB) where it fetched 92 (5.2 MB), in 4 round trips
+  where it took 5.
+- A first read of a stack takes the round trips of its slowest layer. Over
+  three layers of 300 rules, a stored relation takes 1 where it took 3, and
+  one three rules away 5 where it took 9.
+- A read that fetches ahead can fetch a few blocks that it does not use, by
+  how many relations it reads and never by how many facts or rules there
+  are. Where the bodies of all the rules lie in one block, that block is
+  fetched with the first lookup, whether a rule is found or not.
+- In two shapes a cold read of a derived relation still takes one round trip
+  more than before, both where rule bodies are over 4,096 bytes: beside 30
+  unused rules, 3 or 4 where it took 2 or 3; and at the end of a chain of 30
+  among 3,000 rules, 25 where it took 24.
+- A commit no longer leaves those ranges for the next read to fetch. The
+  first commit after a branch is opened still reads the relations every rule
+  watches or reads; #1305 stays open for that.
+- `PreloadRequest` has a field `extent`, which says how much of the range is
+  wanted: `Extent::Whole` is what a request without it asked for.
+  `PreloadQueue::next` returns the request and not a selector and a
+  likelihood.
 
-Why: the ranges were fetched to make a chain of rules local before it was
-walked, but rules are looked up through other indexes than the one that was
-fetched, so the walk waited as long as before and the fetch was wasted.
+Why: what a cold read fetched grew with every rule the branch holds, used or
+not. A round trip is what a reader far from the remote waits for, so fetching
+less must not cost one.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 

@@ -931,11 +931,12 @@ impl ConceptQuery {
                 pin_mut!(asked);
                 // Where the rules are not at hand, what the read names of
                 // its own facts is asked for while they arrive: it reads
-                // those facts whatever the rules are.
+                // those facts whatever the rules are. Boxed, since a read
+                // whose rules are at hand never runs it.
                 match poll!(asked.as_mut()) {
                     Poll::Ready(rules) => rules,
                     Poll::Pending => {
-                        query.foretell(&first, env).await;
+                        Box::pin(query.foretell(&first, env)).await;
                         asked.await
                     }
                 }?
