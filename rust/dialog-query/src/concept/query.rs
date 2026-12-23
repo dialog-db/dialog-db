@@ -1147,7 +1147,7 @@ impl ConceptQuery {
             // it seeds the body. The plain rules plan as usual.
             let mut reduced: Arc<fixpoint::Folded> = Arc::default();
             for rule in rules.reducing() {
-                let rows = reduce_rows(rule, &app.terms, env, &descent).await?;
+                let rows = reduce_rows(&rules, rule, &app.terms, env, &descent).await?;
                 reduced = also_reduced(reduced, rows);
             }
             // All matches in the selection share the first one's binding
@@ -2038,7 +2038,7 @@ impl ConceptQuery {
             Box::pin(try_stream! {
                 let mut reduced: Arc<fixpoint::Folded> = Arc::default();
                 for rule in rules.reducing() {
-                    let rows = reduce_rows(rule, &self.terms, env, &reading).await?;
+                    let rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
                     reduced = also_reduced(reduced, rows);
                 }
                 for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
@@ -3421,7 +3421,8 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 /// full relation, never a caller-restricted slice), the [`Reduce`]
 /// fold groups by the non-reduced head fields and computes each
 /// entry, and every folded match projects to a conclusion row for
-/// the caller join. Computed once per query for the rule and the
+/// the caller join. The body's plan is kept with the plans of `rules`,
+/// the rule set `rule` is of. Computed once per query for the rule and the
 /// groups asked for, and remembered on the query's memo where it keeps
 /// one: what a fold reads does not depend on what its caller binds, and
 /// a premise evaluated row by row asks for the same fold once a row.
@@ -3429,6 +3430,7 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 ///
 /// [`Reduce`]: crate::reduce::Reduce
 async fn reduce_rows<'a, Env>(
+    rules: &ConceptRules,
     rule: &DeductiveRule,
     terms: &Parameters,
     env: &'a Env,
@@ -3476,9 +3478,11 @@ where
     }
     #[cfg(test)]
     evaluations::note_fold();
-    let body = rule
-        .plan(&seed.environment())
-        .evaluate_within(seed.seed(), env, descent.clone());
+    let body = rules.plan_fold(rule, &seed.environment()).evaluate_within(
+        seed.seed(),
+        env,
+        descent.clone(),
+    );
     let folded = reducer.fold(body).await?;
     // A folded row cites a standing only for a field a selective fold
     // bound, from the fact it chose.
