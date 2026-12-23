@@ -63,10 +63,10 @@ use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
     Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
-    source_selector,
+    Without, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
+    conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
+    error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr,
+    source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -189,7 +189,7 @@ pub(crate) struct Composite {
     /// The deductive rules of `sources` read as if they were not stored,
     /// each with the layer it is stored in: the ones that arrived, in a
     /// read of the state before they did.
-    pub(crate) without: Vec<(Entity, Entity)>,
+    pub(crate) without: Without,
 }
 
 impl Composite {
@@ -415,7 +415,7 @@ impl<'a> QueryLayer<'a> {
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
-            without: Vec::new(),
+            without: None,
         }
     }
 
@@ -876,7 +876,7 @@ struct SessionLayers {
     /// See [`Composite::unshared`].
     unshared: Vec<(Entity, Ephemeral)>,
     /// See [`Composite::without`].
-    without: Vec<(Entity, Entity)>,
+    without: Without,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -1019,7 +1019,7 @@ impl<'a> QueryEnv<'a> {
         let layered = (!(memories.is_empty()
             && names.is_empty()
             && channels.is_empty()
-            && without.is_empty()
+            && without.is_none()
             && session.is_none()))
         .then(|| {
             Arc::new(SessionLayers {
@@ -1053,10 +1053,8 @@ impl<'a> QueryEnv<'a> {
 
     /// The stored rules read as if they were not (see
     /// [`Composite::without`]).
-    fn without(&self) -> &[(Entity, Entity)] {
-        self.layered
-            .as_deref()
-            .map_or(&[], |layered| &layered.without)
+    fn without(&self) -> Without {
+        self.layered.as_deref()?.without.clone()
     }
 
     /// The channels of the stack read through (see [`Composite::channels`]).
@@ -1290,7 +1288,7 @@ impl<'a> QueryEnv<'a> {
                 channels: self.channels().to_vec(),
                 session: None,
                 unshared: Vec::new(),
-                without: self.without().to_vec(),
+                without: self.without(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -2787,36 +2785,33 @@ impl<'a> QueryEnv<'a> {
         Ok(entities)
     }
 
-    /// The rule entities the line at `line` stores under `index` at `key`
-    /// (see [`durable_rule_entities`](Self::durable_rule_entities)), the
-    /// ones read as if they were not stored left out.
-    async fn line_rule_entities(
+    /// `entities`, rules the line at `line` stores, without the ones read
+    /// as if they were not stored (see [`Composite::without`]).
+    fn standing_rules(
         &self,
         line: usize,
-        index: Index,
-        key: &Entity,
-    ) -> Result<Vec<(Entity, Installed)>, EvaluationError> {
-        let mut entities = self
-            .durable_rule_entities(&self.sources[line], index, key)
-            .await?;
-        if !self.without().is_empty() {
+        mut entities: Vec<(Entity, Installed)>,
+    ) -> Vec<(Entity, Installed)> {
+        if let Some(without) = self.without() {
             let layer = self.line_layer(line);
             entities.retain(|(rule, _)| {
-                let mut without = self.without().iter();
-                !without.any(|(holds, out)| *holds == layer && out == rule)
+                !without
+                    .iter()
+                    .any(|(holds, out)| *holds == layer && out == rule)
             });
         }
-        Ok(entities)
+        entities
     }
 
     async fn durable_rules(
         &self,
         line: usize,
+        source: &Source,
         index: Index,
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
-        let source = &self.sources[line];
-        let rule_entities = self.line_rule_entities(line, index, key).await?;
+        let rule_entities = self.durable_rule_entities(source, index, key).await?;
+        let rule_entities = self.standing_rules(line, rule_entities);
 
         // Each rule's `dialog.rule/source` is read from this line, which
         // is what says the rule is there; only decoding those bytes is
@@ -3441,7 +3436,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
-            without: self.without().to_vec(),
+            without: self.without(),
         }
     }
 
@@ -4209,8 +4204,8 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for line in 0..self.sources.len() {
-            rules.extend(self.durable_rules(line, index, key).await?);
+        for (line, source) in self.sources.iter().enumerate() {
+            rules.extend(self.durable_rules(line, source, index, key).await?);
             rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
@@ -4297,12 +4292,9 @@ impl<'a> QueryEnv<'a> {
         }
         let selector = Index::Deriving.selector(&on);
         let manifest = &self.format().await?.manifest;
-        for index in 0..self.sources.len() {
-            if !self
-                .line_rule_entities(index, Index::Deriving, &on)
-                .await?
-                .is_empty()
-            {
+        for (index, source) in self.sources.iter().enumerate() {
+            let stored = self.durable_rule_entities(source, Index::Deriving, &on);
+            if !self.standing_rules(index, stored.await?).is_empty() {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);

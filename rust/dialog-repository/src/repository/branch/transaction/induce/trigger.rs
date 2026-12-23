@@ -216,7 +216,7 @@ pub(super) fn arrivals_undone<'a, 's>(
         })
         .collect();
     let mut composite = composite.clone();
-    composite.without = arrived
+    let without: Vec<(Entity, Entity)> = arrived
         .filter_map(|(layer, row)| match row {
             Instruction::Assert(fact, _) if fact.the == *SOURCE => {
                 Some((layer.clone(), fact.of.clone()))
@@ -224,6 +224,7 @@ pub(super) fn arrivals_undone<'a, 's>(
             _ => None,
         })
         .collect();
+    composite.without = (!without.is_empty()).then(|| Arc::new(without));
     view.recomposed(composite, layers)
 }
 

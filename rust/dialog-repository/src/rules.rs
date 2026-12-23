@@ -524,6 +524,11 @@ pub(crate) struct TriggerFootprint {
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
 
+/// Rules read as if they were not stored, each with the layer it is
+/// stored in; `None` for none, as in every read but one of the state
+/// before a pull.
+pub(crate) type Without = Option<Arc<Vec<(Entity, Entity)>>>;
+
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
 /// facts is served it.
@@ -545,7 +550,7 @@ pub(crate) struct RuleKey {
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
     /// The rules of the lines read as if they were not stored, each with
     /// the layer it is stored in.
-    pub(crate) without: Vec<(Entity, Entity)>,
+    pub(crate) without: Without,
 }
 
 /// How many heads a rule cache holds the trigger footprint of
@@ -583,10 +588,9 @@ struct RuleCacheInner {
     /// Committed deductive-rule entities whose bodies read an `on:`
     /// entity, as of a branch head.
     reads: HashMap<Entity, (Revision, Vec<Entity>)>,
-    /// The concepts that carry the committed `dialog.concept/transient`
-    /// marker, each set as of the head it was scanned at, the latest last:
-    /// at most [`FOOTPRINTS`], as the trigger footprints are.
-    transient: VecDeque<(Revision, Arc<HashSet<Entity>>)>,
+    /// Whether a concept carries the committed `dialog.concept/transient`
+    /// marker, as of a branch head.
+    transient: HashMap<Entity, (Revision, bool)>,
     /// A concept's assembled rule set -- built-in, committed, overlay,
     /// and its program analysis attached -- as of the [`RuleKey`] it
     /// was resolved from. Assembling it is most of what planning a warm
@@ -1481,27 +1485,21 @@ impl RuleCache {
         self.inner.write().reads.insert(on, (head, entities));
     }
 
-    /// The concepts the committed tree at `head` marks transient, if
-    /// scanned there.
-    pub(crate) fn transient(&self, head: &Revision) -> Option<Arc<HashSet<Entity>>> {
-        self.inner
-            .read()
-            .transient
-            .iter()
-            .rev()
-            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
-            .map(|(_, marked)| marked.clone())
+    /// The cached committed transience verdict for `concept` if
+    /// scanned at `head`.
+    pub(crate) fn transient(&self, concept: &Entity, head: &Revision) -> Option<bool> {
+        match self.inner.read().transient.get(concept) {
+            Some((scanned_at, verdict)) if scanned_at == head => Some(*verdict),
+            _ => None,
+        }
     }
 
-    /// Record the concepts the committed tree at `head` marks transient. A
-    /// head recorded twice is found at its latest record, and the older
-    /// falls out of the window in turn.
-    pub(crate) fn record_transient(&self, head: Revision, marked: Arc<HashSet<Entity>>) {
-        let mut inner = self.inner.write();
-        if inner.transient.len() >= FOOTPRINTS {
-            inner.transient.pop_front();
-        }
-        inner.transient.push_back((head, marked));
+    /// Record the committed transience verdict for `concept` at `head`.
+    pub(crate) fn record_transient(&self, concept: Entity, head: Revision, verdict: bool) {
+        self.inner
+            .write()
+            .transient
+            .insert(concept, (head, verdict));
     }
 }
 
@@ -1604,7 +1602,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
-            without: Vec::new(),
+            without: None,
         }
     }
 

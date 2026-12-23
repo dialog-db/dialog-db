@@ -2581,7 +2581,7 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 /// first run and `Fact(UnreadLayer)` after it; a retraction gave
 /// `RetractionUnread`, which did not hold the tree as unread, so what
 /// ran after it saw nothing.
-async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     #[derive(Debug, Clone, Copy)]
     enum Write {
         Assertion,
@@ -2751,19 +2751,19 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order() -> Result<()> {
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order() -> Result<()> {
     let seed = Seed::new(4171);
     let _entropy = seed.entropy();
-    one_cause(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+    missing_blocks(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order_on_the_filesystem()
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order_on_the_filesystem()
 -> Result<()> {
     let seed = Seed::new(4172);
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
-    one_cause(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+    missing_blocks(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// [`quiesce`], for replicas of which one published a head without the

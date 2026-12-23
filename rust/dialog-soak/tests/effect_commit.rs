@@ -34,7 +34,7 @@ use dialog_remote_fs::FsAddress;
 use dialog_remote_fs::simulation;
 use dialog_repository::{
     Branch, ConnectedReplica, Download, LayerDeclaration, LayerType, Repository,
-    RepositoryExt as _, SiteAddress, contact,
+    RepositoryExt as _, SiteAddress, Transient, contact,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -164,6 +164,8 @@ struct Stored {
     /// How many rules derive `doc/label`, each from a relation of its own
     /// that every titled document has.
     rules: usize,
+    /// How many concepts it marks transient, none of them a head here.
+    marked: usize,
 }
 
 /// What the replica commits.
@@ -242,6 +244,10 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
     }
     transaction.commit().publish().perform(&operator).await?;
     let mut transaction = upstream.transaction();
+    for at in 0..stored.marked {
+        let command = effect(10_000 + at, stored.trigger, None)?;
+        transaction = transaction.assert(Transient(command.conclusion().this()));
+    }
     for at in 0..stored.effects {
         transaction = transaction.assert(effect(at, stored.trigger, stored.head)?);
     }
@@ -409,6 +415,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
         layers,
         titled,
         rules: 1,
+        marked: 0,
     };
     let behind = |rules, titled| Stored {
         rules,
@@ -566,6 +573,23 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             println!("{case}: {trips} round trips (at most {most}), {blocks} blocks");
             if trips > most {
                 over.push(format!("{case}: {trips} round trips, at most {most}"));
+            }
+        }
+    }
+
+    // Whether a head is transient is one key, asked of every effect at
+    // once: what it costs does not follow how many concepts are marked.
+    for (at, (effects, most)) in [(1, [8, 8]), (8, [8, 11])].into_iter().enumerate() {
+        let stored = Stored {
+            marked: 2_000,
+            ..on(effects, stored, 0, all)
+        };
+        for ahead in [true, false] {
+            let (trips, blocks) = cost(50 + at, stored, Commit::Title, ahead).await?[0];
+            let case = format!("{effects} effects, 2000 concepts marked, read-ahead {ahead}");
+            println!("{case}: {trips} round trips, {blocks} blocks, at most {most:?}");
+            if trips > most[0] || blocks > most[1] {
+                over.push(format!("{case}: {trips}, {blocks}, at most {most:?}"));
             }
         }
     }

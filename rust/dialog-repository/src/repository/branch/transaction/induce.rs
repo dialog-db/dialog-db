@@ -82,7 +82,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -125,7 +125,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -569,6 +569,7 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = Changes::new();
         let mut emitted_transients = Changes::new();
+        let mut woken = Vec::new();
         for entity in candidates {
             if unsettled.contains(&entity) {
                 continue;
@@ -594,6 +595,14 @@ where
             if dormancy.sleeps(&rule, &dispatch.view, env).await? {
                 continue;
             }
+            woken.push((entity, rule, trigger));
+        }
+        // Which of their heads are transient is asked of all at once, so
+        // none waits for another.
+        let heads = woken.iter().map(|(_, rule, _)| rule.conclusion().this());
+        let heads: Vec<Entity> = heads.collect();
+        let transient_heads = dispatch.transients(&heads, &overlay, env).await?;
+        for ((entity, rule, trigger), transient_head) in woken.into_iter().zip(transient_heads) {
             // A rule needing a relation derived that no rule here
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
@@ -616,10 +625,6 @@ where
                     }
                 }
             }
-            let transient_head = dispatch
-                .is_transient(&rule.conclusion().this(), &overlay, env)
-                .await?;
-
             // Delta restriction: bind stimulus rows into the premises
             // they match and evaluate with those bindings fixed, so
             // cost follows the delta's join fan-out rather than
@@ -1261,6 +1266,14 @@ impl<'a> Dispatch<'a> {
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
         let mut entities: Vec<Entity> = Vec::new();
+        // Where no rule is filed at all, the keys are not computed.
+        let filed = self.lines().any(|(_, line)| match index {
+            Watch::On => !line.footprint.on.is_empty(),
+            Watch::Reads => !line.footprint.reads.is_empty(),
+        });
+        if !filed && index.of(&self.held).is_empty() && index.of(overlay).is_empty() {
+            return Ok(entities);
+        }
         let mut unread = Vec::new();
         for key in keys {
             for (holder, line) in self.lines() {
@@ -1276,14 +1289,12 @@ impl<'a> Dispatch<'a> {
             entities.extend(OverlayTriggers::under(index.of(&self.held), &key, overlay));
             entities.extend(OverlayTriggers::under(index.of(overlay), &key, overlay));
         }
-        if !unread.is_empty() {
-            let read = unread
-                .iter()
-                .map(|(_, line, key)| line.committed_rules(index, key, env));
-            for ((holder, ..), found) in unread.iter().zip(try_join_all(read).await?) {
-                let stands = |entity: &Entity| !overlay.removes(*holder, entity);
-                entities.extend(found.into_iter().filter(stands));
-            }
+        let read = unread
+            .iter()
+            .map(|(_, line, key)| line.committed_rules(index, key, env));
+        for ((holder, ..), found) in unread.iter().zip(together(read).await?) {
+            let stands = |entity: &Entity| !overlay.removes(*holder, entity);
+            entities.extend(found.into_iter().filter(stands));
         }
         Ok(entities)
     }
@@ -1352,7 +1363,7 @@ impl<'a> Dispatch<'a> {
     ) -> Result<(), CommitError> {
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
-            let probes = reach.probes().into_iter();
+            let probes = once(&reach).flat_map(Reach::probes);
             let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
             for reader in readers {
                 let Some(body) = self.deductive(&reader, overlay, env).await? else {
@@ -1446,67 +1457,107 @@ impl<'a> Dispatch<'a> {
         Ok(None)
     }
 
-    /// Whether the concept at `entity` carries the
-    /// `dialog.concept/transient` marker: the overlay's verdict wins
-    /// (marked or unmarked in this very commit), then a session layer's,
-    /// else a committed slice's, head-cached.
+    /// Whether the concept at `concept` carries the
+    /// `dialog.concept/transient` marker (see
+    /// [`transients`](Self::transients)).
     async fn is_transient<Env: RuleEnv>(
         &self,
         concept: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<bool, CommitError> {
-        if overlay.transient.contains(concept) {
-            return Ok(true);
-        }
-        if overlay.unmarked.contains(concept) {
-            return Ok(false);
-        }
-        if self.held.transient.contains(concept) {
-            return Ok(true);
-        }
-        // Most concepts are marked in no line, which every line has to
-        // say: the ones whose markers are not held are read at once.
         let mut unread = Vec::new();
-        for (_, line) in self.lines() {
-            match line.markers() {
-                Some(marked) if marked.contains(concept) => return Ok(true),
-                Some(_) => {}
-                None if line.head.is_none() => {}
-                None => unread.push(line),
+        if self.known_transient(concept, overlay, &mut unread) {
+            return Ok(true);
+        }
+        let read = unread
+            .iter()
+            .map(|(line, head)| line.marked(head, concept, env));
+        Ok(together(read).await?.contains(&true))
+    }
+
+    /// Whether each of `concepts` carries the `dialog.concept/transient`
+    /// marker: the overlay's verdict wins (marked or unmarked in this very
+    /// commit), then a session layer's, else a committed slice's,
+    /// head-cached. What no cache answers is read together, over every
+    /// line: most concepts are marked in none, which every line has to say.
+    async fn transients<Env: RuleEnv>(
+        &self,
+        concepts: &[Entity],
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<Vec<bool>, CommitError> {
+        let mut verdicts = Vec::with_capacity(concepts.len());
+        let mut unread = Vec::new();
+        for (at, concept) in concepts.iter().enumerate() {
+            let mut lines = Vec::new();
+            let known = self.known_transient(concept, overlay, &mut lines);
+            verdicts.push(known);
+            if !known {
+                unread.extend(lines.into_iter().map(|(line, head)| (at, line, head)));
             }
         }
-        if unread.is_empty() {
-            return Ok(false);
+        let read = unread
+            .iter()
+            .map(|(at, line, head)| line.marked(head, &concepts[*at], env));
+        for ((at, ..), marked) in unread.iter().zip(together(read).await?) {
+            verdicts[*at] |= marked;
         }
-        let marked = unread.iter().map(|line| line.marked(concept, env));
-        let marked = try_join_all(marked).await?;
-        Ok(marked.contains(&true))
+        Ok(verdicts)
     }
 
-    /// The concepts this line's committed tree marks transient, where they
-    /// were read at its head.
-    fn markers(&self) -> Option<Arc<HashSet<Entity>>> {
-        self.view.rule_cache().transient(self.head.as_ref()?)
+    /// Whether `concept` is known to be marked without a read. Where it is
+    /// not, the lines whose trees are to be asked are added to `unread`.
+    fn known_transient<'s>(
+        &'s self,
+        concept: &Entity,
+        overlay: &OverlayTriggers,
+        unread: &mut Vec<(&'s Dispatch<'a>, &'s Revision)>,
+    ) -> bool {
+        if overlay.transient.contains(concept) {
+            return true;
+        }
+        if overlay.unmarked.contains(concept) {
+            return false;
+        }
+        if self.held.transient.contains(concept) {
+            return true;
+        }
+        for (_, line) in self.lines() {
+            let Some(head) = &line.head else {
+                continue;
+            };
+            match line.view.rule_cache().transient(concept, head) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => unread.push((line, head)),
+            }
+        }
+        false
     }
 
-    /// Whether this line's committed tree marks `concept` transient, read
-    /// from it, and cached at its head.
+    /// Whether this line's committed tree, at `head`, marks `concept`
+    /// transient, read from it and cached.
     ///
-    /// Every marker is read at once, by the attribute: beside the trigger
-    /// index, where a replica that dispatches holds the block already. One
-    /// asked for by its concept is kept with that entity's facts, a round
-    /// trip of its own on a replica that holds none of them.
-    async fn marked<Env: RuleEnv>(&self, concept: &Entity, env: &Env) -> Result<bool, CommitError> {
-        let Some(head) = &self.head else {
-            return Ok(false);
-        };
-        let markers = Selector::new().the(transient_attr());
-        let markers = committed(&self.view, markers, env).await?;
-        let marked: HashSet<Entity> = markers.into_iter().map(|marker| marker.of).collect();
-        let verdict = marked.contains(concept);
+    /// The marker is read in the attribute index, where it stands near the
+    /// trigger index, whose blocks a replica that dispatches holds: one
+    /// asked for by its concept is with that entity's facts, a round trip
+    /// of its own. It is one key, however many concepts are marked.
+    async fn marked<Env: RuleEnv>(
+        &self,
+        head: &Revision,
+        concept: &Entity,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        let archive = self.view.archive();
+        let store = crate::erased(env);
+        let marker = claims(&archive, &head.tree, &TRANSIENT, Some(concept), store);
+        let marker = marker
+            .await
+            .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+        let verdict = !marker.is_empty();
         let cache = self.view.rule_cache();
-        cache.record_transient(head.clone(), marked.into());
+        cache.record_transient(concept.clone(), head.clone(), verdict);
         Ok(verdict)
     }
 
@@ -1653,6 +1704,21 @@ pub(crate) fn induction_ignores(the: &str) -> bool {
     the.starts_with("dialog.")
         && !the.starts_with("dialog.rule/")
         && !the.starts_with("dialog.concept/")
+}
+
+/// What `reads` give, in their order, read together. One alone, as in most
+/// commits, is awaited as it is.
+async fn together<T>(
+    mut reads: impl ExactSizeIterator<Item = impl Future<Output = Result<T, CommitError>>>,
+) -> Result<Vec<T>, CommitError> {
+    match reads.len() {
+        0 => Ok(Vec::new()),
+        1 => match reads.next() {
+            Some(read) => Ok(vec![read.await?]),
+            None => Ok(Vec::new()),
+        },
+        _ => try_join_all(reads).await,
+    }
 }
 
 /// Collect the facts a selector matches on the line's committed
