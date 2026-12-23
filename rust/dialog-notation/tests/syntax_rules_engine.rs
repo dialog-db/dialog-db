@@ -1281,6 +1281,250 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
     Ok(())
 }
 
+/// The claims of the relations the rules of the whole core form reach
+/// their results through.
+const CORE_CLAIMS: &str = r#"
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:do/writes boolean) :app.do.form/writes)
+(claim (:do/derives boolean) :app.do.form/derives)
+(claim (:app.each/effect* any) :app.each.form/effect)
+"#;
+
+/// `fixtures/core-form.clj` as rules on the engine: `app/do` with its
+/// three kinds of effect, and the forms over it.
+///
+/// Work inside one form is facts of the form: each fact an effect
+/// asserts, retracts or derives, and whether the form writes and
+/// whether it derives. What it asserts and retracts is one `induce`,
+/// what it derives one `deduce`, each over the same premises. Each form
+/// over `do` is sugar for it, and concludes the `do` it stands for as
+/// its expansion.
+const CORE_RULES: [&str; 14] = [
+    // The facts of a `do`, one rule a kind of effect.
+    r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
+  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))"#,
+    r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
+  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))"#,
+    r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
+  (?f :syntax/form `(app/do {:effect #{(derive ?fact) ... ?others} ... ?keys})))"#,
+    // Whether it writes, and whether it derives.
+    r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-asserts
+  (?f :app.do/assert* ?fact))"#,
+    r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-retracts
+  (?f :app.do/retract* ?fact))"#,
+    r#"(deduce (?f :do/derives true) :name :app.do/derives
+  (?f :app.do/derive* ?fact))"#,
+    // Writing: the one `induce`. Deriving: the one `deduce`. A `do` of
+    // both stands for the two.
+    r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+  :name :app.do/induce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :do/writes true)
+  (?f :app.do/assert* (distinct ?asserts))
+  (?f :app.do/retract* (distinct ?retracts)))"#,
+    r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
+  :name :app.do/deduce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :do/derives true)
+  (?f :app.do/derive* (distinct ?derives)))"#,
+    // The effect each fact of a form over `do` stands for.
+    r#"(deduce (?f :app.each/effect* `(assert ?fact)) :name :app.each/assert
+  (?f :syntax/form `(app/assert-each #{?fact ... ?others} ... ?premises)))"#,
+    r#"(deduce (?f :app.each/effect* `(retract ?fact)) :name :app.each/retract
+  (?f :syntax/form `(app/retract-each #{?fact ... ?others} ... ?premises)))"#,
+    r#"(deduce (?f :app.each/effect* `(derive ?fact)) :name :app.each/derive
+  (?f :syntax/form `(app/derive-each #{?fact ... ?others} ... ?premises)))"#,
+    // The `do` a form over it stands for: its expansion.
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/assert-each
+  (?f :syntax/form `(app/assert-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/retract-each
+  (?f :syntax/form `(app/retract-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/derive-each
+  (?f :syntax/form `(app/derive-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+];
+
+/// Deriving one fact, the last of the fixture's forms over `do`.
+const DERIVE_RULE: &str = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(derive ?fact)} :when #{... ?premises}}))
+  :name :app/derive
+  (?f :syntax/form `(app/derive ?fact ... ?premises)))"#;
+
+/// The claims and the rules of the whole core form, the rules in the
+/// order written or the opposite one.
+fn core_rules(reversed: bool) -> String {
+    let mut rules: Vec<&str> = CORE_RULES.to_vec();
+    rules.push(DERIVE_RULE);
+    if reversed {
+        rules.reverse();
+    }
+    format!("{CORE_CLAIMS}\n{}", rules.join("\n"))
+}
+
+/// The forms today's expander makes of `form`: the one its last step
+/// gives, or each of the several that step holds.
+fn todays_forms(rules: &phase::Rules, form: &Syntax) -> Result<Vec<Syntax>> {
+    let last = todays(rules, form)?;
+    Ok(match (last.applies(), last.operand()) {
+        (Some(phase::expand::SEVERAL), Some(operand)) => operand.items.clone(),
+        _ => vec![last],
+    })
+}
+
+/// Check that the rules `text` writes make of `form` what today's
+/// expander makes of it with the fixture's rules, form for form.
+async fn same_as_today(text: &str, form: &str) -> Result<Vec<Syntax>> {
+    let mut expanded = expanded(text, &[form]).await?;
+    let made = expanded.remove(0)?.forms;
+    let expected = todays_forms(&expander()?, &tree(form)?)?;
+    let shown = |forms: &[Syntax]| forms.iter().map(Syntax::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        made.iter().map(normal).collect::<Result<Vec<_>>>()?,
+        expected.iter().map(normal).collect::<Result<Vec<_>>>()?,
+        "{form}\n engine: {:#?}\n today: {:#?}",
+        shown(&made),
+        shown(&expected)
+    );
+    Ok(made)
+}
+
+/// The forms `tests/core_form.rs` writes with the forms over `do`, but
+/// for the keyword pairs after the effects of the first.
+const ADD: &str = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#;
+const FRESH: &str = r#"(app/derive (?i :item/fresh ?n)
+  (?i :item/name ?n)
+  (?i :item/tag* "new"))"#;
+const NAMED: &str = r#"(app/derive-each #{(?i :item/named ?n) (?i :item/known ?n)}
+  (?i :item/name ?n))"#;
+
+/// A `do` of both, as `tests/core_form.rs` writes the two it runs.
+const ASSERTING: &str = "(app/do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})";
+const RETRACTING: &str = "(app/do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})";
+
+/// Every rule of the port lowers to ordinary rules.
+#[dialog_common::test]
+fn the_rules_of_the_core_form_lower_to_ordinary_rules() -> Result<()> {
+    let rules = Rules::read(&core_rules(false))?;
+    assert_eq!(rules.lowered().len(), CORE_RULES.len() + 1);
+    for word in [
+        "app/do",
+        "app/assert-each",
+        "app/retract-each",
+        "app/derive-each",
+        "app/derive",
+    ] {
+        assert!(rules.takes(word), "{word}");
+    }
+    Ok(())
+}
+
+/// The core form and the forms over it come to what today's expander
+/// gives with the rules of `fixtures/core-form.clj`, for every case
+/// `tests/core_form.rs` writes but the keyword pairs after the effects
+/// of a form over `do`, whichever order the rules are written in: a `do`
+/// that writes one `induce`, one that derives one `deduce`, one of both
+/// the two, the `induce` first; each form over `do` the `do` it stands
+/// for.
+#[dialog_common::test]
+async fn the_core_form_comes_to_what_todays_expander_gives() -> Result<()> {
+    for reversed in [false, true] {
+        let rules = core_rules(reversed);
+        // Writing alone.
+        for form in [RETAG, TWO_ASSERTS, NO_RETRACT, NO_ASSERT, TWO_PREMISES] {
+            let made = same_as_today(&rules, form).await?;
+            assert_eq!(made.len(), 1, "{form}");
+            assert_eq!(made[0].applies(), Some("induce"), "{form}");
+        }
+        // Deriving alone.
+        let deriving = "(app/do {:effect #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/name ?n)}})";
+        let made = same_as_today(&rules, deriving).await?;
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].applies(), Some("deduce"));
+        // Both: the `induce`, then the `deduce`.
+        for form in [ASSERTING, RETRACTING] {
+            let made = same_as_today(&rules, form).await?;
+            let kinds: Vec<Option<&str>> = made.iter().map(Syntax::applies).collect();
+            assert_eq!(kinds, [Some("induce"), Some("deduce")], "{form}");
+        }
+        // The forms over `do`.
+        for (form, kind) in [
+            (ADD, "induce"),
+            (FRESH, "deduce"),
+            (NAMED, "deduce"),
+            (
+                "(app/retract-each #{(?i :item/tag* \"new\") (?i :item/name ?n)} (?i :item/fresh ?n))",
+                "induce",
+            ),
+        ] {
+            let made = same_as_today(&rules, form).await?;
+            assert_eq!(made.len(), 1, "{form}");
+            assert_eq!(made[0].applies(), Some(kind), "{form}");
+        }
+    }
+    Ok(())
+}
+
+/// The keyword pairs after the effects of a form over `do` are keys of
+/// the `do`, which lets them be.
+#[dialog_common::test]
+#[ignore = "`... {?key ?value}` among the parts of a call, a run of keyword pairs before the \
+            parts left, cannot be said on the engine: the reader keeps the pairs as parts in \
+            order, and a pattern over a list names a fixed number of parts and takes the rest \
+            whole. The rule here takes them for premises, so the `induce` holds `:name`, \
+            `:add`, `:doc` and the text among its premises"]
+async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> {
+    let form = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#;
+    same_as_today(&core_rules(false), form).await?;
+    Ok(())
+}
+
+/// The example of `tests/core_form.rs`, written with the forms over
+/// `do`, compiles to an `induce`, two `deduce`s and an `induce`, as it
+/// does through today's expander.
+#[dialog_common::test]
+async fn the_example_of_the_core_form_compiles() -> Result<()> {
+    let expanded = expanded(&core_rules(false), &[ADD, FRESH, NAMED, RETAG]).await?;
+    let mut trees = dialog_notation::parse(
+        r#"
+(claim (:item/name text) :xyz.item/name)
+(claim (:item/tag* text) :xyz.item/tag)
+(claim (:item/fresh text) :xyz.item/fresh)
+(claim (:item/named text) :xyz.item/named)
+(claim (:item/known text) :xyz.item/known)
+(claim (:item/add {:name text}) :xyz.item/add)
+(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)"#,
+    )?;
+    for expanded in expanded {
+        trees.extend(expanded?.forms);
+    }
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let kinds: Vec<&str> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Induce(_) => Some("induce"),
+            Step::Deduce(_) => Some("deduce"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["induce", "deduce", "deduce", "induce"]);
+    Ok(())
+}
+
 fn ms(duration: Duration) -> String {
     format!("{:.3}", duration.as_secs_f64() * 1000.0)
 }
