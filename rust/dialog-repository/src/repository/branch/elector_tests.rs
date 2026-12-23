@@ -1258,6 +1258,15 @@ fn best_of(of: &str, key: &str) -> Json {
 
 /// How many rules the branch reports as set aside.
 async fn set_aside<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<usize> {
+    Ok(rules_set_aside(branch, session).await?.len())
+}
+
+/// The rules the branch reports as set aside, by the identity it reports
+/// each under.
+async fn rules_set_aside<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<Entity>> {
     let quarantined = PremiseQuery::new(
         vec![Premise::Assert(serde_json::from_value::<Proposition>(
             json!({
@@ -1273,7 +1282,12 @@ async fn set_aside<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) ->
         .perform(session)
         .try_vec()
         .await?
-        .len())
+        .iter()
+        .filter_map(|row| match row.get("rule") {
+            Some(Value::Entity(rule)) => Some(rule.clone()),
+            _ => None,
+        })
+        .collect())
 }
 
 /// An entry that elects and is on no cycle is read by one that is: the
@@ -1519,5 +1533,155 @@ async fn it_sets_aside_the_last_of_an_elector_over_the_cycle_and_its_reader() ->
         assert_eq!(entries(&mine, &session, "b").await?, first(5), "{why}");
         assert_eq!(entries(&mine, &session, "c").await?, c, "{why}");
     }
+    Ok(())
+}
+
+/// The facts of a collection whose entry `a` goes up `e/up`, from p:2's 7
+/// to p:1.
+async fn ascending<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<()> {
+    let of = |entity: &str, the: &str, is: Value| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            the: Relation::from(the.parse::<CorpusRelation>()?),
+            of: entity.parse()?,
+            is,
+            cardinality: Some(Cardinality::Many),
+        })
+    };
+    branch
+        .transaction()
+        .assert(of("p:2", "p/d", Value::UnsignedInt(7))?)
+        .assert(of("p:1", "e/up", Value::Entity("p:2".parse()?))?)
+        .assert(of("p:1", "p/lo", Value::UnsignedInt(9))?)
+        .assert(of("p:2", "p/lo", Value::UnsignedInt(3))?)
+        .assert(of("p:1", "e/a", Value::UnsignedInt(5))?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    Ok(())
+}
+
+/// The entry `a`, `p/d` and what the next entity's `a` is: a recursion
+/// that reads no other entry.
+fn ascent() -> Result<[DeductiveRule; 2]> {
+    let text = json!({ "text:": "a" });
+    let up = json!({
+        "assert": { "the": { "symbol:": "e/up" }, "cardinality": "many" },
+        "where": { "of": variable("p"), "is": variable("q") }
+    });
+    Ok([
+        entry(text.clone(), None, vec![each("p/d", "t")])?,
+        entry(text, None, vec![up, best_of("q", "a")])?,
+    ])
+}
+
+/// An elector that reads the entry it elects is set aside alone, whatever
+/// else its collection holds: a recursion of another entry and a reader of
+/// the electing entry, each installed after it, are not on its cycle. The
+/// same is so where the recursion is a peer's.
+#[dialog_common::test]
+async fn it_sets_aside_no_rule_of_another_entry_for_an_elector_reading_itself() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let text = |key: &str| json!({ "text:": key });
+    let faulty = entry(
+        text("b"),
+        Some("max"),
+        vec![each("e/a", "x"), best_of("p", "b")],
+    )?;
+    let reader = entry(text("c"), None, vec![best_of("p", "b")])?;
+    let both = |one: u128, two: u128| vec![("p:1".to_string(), one), ("p:2".to_string(), two)];
+    for read in [false, true] {
+        let mut rules = vec![
+            entry(text("b"), None, vec![each("p/lo", "t")])?,
+            faulty.clone(),
+        ];
+        rules.extend(read.then(|| reader.clone()));
+        rules.extend(ascent()?);
+        let reversed: Vec<_> = rules.iter().rev().cloned().collect();
+        for (order, rules) in [("installed", &rules), ("reversed", &reversed)] {
+            for split in [None, Some(2)] {
+                let why = format!("{order}, read: {read}, split: {split:?}");
+                let repo = test_repo(&session, &peer).await;
+                let mine = repo.branch("mine").open().perform(&session).await?;
+                let theirs = repo.branch("theirs").open().perform(&session).await?;
+                ascending(&mine, &session).await?;
+                let (first, second) = rules.split_at(split.unwrap_or(rules.len()));
+                install(&theirs, &session, first).await?;
+                install(&mine, &session, second).await?;
+                pull(&mine, &theirs, &session).await?;
+                assert_eq!(
+                    rules_set_aside(&mine, &session).await?,
+                    vec![faulty.this()],
+                    "{why}"
+                );
+                assert_eq!(entries(&mine, &session, "a").await?, both(7, 7), "{why}");
+                assert_eq!(entries(&mine, &session, "b").await?, both(9, 3), "{why}");
+                if read {
+                    assert_eq!(entries(&mine, &session, "c").await?, both(9, 3), "{why}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An elector over a recursion of its collection and a reader of what it
+/// elects cannot both be evaluated: the later of the two goes, and the
+/// recursion, which neither elects nor reads that entry, answers whenever
+/// it was installed.
+#[dialog_common::test]
+async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let text = |key: &str| json!({ "text:": key });
+    let elector = entry(text("b"), Some("max"), vec![best_of("p", "a")])?;
+    let reader = entry(text("c"), None, vec![best_of("p", "b")])?;
+    let sevens = vec![("p:1".to_string(), 7), ("p:2".to_string(), 7)];
+    let mut rules = vec![elector.clone(), reader];
+    rules.extend(ascent()?);
+    let reversed: Vec<_> = rules.iter().rev().cloned().collect();
+    for (rules, electing) in [(rules, true), (reversed, false)] {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        ascending(&branch, &session).await?;
+        install(&branch, &session, &rules).await?;
+        let gone = rules_set_aside(&branch, &session).await?;
+        assert_eq!(gone.len(), 1, "{electing}: {gone:?}");
+        assert_eq!(gone.contains(&elector.this()), !electing);
+        assert_eq!(entries(&branch, &session, "a").await?, sevens);
+        let b = if electing { sevens.clone() } else { Vec::new() };
+        assert_eq!(entries(&branch, &session, "b").await?, b);
+        assert_eq!(entries(&branch, &session, "c").await?, Vec::new());
+    }
+    Ok(())
+}
+
+/// An elector of a plain relation that reads that relation is reported
+/// under the identity it was installed by.
+#[dialog_common::test]
+async fn it_reports_an_elector_set_aside_by_its_own_identity() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let itself = rule(
+        json!({
+            "attribute": { "the": SHOWN, "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t"),
+            "elect": { "apply": "max" }
+        }),
+        vec![one(SHOWN, variable("t"))],
+    )?;
+    install(&branch, &session, from_ref(&itself)).await?;
+    // Asking for the relation is what has its rules analysed.
+    branch
+        .query()
+        .select(read(SHOWN)?)
+        .perform(&session)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        rules_set_aside(&branch, &session).await?,
+        vec![itself.this()]
+    );
     Ok(())
 }

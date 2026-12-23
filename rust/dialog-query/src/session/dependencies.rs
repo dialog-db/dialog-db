@@ -748,6 +748,16 @@ impl Node {
             Node::Any(collection) => collection.clone(),
         }
     }
+
+    /// Whether this is an entry, or the any node, of the collection `whole`
+    /// is the node of: what a read of the collection whole reads.
+    fn is_entry_of(&self, whole: &Node) -> bool {
+        matches!(
+            (self, whole),
+            (Node::Entry { collection, .. } | Node::Any(collection), Node::Concept(entity))
+                if collection == entity
+        )
+    }
 }
 
 /// One rule's dependency edges: the identity it can be quarantined by
@@ -761,9 +771,10 @@ struct RuleEdges {
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
     edges: Vec<Read>,
-    /// The entries the rule's write says the elector of, when it names
-    /// one.
-    elects: Option<Part>,
+    /// The entries of `concept` the rule concludes.
+    part: Part,
+    /// Whether the rule's write says how those entries elect.
+    elects: bool,
 }
 
 /// What a rule's body reads: a node, which of its entries, and how.
@@ -844,16 +855,24 @@ impl Part {
         }
     }
 
-    /// What `rule` says the elector of, when it names one, given the node
-    /// it concludes: the whole of an entry's own node, and the entry its
-    /// head names of a node every entry shares.
-    fn elected_by(rule: &DeductiveRule, node: &Node) -> Option<Self> {
-        rule.write_elect()?;
+    /// What `rule` concludes of `node`, the node it concludes: the whole
+    /// of an entry's own node, and the entry its head names of a node
+    /// every entry shares.
+    fn concluded(rule: &DeductiveRule, node: &Node) -> Self {
         let key = rule.origin().and_then(|origin| origin.key.as_ref());
-        Some(match node {
+        match node {
             Node::Concept(_) => Self::of(rule.conclusion(), key),
             Node::Entry { .. } | Node::Any(_) => Part::Whole,
-        })
+        }
+    }
+
+    /// Whether this part and `other`, of one node, have an entry in
+    /// common.
+    fn meets(&self, other: &Part) -> bool {
+        match (self, other) {
+            (Part::Entry(one), Part::Entry(other)) => one == other,
+            _ => true,
+        }
     }
 }
 
@@ -1072,7 +1091,8 @@ impl<'a> Entries<'a> {
                         polarity: Polarity::Positive,
                     })
                     .collect(),
-                elects: None,
+                part: Part::Whole,
+                elects: false,
             })
             .collect();
         wholes.sort_by(|a, b| a.concept.cmp(&b.concept));
@@ -1105,6 +1125,9 @@ impl<'a> Entries<'a> {
 struct AbsenceTest {
     owner: Option<Entity>,
     target: Node,
+    /// The entries of `target` the test reads, where what makes it one is
+    /// that a rule says how they elect.
+    elected: Option<Part>,
     polarity: Polarity,
 }
 
@@ -1127,14 +1150,22 @@ impl Graph {
     /// no rule may read it on its own cycle, one that names no elector
     /// itself included.
     fn polarity(elected: &HashMap<Node, Elected>, read: &Read) -> Polarity {
-        let elects = elected.get(&read.node).is_some_and(|by| match &read.part {
-            Part::Whole => by.whole || !by.entries.is_empty(),
-            Part::Entry(entry) => by.whole || by.entries.contains(entry),
-        });
         match read.polarity {
-            Polarity::Positive | Polarity::Electing { .. } if elects => Polarity::Aggregating,
+            Polarity::Positive | Polarity::Electing { .. }
+                if Self::elects(elected, &read.node, &read.part) =>
+            {
+                Polarity::Aggregating
+            }
             polarity => polarity,
         }
+    }
+
+    /// Whether some rule says how an entry of `part` of `node` elects.
+    fn elects(elected: &HashMap<Node, Elected>, node: &Node, part: &Part) -> bool {
+        elected.get(node).is_some_and(|by| match part {
+            Part::Whole => by.whole || !by.entries.is_empty(),
+            Part::Entry(entry) => by.whole || by.entries.contains(entry),
+        })
     }
 
     fn of(
@@ -1155,9 +1186,11 @@ impl Graph {
         };
         let mut elected: HashMap<Node, Elected> = HashMap::new();
         for rule in rules.iter().filter(|rule| in_force(rule)) {
-            let Some(part) = &rule.elects else { continue };
+            if !rule.elects {
+                continue;
+            }
             let by = elected.entry(rule.concept.clone()).or_default();
-            match part {
+            match &rule.part {
                 Part::Whole => by.whole = true,
                 Part::Entry(entry) => {
                     by.entries.insert(entry.clone());
@@ -1242,6 +1275,7 @@ impl Graph {
                     tests.push(AbsenceTest {
                         owner: rule.rule.clone(),
                         target: read.node.clone(),
+                        elected: (polarity != read.polarity).then(|| read.part.clone()),
                         polarity,
                     });
                 }
@@ -1256,6 +1290,7 @@ impl Graph {
                     tests.push(AbsenceTest {
                         owner: None,
                         target: target.clone(),
+                        elected: None,
                         polarity: *polarity,
                     });
                 }
@@ -1342,9 +1377,13 @@ impl ProgramAnalysis {
         // off its cycle, and none once a pass finds one of them on it: a
         // collection's entries kept apart are only ever taken back, so the
         // passes still end.
+        // The rules a pass set aside over an elector stay so in the ones
+        // after it: a cycle through the entries themselves is one whichever
+        // way they are analysed.
         let mut whole: HashMap<Entity, HashSet<Entity>> = HashMap::new();
+        let mut held: Vec<Quarantine> = Vec::new();
         loop {
-            match Self::analyze_entries(&bundles, &derived, &whole) {
+            match Self::analyze_entries(&bundles, &derived, &whole, &mut held) {
                 Ok(analysis) => return analysis,
                 Err(folded) => whole.extend(folded),
             }
@@ -1355,11 +1394,13 @@ impl ProgramAnalysis {
     /// `whole` analysed as one node each and every other one by its
     /// entries; `Err` with the collections to analyse whole, each with the
     /// entries to keep apart, that the pass found on a cycle once the rules
-    /// it set aside are left out.
+    /// it set aside are left out. `held` is the rules the passes before set
+    /// aside over an elector, and is given those of this one.
     fn analyze_entries(
         bundles: &[(&Entity, &ConceptRules)],
         derived: &HashSet<Entity>,
         whole: &HashMap<Entity, HashSet<Entity>>,
+        held: &mut Vec<Quarantine>,
     ) -> Result<Self, HashMap<Entity, HashSet<Entity>>> {
         // Each rule's edges, by the node it concludes. An installed rule
         // carries its identity, by which it can be quarantined; a
@@ -1423,7 +1464,8 @@ impl ProgramAnalysis {
                         entries.push_reads(&target, key.as_ref(), &own_rules, polarity, &mut out);
                         pending.push_back(target);
                     }
-                    let elects = Part::elected_by(rule, &node);
+                    let part = Part::concluded(rule, &node);
+                    let elects = rule.write_elect().is_some();
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
@@ -1436,6 +1478,7 @@ impl ProgramAnalysis {
                         concept: node,
                         bundle: entity.clone(),
                         edges: out,
+                        part,
                         elects,
                     });
                 }
@@ -1462,7 +1505,8 @@ impl ProgramAnalysis {
                         });
                         pending.push_back(target);
                     }
-                    let elects = Part::elected_by(rule, &node);
+                    let part = Part::concluded(rule, &node);
+                    let elects = rule.write_elect().is_some();
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
@@ -1475,6 +1519,7 @@ impl ProgramAnalysis {
                         concept: node.clone(),
                         bundle: entity.clone(),
                         edges: out,
+                        part,
                         elects,
                     });
                 }
@@ -1508,6 +1553,7 @@ impl ProgramAnalysis {
         // deriving it that stands before them: they are left out of the
         // graph as every rule set aside is.
         let mut quarantined: Vec<Quarantine> = unlike(bundles);
+        quarantined.extend(held.iter().cloned());
         // Then, one rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
         let mut asked_apart = whole.values().all(HashSet::is_empty);
@@ -1571,8 +1617,33 @@ impl ProgramAnalysis {
                     }
                 })
             };
+            // A cycle over an elector that is left once a collection is
+            // analysed whole is one of its entries taken together, which no
+            // entry is on by itself: the pass before set aside the rule of
+            // every other. What is on it for no more than being of that
+            // collection is not chosen, only what concludes the entries that
+            // elect, or reads them.
+            let elected = test
+                .as_ref()
+                .filter(|_| !whole.is_empty())
+                .and_then(|test| Some((&test.target, test.elected.as_ref()?)));
+            let concerned = |rule: &RuleEdges| {
+                let Some((node, tested)) = elected else {
+                    return true;
+                };
+                let of = |other: &Node, part: &Part| {
+                    (other == node
+                        && part.meets(tested)
+                        && Graph::elects(&graph.elected, node, part))
+                        || node.is_entry_of(other)
+                };
+                of(&rule.concept, &rule.part)
+                    || rule.edges.iter().any(|read| of(&read.node, &read.part))
+            };
+            let any_concerned = feeding.iter().any(|(_, rule)| concerned(rule));
             let chosen = feeding
                 .iter()
+                .filter(|(_, rule)| !any_concerned || concerned(rule))
                 .max_by(|(a, rule_a), (b, rule_b)| {
                     (&rule_a.installed, preferred(a, rule_a), a).cmp(&(
                         &rule_b.installed,
@@ -1591,6 +1662,7 @@ impl ProgramAnalysis {
                 .find(|edges| edges.rule.as_ref() == Some(&rule))
                 .map(|edges| edges.bundle.clone())
                 .expect("the chosen rule is one of the program's");
+            let over_elector = test.as_ref().is_some_and(|test| test.elected.is_some());
             let tested = test.and_then(|test| {
                 Some(Tested {
                     absence: test.polarity.absence()?,
@@ -1601,11 +1673,15 @@ impl ProgramAnalysis {
             let mut cycle: Vec<Entity> = cycle.iter().map(Node::shown).collect();
             cycle.sort();
             cycle.dedup();
-            quarantined.push(Quarantine {
+            let set_aside = Quarantine {
                 rule,
                 concept,
                 reason: QuarantineReason::Cycle { cycle, tested },
-            });
+            };
+            if over_elector {
+                held.push(set_aside.clone());
+            }
+            quarantined.push(set_aside);
         };
 
         let Graph {

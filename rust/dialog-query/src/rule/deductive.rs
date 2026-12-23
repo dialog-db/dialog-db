@@ -858,13 +858,30 @@ impl DeductiveRule {
 
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
-        self.origin = Some(Arc::new(origin));
+        // A head given its source again, rewritten, is the head it was.
+        let split = self.origin.replace(Arc::new(origin)).is_none();
         // Its identity says how the write it concludes elects, which only
-        // its origin tells.
-        if self.write_elect().is_some() {
-            self.identity = Memo::default();
+        // its origin tells. Of a rule with one write it is the rule's own,
+        // as the head of such a rule with no elector has: a rule set aside
+        // is reported by it.
+        if split && self.write_elect().is_some() {
+            self.identity = match self.origin().and_then(|origin| origin.rule.sole_identity()) {
+                Some(sole) => sole,
+                None => Memo::default(),
+            };
         }
         self
+    }
+
+    /// What names this rule, where it is stored under it and concludes one
+    /// write.
+    fn sole_identity(&self) -> Option<Memo<Named>> {
+        let writes = self.writes()?;
+        let sole = writes.assert.len() == 1 && writes.retract.is_empty();
+        (sole && self.analysis.canonical.is_some()).then(|| {
+            self.named();
+            self.identity.clone()
+        })
     }
 
     /// Bytes identifying this rule within one process: its content
