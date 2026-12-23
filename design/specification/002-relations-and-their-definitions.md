@@ -219,8 +219,14 @@ The rules that an operation concerns are:
 - For opening a database, and for a pull: none, beyond what the operations above
   need.
 
-A premise whose relation is a variable can read any relation. An operation that
-reaches a rule with such a premise concerns every rule.
+A premise whose relation is a variable, such as `(?x ?relation ?v)`, reads the
+stored facts and no deduced value. So it adds no rule to the ones that an
+operation concerns.
+
+Open: an author can expect such a premise to read deduced values too, since every
+other premise does. To give them, a read would concern every definition that the
+replica can reach, which is what this section forbids. Proposed: it reads stored
+facts only, and the check says so with a warning.
 
 The number of blocks that an operation fetches must not grow with the number of
 rules that it does not concern, beyond the depth of the index.
