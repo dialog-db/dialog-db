@@ -236,8 +236,9 @@ fn read_claims(listing: &str) -> String {
 
 /// A concept's member that several premises read is of the cases every one
 /// of them lists, whatever order the premises and the cases are in: it
-/// derives into a claim of those cases and of no others, and a rule may
-/// write it into a listing of those cases and no narrower one.
+/// derives into a claim that lists every one of those cases and into no
+/// other, and a rule may write it into a listing of those cases and no
+/// narrower one.
 #[dialog_common::test]
 fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
     let into = |claim: &str| format!("(deduce (?t :out/{claim}* ?v) (?t :k/r* {{:a ?v}}))");
@@ -266,8 +267,13 @@ fn it_types_a_member_by_the_cases_every_read_of_it_lists() -> Result<()> {
                 };
                 let refused = refusal(&claims, &beside(others))?;
                 assert!(
-                    matches!(&refused, Some(Error::Refused(why))
-                        if why.contains("no claim of `:k/r*` with its record")),
+                    match &refused {
+                        None => narrow,
+                        Some(Error::Refused(why)) => {
+                            !narrow && why.contains("no claim of `:k/r*` with its record")
+                        }
+                        _ => false,
+                    },
                     "{listing} {rule} {others}: {refused:?}"
                 );
                 let concept = beside(cases);

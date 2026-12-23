@@ -1676,6 +1676,103 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     Ok(())
 }
 
+/// A write into a listing refused for a concept no claim is written for
+/// says the claim to write, and the document is taken once each claim said
+/// is written before it, as said: the text, and what the rule concludes.
+#[dialog_common::test]
+async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
+    let write = "(deduce (?t :out/s* ?v) (?t :k/r {:a ?v}))";
+    let of_r = "(claim (:k/r {:a [:done :todo]}) :domain.name/r)";
+    let of_w = "(claim (:k/w* [:done :todo]) :domain.name/w)";
+    for (concepts, write, claims) in [
+        (
+            "(concept (?x :k/r {:a ?v}) (?x :c/s ?v))",
+            write,
+            vec![of_r],
+        ),
+        (
+            "(concept (?x :k/r {:a ?v}) (?x :c/s ?v))",
+            "(deduce (?t :out/s* ?v) (?t :k/r {:a ?w}) (?v = ?w))",
+            vec![of_r],
+        ),
+        // The members beside it keep the types they are read as.
+        (
+            "(concept (?x :k/r {:a ?v :n ?n :any ?any})
+               (?x :c/s ?v) (?x :c/n ?n) (?x :c/any ?any))",
+            write,
+            vec!["(claim (:k/r {:a [:done :todo] :any any :n natural}) :domain.name/r)"],
+        ),
+        // Two definitions, each of some of the cases.
+        (
+            "(concept (?x :k/w* ?v) (?x :c/done ?v)) (concept (?x :k/w* ?v) (?x :c/s ?v))",
+            "(deduce (?t :out/s* ?v) (?t :k/w* ?v))",
+            vec![of_w],
+        ),
+        // Through a chain, a claim at a time.
+        (
+            "(concept (?x :k/c ?v) (?x :c/s ?v)) (concept (?x :k/r {:a ?v}) (?x :k/c ?v))",
+            write,
+            vec![of_r, "(claim (:k/c [:done :todo]) :domain.name/c)"],
+        ),
+    ] {
+        let mut program = format!("{concepts} {write}");
+        for claim in claims {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(LISTINGS).await?;
+            notebook.submit(BESIDE).await?;
+            let error = notebook.submit(&program).await.expect_err("no claim");
+            assert!(
+                matches!(error.downcast_ref::<Error>(), Some(Error::Unlisted(unlisted))
+                    if unlisted.claim.as_deref() == Some(claim)),
+                "{program}: {error:?}"
+            );
+            let said = format!(
+                "no claim says the type of the concept ?v is read through: write one before it, \
+                 `{claim}`"
+            );
+            assert!(format!("{error:#}").contains(&said), "{error:#}");
+            program = format!("{claim} {program}");
+        }
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(LISTINGS).await?;
+        notebook.submit(BESIDE).await?;
+        notebook
+            .submit(&program)
+            .await
+            .map_err(|error| error.context(program.clone()))?;
+        assert_eq!(
+            notebook.submit("(select (?t :out/s* ?v))").await?.0,
+            vec!["(c:1 :out/s* :done)"],
+            "{program}"
+        );
+    }
+    // The example of the changelog.
+    let example = "(claim (:todo/state [:open :done]) :xyz.todo/state)
+        (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+        (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+        (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))";
+    let claim = "(claim (:todo/item {:state [:open :done]}) :domain.name/item)";
+    let error = refused(example)?;
+    assert!(
+        matches!(&error, Some(Error::Unlisted(unlisted))
+            if unlisted.claim.as_deref() == Some(claim)),
+        "{error:?}"
+    );
+    assert!(refused(&format!("{claim} {example}"))?.is_none());
+    // No claim of the concept helps where a definition gives another case.
+    let wide = "(concept (?x :k/r {:a ?v}) (?x :c/wide ?v))";
+    let error = refused(&format!("{LISTINGS} {wide} {write}"))?;
+    assert!(
+        matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.claim.is_none()),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+/// What the concepts of the test above read beside the listings.
+const BESIDE: &str = "(claim (:c/n natural) :xyz.c/n) (claim (:c/any any) :xyz.c/any)
+    (assert (c:1 :c/n 4)) (assert (c:1 :c/any 5))";
+
 /// A write of what a concept no claim is written for binds, whole or a
 /// member, is taken whichever of its definitions came first, one of a
 /// record or one of a plain value: no shape of a definition refuses it.

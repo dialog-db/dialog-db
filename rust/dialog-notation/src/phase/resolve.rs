@@ -1175,6 +1175,50 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
             break;
         }
     }
+    // The claim to write for a concept `variable` is read through, itself
+    // or tied by an equality, that none is written for and whose
+    // definitions known here give cases of `listing`: the first by its
+    // text, whatever order the premises are in.
+    let unclaimed = |variable: &str, listing: &[String]| -> Option<String> {
+        let mut tied = std::collections::BTreeSet::from([variable]);
+        loop {
+            let before = tied.len();
+            for premise in when {
+                if let Premise::Constraint { left, name, right } = premise
+                    && name == "="
+                    && let (Syntax::Variable(left), Syntax::Variable(right)) = (left, right)
+                    && (tied.contains(left.as_str()) || tied.contains(right.as_str()))
+                {
+                    tied.extend([left.as_str(), right.as_str()]);
+                }
+            }
+            if tied.len() == before {
+                break;
+            }
+        }
+        let mut claims = std::collections::BTreeSet::new();
+        for premise in when {
+            let Premise::Fact(fact) = premise else {
+                continue;
+            };
+            let super::primitive::The::Attribute(attribute) = &fact.the else {
+                continue;
+            };
+            for claim in relations.kept_under(attribute) {
+                let mut found = Vec::new();
+                kinds(&fact.is, claim.reads(), &mut found);
+                let gives = found.iter().any(|(name, kind)| {
+                    tied.contains(name.as_str())
+                        && matches!(kind, Type::Enum(cases)
+                            if cases.iter().all(|case| listing.contains(case)))
+                });
+                if claim.concept && gives {
+                    claims.insert(claim.to_write());
+                }
+            }
+        }
+        claims.pop_first()
+    };
     for member in asserted {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
@@ -1259,6 +1303,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     variable: format!("?{variable}"),
                     listing: kind.form().to_string(),
                     bound: said,
+                    claim: unclaimed(&variable, listing),
                 })),
             ));
         }

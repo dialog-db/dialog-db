@@ -629,6 +629,35 @@ impl Claim {
         self.read.as_deref().unwrap_or(&self.value)
     }
 
+    /// The claim to write for a concept none is written for, typed as its
+    /// definitions known here bind it, `(claim (:k/r {:a [:done :todo]})
+    /// :domain.name/r)`; what they do not say is `any`.
+    pub(crate) fn to_write(&self) -> String {
+        fn said(kind: &Type) -> Type {
+            match kind {
+                Type::Record(members) if members.is_empty() => Type::Any,
+                Type::Record(members) => Type::Record(
+                    members
+                        .iter()
+                        .map(|(name, field)| {
+                            let kind = said(&field.kind);
+                            let optional = field.optional;
+                            (name.clone(), Field { kind, optional })
+                        })
+                        .collect(),
+                ),
+                kind => kind.clone(),
+            }
+        }
+        let own = self.name.rsplit('/').next().unwrap_or(&self.name);
+        format!(
+            "(claim (:{} {}) :domain.name/{})",
+            self.name,
+            said(self.reads()).form(),
+            own.trim_end_matches('*')
+        )
+    }
+
     /// What it is called where a use names it: `claim:` or `concept:`
     /// and the reference of the form that declared it.
     pub fn refers(&self) -> String {
@@ -1834,7 +1863,8 @@ impl Relations {
     /// as [`has_concept`](Self::has_concept) finds it: the first declared
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
-    /// and a member that is always there one that may be missing.
+    /// a member that is always there one that may be missing, and a listing
+    /// one of more cases.
     pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
@@ -1853,7 +1883,9 @@ impl Relations {
                 }
                 // Two listings of the same cases are one type.
                 (Type::Enum(cases), Type::Enum(others)) => {
-                    cases.iter().collect::<BTreeSet<_>>() == others.iter().collect()
+                    let cases: BTreeSet<_> = cases.iter().collect();
+                    let others: BTreeSet<_> = others.iter().collect();
+                    cases == others || (loose && others.is_subset(&cases))
                 }
                 (declared, typed) => declared == typed,
             }

@@ -53,8 +53,23 @@ What this changes for you:
   into a `float32` is stored as the nearest `float32`, with that warning.
 - **A concept with no written claim cannot fill a listing.** A write of its
   value into `[:open :done]` is refused, `Error::Unlisted`, even where
-  every definition reads a listing: `any` need not be a case. Write the
-  claim: `(claim (:todo/item {:state [:open :done]}) :app.todo/item)`.
+  every definition reads a listing: `any` need not be a case. For example:
+
+  ```clj
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
+  ```
+
+  The refusal says the claim to write before the concept,
+  `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
+  domain of your own; `Unlisted::claim` holds it. A session that has read
+  the concept already refuses that claim, `Error::Supplants`
+  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+- A definition that reads some of the cases a written claim lists derives
+  into that claim. It was refused, "no claim of … with its record is
+  declared".
 - A claim can be written for a concept of a plain value, `(claim (:k/w*
   text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
   "no claim of … with its record is declared".

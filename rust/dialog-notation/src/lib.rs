@@ -633,6 +633,27 @@ pub struct Unlisted {
     pub listing: String,
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
+    /// The claim to write for the concept the variable is read through,
+    /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
+    /// written and its definitions give cases the listing lists.
+    pub claim: Option<String>,
+}
+
+impl Unlisted {
+    /// How to have the write taken.
+    fn remedy(&self) -> String {
+        match &self.claim {
+            Some(claim) => format!(
+                "no claim says the type of the concept {} is read through: write one before it, \
+                 `{claim}`",
+                self.variable
+            ),
+            None => format!(
+                "read {} through a claim of the listing, `{}`",
+                self.variable, self.listing
+            ),
+        }
+    }
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -814,10 +835,8 @@ pub enum Error {
     /// the variable, the listing and the type the premises read.
     #[error(
         "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and one that is not would be stored under it; read {} \
-         through a claim of the listing, `{}`",
-        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.variable,
-        .0.listing
+         need not be a case of {}, and one that is not would be stored under it; {}",
+        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.remedy()
     )]
     Unlisted(Box<Unlisted>),
     /// A claim keeping its facts under a name Dialog-DB cannot keep as a
