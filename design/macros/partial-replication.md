@@ -1,11 +1,13 @@
 # Rules about syntax on a partial replica
 
-Status: a spike's report, 2026-12-23. Nothing here is decided. Each section
-says what the code does today (with file and line, read on the branch
-`spike/syntax-rules-partial-replica`, which stands on
-`feat/syntax-rules-one-matcher` at `5895d75`), what is not known, and a
-proposal. Proposals are marked **Proposal**. Calls taken without the
-maintainer are marked **Taken, to confirm**, with the alternative.
+Status: a spike's report, 2026-12-23, rewritten after the spike ran. What
+the maintainer decided on that day is marked **Decided**. Everything else is
+open. Each section says what the code does today (with file and line, read
+on the branch `spike/syntax-rules-partial-replica`, which stands on
+`feat/syntax-rules-one-matcher` at `5895d75`), what was run, what is not
+known, and a proposal. Proposals are marked **Proposal**. Calls taken
+without the maintainer are marked **Taken, to confirm**, with the
+alternative.
 
 Paths are under `rust/` unless they start with `guide/`, `notes/` or
 `design/`. I did not read `origin/main` or `origin/feat/notation-integration`:
@@ -23,41 +25,111 @@ and that means syntax rules that are not used should not be replicated".
 ## The answer in short
 
 **Does the inverted design assume a full replica? As built, no, because it
-reads no replica at all. As it would most naturally be finished, yes, in two
-places, and a third is already in the engine.**
+reads no replica at all. Finished the obvious way (give the driver the
+stored rules), yes. Finished by word, no, and the spike below runs that.**
 
 1. The driver takes its rules from the text it is given and never from a
    store (`dialog-notation/src/syntax_rules/engine.rs:176-196`, `:477-496`).
-   There is no assumption about a replica because there is no read of one.
    What is unbuilt is exactly the part where the assumption would enter.
-2. `Rules::of` builds, from *all* the rules it is given, the table from
-   word to patterns (`engine.rs:236-262`), the survey of which relations a
-   gathering rule concludes (`lower.rs:394-412`), and one query a
-   `:syntax/…` relation over every lowered rule (`engine.rs:290-321`). Fed
-   "the stored rules", it needs every rule about syntax in the database
-   before it compiles one form. That is the full-replica assumption, and it
-   is in the shape of the entry point, not in the matching.
-3. If stored rules about syntax were found the way ordinary rules are, by
-   the relation they conclude, a compile would fetch every macro in the
-   database, since they all conclude the same few relations. Measured on
-   ordinary rules below: 1,024 rules deriving one relation, every body
-   fetched by one read of it.
-4. Already in the engine, for ordinary rules: a replica reads the *whole*
-   `dialog.rule/derives` index on its first derived read
-   (`dialog-repository/src/repository/branch/session.rs:3128-3182`), and a
-   cold rule lookup hints the whole of `dialog.rule/conclusion`,
-   `dialog.rule/derives` and `dialog.rule/source` for speculative fetch
-   (`session.rs:2649-2670`). So today every rule's index entry is
-   replicated to every replica that reads anything derived, and every
-   rule's body is replicated by hint where hints are on (both measured
-   below). Rules about syntax stored under `dialog.rule/*` would inherit
-   both.
+2. `Rules::of` builds its tables from *all* the rules it is given
+   (`engine.rs:236-321`, `lower.rs:394-412`). Given every stored rule it
+   needs a full replica of the rules, and it is slow before it is large:
+   53 rules took 0.14 s to build, 103 took 0.35 s, 203 took 1.1 s, 403 took
+   3.9 s (the spike's `the_driver_given_every_rule`, one run, not profiled).
+3. Found by the relation concluded, as ordinary rules are, every rule about
+   syntax is one key's range, since they all conclude the same few
+   relations. Measured on ordinary rules: 1,024 rules deriving one relation,
+   every body fetched by one read (section 2).
+4. Found by the word its pattern applies, a cold replica compiles a form
+   with that word's rules and the rules of the relations they name, and
+   gets what the driver gives with every rule. The spike shows it for a
+   word, for a word whose expansion is another word's form, for two rules
+   that disagree, and for a word with no rule.
+5. Already in the engine, for ordinary rules: every rule's `derives` entry
+   is read by any replica that reads anything derived
+   (`dialog-repository/src/repository/branch/session.rs:3128-3182`), and
+   every rule's body is fetched by hint where hints are on
+   (`session.rs:2649-2670`). Rules about syntax stored under `dialog.rule/*`
+   would inherit both.
 
-Inversion itself (match by the form's word, before the engine) is what makes
-a partial replica workable: the word is a key a compile knows before it
-reads anything, so the rules can be fetched by it. The design that matched
-inside the engine, a form as one value taken apart by every rule, had no
+Inversion is what makes the word a key: a compile knows the form's word
+before it reads anything. The design that matched inside the engine had no
 such key.
+
+Two things the spike showed that the question did not ask:
+
+- **"Not replicated" is true by the block, not by the rule.** A rule's
+  entity is a hash, so a word's rules are scattered, and each leaf fetched
+  for one of them holds about 150 other rules' facts (4,005 texts in 27
+  fetches). With 408 rules stored, compiling by word cost 5 or 6 fetches
+  and reading every text cost 4. With 4,005 it cost 8 against 27.
+- **A form's rules are not known before it is expanded.** `(app/tag …)`
+  expands to `(app/do …)`, so the compile reads the index again for the new
+  word and starts over. The set is found by rounds, not by one read.
+
+## The spike
+
+`dialog-notation/tests/spike_partial_replica.rs`, seven tests, run on a
+local S3 server through the crate's own two-peer fixture
+(`tests/support/s3.rs`). A writer stores libraries in a branch and pushes.
+A reader pulls with `Download::MinimalRanges`, holds no block, and compiles
+a form: read the index for each word of the form, read what it finds, read
+the rules and claims concluding each relation those name, give that to
+`Rules::of`, expand, and go round again while the result holds a word not
+yet looked up. Fetches are `hydrate::Hydrate` effects counted by `Counting`.
+
+### What it shows
+
+| | Test | Result |
+|---|---|---|
+| (a) | `it_fetches_the_rules_of_the_word_compiled_and_no_others` | The branch holds the libraries of `app/do` (2 claims, 3 rules), `app/tag` (1 rule), `app/greet` (2 rules) and 400 rules of 400 other words. Compiling a form of `app/do` reads 5 texts of 408: exactly the library of `app/do`. 6 index reads, 3 of them empty (`assert`, `retract`, `induce`). Compiling a form of `app/tag`, whose expansion is a form of `app/do`, reads 6 texts: both libraries. |
+| (b) | the same test | Each result is equal (`Expanded: PartialEq`) to what `Rules::read` of all 408 gives. |
+| (c) | `it_fetches_both_rules_of_a_word_that_disagree` | Both rules of `app/greet` are read, and the form is refused with `Error::Several` naming `greet/hello` and `greet/hi`, equal to the refusal with all 408. 1 index read, 4 fetches. |
+| (d) | `a_word_no_rule_takes_costs_one_read_of_the_index` | 1 index read, which finds nothing; no text read; 2 fetches (the path to one leaf). See below for what is reported. |
+| | `it_fetches_fewer_blocks_than_every_rule_takes` | 4,000 rules of other words stored. The form of `app/do` compiles after 8 fetches. Reading every text cold takes 27. |
+| | `a_rule_with_no_pattern_is_found_by_the_relation_it_concludes` | A rule concluding `:app.set/kept*` from `:app.set/given*`, with no pattern, is in no word's index. It is read because a rule of the word names the relation it concludes. The driver takes it from text and the result equals the one with every rule. |
+| | `an_index_that_does_not_match_its_rule_is_set_aside` | An index entry on an entity with no text, and a rule indexed under a word its text does not apply, are read, set aside and listed. The form compiles as without them. |
+
+Counts are from one run and are printed, not asserted, but for (d)'s index
+read and the 8-against-27. A count is of fetch requests: requests issued
+together for one block each count.
+
+### (d) does not report `Unknown`, with or without a store
+
+The brief expected "today's `Unknown`". `Error::Unknown` is raised for a
+form whose word *has* rules that conclude nothing about it
+(`engine.rs:701`). A form of a word no rule takes "stands for itself"
+(`engine.rs:614-626`), and the driver returns it unchanged. The spike gets
+that with the word's (empty) set and with all 408 rules alike. The refusal
+an author sees comes after, from `check`: "nothing says what (app/nobody 1)
+is" (printed by the test).
+
+### What in it is a substitute
+
+Each is named in the test file's header.
+
+1. **The stored form of a rule about syntax.** Nothing stores one today.
+   `dialog.rule/source` holds an engine rule's canonical body
+   (`dialog-query/src/rule/body.rs:1-14`), and a rule about syntax as its
+   author wrote it is no engine rule: its premise is a pattern. The spike
+   stores the rule's text under `spike.syntax.rule/source` on the entity
+   `Syntax::entity` gives the form.
+2. **The index.** `spike.syntax.rule/takes` (one fact a word),
+   `spike.syntax.rule/concludes` (the author's relation a rule or claim
+   concludes) and `spike.syntax.rule/names` (each author's relation a rule
+   names). They stand for the `dialog.`-prefixed facts dialog would write.
+   A test cannot write a reserved name
+   (`dialog-corpus/src/tree.rs:1917-1921`), so these are unreserved.
+3. **Claims.** A relation's claim is stored as its text and found by the
+   relation. How a compile would learn a stored claim is not known
+   (section 3).
+4. **What a rule concludes and names** is scanned from its text for
+   keywords; an install would take it from the lowered rule.
+5. **The words of a form** are every word in call position in its text,
+   which is more than the driver asks about.
+6. **The driver's read** is still of forms in memory on no branch. The
+   spike does not lay a stored rule over a branch read; it gives the driver
+   text.
 
 ## 1. How partial, on-demand replication works today
 
@@ -280,9 +352,20 @@ its pattern applies to the rule. To compile `(app/do …)`:
   round reads the index for the new word. The loop of rounds is already
   the driver's (`syntax_rules.rs:31-40`), so each round may fetch.
 
-**The hole in (b), and it decides a rule of the language.** Step 3 walks
-backward, from what a found rule reads to what concludes it. A rule with no
-form pattern that concludes a `:syntax/…` relation,
+The spike runs these steps (with the substitutes listed above) and they
+give the full result in each case it tries.
+
+**Step 3 is needed for more than the rules that fire.** A rule of another
+word that concludes a relation this word's rules read contributes no fact
+(no form fits it), but it changes how they are lowered: an `unless` of a
+relation "that a rule which gathers concludes" is refused
+(`lower.rs:1168-1181`), by a survey of every rule given
+(`lower.rs:394-412`). Without step 3 the same form would be accepted in a
+text of one word and refused in a text that also has a form of the other.
+So the index by word alone is not enough: the rules about syntax that
+conclude an author's relation must be findable by that relation too.
+
+**A rule with no form pattern that concludes a `:syntax/…` relation**,
 
 ```clj
 (deduce (?f :syntax/error* "an app/do that writes nothing")
@@ -290,28 +373,64 @@ form pattern that concludes a `:syntax/…` relation,
 ```
 
 is found by no word, and backward only from `:syntax/error*`, which is (a).
-Two ways to close it:
 
-- **(b1) Every rule that concludes a `:syntax/…` relation reads the form
-  by a pattern**, so it is filed under a word; one without is refused where
-  it is written. The fifteen rules of the fixture already satisfy it.
-- **(b2) Walk forward as well**: from each relation a found rule concludes
-  to the rules that read it. The index for that exists for ordinary rules,
-  `dialog.rule/reads` (`statement.rs:76-85`).
+- **(b1)** It is refused where it is written: every rule that concludes a
+  `:syntax/…` relation reads the form by a pattern. The fifteen rules of
+  the fixture already do.
+- **(b2)** Walk forward as well, from each relation a found rule concludes
+  to the rules that read it.
 
-**Taken, to confirm: (b1).** It keeps the set for a word a single key's
-range, which section 4 needs. The alternative (b2) refuses nothing, costs a
-second walk, and makes the set for a word depend on rules filed under no
-word.
+**Taken, to confirm: (b1).** It follows from the maintainer's definition
+below: a rule with no `:syntax/form` premise is an ordinary rule, and an
+ordinary rule may not conclude a relation only the notation lays
+(`dialog-repository/src/rules.rs:1259-1273`).
+
+### Decided, 2026-12-23, and what was checked against it
+
+**Decided.** A rule is about syntax when its own text has a
+`(?f :syntax/form …)` premise. That is recorded as a `dialog.`-prefixed
+fact dialog writes when the rule is installed, and the fact is the index by
+word: one a word a pattern of the rule applies. A rule with no pattern that
+concludes an author's intermediate relation is an ordinary rule, found as
+the rules of any derived relation are.
+
+Checked:
+
+- **A partial replica does find an ordinary rule by the relation it
+  derives, on demand.** Run: section 2's first test. The read of a derived
+  relation fetched its rule's body and left the bodies of the other 1,023.
+  It also read the `derives` entry of all 1,024.
+- **The compile cannot lay a stored ordinary rule over its query today.**
+  The driver asks through `QueryLayer::from(memory)`, the forms' own
+  memory and the rules it lowered, on no branch (`engine.rs:477-496`). A
+  rule stored in a branch is outside that read. Two ways to finish it,
+  neither built or run:
+  1. Ask on the branch's line with the forms' facts laid over it, so the
+     engine's own lookup finds the stored rule. Then the first compile on a
+     replica pays the engine's whole-`derives` read (section 2).
+  2. Read the stored rule by `dialog.rule/derives` and add it to the
+     driver's layer, as it adds its own (`engine.rs:314-318`).
+  Either way three things are open. The survey needs to know whether a
+  stored rule gathers (`lower.rs:387-388`), which nothing stored says. What a
+  rule that gathers concludes "answers in a layer that depends on the
+  rule" (`lower.rs:1174-1175`, `engine.rs:288-292`); whether a stored one
+  does the same over the forms' memory is interim call 17. And the stored rule and the lowered ones must name the relation
+  by one attribute, which holds only if both were compiled under the same
+  claim.
+- **What the spike did instead:** stored the rule with no pattern as text,
+  found by the relation it concludes, and gave it to the driver, which
+  lowers a rule with no pattern as it does any other. That shows the walk
+  finds it and the driver runs it. It does not show the decided design.
 
 ### Not known
 
-- Whether a query that lays the lowered rules over a *branch* line finds
-  the pattern-less rules of step 3 by the engine's own walk, so the driver
-  need not fetch them. Today the driver's read has no line. A gathering
-  rule's layer is the open point of the interim calls (call 17).
 - How a compile learns the claims of a peer's relations. I found no read of
-  `dialog.attribute/*` in `dialog-notation/src`.
+  `dialog.attribute/*` in `dialog-notation/src`, and in
+  `dialog-notation/tests/retract_rule.rs:698-699` the peer that pulled
+  submits the claims itself before it reads.
+- Whether a stored rule may take a word the notation defines (`assert`,
+  `induce`). If not, a compile need not look those up. In the spike they
+  were half of the index reads.
 
 ## 4. Convergence
 
@@ -343,15 +462,26 @@ happens to hold".
    rule filed under a word of the text that this release cannot read
    refuses the *form*, naming the rule and why. Refusing is not diverging:
    nothing is compiled, and nothing accepted fails later.
-3. **An index entry and a body that disagree.** A peer can write a `takes`
-   entry with no body, a body filed under a word its pattern does not
-   apply, or a body with no entry. **Proposal:** the rules in force for a
-   word at a root are the entities with an index entry at that word, whose
-   body is present, hashes to the entity, reads in this release, and has a
-   pattern applying the word. Each test is a function of the root and the
-   release. A body with no entry is in force nowhere, on every replica
-   alike (as a rule without its `derives` entry is inert today,
-   `rules.rs:24-26`). An entry that fails a test refuses the form, as in 2.
+3. **A marker and a rule that disagree.** They are separate facts of one
+   entity. *Partial replication cannot part them:* at one root, the read of
+   an entity is one range and gives both or an error. *A writer can:* see
+   "Where the reservation is enforced" below. **Proposal:** a rule is in
+   force when its markers are exactly the words its text applies, its text
+   is there, it hashes to the entity and it reads in this release.
+   Otherwise it is set aside and reported, by every replica that reads it,
+   and the form compiles without it. Each test is a function of the root
+   and the release, and each is made on the range the text is read from, at
+   no further fetch.
+   - *A marker and no rule:* read, set aside. Run in the spike.
+   - *A marker under a word the text does not apply:* read by a compile of
+     that word, set aside. Run in the spike.
+   - *A rule and no marker for a word it applies:* no compile of that word
+     finds it. A compile that reaches it another way (another of its words,
+     a relation it concludes) sets it aside, so it is in force for nobody.
+     Not run.
+   The alternative, taking the rule under the words its markers do name, is
+   the one that diverges: a form of the unmarked word would be expanded by
+   it in a text that also holds a form of a marked word, and not otherwise.
 4. **Rules laid over one session.** A session overlay's rules are local by
    design (`rules.rs:47-52`). A compile that reads them differs from a
    peer's. This is the text's own rules, and it is intended; it must be
@@ -366,17 +496,45 @@ happens to hold".
    refuses an answer that left a rule out (`engine.rs:500-506`), so this
    fails rather than diverges. Not tested by me.
 
+### Where the reservation of `dialog.` is enforced
+
+At the local commit, and nowhere else.
+
+- **A local application's write is refused.** The tree's write path refuses
+  a fact whose attribute `is_reserved` under `WriteScope::Application`
+  (`dialog-corpus/src/tree.rs:1915-1921`, the test at `:1761-1763`), and a
+  commit asks the batch the same before it writes
+  (`dialog-corpus/src/model/update.rs:744-750`). The notation is not what
+  enforces it: this is below the notation.
+- **A local embedder writing Rust can write the names the engine writes
+  through a statement.** `Statement` and `Update::record` are public, and a
+  cell recorded under a name in `is_engine_written` is written as the
+  engine's (`tree.rs:1718-1728`, `update.rs:299-312`).
+  `reserved_names_tests.rs:200-285` pins the other half: an embedder's
+  statement recording a name *not* on that list is refused. So if the
+  marker is written by a statement, as a rule's storage is, any code linked
+  into the replica can write one.
+- **A peer's write is not checked at all.** Nothing on the pull or merge
+  path calls `is_reserved` (it is called at the two places above only). A
+  pull by reference reads no block, so it could not check. The repository's
+  own test says so: a peer's fact under a reserved name "arrives already
+  written" and "the peer's facts are held"
+  (`dialog-repository/src/repository/branch/reserved_names_tests.rs:17-21`,
+  `:363-397`).
+
+So a peer with write access can forge a marker, by committing below the
+check and syncing. The marker cannot be what makes a rule a rule. It is an
+index a reader verifies against the text (point 3 above), and the text is
+the authority. A forged marker then costs one read and a report, and no
+more than the same peer could do by retracting the rule.
+
 ### What the index must guarantee
 
-- An entry is written in the commit that writes the body, by the engine,
-  never by an application: the names are reserved
-  (`dialog-corpus/src/tree.rs:1761-1763`). This is a guarantee about local
-  writers only. A peer's tree is not checked, which is why 3 above defines
-  the set by tests a reader applies.
+- A marker is written in the commit that writes the rule, by dialog. This
+  is a guarantee about honest local writers only.
 - A retraction removes both.
-- The entity is the content address of what is stored, so the range of
-  entities at a word *is* the identity of the word's rule set. No body
-  needs fetching to compare two sets (section 6).
+- The entity is the content address of what is stored, so the entities
+  under a word *are* the identity of the word's rule set (section 6).
 
 **Can the store give this today?** The range guarantee, yes. The index, no:
 nothing writes it, and no stored form of a rule about syntax exists.
@@ -394,50 +552,68 @@ nothing writes it, and no stored form of a rule about syntax exists.
 | A name | No for a deductive rule: `dialog.rule/name` is an effect's (`statement.rs:61-66`). The driver's names are the author's `:name` or the relation and six characters of the entity (interim call 13). |
 | Who installed it | Yes, as for any fact: each fact carries the versions that asserted it (`guide/src/keys.md:470`), and a revision names its issuer and authority (`dialog-repository/src/schema.rs:438-452`). |
 
-**Proposal: the smallest design for the word index.**
+**Proposal: the smallest design, after the decision and the spike.**
 
-Facts, on the rule's entity `rule:<hash of the stored body>`:
+Facts on the rule's entity, written by dialog when a `deduce` whose text
+has a `(?f :syntax/form …)` premise is installed:
 
-| Attribute | Value | One per |
-|---|---|---|
-| `dialog.syntax.rule/source` | bytes: `{ format, language, rule }`, the rule as written, read by the notation | rule |
-| `dialog.syntax.rule/takes` | `word:<operator>`, an entity | word a pattern applies |
-| `dialog.syntax.rule/concludes` | `on:<relation>` | relation concluded |
-| `dialog.syntax.rule/reads` | `on:<relation>` | relation read, other than `:syntax/form` |
+| Attribute | Value | One per | Stands in the spike as |
+|---|---|---|---|
+| `dialog.syntax/takes` | `word:<operator>`, an entity | word a pattern applies. **This is the marker and the index.** | `spike.syntax.rule/takes` (text) |
+| `dialog.syntax/concludes` | `on:<relation>` | author's relation concluded | `spike.syntax.rule/concludes` |
+| `dialog.syntax/names` | `on:<relation>` | author's relation named | `spike.syntax.rule/names` |
+| `dialog.syntax/language` | a number | rule | not in the spike |
+| `dialog.syntax/source` | the rule as written | rule | `spike.syntax.rule/source` |
 
-- **A family of its own, not `dialog.rule/*`.** Otherwise every macro's
-  entry is in the `derives` range every replica reads whole
-  (`session.rs:3128`), its body is in the range hinted whole (`:2659`), and
-  each macro installed renames every data rule set (`rules.rs:102-105`).
+- **The marker alone is not enough**, for the reason in section 3: the
+  rules about syntax concluding an author's relation must be found by that
+  relation. `concludes` is that. `names` saves parsing the text to learn
+  what to look up next; it could be dropped and the text parsed.
+- **Not under `dialog.rule/*`.** Otherwise every macro's entry is in the
+  `derives` range every replica reads whole (`session.rs:3128`), its body
+  in the range hinted whole (`:2659`), and each macro installed renames
+  every data rule set (`rules.rs:102-105`).
 - **`word:<operator>` as an entity, not text.** VAE is ordered by value
-  across all attributes (`guide/src/keys.md:42`, `:460`), so a text value
-  `"app/do"` sorts among every string in the database and each word is a
-  leaf of its own. An entity under one prefix puts the whole word index in
-  one run, as `on:` does for the rule indexes. Not verified: that
-  `word:app/do` parses as an entity for every operator a document can write.
-- **Who writes them and when:** the engine, in the commit that installs the
-  rule, from the body. The notation gives the words, the relations and the
-  language version when it compiles the `deduce`; the statement that
-  installs writes all four, as `&DeductiveRule` writes its four today
-  (`statement.rs:432-463`).
-- **Pattern-less rules of the closure** (`:app.do/writes*` from
-  `:app.do/assert*`) are stored the same way with no `takes` entry and
-  found by `concludes`. **Taken, to confirm.** The alternative, storing
-  them as ordinary engine rules found by `dialog.rule/derives`, needs no
-  new lookup but puts relations that hold facts only during a compile into
-  every replica's set of derived relations.
-- **How a compile reads them:** section 3 (b), steps 1 to 5: `takes is =
-  word:W` for each distinct word, bodies by entity, then `concludes is =
-  on:R` to a fixpoint, then claims.
-- **`language`** is one number naming the pattern language and the
-  matcher's bounds together. A release reads the numbers it knows and
-  refuses a form whose word has a rule in another (section 4, point 2).
-  **Taken, to confirm:** one number. The alternative is a number for the
-  language and one for the bounds, which says more and doubles the cases.
+  across all attributes (`guide/src/keys.md:42`, `:460`), so the text
+  `"app/do"` sorts among every string in the database. An entity under one
+  prefix puts the whole word index in one run, as `on:` does for the rule
+  indexes. The spike used text. Not verified: that `word:app/do` parses as
+  an entity for every operator a document can write.
+- **Rules with no pattern are ordinary rules (Decided)**, under
+  `dialog.rule/*`. What that leaves open is in section 3: the driver cannot
+  reach them yet, and nothing stored says whether one gathers.
+- **How a compile reads them:** for each word of the form, `takes is =
+  word:W`; each entity found, by entity (text, markers, language, names in
+  one range); for each relation named, `concludes is = on:R` and
+  `dialog.rule/derives is = on:R`; to a fixpoint; expand; again for each
+  new word in the result.
 
-What this costs to compile one form cold: the path to one VAE leaf, then up
-to one EAV leaf a rule (rule entities are hashes, so a word's rules are not
-neighbours), in one wave; then the same for each relation of the closure.
+**Where the version of the pattern language is stored.** The maintainer:
+the pattern language will be versioned, and `...` with the form after it
+becomes one node. So one text reads as two different trees under two
+versions, and the version must be known *before* the text is parsed. It
+cannot be only inside the text.
+
+- **Taken, to confirm: a fact of its own on the rule's entity**
+  (`dialog.syntax/language`). It is in the range the text is read from, so
+  it costs no fetch, and it is there before the text is parsed.
+- The alternative the maintainer named, a field of the marker (the value
+  `word:<operator>` carrying the version), lets a compile see that a word
+  has a rule in a version it cannot read *without fetching the rule*. It
+  costs a marker value that is no longer the word alone: the lookup becomes
+  a range over the versions of a word, and one rule in two versions is two
+  markers.
+- **A rule in a version this release does not read:** the two choices are
+  decision 5. Whichever is taken, it must be *seen*: the compile reads the
+  version of every rule under the form's words, so it always knows. What it
+  must never do is parse the text under the version it does know.
+- The matcher's bounds (`FORM_WORK`, the 1,024 ways) are constants of a
+  release that change what a form compiles to. **Taken, to confirm:** they
+  are part of the same number. The alternative is a second number.
+
+What it costs to compile one form cold, as run: the path to one VAE leaf a
+word; one EAV leaf a rule, each holding about 150 other rules' facts; the
+same for each relation named. 8 fetches for `app/do` among 4,005 texts.
 
 ## 6. No owner: what can be detected
 
@@ -515,52 +691,70 @@ refused, today. What it does not do: say which is right, or stop the write.
   pattern language can never change what an existing pattern matches, and
   `language` is a promise and not a version.
 
+- **Is the grain acceptable?** A compile of one word fetches the facts of
+  about 150 unrelated rules for each rule it reads, because a rule's entity
+  is a hash. If "rules not used are not replicated" means the rule and not
+  the block, the entity would have to sort by word, and a rule of two words
+  has no one place. I have no proposal; it is the store's grain everywhere.
+- **Is the rule set a property of the form or of the text?** The driver
+  compiles the forms of a text together under one set of rules. Section 3's
+  step 3 makes the result of a form independent of what else is in the
+  text. If that is not required, the index by relation can go.
+
 ## Decisions for the maintainer
+
+Decided on 2026-12-23: a rule is about syntax when its text has a
+`:syntax/form` premise; that is recorded as a `dialog.`-prefixed fact
+written at install, which is the index by word; rules with no pattern are
+ordinary rules; the pattern language is versioned. Rows 3, 7 and 9 below
+are what those leave open.
 
 | # | Decision | Alternatives | Recommended | Its weak point |
 |---|---|---|---|---|
-| 1 | How a compile finds stored rules about syntax | (a) by the relation concluded, as rules are; (b) by the word, then by relation | (b) | Every distinct operator word of every text is a read, core words and misspellings included; an expansion to a new word reads again, a round later. |
-| 2 | A rule that concludes `:syntax/…` with no form pattern | (b1) refused; (b2) allowed, found by a forward walk over `reads` | (b1) | An author who concludes an error from a relation of their own must also write a pattern that says only the word. |
-| 3 | Where rules about syntax are stored | under `dialog.rule/*`; a family of their own | a family of their own | A second vocabulary, and a second set of upgrade, retract and quarantine paths to keep in step with the first. |
-| 4 | What is stored | the rule as written, read by the notation; an engine body in a new format that holds a pattern premise | as written | The engine cannot check it. Its meaning is the notation crate's, at a `language` number: the objection `SuppliedInRule` states, moved from a formula to a whole rule. |
-| 5 | A rule of the text's word that this release cannot read | inert and reported, as data rules are; refuses the form | refuses the form | One peer writing one rule in a newer language stops every older replica compiling that word until it upgrades. With no owner, that is a way to block a word. |
+| 1 | How a compile finds stored rules about syntax | (a) by the relation concluded, as rules are; (b) by the word, then by relation | (b). Run in the spike. | Every word of every form is a read, core words and misspellings included, and an expansion to a new word reads again and starts over. Below a few hundred stored rules it fetches no less than reading them all. |
+| 2 | A rule that concludes `:syntax/…` with no form pattern | (b1) refused; (b2) allowed, found by a forward walk | (b1) | An author who concludes an error from a relation of their own must also write a pattern that says only the word. |
+| 3 | What the marker family holds | the word alone; the word and the author's relation concluded | both | A second index to write and verify. Without it a form's result depends on which other words the text holds (section 3). |
+| 4 | What is stored of a rule about syntax | the rule as written, read by the notation; an engine body in a new format that holds a pattern premise | as written | The engine cannot check it. Its meaning is the notation crate's, at a language number: the objection `SuppliedInRule` states, moved from a formula to a whole rule. |
+| 5 | A rule of the form's word in a version this release cannot read | set aside and reported, as data rules are; refuses the form | refuses the form | One peer writing one rule in a newer version stops every older replica compiling that word. With no owner, that is a way to block a word. Set aside instead, and two releases compile one form differently. |
 | 6 | A compile that cannot reach the remote | compile from what is held; fail | fail | A replica that has not fetched a word's rules cannot compile it offline, where today's expander, which reads no store, always can. |
-| 7 | The intermediate rules with no pattern | with the rules about syntax, found by `concludes`; ordinary rules, found by `dialog.rule/derives` | with the rules about syntax | The driver must walk the closure itself; the engine's own walk is not reused. Whether it could be is not known (section 3). |
-| 8 | What is recorded with a compiled form | nothing; the names it went through; the digest of the whole set by identity | the digest | It flags a compiled rule as stale when any rule of its word changed, including ones that would not change the result. |
-| 9 | The version | one `language` number over patterns and bounds; two numbers | one | A change of a bound alone makes every stored rule "another language" to an older release. |
-| 10 | The engine's whole-index read and whole-region hint for ordinary rules (section 2) | leave; make the index read by key and the hint by closure | not this topic's; raise it apart | It is the same assumption the maintainer asked about, already shipped, and "the region is small" stops being true the day libraries of rules are shared. |
+| 7 | How the compile reaches the ordinary rules with no pattern | ask on the branch's line; read them by `derives` into the driver's layer | read them into the driver's layer | Neither is built. The driver must learn from a stored rule whether it gathers, which nothing stored says; asking on the line instead makes every first compile read the whole `derives` index. |
+| 8 | A marker that does not match its rule's text | set the rule aside for everyone; take it under the words marked | set aside | Any peer with write access can switch a rule off by adding one marker. It could already retract the rule. |
+| 9 | Where the version is stored | a fact on the rule's entity; a field of the marker's value | a fact on the entity | A compile must fetch a rule to learn it cannot read it. |
+| 10 | What is recorded with a compiled form | nothing; the names it went through; the digest of the whole set by identity | the digest | It flags a compiled rule as stale when any rule of its words changed, including ones that would not change the result. |
+| 11 | The engine's whole-index read and whole-region hint for ordinary rules (section 2) | leave; make the index read by key and the hint by closure | not this topic's; raise it apart | It is the assumption the maintainer asked about, already shipped, and rules with no pattern (decided: ordinary rules) now land in it. |
 
 ## What was run, and what was not
 
 Run, with `CARGO_INCREMENTAL=0`, one cargo command at a time:
 
-- `cargo test -p dialog-repository --lib -- repository::fetch::tests --nocapture --test-threads=1`:
-  12 passed, none failed (the three above and the nine that were there).
-  The three were run twice. Every count in section 2 was the same in both
-  runs but the one given as two numbers.
-- `cargo fmt --all`: changed nothing outside the two files of this branch.
-- `cargo clippy -p dialog-repository --all-targets --all-features -- -D
-  warnings`: clean.
+- `cargo test -p dialog-notation --features integration-tests --test
+  spike_partial_replica -- --nocapture --test-threads=1`: 7 passed, none
+  failed. Run twice in its final form but for one assertion removed between
+  the runs; the counts quoted were the same in both but `app/do` among 408,
+  which made 5 fetch requests in one and 6 in the other.
+- `cargo test -p dialog-repository --lib -- repository::fetch::tests
+  --nocapture --test-threads=1`: 12 passed, none failed (section 2's three
+  and the nine that were there).
+- `cargo fmt --all`: changed nothing outside this branch's files.
+- `cargo clippy -p dialog-notation --all-targets --all-features -- -D
+  warnings` and the same for `dialog-repository`: clean.
 
 Not run, not verified:
 
-- The rest of `dialog-repository`'s tests, any other crate, the workspace's
-  clippy, wasm targets, the perf and soak gates.
-- That the tests' counts hold on every run. The origins use no fixed seed,
-  so where leaf boundaries fall can move; the assertions are on zero and
-  non-zero only, and the counts are printed, not asserted.
-- Anything about rules about syntax in a store. The test the brief asked
-  for (two rules about syntax for two words stored in a branch, one form
-  compiled on a replica without them) cannot be written yet. Missing:
-  1. a stored form of a rule about syntax: a lowered rule reads facts only
-     the compiler makes (`lower.rs:608-625`), and the authored one is no
-     rule the engine holds;
-  2. the word index;
-  3. a way to build `Rules` from a store with an env: `Rules::of` takes
-     forms and is synchronous (`engine.rs:181`);
-  4. a read of the claims of a peer's relations.
-  The three tests above are the nearest that can be run: they are on
-  ordinary rules, and show what finding by relation fetches.
+- The rest of either crate's tests, any other crate, the workspace's
+  clippy, wasm targets, the perf and soak gates. The spike's tests are
+  native only (`integration-tests`); they follow
+  `tests/retract_rule.rs`, whose S3 tests are native only too.
+- The decided design itself. The spike's marker is under an unreserved
+  name, written by the test and not by dialog; its rules with no pattern
+  are text and not ordinary rules; it has no version. Each is listed under
+  "What in it is a substitute".
+- A rule with a marker missing for a word it applies (section 4, point 3).
+- The driver given all 4,005 rules. An earlier run with 2,008 was stopped
+  after ten minutes; the timings in "The answer in short" stop at 403.
+- Why building the driver's rules grows as it does. Not profiled.
+- That the counts hold on every run. They are printed, not asserted, but
+  for the two named above.
 - Every statement under "What the code does" not named in the list of runs
   is from reading the file and lines cited, not from running it.
-- Sections 3 to 6 beyond those citations are proposals.
+- Sections 3 to 6 beyond those citations and runs are proposals.
