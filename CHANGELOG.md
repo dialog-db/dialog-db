@@ -848,14 +848,14 @@ What this changes for you:
   and so on, each found by a key of the rule indexes. A replica that
   fetches on demand fetches those and no other rule's body, however many
   the branch holds. What was found is kept in memory from commit to
-  commit as a graph of names, is dropped with the branch's other rule
-  caches, and is found again after a pull or a merge that brings a rule.
+  commit as a graph of names, about 1 KB for each rule the commits
+  reached, at most two of a branch and two of the layers over it. It is
+  dropped with the branch's other rule caches, and is found again after a
+  pull or a merge that brings a rule.
   Only a commit that may close a cycle, or concludes into one, has the
   program analysed, over the same rules.
-- Where the rules a commit can reach include one reading a relation it
-  names by a variable, every rule held may be reached, and the commit
-  reads every rule. A held rule of that kind that the commit does not
-  reach costs it nothing.
+- A premise reading a relation it names by a variable closes no cycle: a
+  relation typed twice only through one is neither refused nor set aside.
 - New: `RuleError::NeedsUnread { relation }`. A commit of a deductive rule
   that needs a relation derived (`DeductiveRule::needing`) and does not
   read it by name in its body is refused, `CommitError::InvalidRule`, and

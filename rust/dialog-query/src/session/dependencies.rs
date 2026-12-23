@@ -65,7 +65,7 @@
 use crate::Cardinality;
 use crate::Entity;
 use crate::attribute::{Relation, The};
-use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::rules::held_as;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;

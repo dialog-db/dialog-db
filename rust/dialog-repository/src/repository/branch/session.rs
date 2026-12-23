@@ -2033,6 +2033,8 @@ impl<'a> QueryEnv<'a> {
         async move {
             // The rows an in-memory store gives, in key order, run in
             // `order`.
+            #[cfg(test)]
+            self.note_selected(&input);
             let ordered = |mut rows: Vec<Fact>| {
                 if order == Order::Descending {
                     rows.reverse();
@@ -4812,6 +4814,8 @@ impl<'a> QueryEnv<'a> {
                     };
                     for head in heads.iter() {
                         let admitted = head.concludes_for(kind);
+                        #[cfg(test)]
+                        let admitted = admitted || self.untyped();
                         if !admitted && every.is_none() {
                             // The first head of another type: the bundle
                             // under every type starts as this one stands.
@@ -4910,6 +4914,8 @@ impl<'a> QueryEnv<'a> {
                             Err(_) if self.verdict_on().is_some() => false,
                             Err(error) => return Err(error),
                         };
+                    #[cfg(test)]
+                    let read = read || self.untyped();
                     if read {
                         rules.push(rule);
                     }
@@ -5543,6 +5549,22 @@ impl<'a> QueryEnv<'a> {
             }));
         }
         Ok(found)
+    }
+
+    /// Note the relation `input` selects facts of, for a test to read.
+    #[cfg(test)]
+    fn note_selected(&self, input: &Selector<Constrained>) {
+        if let (Some(source), Some(the)) = (self.sources.first(), input.attribute()) {
+            let cache = source.as_view().rule_cache();
+            cache.selected.lock().insert(the.to_string());
+        }
+    }
+
+    /// Whether a test has a typed read evaluate the rules of every type.
+    #[cfg(test)]
+    fn untyped(&self) -> bool {
+        let cache = self.sources.first().map(|s| s.as_view().rule_cache());
+        cache.is_some_and(|cache| cache.untyped.load(AtomicOrdering::Relaxed))
     }
 
     /// Whether this crate's tests compare what a commit was judged by with

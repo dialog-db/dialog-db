@@ -516,6 +516,14 @@ pub struct RuleCache {
     /// what a commit reads does.
     #[cfg(test)]
     pub(crate) uncompared: AtomicBool,
+    /// Whether a test has a typed read of a relation evaluate every rule
+    /// concluding the relation, whatever type each concludes it under.
+    #[cfg(test)]
+    pub(crate) untyped: AtomicBool,
+    /// The relations reads selected facts of, by name, so a test can tell
+    /// which rules a read evaluated by what their bodies read.
+    #[cfg(test)]
+    pub(crate) selected: Mutex<HashSet<String>>,
     /// How many reads of a stored rule's bodies or maps were made to say
     /// a refusal in written names, so a test can tell what a report costs.
     #[cfg(test)]
@@ -567,11 +575,14 @@ pub(crate) struct RuleKey {
 /// a stack, each at the head a commit builds on and the one it mints.
 const FOOTPRINTS: usize = 8;
 
-/// How many rule graphs a cache holds ([`RuleCacheInner::graphs`]): one a
-/// line of a stack and one a layer holding rules, each at the head a commit
-/// builds on and the one it mints. A graph of 1,000 small rules takes about
-/// 0.9 MB, nearly all of it shared with the ones carried from it.
-const GRAPHS: usize = 8;
+/// How many rule graphs a cache holds of its line, and how many of the
+/// layers in memory over it ([`RuleCacheInner::graphs`]): the one a commit
+/// builds on and the one it mints. A line's holds the rules commits through
+/// this handle reached and the names they asked about, about 1 KB a rule,
+/// so what a cache keeps is bounded by twice those, whatever the line
+/// holds; the two share all but the latest edits, unless a commit wrote
+/// more than a graph carries beside its base.
+const GRAPHS: usize = 2;
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
@@ -658,7 +669,7 @@ struct RuleCacheInner {
     derivations: Vec<(RuleKey, Derivations)>,
     /// The rules of a line or a layer by the names they lead from and to,
     /// each graph under the rule facts it is a function of, the latest
-    /// last: at most [`GRAPHS`].
+    /// last: at most [`GRAPHS`] of the line and as many of layers.
     graphs: VecDeque<(RulesAt, Arc<RuleGraph>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
@@ -1237,8 +1248,12 @@ impl RuleCache {
     pub(crate) fn record_graph(&self, at: RulesAt, graph: Arc<RuleGraph>) {
         let mut inner = self.inner.write();
         inner.graphs.retain(|(known, _)| *known != at);
-        if inner.graphs.len() == GRAPHS {
-            inner.graphs.pop_front();
+        let of_line = |at: &RulesAt| matches!(at, RulesAt::Line(_));
+        let alike = |(known, _): &(RulesAt, _)| of_line(known) == of_line(&at);
+        if inner.graphs.iter().filter(|kept| alike(kept)).count() == GRAPHS
+            && let Some(oldest) = inner.graphs.iter().position(alike)
+        {
+            inner.graphs.remove(oldest);
         }
         inner.graphs.push_back((at, graph));
     }
@@ -1264,10 +1279,10 @@ impl RuleCache {
         edits: Vec<(Entity, RuleEdit)>,
         own: &RuleGraph,
     ) {
-        if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous))) {
-            if let Some(next) = graph.after(edits, own) {
-                self.record_graph(RulesAt::Line(root), Arc::new(next));
-            }
+        if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous)))
+            && let Some(next) = graph.after(edits, own)
+        {
+            self.record_graph(RulesAt::Line(root), Arc::new(next));
         }
     }
 

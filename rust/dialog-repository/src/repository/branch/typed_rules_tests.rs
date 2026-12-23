@@ -16,6 +16,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::sync::atomic::Ordering;
+
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -630,6 +632,81 @@ async fn two_numbers_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A read evaluates the definitions its type reads, and no other: of an
+/// integer, a text and a float rule concluding `x/v`, each from a relation
+/// of its own, a text read selects the text rule's alone, a read under no
+/// type every one's, and an integer or a float read both number rules'.
+/// That is a saving and no part of the answer: with every definition
+/// evaluated whatever the type, each read answers the same, one value and
+/// many, of an entity all three derive a value of and of one apiece.
+async fn evaluated_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let every: Entity = "id:every".parse()?;
+    let mut answers = Vec::new();
+    for untyped in [false, true] {
+        let name = format!("untyped-{untyped}");
+        let branch = repo.branch(name).open().perform(operator).await?;
+        branch
+            .transaction()
+            .assert(the!("x/n").of(every.clone()).is(1i64))
+            .assert(the!("x/s").of(every.clone()).is("one".to_string()))
+            .assert(the!("x/f").of(every.clone()).is(2.5f64))
+            .assert(the!("x/n").of("id:n".parse::<Entity>()?).is(3i64))
+            .assert(
+                the!("x/s")
+                    .of("id:s".parse::<Entity>()?)
+                    .is("s".to_string()),
+            )
+            .assert(the!("x/f").of("id:f".parse::<Entity>()?).is(4.5f64))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        for rule in [integer()?, text()?, float()?] {
+            plant(&branch, operator, &rule).await?;
+        }
+        let cache = branch.rule_cache();
+        cache.untyped.store(untyped, Ordering::Relaxed);
+        for many in [true, false] {
+            for (as_, reads) in [
+                (Some("text:"), &["x/s"][..]),
+                (Some("integer:"), &["x/f", "x/n"]),
+                (Some("float:"), &["x/f", "x/n"]),
+                (None, &["x/f", "x/n", "x/s"]),
+            ] {
+                cache.selected.lock().clear();
+                let mut answered = read(&branch, operator, as_, many, None).await?;
+                answered.extend(read(&branch, operator, as_, many, Some(&every)).await?);
+                answers.push((untyped, as_, many, answered));
+                let reads = if untyped {
+                    &["x/f", "x/n", "x/s"]
+                } else {
+                    reads
+                };
+                let selected = cache.selected.lock();
+                let mut evaluated: Vec<&str> = ["x/f", "x/n", "x/s"]
+                    .into_iter()
+                    .filter(|source| selected.contains(*source))
+                    .collect();
+                evaluated.sort();
+                assert_eq!(evaluated, reads, "{as_:?}, many: {many}");
+            }
+        }
+    }
+    let (typed, untyped) = answers.split_at(answers.len() / 2);
+    for (typed, untyped) in typed.iter().zip(untyped) {
+        assert!(!typed.3.is_empty(), "{typed:?}");
+        assert_eq!(
+            (typed.1, typed.2, &typed.3),
+            (untyped.1, untyped.2, &untyped.3)
+        );
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -674,6 +751,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 two_numbers_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_evaluates_only_the_definitions_a_reads_type_reads() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                evaluated_scenario(&session, &peer).await
             }
         }
     };
