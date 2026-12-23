@@ -2846,6 +2846,27 @@ What this changes for you:
 
 Why: what the check accepts must run, and what it refuses it refuses where the author can act, in the author's terms (`.claude/rules/design-principles.md`). The maintainer ruled on 2026-12-18 that #1074 is fixed before milestone 1.
 
+### A subscription to a recursive relation of numbers follows its facts
+
+For [#1299](https://github.com/dialog-db/dialog-db/issues/1299).
+
+A subscription to a relation deduced through itself is kept from the facts
+that changed. Which rows and rules a changed fact concerns was told by its
+number's type as well as its value, so a number stored as one type and
+read as another could be passed over.
+
+What this changes for you:
+
+- A row deduced from a retracted number leaves the subscription. It could
+  stay until the subscription was opened again.
+- A number asserted where a rule reads a constant, `(?t :n/v* 1)`, gives
+  its row. It could be left out in the same way.
+- A number asserted or retracted where a rule reads a constant under
+  `unless` takes away or gives back the rows that rest on it.
+- A select asked once answers as before, and nothing stored changes.
+
+Why: a subscription holds what the same select asked anew answers.
+
 ### Joins of an undeclared relation and positive variable equalities answer by inferred type, not premise order
 
 [#1073](https://github.com/dialog-db/dialog-db/pull/1073), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).

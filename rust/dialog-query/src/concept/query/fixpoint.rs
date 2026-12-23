@@ -1245,9 +1245,11 @@ where
 }
 
 /// Whether a constant slot admits the value (a variable or blank
-/// slot admits anything).
+/// slot admits anything). As a scan matches them: a number is admitted
+/// where the constant's type reads it as the constant, whatever type the
+/// fact holds it as.
 fn constant_admits(constant: Option<&Value>, value: &Value) -> bool {
-    constant.map(|expected| expected == value).unwrap_or(true)
+    constant.is_none_or(|expected| expected == value || value.reads_as(expected))
 }
 
 /// Bind one slot of a source premise from a changed value: a
@@ -1259,8 +1261,8 @@ fn bind_source_slot(
     name: Option<&str>,
     value: Value,
 ) -> bool {
-    if let Some(expected) = constant {
-        return *expected == value;
+    if constant.is_some() {
+        return constant_admits(constant, &value);
     }
     match name {
         Some(name) => {
@@ -1285,7 +1287,7 @@ fn pattern_slot<T: Typed>(
     pattern: &mut Vec<(String, Value)>,
 ) -> bool {
     if let Some(expected) = term.as_constant() {
-        return *expected == value;
+        return constant_admits(Some(expected), &value);
     }
     if let Some(name) = term.name()
         && operands.contains(name)
@@ -1618,10 +1620,12 @@ where
             }
             let entity = ProgramAnalysis::node(&member.descriptor);
             for Answer { row, .. } in table.total(&entity) {
+                // The row holds a number as its field's type, the fact as
+                // the type it was stored with.
                 let suspect = patterns.iter().any(|pattern| {
-                    pattern
-                        .iter()
-                        .all(|(operand, value)| row.get(operand) == Some(value))
+                    pattern.iter().all(|(operand, value)| {
+                        row.get(operand).is_some_and(|held| agree(value, held))
+                    })
                 });
                 if suspect {
                     suspects
