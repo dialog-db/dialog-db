@@ -159,6 +159,8 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod long_rule_tests;
+#[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;

@@ -1,5 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
+use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -250,7 +251,9 @@ impl Conjunction {
     }
 
     /// The nested-loop fold: each step feeds its output to the next,
-    /// and the reads the steps make are polled on `descent`.
+    /// and the reads the steps make are polled on `descent`. The steps of a
+    /// long plan are run in [`Segments`], so that they take no more stack
+    /// than those of a short one.
     fn fold_within<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -261,18 +264,30 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        let Some(checks) = self.checks else {
-            return self.steps.into_iter().fold(selection, |selection, plan| {
-                plan.evaluate_boxed_within(selection, env, descent.clone())
-            });
+        let Conjunction { steps, checks, .. } = self;
+        let count = steps.len();
+        let mut steps = steps.into_iter().enumerate();
+        // `count` steps from the next one on, nested in one another.
+        let mut nest = |selection: Pin<Box<dyn Selection + 'a>>, count: usize| {
+            steps
+                .by_ref()
+                .take(count)
+                .fold(selection, |selection, (index, plan)| {
+                    let selection = match &checks {
+                        Some(checks) => fitting(selection, checks.step(index)),
+                        None => selection,
+                    };
+                    plan.evaluate_boxed_within(selection, env, descent.clone())
+                })
         };
-        self.steps
-            .into_iter()
-            .enumerate()
-            .fold(selection, |selection, (index, plan)| {
-                let selection = fitting(selection, checks.step(index));
-                plan.evaluate_boxed_within(selection, env, descent.clone())
-            })
+        if count <= SEGMENT {
+            return nest(selection, count);
+        }
+        Box::pin(Segments::over(
+            selection,
+            count.div_ceil(SEGMENT),
+            |input| nest(input, SEGMENT),
+        ))
     }
 
     /// The single variable every step is sorted on, if this conjunction is
