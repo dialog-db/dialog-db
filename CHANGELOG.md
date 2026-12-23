@@ -104,7 +104,10 @@ them were one decision written five times.
   backup of a stack keeps its format; it now lists the values of one cell oldest
   first, and a restore takes them in that order. A backup an older release
   made lists them in the order of their keys, so the last of those is taken for
-  the newest until the cell is written again.
+  the newest until the cell is written again. A backup does not hold which of
+  two layers was written later, so after a restore a read across two session
+  layers takes the newest value of each and decides between those by the hash,
+  until one is written again.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -2156,6 +2159,12 @@ What this changes for you:
 - **A read across two session layers answers the later commit's value**, also
   where the layers are the overlays of two branches a query joins. It was
   decided by the hash.
+- A value a session layer holds and that is written again under cardinality
+  many is written again, as in the primary. `Ephemeral::assert` and `apply` of
+  it, a branch's overlay included, mint an instant where they minted none, and
+  a subscription is asked again. What the layer's `dialog.layer/revision` row
+  says does not move where the layer reads as before. A single-valued write of
+  what the layer reads already writes nothing, as before.
 - An inductive rule that writes one value into a session layer removes only the
   value of that type.
 

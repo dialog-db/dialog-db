@@ -27,6 +27,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
+use crate::stack::Subscriber;
 use crate::{LayerDeclaration, LayerType, Stack};
 
 /// The layers beside the primary, which answer as it does.
@@ -366,6 +367,55 @@ async fn answers<S: PeerSpace>(
     Ok(answers)
 }
 
+/// Subscriptions to the cell read as each type, and what they said so far.
+struct Live(Vec<(Subscriber<PremiseQuery>, Vec<Value>)>);
+
+impl Live {
+    fn of(stack: &Stack, layer: Option<&str>) -> Result<Self> {
+        let mut live = Vec::new();
+        for kind in TYPES {
+            live.push((stack.subscribe(read(kind, layer)?), Vec::new()));
+        }
+        Ok(Self(live))
+    }
+
+    /// What each type reads now.
+    fn poll(&mut self) -> Vec<Vec<Value>> {
+        for (reader, held) in &mut self.0 {
+            for delta in reader.poll() {
+                for gone in values(&delta.retracted) {
+                    held.retain(|value| *value != gone);
+                }
+                held.extend(values(&delta.asserted));
+            }
+        }
+        self.0.iter().map(|(_, held)| held.clone()).collect()
+    }
+}
+
+/// Numbers that are the same every run (splitmix64).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % bound as u64) as usize
+    }
+
+    /// A write of one of two texts and a number.
+    fn write(&mut self) -> Write {
+        let value = [text("v"), text("w"), Value::SignedInt((-7i64).into())][self.below(3)].clone();
+        match self.below(5) {
+            0 | 1 => Add(value),
+            2 | 3 => Put(value),
+            _ => Take(value),
+        }
+    }
+}
+
 /// What each type reads of the cell in `layer` of a new stack once
 /// `batches`, a commit each, are written by `writer`, asked anew; a
 /// subscription kept throughout answers the same.
@@ -384,12 +434,8 @@ async fn written<S: PeerSpace>(
         }
         installs.commit().publish().perform(env).await?;
     }
-    let mut readers = Vec::new();
-    for kind in TYPES {
-        readers.push(stack.subscribe(read(kind, Some(layer))?));
-    }
+    let mut live = Live::of(&stack, Some(layer))?;
     stack.settle(env).await?;
-    let mut live: Vec<Vec<Value>> = vec![Vec::new(); TYPES.len()];
     for batch in batches {
         let mut changes = Changes::new();
         for write in *batch {
@@ -402,17 +448,14 @@ async fn written<S: PeerSpace>(
         stack.assert(changes).perform(env).await?;
         stack.schedule_poll();
         stack.settle(env).await?;
-        for (held, reader) in live.iter_mut().zip(&mut readers) {
-            for delta in reader.poll() {
-                for gone in values(&delta.retracted) {
-                    held.retain(|value| *value != gone);
-                }
-                held.extend(values(&delta.asserted));
-            }
-        }
+        live.poll();
     }
     let answers = answers(&stack, env, Some(layer)).await?;
-    assert_eq!(live, answers, "live: {batches:?} in {layer} by {writer:?}");
+    assert_eq!(
+        live.poll(),
+        answers,
+        "live: {batches:?} in {layer} by {writer:?}"
+    );
     Ok(answers)
 }
 
@@ -459,6 +502,153 @@ async fn commits_at_one_time<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) 
                     assert_eq!(answers, expected, "{batch:?} in {layer} by {writer:?}");
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Programs drawn at random, of commits of one to three writes, most of them
+/// into a cell that holds rows already: a value it holds is written again,
+/// beside another or in its place. Every layer reads what the primary does
+/// after each commit, live and asked anew.
+async fn commits_into_held_cells<S: PeerSpace>(
+    peers: &(Peer<S, Session>, Peer<S>),
+    programs: u64,
+) -> Result<()> {
+    let env = &peers.0;
+    let seven = Value::SignedInt((-7i64).into());
+    // What the review of #1381 found, before the random ones.
+    let mut drawn: Vec<Vec<Vec<Write>>> = Vec::new();
+    for (one, other) in [("v", "w"), ("w", "v")] {
+        let (one, other) = (text(one), text(other));
+        drawn.push(vec![
+            vec![Add(one.clone())],
+            vec![Add(one.clone()), Add(other.clone())],
+        ]);
+        drawn.push(vec![
+            vec![Add(one.clone())],
+            vec![Add(one.clone()), Add(other.clone()), Put(text("x"))],
+        ]);
+        drawn.push(vec![
+            vec![Add(one.clone())],
+            vec![Add(other)],
+            vec![Put(one), Add(seven.clone())],
+        ]);
+    }
+    for seed in 0..programs {
+        let mut dice = Dice(seed);
+        let commits = 2 + dice.below(3);
+        drawn.push(
+            (0..commits)
+                .map(|_| (0..=dice.below(3)).map(|_| dice.write()).collect())
+                .collect(),
+        );
+    }
+    for program in drawn {
+        // A stack for each layer: what is taken back in one layer hides the
+        // fact in the layers beneath it.
+        let mut expected = Vec::new();
+        for layer in ["memory:"].iter().chain(&LAYERS) {
+            let stack = stack(peers).await?;
+            let mut live = Live::of(&stack, Some(layer))?;
+            stack.settle(env).await?;
+            for (at, commit) in program.iter().enumerate() {
+                let mut changes = Changes::new();
+                for write in commit {
+                    put(&mut changes, write, layer)?;
+                }
+                stack.assert(changes).perform(env).await?;
+                stack.schedule_poll();
+                stack.settle(env).await?;
+                let answers = answers(&stack, env, Some(layer)).await?;
+                assert_eq!(
+                    live.poll(),
+                    answers,
+                    "live: {program:?} after {at} in {layer}"
+                );
+                if *layer == "memory:" {
+                    expected.push(answers);
+                } else {
+                    assert_eq!(answers, expected[at], "{program:?} after {at} in {layer}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes drawn at random, a commit each, into two session layers by turns:
+/// a read across the two answers the last written of what they hold, live
+/// and asked anew, also where the write changed nothing its layer reads. A
+/// single-valued write of what its layer reads already is none, as in the
+/// primary.
+async fn reads_across_held_cells<S: PeerSpace>(
+    peers: &(Peer<S, Session>, Peer<S>),
+    programs: u64,
+) -> Result<()> {
+    let env = &peers.0;
+    let seven = Value::SignedInt((-7i64).into());
+    let mut drawn = vec![
+        vec![
+            (0, Add(text("v"))),
+            (0, Add(text("w"))),
+            (1, Add(seven)),
+            (0, Put(text("v"))),
+        ],
+        vec![
+            (0, Add(text("w"))),
+            (1, Add(text("v"))),
+            (0, Add(text("w"))),
+        ],
+        vec![
+            (0, Put(text("w"))),
+            (1, Put(text("v"))),
+            (0, Put(text("w"))),
+        ],
+    ];
+    for seed in 0..programs {
+        let mut dice = Dice(seed);
+        let writes = 3 + dice.below(4);
+        drawn.push((0..writes).map(|_| (dice.below(2), dice.write())).collect());
+    }
+    for program in drawn {
+        let stack = stack(peers).await?;
+        let mut live = Live::of(&stack, None)?;
+        stack.settle(env).await?;
+        // The rows of each layer, oldest first, each with its commit.
+        let mut held: [Vec<(usize, Value)>; 2] = [Vec::new(), Vec::new()];
+        for (at, (layer, write)) in program.iter().enumerate() {
+            let rows = &mut held[*layer];
+            let is_text = |value: &Value| matches!(value, Value::String(_));
+            match write {
+                Take(value) => rows.retain(|(_, held)| held != value),
+                Add(value) | Put(value) => {
+                    let newest = rows
+                        .iter()
+                        .rposition(|(_, held)| is_text(held) == is_text(value))
+                        .filter(|_| matches!(write, Put(_)));
+                    // What the layer reads already is not written.
+                    if newest.is_none_or(|at| rows[at].1 != *value) {
+                        newest.map(|at| rows.remove(at));
+                        rows.retain(|(_, held)| held != value);
+                        rows.push((at, value.clone()));
+                    }
+                }
+            }
+            let mut changes = Changes::new();
+            put(&mut changes, write, ["session:a", "session:b"][*layer])?;
+            stack.assert(changes).perform(env).await?;
+            stack.schedule_poll();
+            stack.settle(env).await?;
+            let newest = |kind: &dyn Fn(&Value) -> bool| -> Vec<Value> {
+                let rows = held.iter().flatten().filter(|(_, value)| kind(value));
+                let newest = rows.max_by_key(|(at, _)| *at);
+                newest.map(|(_, value)| value.clone()).into_iter().collect()
+            };
+            let answers = answers(&stack, env, None).await?;
+            assert_eq!(answers[0], newest(&is_text), "{program:?} after {at}");
+            assert_eq!(answers[4], newest(&|_| true), "{program:?} after {at}");
+            assert_eq!(live.poll(), answers, "live: {program:?} after {at}");
         }
     }
     Ok(())
@@ -668,6 +858,16 @@ async fn it_orders_no_two_writes_of_one_commit() -> Result<()> {
 }
 
 #[dialog_common::test]
+async fn it_writes_a_held_value_again_as_the_primary_does() -> Result<()> {
+    commits_into_held_cells(&test_session_with_peer().await, 80).await
+}
+
+#[dialog_common::test]
+async fn it_reads_a_held_value_written_again_across_session_layers() -> Result<()> {
+    reads_across_held_cells(&test_session_with_peer().await, 80).await
+}
+
+#[dialog_common::test]
 async fn it_reads_the_last_written_across_session_layers() -> Result<()> {
     reads_the_last_across_layers(&test_session_with_peer().await).await
 }
@@ -728,6 +928,8 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     let peers = filesystem_session_with_peer(root.path()).await?;
     writes_alike(&peers).await?;
     commits_at_one_time(&peers).await?;
+    commits_into_held_cells(&peers, 10).await?;
+    reads_across_held_cells(&peers, 10).await?;
     reads_the_last_across_layers(&peers).await?;
     writes_at_once(&peers).await?;
     overlays_alike(&peers).await

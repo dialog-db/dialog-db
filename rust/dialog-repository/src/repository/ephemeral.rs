@@ -679,6 +679,9 @@ struct Delta {
     written: Moment,
     asserted: Vec<Fact>,
     retracted: Vec<Fact>,
+    /// The rows written again that stand where they stood: the facts of
+    /// `asserted` by which this line alone reads as before.
+    renewed: usize,
     /// Whether to record how the line held each fact the write moves.
     /// A session line records, since a subscription rewinds it by what
     /// its instants found ([`Ephemeral::rewound`]); a line built for
@@ -699,6 +702,7 @@ impl Delta {
             written,
             asserted: Vec::new(),
             retracted: Vec::new(),
+            renewed: 0,
             record: true,
             found: Vec::new(),
             touched: HashSet::new(),
@@ -752,24 +756,23 @@ impl Frozen {
         None
     }
 
-    /// Store `fact`, or, when it is stored already and some row of its
-    /// cell is as new, write it again: it stands past them, as a claim the
-    /// tree folds a later version into does. Readers see that as the fact
-    /// arriving, since a read of one value may return it now.
+    /// Store `fact`, or, when it is stored already, write it again: its row
+    /// takes the number of this commit, as a claim the tree folds a later
+    /// version into does. Readers see that as the fact arriving, since a read
+    /// of one value may return it now: of this line, or, where the row was
+    /// the newest of its cell here already, of several. The line has not
+    /// moved then ([`Ephemeral::settled`]).
     fn write(&mut self, fact: Fact, delta: &mut Delta) {
         let Some(fact) = self.insert(fact, delta) else {
             return;
         };
         let held = self.facts.written(&fact).unwrap_or_default();
-        let stands = held >= delta.written
-            || self
-                .facts
-                .cell(&fact.of, &fact.the)
-                .iter()
-                .all(|row| row.written < held || row.fact.is == fact.is);
-        if stands {
+        if held >= delta.written {
             return;
         }
+        let stands = (self.facts.cell(&fact.of, &fact.the).iter())
+            .all(|row| row.written < held || row.fact.is == fact.is);
+        delta.renewed += usize::from(stands);
         self.facts.rewrite(&fact, delta.written);
         delta.asserted.push(fact);
     }
@@ -835,8 +838,9 @@ impl Frozen {
             Instruction::Assert(fact, Cardinality::One) => {
                 let rivals = self.facts.rivals(&fact);
                 if let Some(newest) = newest(&rivals).map(|index| &rivals[index].fact) {
-                    // The cell reads as the value already: an integer 4
-                    // written over a held 4.3 changes nothing.
+                    // The cell reads as the value already, as an integer 4
+                    // written over a held 4.3: nothing is written, as in the
+                    // tree, and the row keeps its number.
                     if newest.is.reads_as(&fact.is) {
                         return;
                     }
@@ -888,7 +892,9 @@ impl Frozen {
             }
         }
         self.hash = Blake3Hash::hash_iter(chunks.iter().map(Vec::as_slice));
-        self.settled = self.hash.clone();
+        if delta.renewed < delta.asserted.len() + delta.retracted.len() {
+            self.settled = self.hash.clone();
+        }
         Some(Instant {
             sequence: self.sequence,
             hash: self.hash.clone(),
@@ -1160,8 +1166,9 @@ impl Ephemeral {
         self.state.read().now.clone()
     }
 
-    /// The line's hash as of its last instant that was not a record
-    /// ([`record`](Self::record)): the hash of its revision before the
+    /// The line's hash as of its last instant that changed what it reads: no
+    /// record ([`record`](Self::record)), and no write of facts that stood
+    /// as written already. The hash of its revision before the
     /// records that followed its last change, the all-zero hash for a
     /// line no instant but records has changed.
     pub(crate) fn settled(&self) -> Blake3Hash {
@@ -1510,9 +1517,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             line.revision().sequence,
-            1,
-            "re-asserting a held fact changes nothing"
+            2,
+            "re-asserting a held fact writes it again: a read across lines may return it now"
         );
+        assert_eq!(line.settled(), first.hash, "the line reads as before");
         assert_eq!(line.len(), 1);
 
         // A second value accumulates; a write under `last` succeeds the
@@ -1537,7 +1545,7 @@ mod tests {
         let after = values(&line, "id:a", "person/name");
         assert_eq!(after.len(), 2);
         assert!(after.contains(&Value::String("C".into())));
-        assert_eq!(line.revision().sequence, 3);
+        assert_eq!(line.revision().sequence, 4);
     }
 
     /// A read naming an attribute is answered from the count of facts
@@ -1823,8 +1831,11 @@ mod tests {
         b.assert(claim("id:b", "person/name", "B")).unwrap();
         assert_ne!(a.revision(), b.revision());
         let before = b.revision();
-        b.assert(claim("id:b", "person/name", "B")).unwrap();
-        assert_eq!(b.revision(), before, "a no-op mints nothing");
+        b.retract(claim("id:c", "person/name", "C")).unwrap();
+        let hidden = b.revision();
+        assert_ne!(hidden, before);
+        b.retract(claim("id:c", "person/name", "C")).unwrap();
+        assert_eq!(b.revision(), hidden, "a no-op mints nothing");
     }
 
     #[dialog_common::test]

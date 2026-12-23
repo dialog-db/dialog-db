@@ -318,7 +318,7 @@ impl Stack {
         let mut empty = HashSet::new();
         let mut sessions = Vec::new();
         for (layer, memory) in &self.sessions() {
-            let backed = LayerBackup::of(layer.clone(), memory, memory.revision().hash.as_bytes());
+            let backed = LayerBackup::of(layer.clone(), memory, memory.settled().as_bytes());
             if backed.rows.is_empty() {
                 empty.insert(layer.clone());
             } else {
