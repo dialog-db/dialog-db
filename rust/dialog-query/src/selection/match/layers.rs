@@ -6,11 +6,15 @@ use std::sync::Arc;
 use dialog_corpus::{Entity, LayerId};
 
 /// The layers a row was read from but the primary, which lies beneath
-/// every other and so places nothing. Nearly every row was read from none
-/// or from one, and holds it in place; a row read from several shares them
-/// with every row that extends it.
+/// every other and so places nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Layers {
+pub struct Layers(Held);
+
+/// Nearly every row was read from no layer or from one, and holds it in
+/// place; a row read from several shares them with every row that extends
+/// it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Held {
     /// The primary alone, or nothing.
     #[default]
     None,
@@ -31,9 +35,9 @@ impl Layers {
     /// Add every layer of `other`.
     #[inline]
     pub(crate) fn adopt(&mut self, other: &Layers) {
-        match (&*self, other) {
-            (_, Layers::None) => {}
-            (Layers::None, _) => *self = other.clone(),
+        match (&self.0, &other.0) {
+            (_, Held::None) => {}
+            (Held::None, _) => *self = other.clone(),
             _ => other
                 .as_slice()
                 .iter()
@@ -42,10 +46,10 @@ impl Layers {
     }
 
     pub(crate) fn as_slice(&self) -> &[LayerId] {
-        match self {
-            Layers::None => &[],
-            Layers::One(layer) => slice::from_ref(layer),
-            Layers::Several(layers) => layers,
+        match &self.0 {
+            Held::None => &[],
+            Held::One(layer) => slice::from_ref(layer),
+            Held::Several(layers) => layers,
         }
     }
 
@@ -69,12 +73,12 @@ impl Layers {
         if held.contains(&layer) {
             return;
         }
-        *self = match held {
-            [] => Layers::One(layer),
+        self.0 = match held {
+            [] => Held::One(layer),
             held => {
                 let mut layers: Vec<LayerId> = held.iter().copied().chain([layer]).collect();
                 layers.sort_by_key(|layer| layer.get());
-                Layers::Several(layers.into())
+                Held::Several(layers.into())
             }
         };
     }

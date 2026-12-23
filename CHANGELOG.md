@@ -985,7 +985,8 @@ between.
 
 Where a value is deduced in several ways, `:in _` reads it as one of them,
 as it reads a claim that stands in two layers as one: the newest, then the
-one read from the fewest layers, then by the names of the layers. So a
+one read from the fewest layers, then by the names of the layers. For a
+relation of many values it read the derivation it met first. So a
 definition can answer a value in a layer where its reader does not:
 
 ```clojure
@@ -1002,6 +1003,10 @@ definition can answer a value in a layer where its reader does not:
 report. Every row answered can be deduced from facts of its layer. Where the
 one read lies in no one layer the row is left out and reported, though
 another may lie in one.
+
+A value a fold computes, `(count ?x)` say, is none of the facts it was
+computed from. Read `:in ?layer` it is answered in the primary, whatever
+layers it counted, as before.
 
 What this changes for you:
 

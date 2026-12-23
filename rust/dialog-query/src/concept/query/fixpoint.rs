@@ -98,7 +98,7 @@ pub struct Answer {
     pub standing: Option<Standing>,
     /// The layers but the primary the derivation the row stands by was
     /// read from ([`InMemoryAnswerTable`] says which that is).
-    pub(crate) layers: Layers,
+    pub layers: Layers,
     /// The other values of the row's own cell its derivations read, by
     /// identity key: what the row displaces as a candidate for the
     /// cell. The exit ranks a cell's candidates by these successions

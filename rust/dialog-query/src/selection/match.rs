@@ -16,7 +16,7 @@ use super::Selection;
 #[cfg(feature = "trace-hydration")]
 pub mod hydration;
 mod layers;
-pub(crate) use layers::Layers;
+pub use layers::Layers;
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;
