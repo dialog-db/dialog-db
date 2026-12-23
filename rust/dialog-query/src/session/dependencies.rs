@@ -631,39 +631,19 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
         .collect()
 }
 
-/// The relations a rule leads from and to, by name: a relation under its
-/// own (`domain/name`), a keyed collection under the half of its domain it
-/// is (`domain/_symbol`, `domain/_position`). Each is what an entity of the
+/// The relations a rule leads from and to, by name, as
+/// [`ProgramAnalysis::names`] gives them: a relation under its own
+/// (`domain/name`), a keyed collection under the half of its domain it is
+/// (`domain/_symbol`, `domain/_position`). Each is what an entity of the
 /// rule indexes (`on:<name>`) is spelled with.
-/// What [`ProgramAnalysis::names`] says of a rule.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuleNames {
     /// What the rule concludes.
     pub concludes: Vec<Arc<str>>,
     /// What its body reads, through the concepts it reads as well.
     pub reads: Vec<Arc<str>>,
-    /// Relations declared, in the rule's head or by a concept it reads, to
-    /// conform to a concept, each with a relation that concept reads: a
-    /// read of the one is a read of the other.
-    pub links: Vec<(Arc<str>, Arc<str>)>,
     /// The relations the rule waits for ([`DeductiveRule::needs`]).
     pub needs: Vec<Arc<str>>,
-    /// Whether the body reads a relation it does not name.
-    pub anything: bool,
-}
-
-impl RuleNames {
-    /// Every name the rule leads from, some more than once.
-    pub fn from(&self) -> impl Iterator<Item = &Arc<str>> {
-        self.concludes
-            .iter()
-            .chain(self.links.iter().map(|(from, _)| from))
-    }
-
-    /// Every name it says it leads to, some more than once.
-    pub fn to(&self) -> impl Iterator<Item = &Arc<str>> {
-        self.reads.iter().chain(self.links.iter().map(|(_, to)| to))
-    }
 }
 
 /// Collects the [`RuleNames`] of a rule, each name as `share` gives it.
@@ -727,12 +707,15 @@ impl Naming<'_> {
     }
 
     /// Read the relation `the` names, or, where it is a variable, the
-    /// entries of `collection`, or anything.
+    /// entries of `collection`. A variable held to no collection is an edge
+    /// to nothing ([`rule_edges`]), whatever it binds.
     fn term(&mut self, the: &Term<Relation>, collection: Option<The>) {
-        match (the, collection) {
-            (Term::Constant(crate::Value::Symbol(name)), _) => self.relation(name.as_str()),
-            (_, Some(the)) => self.attribute(&the),
-            _ => self.names.anything = true,
+        if let Term::Constant(name) = the
+            && let Ok(name) = Relation::try_from(name.clone())
+        {
+            self.relation(name.as_str());
+        } else if let Some(the) = collection {
+            self.attribute(&the);
         }
     }
 
@@ -741,21 +724,10 @@ impl Naming<'_> {
     fn concept(&mut self, concept: &ConceptDescriptor) {
         for (_, field) in concept.with().iter() {
             self.attribute(field.the());
-            self.conforming(field);
+            if let Some(target) = field.conforms() {
+                self.concept(target);
+            }
         }
-    }
-
-    /// Read the concept `field` conforms to, if any, what it reads linked
-    /// from the field.
-    fn conforming(&mut self, field: &ConceptFieldDescriptor) {
-        let Some(target) = field.conforms() else {
-            return;
-        };
-        let read = self.names.reads.len();
-        self.concept(target);
-        let from = self.name(field.the());
-        let RuleNames { reads, links, .. } = &mut self.names;
-        links.extend(reads[read..].iter().map(|to| (from.clone(), to.clone())));
     }
 }
 
@@ -2257,8 +2229,11 @@ impl ProgramAnalysis {
     /// The relations `rule` leads from and to, by name: at least every one
     /// by which the edges of the analysis ([`reads`](Self::reads)) go from
     /// a rule to another, whatever rules derive. An attribute premise that
-    /// binds its relation to a variable reads any at all, unless the
-    /// variable holds the entries of one collection.
+    /// binds its relation to a variable is an edge to no rule, and names
+    /// nothing, unless the variable holds the entries of one collection.
+    /// A field a concept declares to conform to another is read through
+    /// both by the rule reading that concept, and by no other rule that
+    /// reads or concludes the field's relation.
     ///
     /// `share` gives each name as it is kept, so a caller naming many rules
     /// keeps one of each.
@@ -2271,10 +2246,6 @@ impl ProgramAnalysis {
         for (_, field) in rule.conclusion().with().iter() {
             let name = naming.name(field.the());
             naming.names.concludes.push(name);
-            // What a field it concludes conforms to is read by readers of
-            // the field, and not by the rule.
-            naming.conforming(field);
-            naming.names.reads.clear();
         }
         for need in rule.needs() {
             let need = (naming.share)(need);
@@ -2302,8 +2273,6 @@ impl ProgramAnalysis {
             listed.sort();
             listed.dedup();
         }
-        names.links.sort();
-        names.links.dedup();
         names
     }
 

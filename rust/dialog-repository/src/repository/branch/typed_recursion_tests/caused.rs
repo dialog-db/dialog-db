@@ -80,15 +80,25 @@ pub(super) async fn replace<S: PeerSpace>(
 /// Assert `committed` is refused for a typed recursion on `x/v`, and name
 /// the rule it is refused for.
 pub(super) fn refused_for(name: &str, committed: &Result<(), CommitError>) -> Entity {
-    let relation = on("x/v").expect("an entity");
+    refused_on("x/v", name, committed)
+}
+
+/// Assert `committed` is refused for a typed recursion on `relation`, and
+/// name the rule it is refused for.
+pub(super) fn refused_on(
+    relation: &str,
+    name: &str,
+    committed: &Result<(), CommitError>,
+) -> Entity {
+    let on = on(relation).expect("an entity");
     match committed {
         Err(CommitError::InvalidRule {
             rule,
             reason: RuleError::TypedRecursion {
                 relation: typed, ..
             },
-        }) if *typed == relation => rule.clone(),
-        other => panic!("{name}: refused for a typed recursion on x/v: {other:?}"),
+        }) if *typed == on => rule.clone(),
+        other => panic!("{name}: refused for a typed recursion on {relation}: {other:?}"),
     }
 }
 

@@ -14,8 +14,9 @@
 //! rule found under those. A commit looks up what its own rules lead from
 //! and to, what the rules found lead to, and so on
 //! (`QueryEnv::rules_around`), so the bodies it reads are those its rules
-//! can reach, however many the line holds. Only a rule reading a relation
-//! it does not name makes it read every rule, where one is reached.
+//! can reach, however many the line holds. A premise whose relation is a
+//! variable leads nowhere: the program analysis draws no edge for one, so
+//! no commit is refused for a cycle through it.
 //!
 //! What it guarantees: where a cycle of rules runs through what a written
 //! rule concludes, or through what a rule that waited for a relation a
@@ -116,13 +117,19 @@ impl RuleEdit {
     ) -> Option<Vec<(Entity, Self)>> {
         let source = source_attr();
         let indexes = [derives_attr(), reads_attr()];
-        let mut edits = Vec::new();
-        let mut indexed = HashSet::new();
+        let mut edits: Vec<(&Entity, Option<Self>)> = Vec::new();
+        // The rules an index was written of before their body was met.
+        let mut indexed: Vec<&Entity> = Vec::new();
         let mut shared = Shared::default();
         for (of, the, change) in changes.iter() {
             if *the != source {
-                if indexes.contains(the) {
-                    indexed.insert(of);
+                // A batch lists the facts of an entity together, in any
+                // order.
+                if edits.last().is_none_or(|(rule, _)| *rule != of)
+                    && indexed.last() != Some(&of)
+                    && indexes.contains(the)
+                {
+                    indexed.push(of);
                 }
                 continue;
             }
@@ -141,14 +148,12 @@ impl RuleEdit {
                 (Change::Assert(..), _) => return None,
                 (Change::Retract(_), edit) => edit.map(|_| Self::Withdrawn),
             };
-            indexed.remove(of);
+            if indexed.last() == Some(&of) {
+                indexed.pop();
+            }
             edits.push((of, edit));
         }
-        // A batch lists the facts of an entity in any order.
-        if indexed
-            .iter()
-            .any(|of| !edits.iter().any(|(rule, _)| rule == of))
-        {
+        if !indexed.is_empty() {
             return None;
         }
         let edits = edits.into_iter();
@@ -177,8 +182,29 @@ pub(crate) struct RuleGraph {
     asked: Arc<Asked>,
     /// Those asked about since.
     asking: Asked,
-    /// Whether every rule there is is held, whatever name it is under.
-    whole: bool,
+    /// What the line's rule indexes listed when it was first asked, once
+    /// they were asked.
+    lists: Option<Arc<Lists>>,
+}
+
+/// The names a line's rule indexes list, each index's where it lists few.
+/// A graph carried on holds what was written since, so a name not listed
+/// here is one no other rule is under.
+#[derive(Debug, Default)]
+pub(crate) struct Lists {
+    /// The names some rule concludes.
+    pub(crate) derives: Option<HashSet<Box<str>>>,
+    /// The names some rule reads.
+    pub(crate) reads: Option<HashSet<Box<str>>>,
+}
+
+/// Whether `name` is spelled in an index as it is here, and between the
+/// ends a list is read between (`QueryEnv::lists`): what is not is asked
+/// about by its key.
+fn plain(name: &str) -> bool {
+    let plain =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_');
+    name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(plain)
 }
 
 /// How many edits a graph holds beside its base before they are folded
@@ -195,14 +221,12 @@ type Index = HashMap<Arc<str>, Vec<Entity>>;
 #[derive(Clone, Debug, Default)]
 struct Names {
     rules: HashMap<Entity, Arc<RuleNames>>,
-    /// The rules that lead from each name.
+    /// The rules concluding each name.
     from: Index,
-    /// The rules that lead to each name.
+    /// The rules reading each name.
     to: Index,
     /// The rules needing each relation derived.
     needing: Index,
-    /// The rules reading any relation at all.
-    anything: Vec<Entity>,
 }
 
 /// Names asked about in a line's rule indexes.
@@ -229,12 +253,9 @@ impl Names {
                 }
             }
         }
-        list(&mut self.from, names.from(), &rule);
-        list(&mut self.to, names.to(), &rule);
+        list(&mut self.from, names.concludes.iter(), &rule);
+        list(&mut self.to, names.reads.iter(), &rule);
         list(&mut self.needing, names.needs.iter(), &rule);
-        if names.anything {
-            self.anything.push(rule.clone());
-        }
         self.rules.insert(rule, names);
     }
 
@@ -252,10 +273,9 @@ impl Names {
                 }
             }
         }
-        drop(&mut self.from, names.from(), rule);
-        drop(&mut self.to, names.to(), rule);
+        drop(&mut self.from, names.concludes.iter(), rule);
+        drop(&mut self.to, names.reads.iter(), rule);
         drop(&mut self.needing, names.needs.iter(), rule);
-        self.anything.retain(|known| known != rule);
     }
 }
 
@@ -264,8 +284,7 @@ impl RuleGraph {
     pub(crate) fn written(rules: &[DeductiveRule]) -> Self {
         let mut shared = Shared::default();
         let written = |rule: &DeductiveRule| (rule.this(), RuleEdit::written(rule, &mut shared));
-        let own = Self::default().carried(rules.iter().map(written));
-        Self { whole: true, ..own }
+        Self::default().carried(rules.iter().map(written))
     }
 
     /// The names of `rule`, where it is held.
@@ -283,24 +302,43 @@ impl RuleGraph {
         bodies: impl IntoIterator<Item = (Entity, Result<Hydrated, RuleError>)>,
     ) -> Self {
         let mut shared = Shared::default();
-        let held = Self::default().carried(bodies.into_iter().filter_map(|(rule, judged)| {
+        Self::default().carried(bodies.into_iter().filter_map(|(rule, judged)| {
             let edit = RuleEdit::held(judged, &mut shared)?;
             Some((rule, edit))
-        }));
-        Self {
-            whole: true,
-            ..held
-        }
+        }))
     }
 
     /// Whether every rule concluding `name` is held.
     pub(crate) fn looked(&self, name: &str) -> bool {
-        self.whole || self.asked.looked.contains(name) || self.asking.looked.contains(name)
+        self.asked.looked.contains(name) || self.asking.looked.contains(name)
     }
 
     /// Whether every rule reading `name` that waits for it is held.
     pub(crate) fn probed(&self, name: &str) -> bool {
-        self.whole || self.asked.probed.contains(name) || self.asking.probed.contains(name)
+        self.asked.probed.contains(name) || self.asking.probed.contains(name)
+    }
+
+    /// Whether the line's indexes were asked what they list.
+    pub(crate) fn is_listed(&self) -> bool {
+        self.lists.is_some()
+    }
+
+    /// Hold `lists`, what the line's indexes list now.
+    pub(crate) fn list(&mut self, lists: Lists) {
+        self.lists = Some(Arc::new(lists));
+    }
+
+    /// Whether no rule the line held when it was first asked concludes
+    /// `name`: `false` where that is not known.
+    pub(crate) fn none_derives(&self, name: &str) -> bool {
+        let lists = self.lists.as_ref().and_then(|lists| lists.derives.as_ref());
+        lists.is_some_and(|listed| plain(name) && !listed.contains(name))
+    }
+
+    /// Whether none reads `name`, likewise.
+    pub(crate) fn none_reads(&self, name: &str) -> bool {
+        let lists = self.lists.as_ref().and_then(|lists| lists.reads.as_ref());
+        lists.is_some_and(|listed| plain(name) && !listed.contains(name))
     }
 
     /// Hold `found`, every rule the line's index lists as concluding
@@ -340,11 +378,6 @@ impl RuleGraph {
         }
     }
 
-    /// Whether every rule there is is held.
-    pub(crate) fn is_whole(&self) -> bool {
-        self.whole
-    }
-
     /// Every name the rules held lead from and to.
     pub(crate) fn every(&self) -> impl Iterator<Item = &Arc<str>> {
         let rules = [&*self.base, &self.written]
@@ -352,7 +385,7 @@ impl RuleGraph {
             .flat_map(|names| names.rules.iter());
         rules
             .filter(|(rule, _)| self.held_here(rule))
-            .flat_map(|(_, names)| names.from().chain(names.to()))
+            .flat_map(|(_, names)| names.concludes.iter().chain(names.reads.iter()))
     }
 
     /// Every name the rules held conclude.
@@ -365,12 +398,6 @@ impl RuleGraph {
             .flat_map(|(_, names)| &names.concludes)
     }
 
-    /// Whether some rule held reads a relation it does not name.
-    pub(crate) fn reads_anything(&self) -> bool {
-        let base = self.base.anything.iter();
-        !self.written.anything.is_empty() || base.into_iter().any(|rule| self.held_here(rule))
-    }
-
     /// Whether `rule` is not withdrawn.
     fn held_here(&self, rule: &Entity) -> bool {
         self.withdrawn.is_empty()
@@ -381,7 +408,6 @@ impl RuleGraph {
     /// The rules held that conclude `name`, with what they lead to.
     pub(crate) fn concluding(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
         self.listed_rules(move |names| names.from.get(name))
-            .filter(move |(_, names)| names.concludes.iter().any(|known| **known == *name))
     }
 
     /// The rules held that wait for `name`.
@@ -396,10 +422,11 @@ impl RuleGraph {
     /// lead on to all it does.
     pub(crate) fn after(&self, edits: Vec<(Entity, RuleEdit)>, own: &Self) -> Option<Self> {
         let asked = |edit: &RuleEdit| match edit {
-            RuleEdit::Written(names) => {
-                names.from().chain(names.to()).all(|name| self.looked(name))
-                    && (self.whole || !names.anything)
-            }
+            RuleEdit::Written(names) => names
+                .concludes
+                .iter()
+                .chain(names.reads.iter())
+                .all(|name| self.looked(name)),
             _ => true,
         };
         if !edits.iter().all(|(_, edit)| asked(edit)) {
@@ -407,19 +434,17 @@ impl RuleGraph {
         }
         let none = self.base.rules.is_empty() && self.written.rules.is_empty();
         if none && self.unread.is_empty() {
-            let rules = [&*own.base, &own.written]
-                .into_iter()
-                .flat_map(|names| names.rules.keys());
-            let written: HashSet<&Entity> = edits
-                .iter()
-                .filter(|(_, edit)| matches!(edit, RuleEdit::Written(_)))
-                .map(|(rule, _)| rule)
-                .collect();
-            if written.len() == edits.len() && written == rules.collect() {
+            // A batch lists what it does to a rule together.
+            let mut last = None;
+            let written = edits.iter().all(|(rule, edit)| {
+                let again = last.replace(rule) == Some(rule);
+                !again && matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
+            });
+            if written && edits.len() == own.base.rules.len() + own.written.rules.len() {
                 return Some(Self {
                     asked: self.asked.clone(),
                     asking: self.asking.clone(),
-                    whole: self.whole,
+                    lists: self.lists.clone(),
                     ..own.clone()
                 });
             }
@@ -501,14 +526,13 @@ impl RuleGraph {
     }
 
     /// The names looked up here, and those whose waiting rules were.
-    /// `None` where every rule is held.
     #[cfg(test)]
-    pub(crate) fn asked(&self) -> Option<(HashSet<Arc<str>>, HashSet<Arc<str>>)> {
+    pub(crate) fn asked(&self) -> (HashSet<Arc<str>>, HashSet<Arc<str>>) {
         let every = |of: fn(&Asked) -> &HashSet<Arc<str>>| {
             let asking = of(&self.asking).iter();
             of(&self.asked).iter().chain(asking).cloned().collect()
         };
-        (!self.whole).then(|| (every(|names| &names.looked), every(|names| &names.probed)))
+        (every(|names| &names.looked), every(|names| &names.probed))
     }
 
     /// The names of the rules `index` lists.
@@ -544,7 +568,7 @@ pub(crate) fn builtin() -> &'static RuleGraph {
         let mut shared = Shared::default();
         let rules = builtin_rules().iter().zip(0u8..);
         RuleGraph::default().carried(rules.map(|(rule, place)| {
-            let place = Entity::from_node(&[place; 32]).expect("a node's entity is one");
+            let place = format!("rule:{place}").parse().expect("an entity");
             (place, RuleEdit::written(rule, &mut shared))
         }))
     });
@@ -568,26 +592,14 @@ impl<'g> Program<'g> {
             .0
             .iter()
             .flat_map(|graph| [&*graph.base, &graph.written]);
-        names
-            .into_iter()
-            .any(|names| names.to.contains_key(name) || !names.anything.is_empty())
+        names.into_iter().any(|names| names.to.contains_key(name))
     }
 
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
         for rule in self.listed(|names| names.from.get(name)) {
-            if rule.concludes.iter().any(|known| **known == *name) {
-                to.extend(rule.reads.iter().map(|name| &**name));
-                if rule.anything {
-                    let every = |names: &'g Names| names.from.keys().map(|name| &**name);
-                    for graph in &self.0 {
-                        to.extend(every(&graph.base).chain(every(&graph.written)));
-                    }
-                }
-            }
-            let links = rule.links.iter().filter(|(from, _)| **from == *name);
-            to.extend(links.map(|(_, to)| &**to));
+            to.extend(rule.reads.iter().map(|name| &**name));
         }
     }
 
@@ -595,13 +607,6 @@ impl<'g> Program<'g> {
     fn behind(&self, name: &'g str, from: &mut Vec<&'g str>) {
         from.clear();
         for rule in self.listed(|names| names.to.get(name)) {
-            if rule.reads.iter().any(|known| **known == *name) {
-                from.extend(rule.concludes.iter().map(|name| &**name));
-            }
-            let links = rule.links.iter().filter(|(_, to)| **to == *name);
-            from.extend(links.map(|(from, _)| &**from));
-        }
-        for rule in self.listed(|names| Some(&names.anything)) {
             from.extend(rule.concludes.iter().map(|name| &**name));
         }
     }
@@ -655,7 +660,7 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     let mut derived: Vec<&Arc<str>> = Vec::new();
     for names in [&*own.base, &own.written] {
         for rule in names.rules.values() {
-            starts.extend(rule.from().map(|name| &**name));
+            starts.extend(rule.concludes.iter().map(|name| &**name));
             derived.extend(&rule.concludes);
         }
     }
@@ -667,7 +672,7 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
             continue;
         }
         for waiting in program.listed(|names| names.needing.get(&**name)) {
-            starts.extend(waiting.from().map(|name| &**name));
+            starts.extend(waiting.concludes.iter().map(|name| &**name));
             derived.extend(&waiting.concludes);
         }
     }
@@ -858,7 +863,6 @@ mod tests {
                     json!({ "match": { "map": [[{ "text:": "a" }, var("read")]] } }),
                 )),
             ),
-            ("any relation", of(attribute(var("the"), var("read")))),
             ("a collection", of(entry)),
             ("a collection by key", of(keyed)),
             ("absence", unless),
@@ -906,12 +910,51 @@ mod tests {
                     "{name}: written together"
                 );
             }
-            // A read of any relation reads what the rule beside concludes.
-            assert_eq!(
-                may_recur(&[graph(&[&apart])], from_ref(&read)),
-                name == "any relation",
+            assert!(
+                !may_recur(&[graph(&[&apart])], from_ref(&read)),
                 "{name}: beside a rule apart"
             );
+        }
+        Ok(())
+    }
+
+    /// A premise whose relation is a variable names nothing, as the program
+    /// analysis reads no concept through one even where some rule derives
+    /// every relation: asserted, optional or under `unless`, of one value or
+    /// many.
+    #[dialog_common::test]
+    fn it_names_nothing_a_variable_relation_reads() -> Result<()> {
+        let read = |cardinality: &str, optional: bool| {
+            json!({
+                "assert": {
+                    "the": var("the"), "cardinality": cardinality, "optional": optional
+                },
+                "where": { "of": var("this"), "is": { "?": {} } }
+            })
+        };
+        let bound = json!({
+            "assert": { "with": { "value": relation("x/n") } },
+            "where": { "this": var("this"), "value": var("v") }
+        });
+        let deduce = json!({ "with": { "v": relation("y/w") } });
+        // An optional read and one under `unless` take a relation that a
+        // read beside them binds.
+        let many = read("many", false);
+        let bodies = [
+            json!({ "deduce": deduce, "when": [bound, many] }),
+            json!({ "deduce": deduce, "when": [bound, read("one", false)] }),
+            json!({ "deduce": deduce, "when": [bound, many, read("many", true)] }),
+            json!({ "deduce": deduce, "when": [bound, many], "unless": [read("one", false)] }),
+        ];
+        let plain = copy(&relation("y/w"), &relation("x/n"))?;
+        let names = |rule: &DeductiveRule| ProgramAnalysis::names(rule, &mut |name| name.into());
+        for body in bodies {
+            let rule = rule(body.clone()).with_context(|| body.to_string())?;
+            let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| true, &|_| false);
+            let nodes: HashSet<Entity> = read.iter().map(ProgramAnalysis::node).collect();
+            let known = HashSet::from_iter(["on:x/n".parse::<Entity>()?]);
+            assert_eq!(nodes, known, "{body}");
+            assert_eq!(names(&rule).reads, names(&plain).reads, "{body}");
         }
         Ok(())
     }

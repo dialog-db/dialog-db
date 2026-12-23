@@ -4,7 +4,7 @@
 //!
 //! Every use of a kept graph in this crate's tests compares it with one
 //! built of the bodies held then, and every commit it clears is checked by
-//! the program too (`QueryEnv::rule_graphs`, `QueryEnv::assert_cleared`),
+//! the program too (`QueryEnv::assert_held`, `QueryEnv::assert_judged`),
 //! in the other cases of this suite as well as here.
 
 #[cfg(target_arch = "wasm32")]
@@ -12,7 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::sync::atomic::Ordering;
 
-use super::caused::{refused_for, replace};
+use super::caused::{refused_for, refused_on, replace};
 use super::*;
 use crate::Stack;
 use crate::{LayerDeclaration, LayerType, PublishError, session_layer};
@@ -132,6 +132,109 @@ async fn following_scenario<S: PeerSpace>(
     assert!(cleared(&pulled, operator, &[&link("z/a", "x/n")?]).await?);
     pull(&pulled, &planted, operator).await?;
     refused(&pulled, operator, &t, "pulled").await;
+    Ok(())
+}
+
+/// A premise whose relation is a variable closes no cycle: the program
+/// analysis draws no edge for one, so a relation typed twice only through
+/// such a premise is on no cycle, whichever rule comes first, and no rule
+/// is set aside. The graph leads nowhere from one either, and what it
+/// clears here the program, asked of every rule as after every commit of
+/// this suite, clears too. The same rule naming the relation is refused.
+async fn any_relation_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let any = reading_anything("a/r", Some("integer:"))?;
+    let text = copy(Order::Written, "a/r", Some("text:"), "x/s", Some("text:"))?;
+    let named = link("a/r", "a/r")?;
+    for (name, rules) in [("any-first", [&any, &text]), ("any-last", [&text, &any])] {
+        let branch = seeded(&repo, operator, name).await?;
+        for rule in rules {
+            assert!(cleared(&branch, operator, &[rule]).await?, "{name}");
+        }
+        assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+        let before = branch.revision();
+        let committed = install(&branch, operator, &[&named]).await;
+        assert_eq!(refused_on("a/r", name, &committed), named.this());
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
+    }
+    Ok(())
+}
+
+/// A concept declaring that a field conforms to another is read through
+/// both by the rule reading that concept alone. `a/t` is derived from
+/// `a/k`, and `a/k` is declared to conform to a concept of `a/t`, by a rule
+/// concluding it or by one apart reading it: `a/k` is derived from no
+/// `a/t`, so nothing is on a cycle, and a second type of `a/t` lands,
+/// whichever rule comes first. A rule of `a/t` reading that concept itself
+/// reads `a/t`, and is refused.
+async fn conforming_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let integer = Some("integer:");
+    let bound = |field: serde_json::Value, name: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": field } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": { "name": name } } }
+        })
+    };
+    let friend = |the: &str| {
+        serde_json::json!({
+            "the": the, "as": "entity:",
+            "conforms": { "with": { "value": field("a/t", integer) } }
+        })
+    };
+    let conforming = Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": friend("a/k") } },
+        "when": [bound(field("x/friend", Some("entity:")), "v")]
+    }))?;
+    let reading = Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": field("a/t", integer) } },
+        "when": [
+            bound(field("a/k", Some("entity:")), "k"),
+            bound(field("x/n", integer), "v")
+        ]
+    }))?;
+    let text = copy(Order::Written, "a/t", Some("text:"), "x/s", Some("text:"))?;
+    let user = Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": field("z/a", Some("entity:")) } },
+        "when": [bound(friend("a/k"), "v")]
+    }))?;
+    let plain = copy(
+        Order::Written,
+        "a/k",
+        Some("entity:"),
+        "x/friend",
+        Some("entity:"),
+    )?;
+    let programs: [(&str, Vec<&DeductiveRule>); 2] = [
+        ("head", vec![&conforming, &reading, &text]),
+        ("premise", vec![&user, &plain, &reading, &text]),
+    ];
+    for (name, rules) in programs {
+        for first in 0..rules.len() {
+            let branch = seeded(&repo, operator, &format!("{name}{first}")).await?;
+            for rule in rules.iter().cycle().skip(first).take(rules.len()) {
+                assert!(cleared(&branch, operator, &[rule]).await?, "{name}");
+            }
+            assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+        }
+    }
+    // Reading the concept from a rule of `a/t` does close it.
+    let closing = Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": field("a/t", integer) } },
+        "when": [bound(friend("a/k"), "k"), bound(field("x/n", integer), "v")]
+    }))?;
+    let branch = seeded(&repo, operator, "closing").await?;
+    install(&branch, operator, &[&text]).await?;
+    let before = branch.revision();
+    let committed = install(&branch, operator, &[&closing]).await;
+    assert_eq!(refused_on("a/t", "closing", &committed), closing.this());
+    assert_eq!(branch.revision(), before, "nothing is written");
     Ok(())
 }
 
@@ -265,6 +368,21 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 following_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_closes_no_cycle_through_a_read_of_any_relation() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                any_relation_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_closes_a_cycle_through_a_conforming_field_its_reader_alone_reads()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                conforming_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

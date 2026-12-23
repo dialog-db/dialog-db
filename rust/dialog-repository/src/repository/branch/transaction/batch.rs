@@ -35,7 +35,7 @@ use crate::placement::{
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
+use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
@@ -80,8 +80,8 @@ use futures_util::StreamExt as _;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
 ///
@@ -2113,7 +2113,9 @@ async fn refuse_typed_recursion(
     // Only what the rules written can reach is read, for both.
     let (view, unheld) = beneath.noting_unheld();
     let own = RuleGraph::written(&rules);
-    let Some(held) = unheld.pass(view.rules_around(&own, &layers()).await)? else {
+    let withdrawing = OnceLock::new();
+    let leaving = |rule: &Entity| leaves(withdrawing.get_or_init(layers), rule);
+    let Some(held) = unheld.pass(view.rules_around(&own, leaving).await)? else {
         return Ok(own);
     };
     if !may_recur(&held, &own) {

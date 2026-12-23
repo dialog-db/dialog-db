@@ -79,6 +79,20 @@ fn copy(
     }))
 }
 
+/// `to`, typed `as_`, from any relation at all of an entity with an `x/n`.
+fn reading_anything(to: &str, as_: Option<&str>) -> Result<DeductiveRule> {
+    Order::Written.rule(serde_json::json!({
+        "deduce": { "with": { "v": field(to, as_) } },
+        "when": [{
+            "assert": { "with": { "value": field("x/n", Some("integer:")) } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
+        }, {
+            "assert": { "the": { "?": { "name": "the" } }, "cardinality": "many" },
+            "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "v" } } }
+        }]
+    }))
+}
+
 /// `to` from `from`, both text, of the entities some rule derives `q/d`
 /// of: it reads that relation, and needs it derived.
 fn waiting_copy(order: Order, to: &str, from: &str) -> Result<DeductiveRule> {

@@ -162,14 +162,6 @@ pub(crate) fn derives_keys(attribute: &ConceptDescriptor) -> Vec<Entity> {
     head_entities(attribute).into_iter().collect()
 }
 
-/// Selector for `dialog.rule/reads is = <on entity>`: finds the rule
-/// entities whose bodies read an attribute by its name.
-pub(crate) fn reads_selector(on: &Entity) -> Selector<Constrained> {
-    Selector::new()
-        .the(reads_attr())
-        .is(Value::Entity(on.clone()))
-}
-
 /// Selector for `dialog.rule/source of = <rule>` — fetches a rule's body.
 pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
     Selector::new().the(source_attr()).of(rule.clone())

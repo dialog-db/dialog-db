@@ -677,10 +677,11 @@ pub(crate) fn refuse_invalid_rules(
             })
         });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        if let Hydrated::Deductive(judged) = refuse_body(rule.clone(), &body, cache, written)? {
-            deductive.push(judged);
+        match refuse_body(rule.clone(), &body, cache, written)? {
+            Hydrated::Deductive(judged) => deductive.push(judged),
+            // Only an inductive rule's head writes.
+            Hydrated::Inductive(_) => refuse_heads(rule, &body, cache)?,
         }
-        refuse_heads(rule, &body, cache)?;
     }
     refuse_maps(written)?;
     Ok(deductive)

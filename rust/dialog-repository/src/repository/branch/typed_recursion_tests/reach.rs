@@ -22,20 +22,6 @@ fn link(to: &str, from: &str) -> Result<DeductiveRule> {
     copy(Order::Written, to, integer, from, integer)
 }
 
-/// `z/any` from any relation at all of an entity with an `x/n`.
-fn reading_anything() -> Result<DeductiveRule> {
-    Order::Written.rule(serde_json::json!({
-        "deduce": { "with": { "v": field("z/any", None) } },
-        "when": [{
-            "assert": { "with": { "value": field("x/n", Some("integer:")) } },
-            "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
-        }, {
-            "assert": { "the": { "?": { "name": "the" } }, "cardinality": "many" },
-            "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "v" } } }
-        }]
-    }))
-}
-
 /// What some act on a replica fetched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fetched {
@@ -53,6 +39,7 @@ struct Costs {
     fact: Fetched,
     apart: Fetched,
     chained: Fetched,
+    any: Fetched,
     read: Fetched,
 }
 
@@ -64,7 +51,7 @@ async fn costs<S: PeerSpace>(
     let shared = Shared::new(&owner, &owner_profile).await?;
     let compared = shared.main.rule_cache();
     compared.uncompared.store(true, Ordering::Relaxed);
-    let mut rules = vec![reading_anything()?];
+    let mut rules = vec![reading_anything("z/any", None)?];
     for at in 0..held {
         rules.push(link(
             &format!("held.a{at}/to"),
@@ -109,20 +96,21 @@ async fn costs<S: PeerSpace>(
             0 => assert!(kept.is_none(), "a commit of facts asks about no rule"),
             1 => assert_eq!(kept, Some(1), "no rule held is read"),
             2 => assert_eq!(kept, Some(6), "the chain is read, and no other rule"),
-            _ => assert_eq!(kept, Some(held + 7), "every rule may be reached"),
+            _ => assert_eq!(kept, Some(2), "a read of any relation reaches no rule"),
         }
         fetched.push(Fetched {
             blocks: env.count("Hydrate"),
             bytes: env.fetched_bytes(),
         });
     }
-    let [fact, apart, chained, _, read] = fetched[..] else {
+    let [fact, apart, chained, any, read] = fetched[..] else {
         anyhow::bail!("five replicas");
     };
     Ok(Costs {
         fact,
         apart,
         chained,
+        any,
         read,
     })
 }
@@ -134,8 +122,8 @@ const DEEPER: u64 = 4;
 /// The first commit of a rule on a fresh replica fetches the keys it looks
 /// up beside what a commit of a fact does, over ten times the rules as
 /// well, one that reads any relation among them. One at the end of a chain
-/// fetches no more than the first read of that end. Only a rule reaching
-/// the one that reads any relation reads every rule.
+/// fetches no more than the first read of that end, and one that reaches the
+/// rule reading any relation reads that one alone.
 #[dialog_common::test]
 async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
     let mut beside = Vec::new();
@@ -153,7 +141,7 @@ async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
             costs.fact,
             costs.read
         );
-        beside.push(more(costs.apart));
+        beside.push(more(costs.apart).max(more(costs.any)));
     }
     assert!(
         beside[1] <= beside[0] + DEEPER,
