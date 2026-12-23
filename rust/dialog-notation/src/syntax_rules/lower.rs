@@ -810,6 +810,82 @@ struct Lowering {
     read: BTreeSet<String>,
     /// By the formula: the variables a premise that is no pattern names.
     bound: BTreeSet<String>,
+    /// By the formula: the variables the templates name.
+    templated: BTreeSet<String>,
+}
+
+/// `pattern` with `_` for each variable it names once that is not among
+/// `kept`: the matcher binds, and writes out, only what the rule reads.
+/// A variable named twice says that two parts are one, and stays. A set
+/// writes no `_` among its members, so a member of a set stays as well,
+/// but for the one after `...` where it stands last, which is left out:
+/// `...` alone is `... _`.
+fn pruned(pattern: &Syntax, kept: &BTreeSet<String>) -> Syntax {
+    let mut named = Vec::new();
+    pattern.variables(&mut named);
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in &named {
+        *uses.entry(name.as_str()).or_default() += 1;
+    }
+    let unread: BTreeSet<String> = uses
+        .into_iter()
+        .filter(|(name, uses)| *uses == 1 && !kept.contains(*name))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    blanked(pattern, &unread)
+}
+
+/// `node` with `_` for each variable among `unread` ([`pruned`]).
+fn blanked(node: &Syntax, unread: &BTreeSet<String>) -> Syntax {
+    match node {
+        Syntax::Variable(name) if unread.contains(name) => Syntax::Blank,
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(blanked(operator, unread)),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| blanked(item, unread))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), blanked(term, unread)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) if crate::select::is_set(node) => {
+            let mut members: Vec<Syntax> = Vec::with_capacity(entries.len());
+            for (at, (_, member)) in entries.iter().enumerate() {
+                let after_dots = at > 0 && dots(&entries[at - 1].1);
+                match member {
+                    Syntax::Variable(name) if unread.contains(name) => {
+                        if !(after_dots && at + 1 == entries.len()) {
+                            members.push(member.clone());
+                        }
+                    }
+                    Syntax::Variable(_) => members.push(member.clone()),
+                    other => members.push(blanked(other, unread)),
+                }
+            }
+            Syntax::Map(
+                members
+                    .into_iter()
+                    .map(|member| (Syntax::Reference(String::new()), member))
+                    .collect(),
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (blanked(key, unread), blanked(value, unread)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| blanked(item, unread)).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// The variables `node` names outside what it writes after a backtick.
@@ -862,8 +938,17 @@ impl Lowering {
                 unquoted(&member.form, &mut bound);
             }
         }
+        let mut templated: Vec<String> = Vec::new();
         for member in &rule.assert {
             unquoted(&member.form, &mut read);
+            if let Some(template) = member
+                .form
+                .operand()
+                .and_then(|operand| operand.items.get(1))
+                .and_then(held)
+            {
+                template.variables(&mut templated);
+            }
         }
         read.extend(
             patterned
@@ -892,15 +977,18 @@ impl Lowering {
             patterned: patterned.into_keys().collect(),
             read: read.into_iter().collect(),
             bound: bound.into_iter().collect(),
+            templated: templated.into_iter().collect(),
         }
     }
 
     /// By the formula: the premise asking the matcher for `pattern` of
     /// the value `of`, giving `is`.
-    fn asked(of: &Syntax, pattern: &Syntax, is: Syntax) -> Syntax {
+    fn asked(&self, of: &Syntax, pattern: &Syntax, is: Syntax) -> Syntax {
+        let kept: BTreeSet<String> = self.read.union(&self.templated).cloned().collect();
+        let pattern = pruned(pattern, &kept);
         phase::apply_parts(
             record(
-                vec![("of", of.clone()), ("pattern", written(pattern))],
+                vec![("of", of.clone()), ("pattern", written(&pattern))],
                 None,
             ),
             "syntax/match",
@@ -1027,7 +1115,7 @@ impl Lowering {
                 });
                 let value = self.value_of(subject, &mut premises, folds);
                 let matched = self.fresh("match");
-                premises.push(Self::asked(&value, pattern, matched.clone()));
+                premises.push(self.asked(&value, pattern, matched.clone()));
                 if let Some(taken) = self.taken_out(pattern) {
                     premises.push(phase::apply_parts(matched.clone(), "=", taken));
                 }
@@ -1121,7 +1209,7 @@ impl Lowering {
                 let is = self.taken_out(pattern).unwrap_or(Syntax::Blank);
                 premises.push(phase::apply(
                     "unless",
-                    vec![Self::asked(&value, pattern, is)],
+                    vec![self.asked(&value, pattern, is)],
                 ));
                 continue;
             }

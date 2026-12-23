@@ -54,6 +54,72 @@ use crate::{Error, data};
 /// filled.
 pub const REFUSED: &str = "refused";
 
+/// What the two formulas were asked and what it took, since the
+/// process started or [`Spent::reset`]: for measuring, read by tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// How often `syntax/match` was asked.
+    pub matches: u64,
+    /// The rows it gave.
+    pub rows: u64,
+    /// Reading the forms' values into trees, in nanoseconds.
+    pub reading: u64,
+    /// Matching, in nanoseconds.
+    pub matching: u64,
+    /// Writing what was bound as records, in nanoseconds.
+    pub recording: u64,
+    /// How often `syntax/fill` was asked.
+    pub fills: u64,
+    /// Reading what a template is filled with, in nanoseconds.
+    pub binding: u64,
+    /// Filling, in nanoseconds.
+    pub filling: u64,
+    /// Writing the filled forms as values, in nanoseconds.
+    pub writing: u64,
+}
+
+static SPENT: Mutex<Spent> = Mutex::new(Spent {
+    matches: 0,
+    rows: 0,
+    reading: 0,
+    matching: 0,
+    recording: 0,
+    fills: 0,
+    binding: 0,
+    filling: 0,
+    writing: 0,
+});
+
+impl Spent {
+    /// What was spent so far.
+    pub fn so_far() -> Spent {
+        *SPENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Start counting from nothing.
+    pub fn reset() {
+        *SPENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Spent::default();
+    }
+}
+
+/// Add to what was spent.
+fn spend(add: impl FnOnce(&mut Spent)) {
+    add(&mut SPENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()));
+}
+
+/// What `run` gives, and how long it took, in nanoseconds.
+fn timed<T>(run: impl FnOnce() -> T) -> (T, u64) {
+    let started = web_time::Instant::now();
+    let made = run();
+    (made, started.elapsed().as_nanos() as u64)
+}
+
 /// Hold the notation's code for `syntax/match` and `syntax/fill` in
 /// `env`, the environment queries run in.
 pub fn supply(env: &(impl dialog_common::Holds + ?Sized)) {
@@ -111,6 +177,31 @@ fn gave_up(formula: &str, reason: impl std::fmt::Display) -> EvaluationError {
 #[derive(Debug, Default)]
 pub struct Match {
     patterns: Read,
+    /// The trees of the forms asked about, by their values: the rules
+    /// of one word each ask about the same form.
+    forms: Mutex<std::collections::HashMap<Value, Arc<Syntax>>>,
+}
+
+/// How many forms' trees [`Match`] keeps before it starts over.
+const FORMS: usize = 4096;
+
+impl Match {
+    /// The tree `value` keeps, read once.
+    fn form(&self, value: &Value) -> Result<Arc<Syntax>, Error> {
+        let mut forms = self
+            .forms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(tree) = forms.get(value) {
+            return Ok(tree.clone());
+        }
+        let tree = Arc::new(form(value)?);
+        if forms.len() >= FORMS {
+            forms.clear();
+        }
+        forms.insert(value.clone(), tree.clone());
+        Ok(tree)
+    }
 }
 
 impl SyntaxMatch for Match {
@@ -120,10 +211,12 @@ impl SyntaxMatch for Match {
             .tree(pattern)
             .map_err(|error| gave_up(MATCH, format!("the pattern is no form: {error}")))?;
         // A value that is no form is matched by no pattern.
-        let Ok(tree) = form(tree) else {
+        let (tree, reading) = timed(|| self.form(tree));
+        let Ok(tree) = tree else {
             return Ok(Vec::new());
         };
-        let (found, _) = bounded(FORM_WORK, 0, || every(&tree, &pattern, Order::Ranked));
+        let ((found, _), matching) =
+            timed(|| bounded(FORM_WORK, 0, || every(&tree, &pattern, Order::Ranked)));
         let found = found.map_err(|why| {
             gave_up(
                 MATCH,
@@ -139,10 +232,20 @@ impl SyntaxMatch for Match {
                 },
             )
         })?;
-        found
-            .iter()
-            .map(|bindings| record(bindings).map_err(|error| gave_up(MATCH, error)))
-            .collect()
+        let (records, recording) = timed(|| {
+            found
+                .iter()
+                .map(|bindings| record(bindings).map_err(|error| gave_up(MATCH, error)))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        spend(|spent| {
+            spent.matches += 1;
+            spent.rows += found.len() as u64;
+            spent.reading += reading;
+            spent.matching += matching;
+            spent.recording += recording;
+        });
+        records
     }
 }
 
@@ -188,7 +291,9 @@ impl SyntaxFill for Fill {
             .templates
             .tree(template)
             .map_err(|error| gave_up(FILL, format!("the template is no form: {error}")))?;
-        let made = bindings(with, &template).and_then(|bindings| {
+        let (bound, binding) = timed(|| bindings(with, &template));
+        let (mut filling, mut writing) = (0, 0);
+        let made = bound.and_then(|bindings| {
             // A variable the template alone names is renamed by what it
             // is filled with, so that two forms' are two variables.
             let tag: String = with
@@ -198,15 +303,28 @@ impl SyntaxFill for Fill {
                 .take(5)
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
-            let (made, ran_out) = bounded(FORM_WORK, 0, || {
-                fill_in(&template, &bindings, &tag, Order::Ranked)
+            let ((made, ran_out), took) = timed(|| {
+                bounded(FORM_WORK, 0, || {
+                    fill_in(&template, &bindings, &tag, Order::Ranked)
+                })
             });
+            filling = took;
             match ran_out {
                 true => Err(Error::Refused(format!(
                     "filling {template} took more than the work one form is given"
                 ))),
-                false => made?.value(),
+                false => {
+                    let (value, took) = timed(|| made.and_then(|made| made.value()));
+                    writing = took;
+                    value
+                }
             }
+        });
+        spend(|spent| {
+            spent.fills += 1;
+            spent.binding += binding;
+            spent.filling += filling;
+            spent.writing += writing;
         });
         let refused = |error: Error| -> Result<Value, Error> {
             data::map([

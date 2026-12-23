@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::phase::{self, Rule};
-use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, Way, lower};
+use dialog_notation::syntax_rules::formula::Spent;
+use dialog_notation::syntax_rules::{Expanded, Outcome, Rules, Way, lower, lower_by};
 use dialog_notation::{Analyzer, Error, Step, Syntax, check, read};
 use dialog_peer::helpers::test_session_with_peer;
 
@@ -778,7 +779,8 @@ fn counts() -> Vec<usize> {
     }
 }
 
-/// What the slice costs beside today's expander, printed and not
+/// What the slice costs beside today's expander, by each way of
+/// lowering a pattern (`way=patterns`, `way=formula`), printed and not
 /// asserted: the rules read once, then 1, 10, 100 and 1000 distinct
 /// `app/do` forms through the driver, whole and stage by stage, and
 /// through today's expander with the fixture's rules. Reading the text
@@ -787,130 +789,165 @@ fn counts() -> Vec<usize> {
 async fn it_reports_what_the_slice_costs() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let text = do_rules(false);
+    for way in Way::ALL {
+        let w = way.word();
 
-    // Once a text of rules: lowering alone, and reading whole, which is
-    // parsing, lowering, checking and compiling the lowered rules and
-    // the queries.
-    let written: Vec<Syntax> = DO_RULES
-        .iter()
-        .map(|rule| tree(rule))
-        .collect::<Result<_>>()?;
-    let (mut lowering, mut reading, mut defining) = (Vec::new(), Vec::new(), Vec::new());
-    for _ in 0..5 {
-        let started = Instant::now();
-        for rule in &written {
-            lower(rule)?;
-        }
-        lowering.push(started.elapsed());
-        let started = Instant::now();
-        Rules::read(&text)?;
-        reading.push(started.elapsed());
-        let started = Instant::now();
-        expander()?;
-        defining.push(started.elapsed());
-    }
-    let rules = Rules::read(&text)?;
-    let lowered: usize = rules.lowered().iter().map(|rule| rule.rules.len()).sum();
-    println!(
-        "SLICE once lower rules={} lowered={lowered} {}",
-        DO_RULES.len(),
-        spread(&mut lowering)
-    );
-    println!(
-        "SLICE once read_rules (parse, lower, check, compile) rules={} lowered={lowered} {}",
-        DO_RULES.len(),
-        spread(&mut reading)
-    );
-    println!(
-        "SLICE once todays_expander (prelude and the fixture's rules defined) {}",
-        spread(&mut defining)
-    );
-
-    let todays_rules = expander()?;
-    for count in counts() {
-        let runs = if count >= 1000 { 3 } else { 5 };
-        let forms: Vec<Vec<Syntax>> = (0..=runs)
-            .map(|run| (0..count).map(|at| tree(&nth(run, at))).collect())
+        // Once a text of rules: lowering alone, and reading whole, which is
+        // parsing, lowering, checking and compiling the lowered rules and
+        // the queries.
+        let written: Vec<Syntax> = DO_RULES
+            .iter()
+            .map(|rule| tree(rule))
             .collect::<Result<_>>()?;
-
-        // A run of forms no timed run holds, to warm both sides.
-        rules.expand(&forms[0], &operator).await?;
-        for form in &forms[0] {
-            todays(&todays_rules, form)?;
-        }
-
-        let mut whole = Vec::new();
-        let mut today = Vec::new();
-        let (mut held, mut stored, mut asked, mut concluded) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut answers = 0;
-        for forms in &forms[1..] {
+        let (mut lowering, mut reading, mut defining) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..5 {
             let started = Instant::now();
-            for form in forms {
+            for rule in &written {
+                lower_by(rule, way)?;
+            }
+            lowering.push(started.elapsed());
+            let started = Instant::now();
+            Rules::read_by(&text, way)?;
+            reading.push(started.elapsed());
+            let started = Instant::now();
+            expander()?;
+            defining.push(started.elapsed());
+        }
+        let rules = Rules::read_by(&text, way)?;
+        let lowered: usize = rules.lowered().iter().map(|rule| rule.rules.len()).sum();
+        println!(
+            "SLICE way={w} once lower rules={} lowered={lowered} {}",
+            DO_RULES.len(),
+            spread(&mut lowering)
+        );
+        println!(
+            "SLICE way={w} once read_rules (parse, lower, check, compile) rules={} lowered={lowered} {}",
+            DO_RULES.len(),
+            spread(&mut reading)
+        );
+        println!(
+            "SLICE way={w} once todays_expander (prelude and the fixture's rules defined) {}",
+            spread(&mut defining)
+        );
+
+        let todays_rules = expander()?;
+        for count in counts() {
+            let runs = if count >= 1000 { 3 } else { 5 };
+            let forms: Vec<Vec<Syntax>> = (0..=runs)
+                .map(|run| (0..count).map(|at| tree(&nth(run, at))).collect())
+                .collect::<Result<_>>()?;
+
+            // A run of forms no timed run holds, to warm both sides.
+            rules.expand(&forms[0], &operator).await?;
+            for form in &forms[0] {
                 todays(&todays_rules, form)?;
             }
-            today.push(started.elapsed());
 
-            let started = Instant::now();
-            let expanded = rules.expand(forms, &operator).await?;
-            whole.push(started.elapsed());
-            for (form, expanded) in forms.iter().zip(expanded) {
-                let expanded = expanded?;
-                let [made] = expanded.forms.as_slice() else {
-                    bail!("{form} came to {} forms", expanded.forms.len());
-                };
-                anyhow::ensure!(made.applies() == Some("induce"), "{made}");
-            }
+            let mut whole = Vec::new();
+            let mut today = Vec::new();
+            let (mut held, mut stored, mut asked, mut concluded) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut answers = 0;
+            let mut spent = Spent::default();
+            for forms in &forms[1..] {
+                let started = Instant::now();
+                for form in forms {
+                    todays(&todays_rules, form)?;
+                }
+                today.push(started.elapsed());
 
-            // The same round, stage by stage.
-            let asking: Vec<&Syntax> = forms.iter().collect();
-            let started = Instant::now();
-            let facts = rules.held(&asking)?;
-            held.push(started.elapsed());
-            let started = Instant::now();
-            let (memory, entities) = rules.stored(facts)?;
-            stored.push(started.elapsed());
-            let started = Instant::now();
-            let answered = rules.asked(&memory, &operator).await?;
-            asked.push(started.elapsed());
-            answers = answered.len();
-            let started = Instant::now();
-            let outcomes = rules.concluded(&asking, &entities, answered);
-            concluded.push(started.elapsed());
-            anyhow::ensure!(
+                let started = Instant::now();
+                let expanded = rules.expand(forms, &operator).await?;
+                whole.push(started.elapsed());
+                for (form, expanded) in forms.iter().zip(expanded) {
+                    let expanded = expanded?;
+                    let [made] = expanded.forms.as_slice() else {
+                        bail!("{form} came to {} forms", expanded.forms.len());
+                    };
+                    anyhow::ensure!(made.applies() == Some("induce"), "{made}");
+                }
+
+                // The same round, stage by stage.
+                let asking: Vec<&Syntax> = forms.iter().collect();
+                let started = Instant::now();
+                let facts = rules.held(&asking)?;
+                held.push(started.elapsed());
+                let started = Instant::now();
+                let (memory, entities) = rules.stored(facts)?;
+                stored.push(started.elapsed());
+                Spent::reset();
+                let started = Instant::now();
+                let answered = rules.asked(&memory, &operator).await?;
+                asked.push(started.elapsed());
+                spent = Spent::so_far();
+                answers = answered.len();
+                let started = Instant::now();
+                let outcomes = rules.concluded(&asking, &entities, answered);
+                concluded.push(started.elapsed());
+                anyhow::ensure!(
                 outcomes.iter().all(
                     |(outcome, _)| matches!(outcome, Outcome::Results(forms) if forms.len() == 1)
                 ),
                 "every form has one result"
             );
-        }
-        // One form checked against today's result, as the tests above
-        // compare them.
-        let made = rules.expand(&forms[1][..1], &operator).await?.remove(0)?;
-        assert_eq!(
-            normal(&made.forms[0])?,
-            normal(&todays(&todays_rules, &forms[1][0])?)?
-        );
+            }
+            // One form checked against today's result, as the tests above
+            // compare them.
+            let made = rules.expand(&forms[1][..1], &operator).await?.remove(0)?;
+            assert_eq!(
+                normal(&made.forms[0])?,
+                normal(&todays(&todays_rules, &forms[1][0])?)?
+            );
 
-        println!("SLICE n={count} driver_whole {}", spread(&mut whole));
-        println!("SLICE n={count} todays_expander {}", spread(&mut today));
-        println!(
-            "SLICE n={count} stage values_and_entities {}",
-            spread(&mut held)
-        );
-        println!("SLICE n={count} stage storing {}", spread(&mut stored));
-        println!(
-            "SLICE n={count} stage queries (one a relation, answers={answers}) {}",
-            spread(&mut asked)
-        );
-        println!("SLICE n={count} stage decoding {}", spread(&mut concluded));
-        let median = |times: &[Duration]| times[times.len() / 2];
-        println!(
-            "SLICE n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
-            median(&whole).as_secs_f64() * 1e6 / count as f64,
-            median(&today).as_secs_f64() * 1e6 / count as f64,
-            median(&whole).as_secs_f64() / median(&today).as_secs_f64()
-        );
+            println!(
+                "SLICE way={w} n={count} driver_whole {}",
+                spread(&mut whole)
+            );
+            println!(
+                "SLICE way={w} n={count} todays_expander {}",
+                spread(&mut today)
+            );
+            println!(
+                "SLICE way={w} n={count} stage values_and_entities {}",
+                spread(&mut held)
+            );
+            println!(
+                "SLICE way={w} n={count} stage storing {}",
+                spread(&mut stored)
+            );
+            println!(
+                "SLICE way={w} n={count} stage queries (one a relation, answers={answers}) {}",
+                spread(&mut asked)
+            );
+            println!(
+                "SLICE way={w} n={count} stage decoding {}",
+                spread(&mut concluded)
+            );
+            // Inside the queries of the last run: what the notation's
+            // two formulas were asked and took. Other tests of this
+            // binary run beside this one, so run it alone for these.
+            println!(
+                "SLICE way={w} n={count} inside_queries match_calls={} match_rows={} \
+                 fill_calls={} read_form_ms={} match_ms={} record_ms={} read_bindings_ms={} \
+                 fill_ms={} write_ms={}",
+                spent.matches,
+                spent.rows,
+                spent.fills,
+                ms(Duration::from_nanos(spent.reading)),
+                ms(Duration::from_nanos(spent.matching)),
+                ms(Duration::from_nanos(spent.recording)),
+                ms(Duration::from_nanos(spent.binding)),
+                ms(Duration::from_nanos(spent.filling)),
+                ms(Duration::from_nanos(spent.writing)),
+            );
+            let median = |times: &[Duration]| times[times.len() / 2];
+            println!(
+                "SLICE way={w} n={count} per_form_us driver={:.1} todays_expander={:.1} ratio={:.1}",
+                median(&whole).as_secs_f64() * 1e6 / count as f64,
+                median(&today).as_secs_f64() * 1e6 / count as f64,
+                median(&whole).as_secs_f64() / median(&today).as_secs_f64()
+            );
+        }
     }
     Ok(())
 }
