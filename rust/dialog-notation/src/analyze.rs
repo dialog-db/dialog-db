@@ -132,6 +132,12 @@ impl State {
             );
         }
         let mut primitives = Vec::new();
+        // Where each tree kept stands among `primitives`, by its number
+        // ([`crate::syntax::numbered`]), in the order kept: a rule given
+        // again is found among the few of its number, not by comparing
+        // it with every rule before it.
+        let mut numbered: std::collections::HashMap<u64, Vec<usize>> =
+            std::collections::HashMap::new();
         for (at, rules) in done {
             let folds = phased.folds.get(&at);
             for rule in rules {
@@ -141,8 +147,15 @@ impl State {
                 // fold's is laid over that select alone, and a repeat of
                 // the select is a repeat of its rule too.
                 let stored_fold = own_fold && !phased.laid.contains(&at);
-                match primitives.iter().position(|kept| *kept == rule) {
+                let number = crate::syntax::numbered(&rule);
+                let first = numbered.get(&number).and_then(|same| {
+                    same.iter()
+                        .copied()
+                        .find(|kept: &usize| primitives[*kept] == rule)
+                });
+                match first {
                     Some(first) if stored_fold && self.origin[first] != at => {
+                        numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }
@@ -153,6 +166,7 @@ impl State {
                         }
                     }
                     _ => {
+                        numbered.entry(number).or_default().push(primitives.len());
                         primitives.push(rule);
                         self.origin.push(at);
                     }

@@ -1,9 +1,7 @@
 //! The rules about syntax of a text, compiled, and the rounds that
 //! expand forms by them. See the [module](super).
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base58::ToBase58 as _;
@@ -21,7 +19,7 @@ use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
 use crate::phase::{self, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Syntax, tagged};
+use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, check, data};
 
 /// What to do about two rules that disagree about a form.
@@ -512,7 +510,7 @@ impl Rules {
                 .map_err(|error| refused("a fact of a form", error))
         };
         for (at, form) in forms.iter().enumerate() {
-            let same = seen.entry(hashed(form)).or_default();
+            let same = seen.entry(numbered(form)).or_default();
             if let Some(before) = same.iter().find(|before| forms[**before] == *form) {
                 held.forms
                     .entities
@@ -1887,40 +1885,4 @@ fn as_read_back(template: &Syntax) -> Syntax {
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_read_back).collect()),
         other => other.clone(),
     }
-}
-
-/// A number two trees that are the same have the same: what a form
-/// given twice is found by.
-fn hashed(form: &Syntax) -> u64 {
-    fn walk(node: &Syntax, state: &mut DefaultHasher) {
-        std::mem::discriminant(node).hash(state);
-        match node {
-            Syntax::Application(operator, operand) => {
-                walk(operator, state);
-                operand.items.len().hash(state);
-                operand.items.iter().for_each(|item| walk(item, state));
-                for (label, term) in &operand.terms {
-                    label.hash(state);
-                    walk(term, state);
-                }
-            }
-            Syntax::Variable(name) | Syntax::Reference(name) => name.hash(state),
-            Syntax::Blank => {}
-            Syntax::Constant(value) => value.hash(state),
-            Syntax::Map(entries) => {
-                entries.len().hash(state);
-                for (key, value) in entries {
-                    walk(key, state);
-                    walk(value, state);
-                }
-            }
-            Syntax::Tuple(items) => {
-                items.len().hash(state);
-                items.iter().for_each(|item| walk(item, state));
-            }
-        }
-    }
-    let mut state = DefaultHasher::new();
-    walk(form, &mut state);
-    state.finish()
 }
