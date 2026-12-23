@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
-Issue [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
+[#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
 
 A pull that merges compares both heads with the base they share, and loads a
 level of the trees at a time. It opened one root and loaded its children
