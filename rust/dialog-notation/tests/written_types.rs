@@ -67,7 +67,7 @@ fn rules(claims: &str, text: &str) -> Result<Result<Vec<String>, Option<Error>>>
 #[dialog_common::test]
 fn it_reads_the_claim_of_the_type_written() -> Result<()> {
     for (one, _) in TYPES {
-        for other in ["text", "boolean"] {
+        for (other, _) in TYPES {
             if one == other {
                 continue;
             }
@@ -103,7 +103,7 @@ fn it_reads_the_claim_of_the_type_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
     for (one, value) in TYPES {
-        for (other, beside) in [("text", "\"x\""), ("boolean", "false")] {
+        for (other, beside) in [("text", "\"x\""), ("any", "\"x\""), ("entity", "e:2")] {
             if one == other {
                 continue;
             }
