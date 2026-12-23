@@ -630,6 +630,7 @@ pub(crate) fn met(
 /// for by a number written out ([`written_in`]): each is met by what the row
 /// was read from ([`Answer::held`]) and holds that number, whatever type
 /// reads the row. Any other operand is met by what the row reads as.
+#[inline(always)]
 fn meet<'a>(
     answer: &'a Answer,
     input: &Match,

@@ -1618,11 +1618,11 @@ impl ConceptQuery {
             let stored_first = rules.plans_implicit();
             let holds = ConceptNarrowing::reads_stored(narrowing.as_deref());
             // One that is elected among, or picked from, keeps the number
-            // stored until the winner stands: it settles between two that
-            // the field's type reads as one.
-            let electing = ranking.is_some() || election.elects();
-            let held = holds
-                || (electing && declared.as_ref().is_some_and(matching::reads_several));
+            // stored until the winner stands, by which it ties. A type that
+            // reads each value as itself reads it at once.
+            let electing = (ranking.is_some() || election.elects())
+                && declared.as_ref().is_some_and(matching::reads_several);
+            let held = holds || electing;
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1887,7 +1887,7 @@ impl ConceptQuery {
                     }
                 }
                 if let Some(kind) = &declared {
-                    candidates.retain_mut(|candidate| match holds || electing {
+                    candidates.retain_mut(|candidate| match held {
                         true => kind.reads(&candidate.value),
                         false => read_as(kind, &mut candidate.value),
                     });
@@ -1918,7 +1918,7 @@ impl ConceptQuery {
                     }
                 }
                 let mut survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking, declared.as_ref()),
+                    Some(ranking) => pick(candidates, ranking, declared.as_ref().filter(|_| held)),
                     None => elect(candidates, &election)?,
                 };
                 if electing
@@ -3316,9 +3316,9 @@ impl Election {
 }
 
 /// The candidate each entity's pick chooses among all of its
-/// candidates, in the order the entities were first seen. The candidates
-/// hold their numbers as stored, and `declared` is the type that reads them
-/// to be ranked.
+/// candidates, in the order the entities were first seen. Where they hold
+/// their numbers as stored, `declared` is the type that reads them to be
+/// ranked.
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
     let mut picked: Vec<Candidate> = Vec::new();
     let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
