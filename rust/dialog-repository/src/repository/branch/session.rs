@@ -31,7 +31,9 @@ use dialog_query::rule::statement::{Reach, on_entity};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use dialog_query::source::{
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -1281,6 +1283,18 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// The deductions the reads of this environment left out so far for
+    /// lying in no one layer.
+    pub(crate) fn unplaced(&self) -> impl Iterator<Item = Unplaced> {
+        self.shared
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unplaced(unplaced) => Some(unplaced),
+                _ => None,
+            })
+    }
+
     /// Report `skipped`, the rules a concept's rule set left out. A rule
     /// set, and what it leaves out, is kept under the rule facts of its
     /// layers, which hold no source map: a variable a reason names is
@@ -2030,12 +2044,14 @@ impl<'a> QueryEnv<'a> {
             // *beneath* it, never its own. Pushed only when it has rows,
             // for the same reason the per-query stream is below. An
             // overlay row is the newest fact of its cell: it stands past
-            // the edition the next commit mints, above every committed row
-            // and every staged write, so a cardinality-one read elects it,
-            // until the session takes it back.
+            // every edition a commit mints, above every committed row of
+            // every line and every staged write, so a cardinality-one read
+            // elects it, until the session takes it back. It stands there
+            // whatever is committed after it, so what a subscription keeps
+            // of it is not outdated by a commit.
+            //
             // The edition the next commit mints, found only for a read that
-            // meets an overlay or staged row: it reads the first line's
-            // revision.
+            // meets a staged row: it reads the first line's revision.
             let minted = Cell::new(None);
             let pending = || {
                 minted.get().unwrap_or_else(|| {
@@ -2044,23 +2060,9 @@ impl<'a> QueryEnv<'a> {
                     edition
                 })
             };
-            // Past every line's head, not only the first's: a join reads
-            // lines of different lengths, and an overlay row is newer than
-            // every committed row of every line it is read beside. Found
-            // only for a read that meets an overlay row, since it reads
-            // every line's revision.
             // One window for every in-memory store this read meets, so the
             // key range is built once, and not at all when they are empty.
             let window = Window::new(&input);
-            let mut session = None;
-            let newest = || {
-                self.sources
-                    .iter()
-                    .filter_map(|source| source.revision())
-                    .map(|revision| revision.edition.successor())
-                    .fold(pending(), |newest, edition| newest.max(edition))
-                    .successor()
-            };
             for (index, line) in format.lines.iter().enumerate() {
                 let Some(layer) = layer(&|| self.overlay_layer(index)) else {
                     continue;
@@ -2071,15 +2073,13 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 // Each row says which layer it lies in, unless it is the
                 // primary's, as a read binding `in` would name it.
                 let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
-                        .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
-                ));
+                let rows: FactStream<'a> =
+                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
+                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
+                    })));
                 sessions.push(filter_hidden(
                     rows,
                     line.staged.clone(),
@@ -2099,13 +2099,11 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
-                        .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
-                ));
+                let rows: FactStream<'a> =
+                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
+                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
+                    })));
                 // Filtered with what is staged for this layer alone: a
                 // retraction staged for the primary, or for another layer,
                 // leaves this layer's row, as its commit does.
@@ -2896,6 +2894,19 @@ impl Provider<AsideEpoch> for QueryEnv<'_> {
     }
 }
 
+impl Provider<LeaveOut> for QueryEnv<'_> {
+    /// Reports what a read left out for lying in no one layer
+    /// ([`Entry::Unplaced`]). Kept whether or not this environment's query
+    /// reports: a commit reads it back once its rules fired, and says it
+    /// as it says what else it set aside.
+    fn execute(&self, left_out: BTreeSet<Unplaced>) -> Resume<'_, ()> {
+        for unplaced in left_out {
+            self.shared.record(Entry::Unplaced(unplaced));
+        }
+        Resume::now(())
+    }
+}
+
 #[dialog_capability::provider]
 impl Provider<SetAside> for QueryEnv<'_> {
     /// Set aside a rule of the cycle `met` names, which a read went
@@ -3291,7 +3302,7 @@ impl QueryEnv<'_> {
     /// assembles afresh, to compare with what a cache served, without
     /// that work joining the demand or the reads of what is served.
     #[cfg(test)]
-    fn isolated(&self) -> Self {
+    pub(crate) fn isolated(&self) -> Self {
         let mut isolated = self.clone();
         isolated.demand = None;
         isolated.reporting = false;

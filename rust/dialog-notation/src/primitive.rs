@@ -218,8 +218,9 @@ pub struct Field {
     /// is: empty unless the term was written under `(:only …)`.
     pub only: Vec<String>,
     /// The layer, when the term was written on one: the entity of a
-    /// layer, `channel:` or `session:`, or a variable, which a read binds
-    /// to the layer each row is in and a write must have bound.
+    /// layer, `channel:` or `session:`, a variable, which a read binds
+    /// to the layer each row is in and a write must have bound, or a
+    /// blank, for a read of every layer.
     pub layer: Option<Term>,
     /// Where the field is every entry of a collection: the term its key
     /// stands under, and what a key is. Its attribute is then the
@@ -582,13 +583,13 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
 }
 
 /// The layer `at` names: a label, the entity of a layer a stack
-/// declares, or a variable.
+/// declares, a variable, or `_` for every layer.
 pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
     match term(at)? {
-        layer @ (Term::Entity(_) | Term::Variable(_)) => Ok(layer),
+        layer @ (Term::Entity(_) | Term::Variable(_) | Term::Blank) => Ok(layer),
         _ => Err(Error::Refused(format!(
             "{at} is not a layer: a layer is named by a label, `in: :session`, or a \
-             variable, `in: ?layer`"
+             variable, `in: ?layer`, and `_` is every layer"
         ))),
     }
 }
@@ -597,6 +598,7 @@ pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
 pub(crate) fn written_layer(layer: &Term) -> String {
     match layer {
         Term::Variable(name) => format!("?{name}"),
+        Term::Blank => "_".to_string(),
         Term::Entity(entity) => match entity.strip_suffix(':') {
             Some(word) if !word.contains(':') => format!(":{word}"),
             _ => entity.clone(),
