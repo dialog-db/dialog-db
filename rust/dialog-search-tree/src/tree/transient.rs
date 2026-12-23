@@ -26,8 +26,9 @@ use async_stream::try_stream;
 use dialog_capability::{Provider, Subject};
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
-use futures_util::StreamExt;
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
+use futures_util::{StreamExt, poll};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -40,7 +41,10 @@ use rkyv::{
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
+    mem,
     ops::{Bound, RangeBounds, RangeInclusive},
+    pin::Pin,
+    task::Poll,
 };
 
 /// How many of [`TransientTree::integrate`]'s changes are held in memory so
@@ -896,64 +900,18 @@ where
         Changes: Differential<Key, Value>,
         Value: PartialEq,
     {
+        let changes = changes.fuse();
         futures_util::pin_mut!(changes);
         let mut pending: VecDeque<Change<Key, Value>> = VecDeque::new();
-        let mut exhausted = false;
-        // How many of the pending changes the last opening covered: the
-        // next window opens when they have all been applied.
-        let mut opened = 0usize;
         loop {
-            while !exhausted && pending.len() < OPEN_LOOKAHEAD {
-                match changes.next().await {
-                    Some(change) => pending.push_back(change?),
-                    None => exhausted = true,
-                }
+            // The next window opens when every change of the last one has
+            // been applied.
+            if pending.is_empty() {
+                pending = self.open_window(changes.as_mut(), storage).await?;
             }
             let Some(change) = pending.pop_front() else {
                 break;
             };
-
-            // Open the window ahead of the changes in it: the nodes their
-            // descents are about to read go out together, rather than one
-            // round trip at a time as each change reaches its own. Which of
-            // them are already in memory is the environment's business, so
-            // every window is opened; a node the environment holds answers
-            // at once.
-            if opened == 0 {
-                // Widen the window until it names enough distinct stored
-                // nodes to be worth a round trip, the changes run out, or
-                // the window hits its ceiling. Nothing is read meanwhile,
-                // so the stops found so far stay valid and only the
-                // changes just pulled in need routing.
-                let mut stops: HashSet<Blake3Hash> = HashSet::new();
-                let mut routed = 0;
-                loop {
-                    for change in std::iter::once(&change).chain(pending.iter()).skip(routed) {
-                        if let Some(stop) = self.stored_on_path(change.key()) {
-                            stops.insert(stop);
-                        }
-                    }
-                    routed = pending.len() + 1;
-                    if stops.len() >= OPEN_WIDTH || exhausted || pending.len() >= OPEN_LOOKAHEAD_MAX
-                    {
-                        break;
-                    }
-                    let target = (pending.len() + OPEN_LOOKAHEAD).min(OPEN_LOOKAHEAD_MAX);
-                    while pending.len() < target {
-                        match changes.next().await {
-                            Some(change) => pending.push_back(change?),
-                            None => {
-                                exhausted = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                self.open_pending(std::iter::once(&change).chain(pending.iter()), storage)
-                    .await;
-                opened = pending.len() + 1;
-            }
-            opened -= 1;
 
             match change {
                 Change::Add(entry) => match self.get(&entry.key, storage).await? {
@@ -1005,6 +963,68 @@ where
         Ok(self)
     }
 
+    /// Take the next window of `changes`, and open it ahead of applying it:
+    /// the nodes its descents are about to read go out together, rather than
+    /// one round trip at a time as each change reaches its own. Which of
+    /// them are already in memory is the environment's business, so every
+    /// window is opened; a node the environment holds answers at once.
+    ///
+    /// The changes may have to be read for as well, as those of a comparison
+    /// of two trees are. The nodes of the changes that are here when that
+    /// first waits are asked for at once, beside the reads it waits for, and
+    /// neither waits for the other.
+    async fn open_window<Env, Changes>(
+        &self,
+        mut changes: Pin<&mut Changes>,
+        storage: &Env,
+    ) -> Result<VecDeque<Change<Key, Value>>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+    {
+        let mut window = Window::default();
+        let whole = loop {
+            if window.is_full() {
+                break true;
+            }
+            match poll!(changes.next()) {
+                Poll::Ready(Some(change)) => self.admit(&mut window, change?),
+                Poll::Ready(None) => break true,
+                Poll::Pending => break false,
+            }
+        };
+        if whole {
+            self.open_pending(window.changes.iter(), storage).await;
+            return Ok(window.changes);
+        }
+
+        let mut late = window.continued();
+        let rest = async {
+            while !late.is_full() {
+                match changes.next().await {
+                    Some(change) => self.admit(&mut late, change?),
+                    None => break,
+                }
+            }
+            self.open_pending(late.changes.iter(), storage).await;
+            Ok::<_, DialogSearchTreeError>(late.changes)
+        };
+        let (rest, ()) = join(rest, self.open_pending(window.changes.iter(), storage)).await;
+        window.changes.append(&mut rest?);
+        Ok(window.changes)
+    }
+
+    /// Add `change` to `window`, with the stored node its path stops at.
+    /// Nothing is applied while a window fills, so the stops stay valid.
+    fn admit(&self, window: &mut Window<Key, Value>, change: Change<Key, Value>) {
+        if let Some(stop) = self.stored_on_path(change.key()) {
+            window.stops.insert(stop);
+        }
+        window.changes.push_back(change);
+    }
+
     /// Open the nodes the pending changes' descents are about to read,
     /// each as soon as the read that names it lands.
     ///
@@ -1039,6 +1059,13 @@ where
     /// changes it hands over: enough that they name `OPEN_WIDTH` stored
     /// nodes, or all of them when the stream is short.
     ///
+    /// Under byte pacing a change that adds or removes a key in a piece of a
+    /// force-split run reads every other piece of the run, to check where its
+    /// cuts fall (see [`forced_run_quiet`]) or to merge it. So once the leaf
+    /// a path ends in shows that its change does, the pieces beside it are
+    /// queued too: the runs of changes that lie apart are read together and
+    /// not one after another.
+    ///
     /// Advisory: the reads are the environment's ordinary node reads, so an
     /// environment that keeps nodes has them when the `lift` that follows
     /// asks, and anything missing or failing is read again by the descent
@@ -1062,19 +1089,21 @@ where
             + ConditionalSync,
     {
         let (env, reading) = (storage, &self.reading);
-        let keys: Vec<&Key> = changes.map(Change::key).collect();
-        if keys.is_empty() {
+        let changes: Vec<&Change<Key, Value>> = changes.collect();
+        if changes.is_empty() {
             return;
         }
 
-        // The paths (by position in `keys`) stopped at each node not yet
+        // The paths (by position in `changes`) stopped at each node not yet
         // read, and the nodes waiting for a slot, in the order the paths
         // asked for them. A node is queued once however many paths stop
         // at it; the entry outlives the read so a path arriving while it
         // is in flight joins it instead of queueing it again.
         let mut stopped: HashMap<Blake3Hash, Vec<usize>> = HashMap::new();
         let mut queue: VecDeque<Blake3Hash> = VecDeque::new();
-        let mut depth = vec![0usize; keys.len()];
+        let mut depth = vec![0usize; changes.len()];
+        // The index each path went through last, and which child it took.
+        let mut above: Vec<Above<'_, Key, Value>> = Vec::with_capacity(changes.len());
         let stop_at = |at: usize,
                        hash: Blake3Hash,
                        stopped: &mut HashMap<Blake3Hash, Vec<usize>>,
@@ -1085,9 +1114,14 @@ where
             }
             waiting.push(at);
         };
-        for (at, key) in keys.iter().enumerate() {
-            if let Some(hash) = self.stored_on_path(key) {
-                stop_at(at, hash, &mut stopped, &mut queue);
+        for (at, change) in changes.iter().enumerate() {
+            let (hash, from) = match self.handed_over(change.key()) {
+                Some((hash, from)) => (Some(hash), from),
+                None => (None, Above::Nothing),
+            };
+            above.push(from);
+            if let Some(hash) = hash {
+                stop_at(at, hash.clone(), &mut stopped, &mut queue);
             }
         }
 
@@ -1117,21 +1151,40 @@ where
                 continue;
             };
             // A leaf ends every path that reached it: the descent reads
-            // nothing more there.
-            let crate::NodeBody::Index(index) = node.body() else {
-                continue;
+            // nothing more there but the rest of the run it is a piece of,
+            // for a change that adds or removes a key.
+            let index = match node.body() {
+                crate::NodeBody::Index(index) => index,
+                crate::NodeBody::Segment(leaf) => {
+                    let pieces = above[paths[0]].stored_pieces_beside(self.manifest.as_ref());
+                    if pieces.is_empty() {
+                        continue;
+                    }
+                    let reshapes = |at: &usize| {
+                        let held = leaf.find::<Key>(changes[*at].key().as_ref());
+                        match changes[*at] {
+                            Change::Add(_) => matches!(held, Ok(None)),
+                            Change::Remove(_) => matches!(held, Ok(Some(_))),
+                        }
+                    };
+                    if paths.iter().any(reshapes) {
+                        queue.extend(pieces);
+                    }
+                    continue;
+                }
             };
             for at in paths {
                 depth[at] += 1;
                 if depth[at] >= OPEN_LEVELS {
                     continue;
                 }
-                let Ok(child) = index.route(keys[at].as_ref()) else {
+                let Ok(child) = index.route(changes[at].key().as_ref()) else {
                     continue;
                 };
                 let Ok(next) = index.hash_at(child) else {
                     continue;
                 };
+                above[at] = Above::Stored(node.clone(), child);
                 stop_at(at, next.clone(), &mut stopped, &mut queue);
             }
         }
@@ -1145,10 +1198,15 @@ where
     /// (`child_for`) and reads no storage, so it can never name a node the
     /// descent would not read.
     fn stored_on_path(&self, key: &Key) -> Option<Blake3Hash> {
+        self.handed_over(key).map(|(hash, _)| hash.clone())
+    }
+
+    /// That node, with the index of the spine that hands the path to it.
+    fn handed_over(&self, key: &Key) -> Option<(&Blake3Hash, Above<'_, Key, Value>)> {
         let mut node = match &self.root {
             // An empty tree has no node to descend into.
             TransientRoot::Empty => return None,
-            TransientRoot::Unloaded(hash) => return Some(hash.clone()),
+            TransientRoot::Unloaded(hash) => return Some((hash, Above::Nothing)),
             TransientRoot::Loaded(node) => node,
         };
 
@@ -1157,7 +1215,9 @@ where
                 TransientNode::Index(index) => {
                     let at = child_for::<Key, Value>(&index.children, key).ok()?;
                     match &index.children[at] {
-                        Node::Persistent(link) => return Some(link.node.clone()),
+                        Node::Persistent(link) => {
+                            return Some((&link.node, Above::Spine(&index.children, at)));
+                        }
                         Node::Transient(child) => node = child,
                     }
                 }
@@ -2753,10 +2813,8 @@ where
                 .collect()
         };
 
-        for member in lo..=hi {
-            let parent = follow(root, &parent_path)?.as_index_mut()?;
-            lift(&mut parent.children[member], env, reading).await?;
-        }
+        let parent = follow(root, &parent_path)?.as_index_mut()?;
+        lift_all(&mut parent.children[lo..=hi], env, reading).await?;
 
         let parent = follow(root, &parent_path)?.as_index_mut()?;
         let pending = parent.novelty.take_all::<Key>()?;
@@ -3407,13 +3465,23 @@ where
     // answers from what it keeps, when it keeps nodes) and take the summary
     // each node holds, or summarize it and keep the summary with the node,
     // so a piece is streamed only on its first touch per content change
-    // for as long as the environment holds the node.
+    // for as long as the environment holds the node. The verdict needs every
+    // piece, so they are read together: a run costs one round trip and not
+    // one a piece.
+    let stored = join_all(pieces.iter().filter_map(|pending| match pending {
+        Pending::Ready(_) => None,
+        Pending::Fetch(link) => Some(reading.node(env, &link.node)),
+    }))
+    .await;
+    let mut stored = stored.into_iter();
     let mut summaries: Vec<Arc<PieceSummary>> = Vec::with_capacity(pieces.len());
     for pending in pieces {
         summaries.push(match pending {
             Pending::Ready(summary) => summary,
             Pending::Fetch(link) => {
-                let persistent = reading.node(env, &link.node).await?;
+                let persistent: PersistentNode<Key, Value> = stored.next().ok_or_else(|| {
+                    DialogSearchTreeError::Node("A piece of the run was not read".into())
+                })??;
                 if let Some(summary) = persistent.summary(manifest) {
                     summary
                 } else {
@@ -3648,10 +3716,8 @@ where
             });
         }
     }
-    for member in lo..=hi {
-        let parent = follow(root, &parent_path)?.as_index_mut()?;
-        lift(&mut parent.children[member], env, reading).await?;
-    }
+    let parent = follow(root, &parent_path)?.as_index_mut()?;
+    lift_all(&mut parent.children[lo..=hi], env, reading).await?;
 
     // Merge the pieces into one segment carrying the stretch's left
     // separator. The parent's buffered ops are grouped by link boundaries,
@@ -3831,6 +3897,31 @@ where
         *node = TransientNode::open(&persistent, separator)?.into();
     }
     Ok(())
+}
+
+/// [`lift`]s every one of `nodes`, reading the stored ones together: each is
+/// needed, so a run of them costs one round trip and not one a node. Where
+/// several fail, the error is that of the first node, not of the first to
+/// answer.
+async fn lift_all<Key, Value, Env>(
+    nodes: &mut [Node<Key, Value>],
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    join_all(nodes.iter_mut().map(|node| lift(node, env, reading)))
+        .await
+        .into_iter()
+        .collect()
 }
 
 /// Lifts the left spine of the subtree immediately to the right of `path`, so a
@@ -4183,6 +4274,126 @@ fn land<Key, Value>(
         }
         true
     });
+}
+
+/// The changes an integration opens the nodes of together.
+struct Window<Key, Value> {
+    changes: VecDeque<Change<Key, Value>>,
+    /// How many changes of the window were taken before these.
+    before: usize,
+    /// The stored nodes the paths of the window's changes stop at.
+    stops: HashSet<Blake3Hash>,
+}
+
+impl<Key, Value> Default for Window<Key, Value> {
+    fn default() -> Self {
+        Self {
+            changes: VecDeque::new(),
+            before: 0,
+            stops: HashSet::new(),
+        }
+    }
+}
+
+impl<Key, Value> Window<Key, Value> {
+    /// Whether the window names enough distinct stored nodes to be worth a
+    /// round trip, or has reached its ceiling. It is widened by
+    /// [`OPEN_LOOKAHEAD`] changes at a time until it does.
+    fn is_full(&self) -> bool {
+        let taken = self.before + self.changes.len();
+        taken >= OPEN_LOOKAHEAD_MAX
+            || taken > 0 && taken.is_multiple_of(OPEN_LOOKAHEAD) && self.stops.len() >= OPEN_WIDTH
+    }
+
+    /// The window that takes what this one has not.
+    fn continued(&mut self) -> Self {
+        Self {
+            changes: VecDeque::new(),
+            before: self.before + self.changes.len(),
+            stops: mem::take(&mut self.stops),
+        }
+    }
+}
+
+/// The index a path went through last, and which of its children the path
+/// took.
+enum Above<'a, Key, Value> {
+    /// None: the path is at the root.
+    Nothing,
+    /// One the batch holds in memory, by its children.
+    Spine(&'a [Node<Key, Value>], usize),
+    /// A stored one.
+    Stored(PersistentNode<Key, Value>, usize),
+}
+
+impl<Key, Value> Above<'_, Key, Value>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+{
+    /// The stored pieces beside the child the path took, where that child
+    /// is a piece of a force-split run. None where it is not, or where the
+    /// index does not read, which the descent reports. `manifest` is the
+    /// batch's, which a stored index carries itself.
+    fn stored_pieces_beside(&self, manifest: Option<&Manifest>) -> Vec<Blake3Hash> {
+        let bound = |manifest: &Manifest| match manifest.max_segment {
+            0 => None,
+            _ => Some(manifest.max_separator as usize),
+        };
+        match self {
+            Above::Nothing => Vec::new(),
+            Above::Spine(children, at) => {
+                let Some(bound) = manifest.and_then(bound) else {
+                    return Vec::new();
+                };
+                let forced = |at: usize| {
+                    children[at]
+                        .separator()
+                        .is_ok_and(|separator| separator.len() > bound)
+                };
+                let (lo, hi) = forced_run_around(*at, children.len(), forced);
+                (lo..=hi)
+                    .filter(|piece| piece != at)
+                    .filter_map(|piece| match &children[piece] {
+                        Node::Persistent(link) => Some(link.node.clone()),
+                        Node::Transient(_) => None,
+                    })
+                    .collect()
+            }
+            Above::Stored(node, at) => {
+                let (Ok(index), Ok(manifest)) = (node.as_index(), node.manifest()) else {
+                    return Vec::new();
+                };
+                let Some(bound) = bound(&manifest) else {
+                    return Vec::new();
+                };
+                let forced = |at: usize| index.separator_len(at).is_ok_and(|len| len > bound);
+                let (lo, hi) = forced_run_around(*at, index.len(), forced);
+                (lo..=hi)
+                    .filter(|piece| piece != at)
+                    .filter_map(|piece| index.hash_at(piece).ok().cloned())
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The children of an index around the one at `at`, both ends included,
+/// that a force-split run joins: neighbors joined where the later one's
+/// separator is a `forced` one. Of `at` alone where it is no piece of a run.
+fn forced_run_around(at: usize, len: usize, forced: impl Fn(usize) -> bool) -> (usize, usize) {
+    let mut lo = at;
+    while lo > 0 && forced(lo) {
+        lo -= 1;
+    }
+    let mut hi = at;
+    while hi + 1 < len && forced(hi + 1) {
+        hi += 1;
+    }
+    (lo, hi)
 }
 
 /// The children `lo..=hi` of the leaf's parent that make up the
@@ -5357,10 +5568,8 @@ where
         + Provider<Preload<PersistentNode<Key, Value>>>
         + ConditionalSync,
 {
-    for member in lo..=hi {
-        let parent = follow(root, parent_path)?.as_index_mut()?;
-        lift(&mut parent.children[member], env, reading).await?;
-    }
+    let parent = follow(root, parent_path)?.as_index_mut()?;
+    lift_all(&mut parent.children[lo..=hi], env, reading).await?;
     let parent = follow(root, parent_path)?.as_index_mut()?;
     let pending = parent.novelty.take_all::<Key>()?;
     let members: Vec<Node<Key, Value>> = parent
@@ -13496,13 +13705,19 @@ mod buffer_edit_interaction_tests {
 /// grows with the edits on it.
 #[cfg(test)]
 mod replay_tests {
-    use anyhow::Result;
+    use std::collections::HashSet;
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    use anyhow::{Context as _, Result};
     use dialog_common::Blake3Hash;
+    use futures_util::{StreamExt as _, stream};
 
     use super::run_work;
-    use crate::helpers::Blocks;
+    use crate::helpers::{Blocks, Holding, ObservingBlocks};
     use crate::{
-        Delta, Manifest, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, TransientTree,
+        Change, Delta, DialogSearchTreeError, Entry, Manifest, NoveltyEntry, NoveltyOp,
+        PersistentNode, PersistentTree, TransientTree,
     };
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -14027,6 +14242,199 @@ mod replay_tests {
         let single_work = count(before);
         assert_eq!(batched, single, "{n} edits on one run");
         Ok((batch_work, single_work))
+    }
+
+    /// A tree of two force-split runs of 600 entries, clusters 1 and 2 of
+    /// band 1, with natural keys between and after them, and the pieces of
+    /// each run in key order. A piece's first key says which run it is of.
+    async fn two_runs(storage: &ObservingBlocks) -> Result<(Tree, [Vec<Blake3Hash>; 2])> {
+        let manifest = Manifest {
+            max_separator: 8,
+            max_segment: 2048,
+            ..Manifest::default()
+        };
+        let mut ops = Vec::new();
+        for cluster in [1, 2] {
+            ops.extend((0..600u32).map(|n| assert_op(key(1, cluster, n * 2), 24)));
+        }
+        ops.extend((0..600u32).map(|n| assert_op(key(3, n * 2, 0), 24)));
+        let mut delta = Delta::zero();
+        let tree = TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest)
+            .replay(ops, storage)
+            .await?
+            .persist(&mut delta)?;
+        storage.flush(&mut delta);
+
+        let levels = storage
+            .levels_of::<TreeKey, Vec<u8>>(tree.root().clone())
+            .await?;
+        let mut runs = [Vec::new(), Vec::new()];
+        for leaf in levels.last().context("the tree has leaves")? {
+            let block = storage.get(leaf).context("the leaf is stored")?;
+            let node = PersistentNode::<TreeKey, Vec<u8>>::try_from(block)?;
+            let first = node.as_segment()?.first_key::<TreeKey>()?;
+            for (at, run) in runs.iter_mut().enumerate() {
+                if first[..4] == [1, 0, 0, at as u8 + 1] {
+                    run.push(leaf.clone());
+                }
+            }
+        }
+        assert!(
+            runs.iter().all(|run| run.len() > 3),
+            "each cluster is a run of several pieces: {runs:?}"
+        );
+        storage.reset();
+        Ok((tree, runs))
+    }
+
+    /// A key inside cluster `cluster` of [`two_runs`] that it does not hold.
+    fn unheld(cluster: u32) -> TreeKey {
+        key(1, cluster, 601)
+    }
+
+    fn add(key: TreeKey) -> Change<TreeKey, Vec<u8>> {
+        Change::Add(Entry::new(key, vec![7; 24]))
+    }
+
+    /// A key added to a run needs every piece of the run, and the pieces of
+    /// all the runs that a batch adds to are asked for together: a merge of
+    /// changes that lie apart costs the round trips of one, and not of each
+    /// in turn. Nothing is read that the edits alone do not read.
+    #[dialog_common::test]
+    async fn it_reads_the_runs_a_batch_adds_to_together() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [one, two]) = two_runs(&storage).await?;
+
+        let mut serial = HashSet::new();
+        for cluster in [1, 2] {
+            let cold = Holding::new(&storage);
+            tree.edit()
+                .insert(unheld(cluster), vec![7; 24], &cold)
+                .await?;
+            serial.extend(storage.read_log());
+            storage.reset();
+        }
+
+        // The pieces the two keys land in: writing a neighbor that is held
+        // reads those and no other. They are read together in any case.
+        let cold = Holding::new(&storage);
+        let changes = stream::iter([1, 2].map(|cluster| Ok(add(key(1, cluster, 600)))));
+        tree.edit().integrate(changes, &cold).await?;
+        let landing = storage.read_log();
+        storage.reset();
+
+        let cold = Holding::new(&storage);
+        let changes = stream::iter([1, 2].map(|cluster| Ok(add(unheld(cluster)))));
+        let merged = tree.edit().integrate(changes, &cold).await?;
+
+        let read: HashSet<_> = storage.read_log().into_iter().collect();
+        assert_eq!(
+            read.len(),
+            storage.read_log().len(),
+            "no node is read twice"
+        );
+        assert_eq!(read, serial, "the batch reads what its edits read");
+        assert!(
+            one.iter().chain(&two).all(|piece| read.contains(piece)),
+            "the edits read every piece of both runs"
+        );
+        let beside = |run: Vec<Blake3Hash>| -> Vec<_> {
+            run.into_iter()
+                .filter(|piece| !landing.contains(piece))
+                .collect()
+        };
+        let (one, two) = (beside(one), beside(two));
+        assert!(
+            storage.requested_before_level_completed(&one, &two)
+                && storage.requested_before_level_completed(&two, &one),
+            "the pieces beside those are in flight together, of both runs"
+        );
+        for cluster in [1, 2] {
+            assert_eq!(
+                merged.get(&unheld(cluster), &cold).await?,
+                Some(vec![7; 24])
+            );
+        }
+        Ok(())
+    }
+
+    /// A key that is there already changes no cut, so a batch that writes
+    /// one of a run reads the piece it is in and no other.
+    #[dialog_common::test]
+    async fn it_reads_one_piece_of_a_run_for_a_key_it_holds() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [one, two]) = two_runs(&storage).await?;
+        let cold = Holding::new(&storage);
+        let changes = stream::iter([Ok(add(key(1, 1, 600)))]);
+        tree.edit().integrate(changes, &cold).await?;
+        let read = storage.read_log();
+        let pieces = |run: &[Blake3Hash]| run.iter().filter(|at| read.contains(at)).count();
+        assert_eq!((pieces(&one), pieces(&two)), (1, 0));
+        Ok(())
+    }
+
+    /// Where several pieces of a run are missing, the edit fails with the
+    /// first of them, though they are read together.
+    #[dialog_common::test]
+    async fn it_fails_with_the_first_missing_piece_of_a_run() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [run, _]) = two_runs(&storage).await?;
+        let missing = [&run[0], &run[run.len() - 1]];
+        let partial = Blocks::new();
+        for level in storage
+            .levels_of::<TreeKey, Vec<u8>>(tree.root().clone())
+            .await?
+        {
+            for node in level.iter().filter(|node| !missing.contains(node)) {
+                partial.store(storage.get(node).context("the node is stored")?);
+            }
+        }
+        let changes = || stream::iter([Ok(add(unheld(1)))]);
+        let Err(DialogSearchTreeError::Node(error)) =
+            tree.edit().integrate(changes(), &partial).await
+        else {
+            panic!("an edit of a run that is not all there fails");
+        };
+        assert_eq!(error, format!("Block not found in storage: {}", missing[0]));
+        Ok(())
+    }
+
+    /// The changes to integrate may have to be read for, as those of a
+    /// comparison are. The nodes of the ones that are here are read
+    /// meanwhile, and not after the last has come.
+    #[dialog_common::test]
+    async fn it_opens_the_changes_that_are_here_while_it_waits_for_more() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [one, _]) = two_runs(&storage).await?;
+        let cold = Holding::new(&storage);
+
+        // The second change comes once every piece the first one needs has
+        // been asked for. The wait is bounded, so that a reader which waits
+        // for the change first fails and does not hang.
+        let mut waited = 0;
+        let second = poll_fn(|context| {
+            let read = storage.read_log();
+            if one.iter().all(|piece| read.contains(piece)) {
+                return Poll::Ready(Ok(add(unheld(2))));
+            }
+            waited += 1;
+            if waited > 10_000 {
+                return Poll::Ready(Err(DialogSearchTreeError::Operation(
+                    "nothing was read while a change was awaited".into(),
+                )));
+            }
+            context.waker().wake_by_ref();
+            Poll::Pending
+        });
+        let changes = stream::iter([Ok(add(unheld(1)))]).chain(stream::once(second));
+        let merged = tree.edit().integrate(changes, &cold).await?;
+        for cluster in [1, 2] {
+            assert_eq!(
+                merged.get(&unheld(cluster), &cold).await?,
+                Some(vec![7; 24])
+            );
+        }
+        Ok(())
     }
 
     /// Edits on one force-split run cost one merge and one re-cut of the

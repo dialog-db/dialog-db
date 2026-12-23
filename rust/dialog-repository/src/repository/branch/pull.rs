@@ -2,9 +2,11 @@ use dialog_corpus::history::{
     Record as HistoryRecord, RevisionRecord, TreeHistory, Version, novelty,
 };
 use std::collections::BTreeSet;
+use std::future::poll_fn;
 use std::mem;
 use std::sync::{Arc, Mutex};
 
+use async_stream::stream;
 use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
@@ -14,12 +16,14 @@ use dialog_corpus::Entity;
 use dialog_corpus::history::{Context, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{Datum, Key, State};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use futures_util::TryStreamExt as _;
+use dialog_search_tree::Differential;
 use futures_util::future::{Either, join_all};
+use futures_util::{StreamExt as _, TryStreamExt as _, pin_mut};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
@@ -1286,7 +1290,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 } else {
                     Either::Right(merge::screen_data(data_changes, their_context.clone()))
                 };
-                let screened = futures_util::StreamExt::chain(screened_history, screened_data);
+                let screened = followed_by(screened_history, screened_data);
 
                 let mut delta = ArchiveDelta::zero();
                 merged = Box::pin(merged.edit().integrate(screened, &tree_store))
@@ -1516,6 +1520,37 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
     }
 }
 
+/// The changes of `first` and then those of `second`, as chaining them
+/// gives, except that `second` starts to read while `first` waits: both are
+/// read to the end, so their first blocks share a round trip.
+///
+/// `second` is read up to its first change and no further before `first`
+/// is done, so no more than that one change is held.
+fn followed_by<'a>(
+    first: impl Differential<Key, State<Datum>> + 'a,
+    second: impl Differential<Key, State<Datum>> + 'a,
+) -> impl Differential<Key, State<Datum>> + 'a {
+    stream! {
+        let second = second.peekable();
+        pin_mut!(first, second);
+        let mut started = false;
+        while let Some(change) = poll_fn(|context| {
+            let change = first.as_mut().poll_next(context);
+            if change.is_pending() && !started {
+                started = second.as_mut().poll_peek(context).is_ready();
+            }
+            change
+        })
+        .await
+        {
+            yield change;
+        }
+        while let Some(change) = second.next().await {
+            yield change;
+        }
+    }
+}
+
 /// What [`integrate`] leaves: the merged tree, its new nodes in `delta`
 /// (persisted into it, not yet into the archive), and the merged head's
 /// causal context, the local context absorbing every revision the
@@ -1607,7 +1642,7 @@ where
     } else {
         Either::Right(merge::screen_data(observed_data, local_context.clone()))
     };
-    let screened = futures_util::StreamExt::chain(screened_history, screened_data);
+    let screened = followed_by(screened_history, screened_data);
 
     let mut delta = ArchiveDelta::zero();
     merged = Box::pin(merged.edit().integrate(screened, &tree_store))
