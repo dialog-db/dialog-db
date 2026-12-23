@@ -1935,9 +1935,9 @@ mod tests {
         Ok(())
     }
 
-    /// The tree gives `...` no meaning either: it is a name among the
-    /// parts, and what it is followed by is the part after it. The
-    /// analyzer reads the two as the parts not named.
+    /// Outside a backtick the tree gives `...` no meaning either: it is
+    /// a name among the parts, and what it is followed by is the part
+    /// after it. The analyzer reads the two as the parts not named.
     #[test]
     fn it_keeps_three_dots_as_a_name_among_the_parts() -> Result<(), Error> {
         let Syntax::Application(operator, operand) = one("(?name ?this label: _ ... ?fields)")

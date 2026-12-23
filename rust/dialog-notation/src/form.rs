@@ -1139,8 +1139,10 @@ mod tests {
         assert_eq!(rest[0].to_string(), "{:of ?t ... ?rest}");
     }
 
-    /// The reader gives `...` no meaning: it is a symbol, a part among
-    /// the parts of a list and a key among the keys of a struct.
+    /// Outside a backtick the reader gives `...` no meaning: it is a
+    /// symbol, a part among the parts of a list and a key among the keys
+    /// of a struct. After one it is read with the form after it
+    /// (`it_reads_the_dots_and_what_follows_as_one_node_after_a_backtick`).
     #[test]
     fn it_reads_three_dots_as_a_symbol() {
         let forms =
