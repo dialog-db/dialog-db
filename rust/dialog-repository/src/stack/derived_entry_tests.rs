@@ -19,6 +19,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
+use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -979,7 +980,7 @@ async fn answers<S: PeerSpace>(
     env: &Peer<S, Session>,
     (the, kind): (Json, &str),
     this: Entity,
-) -> std::result::Result<Vec<Value>, EvaluationError> {
+) -> StdResult<Vec<Value>, EvaluationError> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::from(this).into());
     terms.insert("tag".into(), Term::var("tag"));

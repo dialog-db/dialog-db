@@ -291,6 +291,9 @@ What this changes for you:
   is the newest, as it was where the store held one. Before, it landed: the
   second write was lost, so the rules seemed to settle. A replica that holds
   such rules commits as before, with a rule set aside.
+- Not fixed here (#1363): such rules never come to rest between two replicas,
+  as before in most cases, and now also where both start from the same value
+  and the rules arrive together.
 
 Why: a write must not be lost without an error, and a rule a peer wrote must
 not stop a replica from writing.

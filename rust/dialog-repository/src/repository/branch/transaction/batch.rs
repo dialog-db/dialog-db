@@ -2154,6 +2154,7 @@ pub(super) type Link = (
 /// the tree minted on a line named for the claims left beside
 /// ([`Durables::lineage`]), so whichever replica reads both merges them
 /// and keeps every write of each.
+#[allow(clippy::too_many_arguments)]
 async fn mint_durables<Env>(
     state: &Durables,
     durables: &[DurableLayer],

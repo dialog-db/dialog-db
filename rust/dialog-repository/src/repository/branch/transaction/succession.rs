@@ -724,26 +724,19 @@ async fn derived_candidates(
     derived: Derived,
 ) -> Result<Concluded, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let keys = Keys::of(the);
-    let own = derived.own.then(|| {
-        let relation = The::Relation(Relation::from(the.clone()));
-        (
-            keys.own,
-            relation.clone(),
-            relation_read(relation, None, of),
-        )
-    });
+    let own = derived
+        .own
+        .then(|| relation_read(The::Relation(Relation::from(the.clone())), None, of));
     let entries = match the.split() {
         Ok((domain, name)) if derived.entries => {
             let collection = The::collection(domain, Keyed::from(name.shape()));
             let key = the.name().to_string();
-            let read = relation_read(collection.clone(), Some(key), of);
-            Some((keys.entries, collection, read))
+            Some(relation_read(collection, Some(key), of))
         }
         _ => None,
     };
     let mut concluded = Concluded::default();
-    for (on, concludes, read) in own.into_iter().chain(entries) {
+    for read in own.into_iter().chain(entries) {
         let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
             .await
             .map_err(|error| failed(&error))?;
@@ -753,9 +746,13 @@ async fn derived_candidates(
         match candidates_of(view, &read).await? {
             Ok(candidates) => concluded.candidates.extend(candidates),
             Err(error) => {
-                let rules = match &on {
+                let Some((_, field)) = read.predicate.attribute_field() else {
+                    continue;
+                };
+                let concludes = field.the().clone();
+                let rules = match Reach::of(&concludes).on_entity() {
                     Some(on) => view
-                        .rules_deriving(on)
+                        .rules_deriving(&on)
                         .await
                         .map_err(|error| failed(&error))?,
                     None => Vec::new(),

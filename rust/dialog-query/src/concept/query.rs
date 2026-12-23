@@ -3169,26 +3169,27 @@ impl Election {
     /// it first; under one the newest.
     fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
         if !self.elects() {
-            let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
-            let mut chosen: Vec<Entry<T>> = Vec::new();
+            // Each distinct value's place in `chosen`, and how the
+            // candidate there stands.
+            let mut seen: HashMap<Vec<u8>, (usize, Option<Standing>)> = HashMap::new();
+            let mut chosen = Vec::new();
             for entry in entries {
-                let distinct = [encode_value(&entry.value)?, entry.identity.clone()].concat();
+                let distinct = [encode_value(&entry.value)?, entry.identity].concat();
                 match seen.entry(distinct) {
                     MapEntry::Vacant(vacant) => {
-                        vacant.insert(chosen.len());
-                        chosen.push(entry);
+                        vacant.insert((chosen.len(), entry.standing));
+                        chosen.push(entry.carrier);
                     }
-                    MapEntry::Occupied(held) => {
-                        let held = &mut chosen[*held.get()];
-                        if entry.standing > held.standing {
-                            *held = entry;
+                    MapEntry::Occupied(mut held) => {
+                        let (at, standing) = held.get_mut();
+                        if entry.standing > *standing {
+                            *standing = entry.standing;
+                            chosen[*at] = entry.carrier;
                         }
                     }
                 }
             }
-            return Ok(Resolved(
-                chosen.into_iter().map(|entry| entry.carrier).collect(),
-            ));
+            return Ok(Resolved(chosen));
         }
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
