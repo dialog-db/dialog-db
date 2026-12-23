@@ -476,3 +476,48 @@ pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -
     }
     Ok(spaces)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{DEFAULT_SEED, Kind};
+
+    /// A sync asks its remote for no block twice (#1348): the push does not
+    /// ask whether the remote holds a layer's tree when the remote served the
+    /// root of it since the pull. Before, it did, a request and a round trip
+    /// in every sync.
+    #[tokio::test(start_paused = true)]
+    async fn it_syncs_a_stack_asking_the_remote_for_each_block_once() -> Result<()> {
+        let scenario = Scenario {
+            kind: Kind::Layers,
+            entities: 0,
+            commits: 0,
+            members: 0,
+            network: None,
+            network_label: "none".into(),
+            vault_dir: std::env::temp_dir().join("dialog-soak-sync-once"),
+            seed: DEFAULT_SEED,
+        };
+        for depth in DEPTHS {
+            let seed = Seed::new(scenario.seed);
+            let _entropy = seed.entropy();
+            unlink();
+            let site = Site::create(&scenario, seed).await?;
+            fill(&site, depth, UNUSED_PRIMARY).await?;
+            link(&scenario);
+            // It took 20 round trips both ways, 49 requests and 48.
+            for (ahead, requests) in [(false, 48), (true, 47)] {
+                let sync = cold(&site, Operation::Exchange, ahead).await?;
+                let what = format!("{depth} layers, fetching ahead: {ahead}");
+                assert_eq!(sync.duplicate_requests, 0, "{what}");
+                let trips = sync.round_trips.context("the chain is counted")?;
+                assert!(trips <= 19, "{what}: {trips} round trips");
+                let made = sync.traffic.requests;
+                assert!(made <= requests, "{what}: {made} requests");
+            }
+            unlink();
+            site.remove();
+        }
+        Ok(())
+    }
+}
