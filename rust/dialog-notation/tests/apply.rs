@@ -187,6 +187,47 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
     Ok(())
 }
 
+/// A select written again repeats the first one written alike, not
+/// another that comes to the same rule and names another claim of the
+/// attribute.
+#[dialog_common::test]
+async fn it_reports_the_select_a_select_repeats() -> Result<()> {
+    let folded = [
+        "(select (?t :o/m (max ?v)) (?t :q/v* ?v))",
+        "(select (?t :o/again (max ?v)) (?t :q/v* ?v))",
+    ];
+    let plain = ["(select (?t :o/m ?v))", "(select (?t :o/again ?v))"];
+    for [m, again] in [folded, plain] {
+        for (forms, expected) in [
+            (vec![m, again, again], vec![(2, 1)]),
+            (vec![again, m, again, m], vec![(2, 0), (3, 1)]),
+        ] {
+            let mut document = Document::open().await?;
+            check_forms(
+                &mut document.analyzer,
+                "(claim (:q/v* integer) :xyz.q/v)
+                 (claim (:o/m integer) :xyz.o/m)
+                 (claim (:o/again integer) :xyz.o/m)",
+            );
+            let checked = check_forms(&mut document.analyzer, &forms.join(" "));
+            let transaction = document.branch.transaction();
+            let (_, report) = stage(transaction, &checked, &document.operator).await?;
+            let repeats: Vec<(usize, usize)> = report
+                .forms
+                .iter()
+                .flat_map(|form| {
+                    form.did.iter().filter_map(|did| match did {
+                        Did::Repeats(earlier) => Some((form.form, *earlier)),
+                        _ => None,
+                    })
+                })
+                .collect();
+            assert_eq!(repeats, expected, "{forms:?}");
+        }
+    }
+    Ok(())
+}
+
 /// What each form staged, as `stage` reports it, the forms in order: a
 /// declaration stages nothing; an assert is `Asserted`; a select is
 /// `Asked`; a rule is `Installed` under its entity; and a rule written
@@ -225,6 +266,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::Asked => "asked".into(),
                     Did::Repeats(earlier) => format!("same as {earlier}"),
                     Did::Uninstalled(rule) => format!("uninstalled {rule}"),
+                    Did::NoRule(rule) => format!("no rule {rule}"),
                     Did::Shaped => "shaped".into(),
                     Did::Strayed(rule, stray) => format!("strayed {rule} {stray:?}"),
                     Did::Revoked { rules, .. } => format!("revoked {}", rules.len()),

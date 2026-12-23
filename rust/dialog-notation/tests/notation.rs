@@ -1291,7 +1291,8 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
             .map_err(|error| error.downcast::<Error>());
         assert!(
             matches!(&refused, Err(Ok(Error::Refused(why)))
-                if why == "a write with no premise needs its entity: xyz.todo"),
+                if why.starts_with("(?t :todo/")
+                    && why.contains("is written once and leaves its entity open")),
             "{text}: {refused:?}"
         );
         assert_eq!(droppable(&mut notebook).await?, before, "{text}");
@@ -4248,8 +4249,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
         "{passed:?}"
     );
     // A send written so is said as written, not as the fact of the
-    // invocation a rule about syntax makes of it: the form the rule
-    // rewrote, as its author wrote it.
+    // invocation the compiler gives it: the fact, as its author wrote it.
     let sent = notebook
         .submit(
             "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
@@ -4260,8 +4260,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
     assert!(
         matches!(&sent, Err(Ok(Error::Unlisted(unlisted)))
             if unlisted.write
-                == "(induce {:when   #{(_ :k/pass! {:subject ?t :to ?l})}
-                          :assert #{(:k/set! {:subject ?t :to ?l})}})"
+                == "(:k/set! {:subject ?t :to ?l})"
                 && unlisted.variable == "?l" && unlisted.bound == "entity"),
         "{sent:?}"
     );

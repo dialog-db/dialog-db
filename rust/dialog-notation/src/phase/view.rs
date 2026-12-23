@@ -44,7 +44,7 @@ use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::Segment;
 
-use super::claim::{Relations, Type};
+use super::claim::{Claim, Relations, Type};
 use super::expand::Macro;
 use super::{Refusal, fact_parts, formula_parts, member};
 
@@ -508,7 +508,7 @@ pub(crate) fn commands(
             .unwrap_or_default();
         return Err((at, error));
     }
-    let types = bound_types(premises, relations);
+    let types = types_read(premises, relations);
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
         posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
             let mut path = place.clone();
@@ -570,6 +570,13 @@ pub(crate) enum Bound {
     /// (?p :src/f ?x)` a `float`, as every one of them reads it. A field
     /// holds it where it holds a value of each.
     All(Vec<Type>),
+    /// What several premises of which none reads the variable bind it to,
+    /// two or more, each a tie, a formula or a fold: `(?n = ?a) (?n =
+    /// ?b)`. It holds a value of each, so each is checked, and what holds
+    /// of any one of them alone is not said of the variable. None of them
+    /// is a `Tied` or an `All`, and they are in one order whatever order
+    /// the premises are in ([`met`]).
+    Tied(Vec<Bound>),
 }
 
 impl Bound {
@@ -585,6 +592,11 @@ impl Bound {
             Bound::All(kinds) => kinds
                 .iter()
                 .map(|kind| kind.form().to_string())
+                .collect::<Vec<_>>()
+                .join(" and "),
+            Bound::Tied(each) => each
+                .iter()
+                .map(Bound::said)
                 .collect::<Vec<_>>()
                 .join(" and "),
             Bound::Written(value) => match value {
@@ -604,6 +616,128 @@ impl Bound {
             .into(),
         }
     }
+}
+
+/// What a variable holds that several premises bind, each to one of
+/// `bounds`: a value of each. The types among them are the types a
+/// variable read as each holds, so a tie and a read say one thing
+/// ([`super::resolve::met_types`]): each once, `any` left out, and the
+/// number types kept to the narrowest. A bound that is no type stands
+/// beside them. `None` of no bound.
+fn met(bounds: Vec<Bound>) -> Option<Bound> {
+    let first = bounds.first()?;
+    if bounds.iter().all(|bound| bound == first) {
+        return bounds.into_iter().next();
+    }
+    let mut kinds = Vec::new();
+    // By what each is said as, and then by its form with no variable
+    // named, which no name and no order changes.
+    let mut others = BTreeMap::new();
+    let mut open = bounds;
+    while let Some(bound) = open.pop() {
+        match bound {
+            Bound::Typed(kind) => kinds.push(kind),
+            Bound::All(several) => kinds.extend(several),
+            Bound::Tied(each) => open.extend(each),
+            Bound::Set | Bound::Number | Bound::Float | Bound::Written(_) => {
+                let form = match &bound {
+                    Bound::Written(value) => super::fold::unnamed(value).to_string(),
+                    _ => String::new(),
+                };
+                others.insert((bound.said(), form), bound);
+            }
+        }
+    }
+    let mut kinds = super::resolve::met_types(kinds);
+    if !others.is_empty() {
+        kinds.retain(|kind| !matches!(kind, Type::Any));
+    }
+    kinds.sort_by_key(|kind| kind.form().to_string());
+    let mut each: Vec<Bound> = kinds
+        .into_iter()
+        .map(Bound::Typed)
+        .chain(others.into_values())
+        .collect();
+    match each.len() {
+        0 | 1 => each.pop(),
+        _ => Some(Bound::Tied(each)),
+    }
+}
+
+/// Every way to take, for each variable among `terms`, one of what
+/// `each` says it holds; a variable it says nothing of is in none. What
+/// arithmetic of a variable several premises bind is checked as, and
+/// makes, is what it is for every one of them.
+fn choices<T: Clone>(terms: &[&Syntax], each: impl Fn(&str) -> Vec<T>) -> Vec<BTreeMap<String, T>> {
+    let variables: BTreeSet<&String> = terms
+        .iter()
+        .filter_map(|term| match term {
+            Syntax::Variable(variable) => Some(variable),
+            _ => None,
+        })
+        .collect();
+    let mut choices = vec![BTreeMap::new()];
+    for variable in variables {
+        let each = each(variable);
+        if each.is_empty() {
+            continue;
+        }
+        choices = choices
+            .into_iter()
+            .flat_map(|choice| {
+                each.iter().map(move |one| {
+                    let mut choice = choice.clone();
+                    choice.insert(variable.clone(), one.clone());
+                    choice
+                })
+            })
+            .collect();
+    }
+    choices
+}
+
+/// What arithmetic takes `bound` as, one at a time: `bound`, or each of
+/// what several premises bind ([`Bound::Tied`]), one value written out of
+/// each kind, so a variable tied to many is taken as few. A variable tied
+/// to two values that are no one value is refused where the premises are
+/// read, whatever arithmetic makes of either.
+fn taken(bound: &Bound) -> Vec<Bound> {
+    let Bound::Tied(each) = bound else {
+        return vec![bound.clone()];
+    };
+    let mut said = BTreeSet::new();
+    each.iter()
+        .filter(|one| said.insert(one.said()))
+        .cloned()
+        .collect()
+}
+
+/// [`formula_result`], of arithmetic with an operand several premises
+/// bind ([`Bound::Tied`]) what it makes of each.
+fn formula_results(
+    name: &str,
+    input: &Syntax,
+    types: &BTreeMap<String, Bound>,
+    settled: bool,
+) -> Option<Bound> {
+    let operands: Vec<&Syntax> = operands(input)
+        .into_iter()
+        .map(|(_, operand)| operand)
+        .collect();
+    let tied = operands.iter().any(|operand| {
+        matches!(operand, Syntax::Variable(variable)
+            if matches!(types.get(variable), Some(Bound::Tied(_))))
+    });
+    if !tied || !is_arithmetic(name) {
+        return formula_result(name, input, types, settled);
+    }
+    let made: Option<Vec<Bound>> = choices(&operands, |variable| {
+        types.get(variable).map(taken).unwrap_or_default()
+    })
+    .iter()
+    .map(|types| formula_result(name, input, types, settled))
+    .collect();
+    met(made?)
 }
 
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
@@ -1009,12 +1143,105 @@ pub(crate) fn arithmetic_misfit(
     known.extend(holds.iter().map(|(formula, _)| formula.clone()));
     let types = bound_types(&known, relations);
     let entities = entities(&known);
+    // Each formula is a pass of its own, so which is refused does not
+    // follow the order they are written in ([`refused`]).
+    let mut found = Vec::new();
     for (premise, written) in holds.iter().chain(&fails) {
-        if let Some(error) = misfit(premise, written, &known, &types, &entities) {
-            return Some(((*written).clone(), error));
+        let Some((input, _, _)) = formula_parts(premise) else {
+            continue;
+        };
+        let operands: Vec<&Syntax> = operands(input)
+            .into_iter()
+            .map(|(_, operand)| operand)
+            .collect();
+        for types in choices(&operands, |variable| {
+            types.get(variable).map(taken).unwrap_or_default()
+        }) {
+            if let Some(misfit) = misfit(premise, &known, &types, &entities) {
+                found.push(((*written).clone(), misfit));
+            }
         }
     }
-    None
+    refused(found, |misfit| {
+        [
+            said_unnamed(&misfit.operand),
+            misfit.declared.clone(),
+            misfit.bound.clone(),
+        ]
+    })
+    .map(|(written, misfit, quoted)| {
+        let operand = match quoted.named {
+            true => misfit.operand.to_string(),
+            false => said_unnamed(&misfit.operand),
+        };
+        let error = Error::Mistyped(Box::new(crate::Mistyped {
+            write: quoted.said,
+            variable: operand,
+            declared: misfit.declared,
+            bound: misfit.bound,
+            folds: false,
+        }));
+        (written, error)
+    })
+}
+
+/// `tree` as written with no variable named.
+fn said_unnamed(tree: &Syntax) -> String {
+    super::fold::unnamed(tree).to_string()
+}
+
+/// How a refusal names what it refuses ([`refused`]).
+struct Quoted {
+    /// The form refused, as its author wrote it, or how many of one form.
+    said: String,
+    /// Whether what is said of it may name its variables.
+    named: bool,
+}
+
+/// Of `found`, each a form as written and what is refused of it, the one
+/// a refusal says: the least by the form with no variable named and then
+/// by `alike`, what is refused said with no variable named. Several alike
+/// are counted, "each of 2 premises of the form `(? + ?)`", as a head fold's are
+/// (`super::fold::blocked`): only the author's names, or the order they
+/// are written in, would choose one of them to quote, or one place to
+/// say it at, so the form beside them is no premise's.
+fn refused<T: PartialEq, K: Ord>(
+    found: Vec<(Syntax, T)>,
+    alike: impl Fn(&T) -> K,
+) -> Option<(Syntax, T, Quoted)> {
+    let mut groups: BTreeMap<(String, K), Vec<(Syntax, T)>> = BTreeMap::new();
+    for (form, what) in found {
+        let group = groups
+            .entry((said_unnamed(&form), alike(&what)))
+            .or_default();
+        let one = (form, what);
+        if !group.contains(&one) {
+            group.push(one);
+        }
+    }
+    let ((unnamed, _), group) = groups.pop_first()?;
+    let mut forms: Vec<&Syntax> = Vec::new();
+    for (form, _) in &group {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    let (count, named) = (forms.len(), group.len() == 1);
+    let (form, what) = group.into_iter().next()?;
+    Some(match count {
+        1 => {
+            let said = form.to_string();
+            (form, what, Quoted { said, named })
+        }
+        _ => (
+            super::fold::unnamed(&form),
+            what,
+            Quoted {
+                said: format!("each of {count} premises of the form `{unnamed}`"),
+                named,
+            },
+        ),
+    })
 }
 
 /// The refusal of arithmetic among `premises`, and among `unless`, what
@@ -1136,71 +1363,46 @@ fn mixed(
                 .filter(|name| !as_plain.contains(name)),
         );
     }
-    for (name, kinds) in reads.iter_mut() {
-        if !kinds.contains(&Type::Any) {
-            continue;
-        }
-        match narrowed(kinds.clone()) {
-            Some(held) if plain.contains(name) && !unnarrowed.contains(name) => *kinds = held,
-            _ => {
-                unnarrowed.insert(name.clone());
-            }
-        }
-    }
     // Variables a positive `=` ties, directly or along a chain, are one
     // value, read by every read of each: `(?p :r/f ?a) (?p :r/f32 ?b)
     // (?a = ?b)` reads `?a` as `float` and `float32`, as `(?p :r/f ?a)
-    // (?p :r/f32 ?a)` does, so arithmetic of it is refused alike.
-    let ties: Vec<(&String, &String)> = premises
-        .iter()
-        .filter_map(|premise| match formula_parts(premise)? {
-            (Syntax::Variable(a), "=", Syntax::Variable(b)) if a != b => Some((a, b)),
-            _ => None,
-        })
-        .collect();
-    loop {
-        let mut merged = false;
-        for (a, b) in &ties {
-            let mut kinds: Vec<Type> = reads.get(*a).cloned().unwrap_or_default();
-            for kind in reads.get(*b).cloned().unwrap_or_default() {
-                if !kinds.contains(&kind) {
-                    kinds.push(kind);
-                }
-            }
-            if kinds.is_empty() {
-                continue;
-            }
-            // A hole tied to a typed read takes that type (#1071), unless
-            // `unless` reads it too.
-            let mut kinds = match unnarrowed.contains(*a) || unnarrowed.contains(*b) {
-                true => {
-                    unnarrowed.insert((*a).clone());
-                    unnarrowed.insert((*b).clone());
-                    kinds
-                }
-                false => match narrowed(kinds.clone()) {
-                    Some(held) => held,
-                    None => {
-                        unnarrowed.insert((*a).clone());
-                        unnarrowed.insert((*b).clone());
-                        kinds
-                    }
-                },
-            };
-            // In one order whatever order the reads came in, so the
-            // merge settles.
-            kinds.sort_by_key(|kind| kind.form().to_string());
-            for variable in [*a, *b] {
-                if reads.get(variable) != Some(&kinds) {
-                    reads.insert(variable.clone(), kinds.clone());
-                    merged = true;
-                }
+    // (?p :r/f32 ?a)` does, so arithmetic of it is refused alike. Each
+    // class of them is read at once, so the order the ties and the reads
+    // are written in changes nothing.
+    let root = tied_classes(premises);
+    let mut classes: BTreeMap<String, (Vec<Type>, bool)> = BTreeMap::new();
+    for name in root.keys().chain(root.values()).chain(reads.keys()) {
+        let kinds = reads.get(name).cloned().unwrap_or_default();
+        let hole = kinds.contains(&Type::Any) && !plain.contains(name);
+        let (held, kept) = classes.entry(class_of(&root, name)).or_default();
+        for kind in kinds {
+            if !held.contains(&kind) {
+                held.push(kind);
             }
         }
-        if !merged {
-            break;
+        // A hole tied to a typed read takes that type (#1071), unless it
+        // is read as a member too, or `unless` reads it.
+        *kept |= hole || unnarrowed.contains(name);
+    }
+    for (kinds, kept) in classes.values_mut() {
+        if kinds.contains(&Type::Any)
+            && !*kept
+            && let Some(held) = narrowed(kinds.clone())
+        {
+            *kinds = held;
+        }
+        // In one order, which a refusal names them in.
+        kinds.sort_by_key(|kind| kind.form().to_string());
+    }
+    for name in root.keys().chain(root.values()) {
+        reads.entry(name.clone()).or_default();
+    }
+    for (name, kinds) in reads.iter_mut() {
+        if let Some((held, _)) = classes.get(&class_of(&root, name)) {
+            *kinds = held.clone();
         }
     }
+    reads.retain(|_, kinds| !kinds.is_empty());
     // What arithmetic makes: read by the type the arithmetic is.
     let made: BTreeSet<&str> = formulas
         .iter()
@@ -1209,72 +1411,96 @@ fn mixed(
             _ => None,
         })
         .collect();
-    let read = |term: &Syntax, inferred: &BTreeMap<String, String>| -> Read {
-        let variable = match term {
-            Syntax::Constant(value) if numeric(value) => return Read::Written(vec![value.clone()]),
-            Syntax::Variable(variable) => variable,
-            _ => return Read::Open,
-        };
+    // What each variable of arithmetic is read as: one thing, or, where
+    // several premises make it or bind it, each of what they do.
+    let read = |variable: &str, inferred: &BTreeMap<String, Made>| -> Vec<Read> {
         if let Some(kinds) = reads.get(variable) {
-            return match kinds.as_slice() {
+            return vec![match kinds.as_slice() {
                 [Type::Word(word)] => Read::One(one_word(word)),
                 kinds => Read::Many(kinds.iter().map(|kind| kind.form().to_string()).collect()),
-            };
+            }];
         }
-        if let Some(word) = inferred.get(variable) {
-            return Read::One(word.clone());
+        if let Some(made) = inferred.get(variable) {
+            return made.words.iter().cloned().map(Read::One).collect();
         }
-        if made.contains(variable.as_str()) {
-            return Read::Open;
+        if made.contains(variable) {
+            return vec![Read::Open];
         }
-        match types.get(variable) {
-            Some(Bound::Typed(Type::Word(word))) if super::claim::number(word) => {
-                Read::One(one_word(word))
-            }
-            Some(Bound::Typed(Type::Any) | Bound::Number) => Read::Many(vec!["any".into()]),
-            Some(Bound::All(kinds)) if kinds.iter().any(|kind| number(kind).is_some()) => {
-                Read::Many(kinds.iter().map(|kind| kind.form().to_string()).collect())
-            }
-            Some(Bound::Written(Syntax::Constant(_))) => {
-                let mut constants = Vec::new();
-                written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
-                Read::Written(
-                    constants
-                        .into_iter()
-                        .filter_map(|constant| match constant {
-                            Syntax::Constant(value) if numeric(value) => Some(value.clone()),
-                            _ => None,
-                        })
-                        .collect(),
-                )
-            }
-            _ => Read::Open,
+        let each = types.get(variable).map(taken).unwrap_or_default();
+        let mut each: Vec<Read> = each
+            .iter()
+            .map(|bound| match bound {
+                Bound::Typed(Type::Word(word)) if super::claim::number(word) => {
+                    Read::One(one_word(word))
+                }
+                Bound::Typed(Type::Any) | Bound::Number => Read::Many(vec!["any".into()]),
+                Bound::All(kinds) if kinds.iter().any(|kind| number(kind).is_some()) => {
+                    Read::Many(kinds.iter().map(|kind| kind.form().to_string()).collect())
+                }
+                Bound::Written(Syntax::Constant(_)) => {
+                    let mut constants = Vec::new();
+                    written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
+                    // The first that does not fit is said, whatever order
+                    // they reach the variable in.
+                    constants.sort_by_cached_key(|constant| constant.to_string());
+                    Read::Written(
+                        constants
+                            .into_iter()
+                            .filter_map(|constant| match constant {
+                                Syntax::Constant(value) if numeric(value) => Some(value.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                    )
+                }
+                _ => Read::Open,
+            })
+            .collect();
+        if each.is_empty() {
+            each.push(Read::Open);
         }
+        each
     };
     // The type of each variable arithmetic makes and nothing reads, as
-    // the arithmetic making it is, learned until nothing more is.
-    let mut inferred: BTreeMap<String, String> = BTreeMap::new();
-    let mut sized_floats: BTreeSet<String> = BTreeSet::new();
-    // The premise each was made in, where a refusal of a send is said.
-    let mut origin: BTreeMap<String, Syntax> = BTreeMap::new();
+    // the arithmetic making it is, learned until nothing more is. A pass
+    // over the formulas reads what the passes before it learned, and what
+    // several give a variable in one is each, so no formula is asked
+    // before another.
+    let mut inferred: BTreeMap<String, Made> = BTreeMap::new();
     loop {
-        let mut learned = false;
+        let mut found = Vec::new();
+        let mut learned: BTreeMap<String, Made> = BTreeMap::new();
         for (formula, written) in formulas {
-            match shape(formula, written, &read, &inferred) {
-                Err(error) => return Some(((*written).clone(), error)),
-                Ok(Some((Syntax::Variable(made), word, sized)))
-                    if !reads.contains_key(made) && !inferred.contains_key(made) =>
-                {
-                    if sized {
-                        sized_floats.insert(made.clone());
+            let Some((input, _, is)) = formula_parts(formula) else {
+                continue;
+            };
+            let mut terms: Vec<&Syntax> = operands(input)
+                .into_iter()
+                .map(|(_, operand)| operand)
+                .collect();
+            terms.push(is);
+            for reads in choices(&terms, |variable| read(variable, &inferred)) {
+                match shape(formula, &reads) {
+                    Err(mismatch) => found.push(((*written).clone(), mismatch)),
+                    Ok(Some((Syntax::Variable(made), word, sized))) => {
+                        learned.entry(made.clone()).or_default().add(
+                            [word],
+                            sized,
+                            [(*written).clone()],
+                        );
                     }
-                    origin.insert(made.clone(), (*written).clone());
-                    inferred.insert(made.clone(), word);
-                    learned = true;
+                    Ok(_) => {}
                 }
-                Ok(_) => {}
             }
         }
+        if let Some((at, mismatch, quoted)) = refused(found, |mismatch| {
+            (mismatch.unnamed.clone(), mismatch.convert.clone())
+        }) {
+            return Some((at, mismatch.refusal(&quoted)));
+        }
+        learned.retain(|made, _| !reads.contains_key(made) && !inferred.contains_key(made));
+        let mut changed = !learned.is_empty();
+        inferred.append(&mut learned);
         // What `=` ties to what arithmetic makes is what it makes, in
         // either direction and along a chain of ties: `(?r = ?s)` of a
         // `natural8` sum `?s` is a `natural8`, written wherever `?r` is.
@@ -1287,20 +1513,18 @@ fn mixed(
                 if reads.contains_key(to) || inferred.contains_key(to) {
                     continue;
                 }
-                let Some(word) = inferred.get(from).cloned() else {
-                    continue;
-                };
-                if sized_floats.contains(from) {
-                    sized_floats.insert(to.clone());
+                if let Some(made) = inferred.get(from) {
+                    learned.entry(to.clone()).or_default().add(
+                        made.words.iter().cloned(),
+                        made.flows,
+                        made.written.iter().cloned(),
+                    );
                 }
-                if let Some(written) = origin.get(from).cloned() {
-                    origin.insert(to.clone(), written);
-                }
-                inferred.insert(to.clone(), word);
-                learned = true;
             }
         }
-        if !learned {
+        changed |= !learned.is_empty();
+        inferred.append(&mut learned);
+        if !changed {
             break;
         }
     }
@@ -1308,58 +1532,181 @@ fn mixed(
     // that type: a natural sum is no integer, and a `natural8` sum no
     // natural (the maintainer, 2026-12-16: "if it contradicts we raise it
     // at compile time"). A field of `any` takes it as it is.
-    let members: Vec<super::core::Member> = writes
-        .iter()
-        .map(|write| super::core::Member::at(write.clone(), Vec::new()))
-        .collect();
     let mut fields: Vec<(String, Vec<Type>, String, Option<Syntax>)> = Vec::new();
-    for (variable, kinds) in super::resolve::number_reads(&members, relations) {
-        if let Some(write) = writes.iter().find(|write| {
-            let mut held = Vec::new();
-            write.variables(&mut held);
-            held.contains(&variable)
-        }) {
+    for write in writes {
+        let member = [super::core::Member::at(write.clone(), Vec::new())];
+        for (variable, kinds) in super::resolve::number_reads(&member, relations) {
             fields.push((variable, kinds, write.to_string(), Some(write.clone())));
         }
     }
     fields.extend(sent.iter().map(|(variable, kind, write)| {
         (variable.clone(), vec![kind.clone()], write.clone(), None)
     }));
+    let mut found = Vec::new();
     for (variable, kinds, write, at) in fields {
         let Some(made) = inferred.get(&variable) else {
             continue;
+        };
+        // A send is said at the arithmetic making what it sends, where
+        // one premise does; where several do, at no one of them.
+        let (at, unnamed) = match (at, made.written.as_slice()) {
+            (Some(at), _) => {
+                let unnamed = said_unnamed(&at);
+                (at, unnamed)
+            }
+            (None, written) => {
+                let at = match written {
+                    [one] => one.clone(),
+                    several => several
+                        .iter()
+                        .map(super::fold::unnamed)
+                        .min_by_key(Syntax::to_string)?,
+                };
+                (at, write.replace(&format!("?{variable}"), "?"))
+            }
         };
         for kind in &kinds {
             let Type::Word(word) = kind else {
                 continue;
             };
             let word = one_word(word);
-            let floats =
-                sized_floats.contains(&variable) && crate::primitive::sized(&word).0 == "float";
-            if word != *made && !floats {
-                let convert = match (
-                    crate::primitive::sized(made).0,
-                    crate::primitive::sized(&word).0,
-                ) {
-                    ("float", "integer") => "Convert the float into an integer with math/floor, \
-                                             math/round or math/truncate"
-                        .to_string(),
-                    _ => format!("No formula converts between {made} and {word} yet (#1064)"),
+            let floats = made.flows && crate::primitive::sized(&word).0 == "float";
+            for makes in made.held().filter(|made| *made != word && !floats) {
+                let write = Unwritten {
+                    unnamed: unnamed.clone(),
+                    write: write.clone(),
+                    variable: variable.clone(),
+                    made: makes,
+                    word: word.clone(),
                 };
-                // A send is said at the arithmetic making what it sends.
-                let at = at.or_else(|| origin.get(&variable).cloned())?;
-                return Some((
-                    at,
-                    Error::Unsupported(format!(
-                        "{write} writes ?{variable}, which arithmetic makes as {made}, into a \
-                         field of {word}: in milestone 1 what arithmetic makes is written only \
-                         into a field of the number type it makes. {convert}"
-                    )),
-                ));
+                found.push((at.clone(), write));
             }
         }
     }
-    None
+    let (at, write, quoted) = refused(found, |write| {
+        (
+            write.unnamed.clone(),
+            write.made.clone(),
+            write.word.clone(),
+        )
+    })?;
+    Some((at, write.refusal(quoted.named)))
+}
+
+/// What arithmetic makes that nothing reads ([`mixed`]).
+#[derive(Default)]
+struct Made {
+    /// The type each formula making it is of, each once: one, or several
+    /// where several formulas or ties give it, and then it is of each.
+    words: BTreeSet<String>,
+    /// Whether every one is a float that takes the size of the float it
+    /// flows into ([`shape`]).
+    flows: bool,
+    /// The premises it is made in, where a refusal of a send is said.
+    written: Vec<Syntax>,
+}
+
+impl Made {
+    /// The types a value made so holds, one of each formula's: what a
+    /// variable read as each does (`super::resolve::met_types`).
+    fn held(&self) -> impl Iterator<Item = String> {
+        let kinds = self.words.iter().cloned().map(Type::Word).collect();
+        super::resolve::met_types(kinds)
+            .into_iter()
+            .filter_map(|kind| kind.word().map(str::to_string))
+    }
+
+    fn add(
+        &mut self,
+        words: impl IntoIterator<Item = String>,
+        flows: bool,
+        written: impl IntoIterator<Item = Syntax>,
+    ) {
+        self.flows = flows && (self.flows || self.words.is_empty());
+        self.words.extend(words);
+        for premise in written {
+            if !self.written.contains(&premise) {
+                self.written.push(premise);
+            }
+        }
+    }
+}
+
+/// What arithmetic makes, written into a field of another number type.
+#[derive(Clone, PartialEq)]
+struct Unwritten {
+    /// The write as written, and with the variable not named.
+    write: String,
+    unnamed: String,
+    variable: String,
+    /// The type the arithmetic makes, and the field's.
+    made: String,
+    word: String,
+}
+
+impl Unwritten {
+    /// The refusal of it, naming the variable where `named`.
+    fn refusal(&self, named: bool) -> Error {
+        let Unwritten { made, word, .. } = self;
+        let convert = match (
+            crate::primitive::sized(made).0,
+            crate::primitive::sized(word).0,
+        ) {
+            ("float", "integer") => "Convert the float into an integer with math/floor, \
+                                     math/round or math/truncate"
+                .to_string(),
+            _ => format!("No formula converts between {made} and {word} yet (#1064)"),
+        };
+        let (write, variable) = match named {
+            true => (&self.write, self.variable.as_str()),
+            false => (&self.unnamed, ""),
+        };
+        Error::Unsupported(format!(
+            "{write} writes ?{variable}, which arithmetic makes as {made}, into a \
+             field of {word}: in milestone 1 what arithmetic makes is written only \
+             into a field of the number type it makes. {convert}"
+        ))
+    }
+}
+
+/// Why arithmetic is of no one number type ([`shape`]).
+#[derive(Clone, PartialEq)]
+struct Mismatch {
+    /// What the formula reads its terms as, and the same with no variable
+    /// named.
+    said: String,
+    unnamed: String,
+    /// The formula that converts between the types, where there is one.
+    convert: String,
+}
+
+impl Mismatch {
+    /// `say` of how a term is written, named and not.
+    fn new(say: impl Fn(&dyn Fn(&Syntax) -> String) -> String, convert: String) -> Self {
+        Mismatch {
+            said: say(&Syntax::to_string),
+            unnamed: say(&said_unnamed),
+            convert,
+        }
+    }
+
+    /// The refusal of it, of the formula `quoted` says.
+    fn refusal(&self, quoted: &Quoted) -> Error {
+        let written = &quoted.said;
+        let said = match quoted.named {
+            true => &self.said,
+            false => &self.unnamed,
+        };
+        let convert = &self.convert;
+        Error::Unsupported(format!(
+            "{written} {said}: in milestone 1 arithmetic is computed \
+             exactly only where every operand and its result are read as one number type, \
+             natural, integer, float or float32 (a sized type its own), or are numbers \
+             written out that fit it; a quotient's result is a float, a difference of \
+             naturals an integer, and a floor's, a rounding's or a truncation's an integer. \
+             {convert}"
+        ))
+    }
 }
 
 /// The word of the number type `word` is, one word for each type:
@@ -1371,33 +1718,36 @@ fn one_word(word: &str) -> String {
     }
 }
 
-/// Of `formula`, arithmetic written in `written`, its terms read as
-/// `read` says ([`mixed`]): the refusal of it where they are not of one
-/// number type, or else its result and the type it is of, where that is
-/// told.
+/// Of `formula`, arithmetic whose variables are read as `reads` says
+/// ([`mixed`]): why it is refused where its terms are not of one number
+/// type, or else its result, the type it is of, where that is told, and
+/// whether it takes the size of the float it flows into.
 fn shape<'a>(
     formula: &'a Syntax,
-    written: &Syntax,
-    read: &impl Fn(&Syntax, &BTreeMap<String, String>) -> Read,
-    inferred: &BTreeMap<String, String>,
-) -> Result<Option<(&'a Syntax, String, bool)>, Error> {
+    reads: &BTreeMap<String, Read>,
+) -> Result<Option<(&'a Syntax, String, bool)>, Mismatch> {
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
     if !is_arithmetic(name) {
         return Ok(None);
     }
+    let read = |term: &Syntax| match term {
+        Syntax::Constant(value) if numeric(value) => Read::Written(vec![value.clone()]),
+        Syntax::Variable(variable) => reads.get(variable).cloned().unwrap_or(Read::Open),
+        _ => Read::Open,
+    };
     // The refusal, said of the types that contradict, `types`, with the
     // formula that converts between them where there is one: a float
     // into an integer is a floor, a rounding or a truncation; no formula
     // converts between other number types yet (#1064).
-    let unsupported = |said: String, types: &[&str]| {
+    let convert = |types: &[&str]| {
         let base = |kind: &str| {
             types
                 .iter()
                 .any(|word| crate::primitive::sized(word).0 == kind)
         };
-        let convert = match (types.is_empty(), base("float"), base("integer")) {
+        match (types.is_empty(), base("float"), base("integer")) {
             (true, _, _) => "Write a number the type holds".to_string(),
             (false, true, true) => "Convert the float into an integer with math/floor, \
                                     math/round or math/truncate"
@@ -1406,28 +1756,16 @@ fn shape<'a>(
                 "No formula converts between {} yet (#1064)",
                 types.join(" and ")
             ),
-        };
-        Error::Unsupported(format!(
-            "{written} {said}: in milestone 1 arithmetic is computed \
-             exactly only where every operand and its result are read as one number type, \
-             natural, integer, float or float32 (a sized type its own), or are numbers \
-             written out that fit it; a quotient's result is a float, a difference of \
-             naturals an integer, and a floor's, a rounding's or a truncation's an integer. \
-             {convert}"
-        ))
-    };
-    let term = |term: &Syntax| match term {
-        Syntax::Variable(variable) => format!("?{variable}"),
-        other => other.to_string(),
+        }
     };
     // The one type of the operands, and of the result where the formula
     // makes a value of their type.
     let mut operands: Vec<(&Syntax, Read)> = operands(input)
         .into_iter()
-        .map(|(_, operand)| (operand, read(operand, inferred)))
+        .map(|(_, operand)| (operand, read(operand)))
         .collect();
     let same = matches!(name, "math/sum" | "math/product" | "math/modulo");
-    let result = read(is, inferred);
+    let result = read(is);
     if same {
         operands.push((is, result.clone()));
     }
@@ -1436,24 +1774,28 @@ fn shape<'a>(
         match read {
             Read::Many(kinds) => {
                 let types: Vec<&str> = kinds.iter().map(String::as_str).collect();
-                return Err(unsupported(
-                    format!(
-                        "reads {} as {}, no one number type",
-                        term(operand),
-                        kinds.join(" and ")
-                    ),
-                    &types,
+                return Err(Mismatch::new(
+                    |term| {
+                        format!(
+                            "reads {} as {}, no one number type",
+                            term(operand),
+                            kinds.join(" and ")
+                        )
+                    },
+                    convert(&types),
                 ));
             }
             Read::One(word) => match &kind {
                 Some((before, at)) if before != word => {
-                    return Err(unsupported(
-                        format!(
-                            "reads {} as {before} and {} as {word}",
-                            term(at),
-                            term(operand)
-                        ),
-                        &[before, word],
+                    return Err(Mismatch::new(
+                        |term| {
+                            format!(
+                                "reads {} as {before} and {} as {word}",
+                                term(at),
+                                term(operand)
+                            )
+                        },
+                        convert(&[before, word]),
                     ));
                 }
                 Some(_) => {}
@@ -1487,13 +1829,15 @@ fn shape<'a>(
         match &result {
             Read::Many(kinds) => {
                 let types: Vec<&str> = kinds.iter().map(String::as_str).collect();
-                return Err(unsupported(
-                    format!(
-                        "reads its result {} as {}, no one number type",
-                        term(is),
-                        kinds.join(" and ")
-                    ),
-                    &types,
+                return Err(Mismatch::new(
+                    |term| {
+                        format!(
+                            "reads its result {} as {}, no one number type",
+                            term(is),
+                            kinds.join(" and ")
+                        )
+                    },
+                    convert(&types),
                 ));
             }
             Read::One(word) if word != makes => {
@@ -1502,12 +1846,14 @@ fn shape<'a>(
                     "math/difference" => "a difference",
                     _ => "what it makes",
                 };
-                return Err(unsupported(
-                    format!(
-                        "reads its result {} as {word}, and {what} is {makes}",
-                        term(is)
-                    ),
-                    &[word, makes],
+                return Err(Mismatch::new(
+                    |term| {
+                        format!(
+                            "reads its result {} as {word}, and {what} is {makes}",
+                            term(is)
+                        )
+                    },
+                    convert(&[word, makes]),
                 ));
             }
             _ => {}
@@ -1538,9 +1884,9 @@ fn shape<'a>(
     for (at, word, value) in written_out {
         if !fits(word, value) {
             let written = Syntax::Constant(value.clone());
-            return Err(unsupported(
-                format!("reads {} as {word}, and {written} is no {word}", term(at)),
-                &[],
+            return Err(Mismatch::new(
+                |term| format!("reads {} as {word}, and {written} is no {word}", term(at)),
+                convert(&[]),
             ));
         }
     }
@@ -1557,29 +1903,38 @@ fn shape<'a>(
     })
 }
 
-/// The refusal of the arithmetic `premise`, the engine's formula, written
-/// in `written`, as [`arithmetic_misfit`] says, `premises` and `types`
-/// what must hold and the types it gives, `entities` the variables that
+/// An operand of arithmetic that does not fit it ([`misfit`]).
+#[derive(Debug, PartialEq)]
+struct Misfit {
+    /// The operand, a variable or a value written out.
+    operand: Syntax,
+    /// What the formula reads it as.
+    declared: String,
+    /// What it holds.
+    bound: String,
+}
+
+/// The first operand of the arithmetic `premise`, the engine's formula,
+/// that does not fit it, as [`arithmetic_misfit`] says, `premises` and
+/// `types` what must hold and what each operand holds of it, one of what
+/// several premises bind it to ([`taken`]), `entities` the variables that
 /// hold an entity.
 fn misfit(
     premise: &Syntax,
-    written: &Syntax,
     premises: &[Syntax],
     types: &BTreeMap<String, Bound>,
     entities: &BTreeSet<&str>,
-) -> Option<Error> {
+) -> Option<Misfit> {
     let (input, name, _) = formula_parts(premise)?;
     if !is_arithmetic(name) {
         return None;
     }
-    let refused = |variable: String, declared: &str, bound: String| {
-        Some(Error::Mistyped(Box::new(crate::Mistyped {
-            write: written.to_string(),
-            variable,
+    let refused = |operand: &Syntax, declared: &str, bound: String| {
+        Some(Misfit {
+            operand: operand.clone(),
             declared: declared.to_string(),
             bound,
-            folds: false,
-        })))
+        })
     };
     // An operand that holds no number is refused, whatever kind of
     // number the formula reads its operands as: one written out that
@@ -1597,32 +1952,28 @@ fn misfit(
         "number"
     };
     for (_, operand) in operands(input) {
-        let (said, bound) = match operand {
-            Syntax::Variable(variable) => {
-                let bound = match types.get(variable) {
-                    _ if entities.contains(variable.as_str()) => Some("entity".to_string()),
-                    Some(Bound::Typed(Type::Any) | Bound::Number | Bound::Float) | None => None,
-                    Some(Bound::Typed(kind)) => {
-                        number(kind).is_none().then(|| kind.form().to_string())
-                    }
-                    Some(Bound::All(kinds)) => kinds
-                        .iter()
-                        .find(|kind| number(kind).is_none())
-                        .map(|kind| kind.form().to_string()),
-                    Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => None,
-                    Some(written @ (Bound::Written(_) | Bound::Set)) => Some(written.said()),
-                };
-                (format!("?{variable}"), bound)
-            }
+        let bound = match operand {
+            Syntax::Variable(variable) => match types.get(variable) {
+                _ if entities.contains(variable.as_str()) => Some("entity".to_string()),
+                Some(Bound::Typed(Type::Any) | Bound::Number | Bound::Float) | None => None,
+                Some(Bound::Typed(kind)) => number(kind).is_none().then(|| kind.form().to_string()),
+                Some(Bound::All(kinds)) => kinds
+                    .iter()
+                    .find(|kind| number(kind).is_none())
+                    .map(|kind| kind.form().to_string()),
+                Some(Bound::Written(Syntax::Constant(value))) if numeric(value) => None,
+                Some(other @ (Bound::Written(_) | Bound::Set | Bound::Tied(_))) => {
+                    Some(other.said())
+                }
+            },
             Syntax::Constant(value) if numeric(value) => continue,
-            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => (
-                operand.to_string(),
-                Some(Bound::Written(operand.clone()).said()),
-            ),
+            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => {
+                Some(Bound::Written(operand.clone()).said())
+            }
             _ => continue,
         };
         if let Some(bound) = bound {
-            return refused(said, declared, bound);
+            return refused(operand, declared, bound);
         }
     }
     if !matches!(
@@ -1648,7 +1999,7 @@ fn misfit(
         for word in words {
             match kind {
                 Some((ref before, _)) if number_kind(before) != number_kind(&word) => {
-                    return refused(format!("?{variable}"), before, word);
+                    return refused(operand, before, word);
                 }
                 Some(_) => {}
                 None => kind = Some((word, variable)),
@@ -1672,6 +2023,8 @@ fn misfit(
             {
                 let mut constants = Vec::new();
                 written_into(variable, premises, &mut BTreeSet::new(), &mut constants);
+                // The first unfit is said, whatever order they reach it in.
+                constants.sort_by_cached_key(|constant| constant.to_string());
                 constants
             }
             _ => continue,
@@ -1681,11 +2034,7 @@ fn misfit(
                 continue;
             };
             if numeric(value) && super::claim::as_number(kind, value).is_none() {
-                return refused(
-                    operand.to_string(),
-                    kind,
-                    Bound::Written(constant.clone()).said(),
-                );
+                return refused(operand, kind, Bound::Written(constant.clone()).said());
             }
         }
     }
@@ -1770,7 +2119,19 @@ pub(crate) fn compared_nearest(
         let (Syntax::Variable(variable), Syntax::Constant(_)) = (variable, constant) else {
             return None;
         };
-        let Some(Bound::Typed(kind @ Type::Word(_))) = types.get(variable) else {
+        // Of what several premises bind it to, the one type, as of a
+        // variable read as it and tied to the others.
+        let bound = types.get(variable)?;
+        let mut kinds = match bound {
+            Bound::Tied(each) => each.as_slice(),
+            one => std::slice::from_ref(one),
+        }
+        .iter()
+        .filter_map(|bound| match bound {
+            Bound::Typed(kind) => Some(kind),
+            _ => None,
+        });
+        let (Some(kind @ Type::Word(_)), None) = (kinds.next(), kinds.next()) else {
             return None;
         };
         let near = super::resolve::nearest(constant, kind);
@@ -1811,7 +2172,9 @@ pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
 /// and, for each variable none of these binds, what else does: an `=`
 /// to a value written out, of any kind, `(?n = :foo)`, an `=` to another
 /// variable bound, `(?n = ?m)`, and a formula of Dialog-DB's, whose
-/// result is of the type the engine declares ([`formula_result`]). A
+/// result is of the type the engine declares ([`formula_result`]). One
+/// that several of these bind holds a value of each ([`met`]), as one
+/// several facts read does, whatever order they are written in. A
 /// variable a handler sends is checked against the command's field by
 /// it ([`posted`]), so a send the field holds none of is refused at
 /// check, not when the page posts it.
@@ -1821,7 +2184,23 @@ pub(crate) fn compares_a_number(premises: &[Syntax]) -> bool {
 /// and one bound only under `unless`, or by nothing, is refused as
 /// unbound.
 pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    use std::collections::btree_map::Entry;
+    types_by(premises, relations, Claim::value)
+}
+
+/// [`bound_types`] for the check of a write, with a value read of a
+/// concept typed by what the concept's body binds it to, as far as its
+/// definitions are known here ([`Claim::reads`]). Nothing a read answers,
+/// and nothing a rule compiles to, may rest on it: a concept can gain a
+/// definition of another type later, from a document or a peer.
+pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    types_by(premises, relations, Claim::reads)
+}
+
+fn types_by(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+) -> BTreeMap<String, Bound> {
     // Arithmetic written infix types what it makes as the engine's
     // formula it is compiled to does.
     let (spelled, _) = spelled_arithmetic(premises);
@@ -1833,30 +2212,35 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     // An election reads a value of the relation's own type: the read is
     // typed as the bare variable would be.
     let elected: Vec<Syntax> = premises.iter().map(unelected).collect();
-    let mut types: BTreeMap<String, Bound> = super::resolve::variable_types(&elected, relations)
-        .into_iter()
-        .filter_map(|(name, mut kinds)| {
-            let bound = match kinds.len() {
-                0 => return None,
-                1 => Bound::Typed(kinds.remove(0)),
-                // The kinds of a variable several reads type are a set:
-                // held in the order of their written forms, so what is
-                // said of them is the same whatever order the premises
-                // are in.
-                _ => {
-                    kinds.sort_by_key(|kind| kind.form().to_string());
-                    Bound::All(kinds)
-                }
-            };
-            Some((name, bound))
-        })
-        .collect();
+    let mut types: BTreeMap<String, Bound> =
+        super::resolve::variable_types(&elected, relations, typed_by)
+            .into_iter()
+            .filter_map(|(name, mut kinds)| {
+                let bound = match kinds.len() {
+                    0 => return None,
+                    1 => Bound::Typed(kinds.remove(0)),
+                    // The kinds of a variable several reads type are a set:
+                    // held in the order of their written forms, so what is
+                    // said of them is the same whatever order the premises
+                    // are in.
+                    _ => {
+                        kinds.sort_by_key(|kind| kind.form().to_string());
+                        Bound::All(kinds)
+                    }
+                };
+                Some((name, bound))
+            })
+            .collect();
+    // What a fold makes is what the variable holds, whatever the claim of
+    // a lifted fold's relation says.
+    let mut folds: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
     for premise in premises {
-        // What a fold makes is what the variable holds, whatever the
-        // claim of a lifted fold's relation says.
         for (name, made) in folded(premise, relations) {
-            types.insert(name, made);
+            folds.entry(name).or_default().push(made);
         }
+    }
+    for (name, made) in folds {
+        types.extend(met(made).map(|made| (name, made)));
     }
     filled_holes(premises, &mut types);
     // Once nothing more is learned, arithmetic whose operands are still
@@ -1864,7 +2248,10 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     // learned in turn.
     let mut settled = false;
     loop {
-        let mut learned = Vec::new();
+        // What a pass learns is learned of what the passes before it did,
+        // and what several premises give a variable in one pass is met, so
+        // no premise is asked before another.
+        let mut learned: Vec<(String, Bound)> = Vec::new();
         for premise in premises {
             let Some(parts) = formula_parts(premise) else {
                 continue;
@@ -1900,19 +2287,22 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
                     }
                 }
                 (input, formula, Syntax::Variable(name)) => {
-                    if let Some(made) = formula_result(formula, input, &types, settled) {
+                    if let Some(made) = formula_results(formula, input, &types, settled) {
                         learned.push((name.clone(), made));
                     }
                 }
                 _ => {}
             }
         }
-        let mut changed = false;
-        for (name, kind) in learned {
-            if let Entry::Vacant(entry) = types.entry(name) {
-                entry.insert(kind);
-                changed = true;
+        let mut given: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
+        for (name, bound) in learned {
+            if !types.contains_key(&name) {
+                given.entry(name).or_default().push(bound);
             }
+        }
+        let changed = !given.is_empty();
+        for (name, bounds) in given {
+            types.extend(met(bounds).map(|bound| (name, bound)));
         }
         if !changed {
             if settled {
@@ -1923,28 +2313,39 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     }
 }
 
+/// The variables positive `=` among `premises` tie, directly or along a
+/// chain, each beside the one of its class it is told by ([`class_of`]).
+fn tied_classes(premises: &[Syntax]) -> BTreeMap<String, String> {
+    let mut root: BTreeMap<String, String> = BTreeMap::new();
+    for premise in premises {
+        if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
+            let (a, b) = (class_of(&root, a), class_of(&root, b));
+            if a != b {
+                root.insert(a, b);
+            }
+        }
+    }
+    root
+}
+
+/// The variable the class of `name` is told by ([`tied_classes`]):
+/// `name` where nothing ties it. Which it is follows the order of the
+/// ties, so it is only compared with another's, never said.
+fn class_of(root: &BTreeMap<String, String>, name: &str) -> String {
+    let mut at = name;
+    while let Some(up) = root.get(at) {
+        at = up;
+    }
+    at.to_string()
+}
+
 /// Each variable of `types` bound only as `any`, a hole, filled with the
 /// types the other variables positive `=` ties it to are read as, directly
 /// or along a chain (#1071): one type where they are read as one, each of
 /// them where as several. Worked out for each class of tied variables at
 /// once, so the order the ties are written in changes nothing.
 fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
-    fn find(root: &BTreeMap<String, String>, name: &str) -> String {
-        let mut at = name.to_string();
-        while let Some(up) = root.get(&at).filter(|up| **up != at) {
-            at = up.clone();
-        }
-        at
-    }
-    let mut root: BTreeMap<String, String> = BTreeMap::new();
-    for premise in premises {
-        if let Some((Syntax::Variable(a), "=", Syntax::Variable(b))) = formula_parts(premise) {
-            let (a, b) = (find(&root, a), find(&root, b));
-            if a != b {
-                root.insert(a, b);
-            }
-        }
-    }
+    let root = tied_classes(premises);
     if root.is_empty() {
         return;
     }
@@ -1956,7 +2357,7 @@ fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
             Bound::All(several) => several.clone(),
             _ => continue,
         };
-        let held = kinds.entry(find(&root, name)).or_default();
+        let held = kinds.entry(class_of(&root, name)).or_default();
         for kind in read {
             if !held.contains(&kind) {
                 held.push(kind);
@@ -1967,7 +2368,7 @@ fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
         if *bound != Bound::Typed(Type::Any) {
             continue;
         }
-        let Some(read) = kinds.get(&find(&root, name)) else {
+        let Some(read) = kinds.get(&class_of(&root, name)) else {
             continue;
         };
         let mut read = read.clone();
@@ -2124,7 +2525,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let types = bound_types(&premises, relations);
+    let types = types_read(&premises, relations);
     for markup in found {
         posted(markup, relations, &BTreeSet::new(), &types)?;
     }
@@ -2393,6 +2794,7 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
     match bound {
         Bound::Typed(kind) => holds(field, kind),
         Bound::All(kinds) => kinds.iter().all(|kind| holds(field, kind)),
+        Bound::Tied(each) => each.iter().all(|bound| fits(field, bound)),
         Bound::Set => matches!(field, Type::Any),
         Bound::Number => matches!(field, Type::Any) || number(field).is_some(),
         Bound::Float => {
@@ -2407,14 +2809,15 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
 }
 
 /// What a field of type `field` does not hold of `bound` ([`fits`]), as
-/// a refusal names it: of a value of several types, the first type it
-/// does not hold; `None` where it holds it.
+/// a refusal names it: of a value of several types, or that several
+/// premises bind, the first it does not hold; `None` where it holds it.
 pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
     match bound {
         Bound::All(kinds) => kinds
             .iter()
             .find(|kind| !holds(field, kind))
             .map(|kind| kind.form().to_string()),
+        Bound::Tied(each) => each.iter().find_map(|bound| unfit(field, bound)),
         bound => (!fits(field, bound)).then(|| bound.said()),
     }
 }

@@ -296,6 +296,12 @@ impl InductiveRule {
         Ok(rule)
     }
 
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.spelling()
+    }
+
     /// This rule as its author spelled it: the body and the writes.
     pub fn descriptor(&self) -> InduceDescriptor {
         let mut descriptor = match &self.analysis.authored {
