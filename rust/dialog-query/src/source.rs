@@ -79,6 +79,24 @@ pub struct MissedCycle {
     pub under: u64,
 }
 
+/// Command telling the environment which rules an evaluation of a recursion
+/// left out because it does not end with them, over the facts it read: none
+/// where it ends with all. What an environment kept of the same recursion
+/// is over. The evaluation answers without them either way; the environment
+/// reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsettled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+    /// The rules left out of it, in the order they were installed.
+    pub rules: Vec<crate::session::Quarantine>,
+}
+
+impl Command for Unsettled {
+    type Input = Unsettled;
+    type Output = ();
+}
+
 /// Command asking the environment for the epoch of the rules it has set
 /// aside over cycles its analysis did not see ([`SetAside`]): a count
 /// that moves whenever that set changes, and stands while it does not.
@@ -290,6 +308,11 @@ pub(crate) mod test {
         async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
             Ok(false)
         }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<Unsettled> for TestEnv<'_> {
+        async fn execute(&self, _: Unsettled) {}
     }
 
     impl Provider<AsideEpoch> for TestEnv<'_> {

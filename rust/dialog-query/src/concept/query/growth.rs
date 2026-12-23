@@ -249,11 +249,25 @@ fn flow(bodies: &[Body<'_>]) -> Flow {
     flow
 }
 
-/// The growing operands of each of `members` concepts on a cycle of rules
-/// `bodies` (see the [module](self)). Empty for each where every recursion
-/// through them ends by itself.
-pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<str>>> {
-    let mut growing = vec![BTreeSet::new(); members];
+/// What makes values without end on a cycle of rules.
+#[derive(Default)]
+pub(super) struct Growing {
+    /// The growing operands of each concept of the cycle (see the
+    /// [module](self)). Empty for each where every recursion through them
+    /// ends by itself.
+    pub(super) operands: Vec<BTreeSet<Arc<str>>>,
+    /// The rules that make a value out of one that may come from it. A
+    /// recursion without them ends by itself.
+    pub(super) makers: BTreeSet<usize>,
+}
+
+/// What of `members` concepts on a cycle of rules `bodies` is growing, and
+/// the rules it grows by.
+pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Growing {
+    let mut growing = Growing {
+        operands: vec![BTreeSet::new(); members],
+        makers: BTreeSet::new(),
+    };
     if !bodies.iter().any(|body| body.base.iter().any(makes)) {
         return growing;
     }
@@ -261,11 +275,18 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<s
     // A step that makes a value, on a way round to itself, makes values
     // without end, and so does every node a value goes on to from there.
     let round = components(&flow.next);
+    let endless = |(from, to): &&(usize, usize)| round[*from] == round[*to];
+    let making: HashSet<usize> = flow
+        .making
+        .iter()
+        .filter(endless)
+        .map(|(at, _)| *at)
+        .collect();
     let mut reached = vec![false; flow.next.len()];
     let mut ahead: Vec<usize> = flow
         .making
         .iter()
-        .filter(|(from, to)| round[*from] == round[*to])
+        .filter(endless)
         .map(|(_, to)| *to)
         .collect();
     while let Some(at) = ahead.pop() {
@@ -274,10 +295,14 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<s
         }
     }
     for (node, at) in flow.nodes {
-        if let Node::Operand(member, operand) = node
-            && reached[at]
-        {
-            growing[member].insert(operand);
+        match node {
+            Node::Operand(member, operand) if reached[at] => {
+                growing.operands[member].insert(operand);
+            }
+            Node::Variable(rule, _) | Node::Making(rule, _) if making.contains(&at) => {
+                growing.makers.insert(rule);
+            }
+            _ => {}
         }
     }
     growing
@@ -285,6 +310,72 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<s
 
 /// A row of a round: the member it is of, and its key in the table.
 pub(super) type RowKey = (usize, Vec<u8>);
+
+/// Which places the rows of a recursion led to which others, by any of their
+/// derivations there were: what tells, of rows that changes were worked
+/// into, how often the derivation of one can come back to a place it was at.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Ways {
+    places: HashMap<RowKey, usize>,
+    /// The places the rows at each led to.
+    next: Vec<BTreeSet<usize>>,
+    /// Whether a row was derived from one whose place is not known.
+    unsure: bool,
+}
+
+impl Ways {
+    fn place(&mut self, place: RowKey) -> usize {
+        let new = self.next.len();
+        let at = *self.places.entry(place).or_insert(new);
+        if at == new {
+            self.next.push(BTreeSet::new());
+        }
+        at
+    }
+
+    /// A row at `to` was derived from one at `from`.
+    pub(super) fn lead(&mut self, from: Option<RowKey>, to: RowKey) {
+        let to = self.place(to);
+        match from {
+            Some(from) => {
+                let from = self.place(from);
+                self.next[from].insert(to);
+            }
+            None => self.unsure = true,
+        }
+    }
+
+    /// No fewer than the steps of any one derivation of `rows`, each given
+    /// by its place, that come back to a place it was at.
+    ///
+    /// Only a place on a way round to itself is come back to, and a derivation
+    /// goes through a row once, as each is taken as it was first derived.
+    pub(super) fn revisits(&self, rows: impl Iterator<Item = RowKey>) -> usize {
+        if self.unsure {
+            return rows.count();
+        }
+        let next: Vec<Vec<usize>> = self
+            .next
+            .iter()
+            .map(|next| next.iter().copied().collect())
+            .collect();
+        let round = components(&next);
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for component in &round {
+            *sizes.entry(*component).or_default() += 1;
+        }
+        let comes_back = |at: usize| sizes[&round[at]] > 1 || self.next[at].contains(&at);
+        let mut visited = HashSet::new();
+        let mut steps = 0;
+        for at in rows.filter_map(|place| self.places.get(&place).copied()) {
+            if comes_back(at) {
+                steps += 1;
+                visited.insert(at);
+            }
+        }
+        steps - visited.len()
+    }
+}
 
 /// One row, in the derivation of a later one.
 struct Step {
@@ -446,7 +537,7 @@ mod tests {
                     occurrences: vec![(0, &terms)],
                     base: &base,
                 };
-                growing(1, &[body])[0]
+                growing(1, &[body]).operands[0]
                     .iter()
                     .map(ToString::to_string)
                     .collect()
@@ -528,6 +619,7 @@ mod tests {
         };
         let growing_x = |bodies: &[Body<'_>]| -> Vec<bool> {
             growing(2, bodies)
+                .operands
                 .iter()
                 .map(|operands| operands.contains("x"))
                 .collect()

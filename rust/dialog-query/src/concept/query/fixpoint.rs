@@ -51,8 +51,9 @@
 //! afterwards.
 
 use super::ConceptQuery;
-use super::growth::{Body, Derivations, RowKey, growing};
+use super::growth::{Body, Derivations, Growing, MAX_REVISITS, RowKey, Ways, growing};
 use super::nesting::Descent;
+use super::rules::Installed;
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -65,8 +66,8 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Layers, Match, Standing};
-use crate::session::ProgramAnalysis;
-use crate::source::SelectRules;
+use crate::session::{ProgramAnalysis, Quarantine, QuarantineReason};
+use crate::source::{SelectRules, Unsettled};
 use crate::term::Term;
 use crate::types::{Any, Typed};
 use crate::{Entity, Environment, Value};
@@ -207,11 +208,17 @@ pub trait AnswerTable {
 /// the copy read is the newest, so an election of the rows is not moved by
 /// it. A read of the recursion answers rows and not where they lie, and a
 /// definition that reads the recursion builds its own table.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct InMemoryAnswerTable {
     total: Rows,
     delta: Rows,
     staged: Rows,
+    /// Whether a change may not be worked into the rows as they are: a rule
+    /// was left out of them, and whether it still is, or whether one now
+    /// must be, only all the facts together tell ([`settle`]).
+    whole: bool,
+    /// What the rows are followed by, where the recursion may not end.
+    followed: Option<Followed>,
 }
 
 /// The rows of each concept, by [`row_key`], each once for each place it
@@ -386,6 +393,27 @@ impl AnswerTable for InMemoryAnswerTable {
             .get(concept)
             .map(|rows| rows.values().map(stands_by).collect())
             .unwrap_or_default()
+    }
+}
+
+impl InMemoryAnswerTable {
+    /// Whether the recursion, evaluated anew, may be found not to end:
+    /// whether a derivation of its rows may come back to where it was more
+    /// than [`MAX_REVISITS`] times. Changes worked into the rows do not say
+    /// how each row would be derived anew.
+    fn may_not_end(&self) -> bool {
+        let Some(followed) = &self.followed else {
+            return false;
+        };
+        let rows: usize = self.total.values().map(BTreeMap::len).sum();
+        rows > MAX_REVISITS
+            && followed
+                .ways
+                .revisits(self.total.iter().flat_map(|(node, rows)| {
+                    rows.values()
+                        .map(|places| followed.place(node, &places.first.row))
+                }))
+                > MAX_REVISITS
     }
 }
 
@@ -609,6 +637,9 @@ pub fn join(
 /// top-down).
 struct SplitRule {
     rule: DeductiveRule,
+    /// When the rule was installed. `None` for the concept's own reading of
+    /// what is stored.
+    installed: Option<Installed>,
     occurrences: Vec<ConceptQuery>,
     /// For each occurrence, whether it reads the relation the rule
     /// derives: a cell it binds is one the conclusion may displace
@@ -872,7 +903,8 @@ where
         }
         let bundle = Provider::<SelectRules>::execute(env, descriptor.clone()).await?;
         let mut rules = Vec::new();
-        for rule in bundle.rules() {
+        let installs = iter::once(None).chain(bundle.installs().iter().cloned().map(Some));
+        for (rule, installed) in bundle.rules().zip(installs) {
             let mut occurrences = Vec::new();
             let mut own = Vec::new();
             let mut base = Vec::new();
@@ -902,6 +934,7 @@ where
                     .map(|occurrence| fit::unsure(typed, occurrence))
                     .collect(),
                 rule: rule.clone(),
+                installed,
                 occurrences,
                 own,
                 base,
@@ -1117,75 +1150,134 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
 /// The operands of each member of a cycle that may hold ever new values,
 /// and how the rows holding them were derived. A cycle that ends by itself
 /// has none, and is not followed.
-struct Growth<'m> {
-    /// Each member's index, in one order whichever way they were found, and
-    /// its growing operands.
-    members: HashMap<&'m Entity, (usize, BTreeSet<Arc<str>>)>,
+struct Growth {
+    followed: Followed,
     derivations: Derivations,
 }
 
-impl<'m> Growth<'m> {
-    fn of(members: &'m HashMap<Entity, Member>) -> Option<Self> {
-        let mut nodes: Vec<&Entity> = members.keys().collect();
-        nodes.sort();
-        let index: HashMap<&Entity, usize> = nodes
+/// The operands that grow, and the ways the rows went.
+#[derive(Clone, Debug, Default)]
+struct Followed {
+    /// Each member's index, in one order whichever way they were found, and
+    /// its growing operands.
+    members: HashMap<Entity, (usize, BTreeSet<Arc<str>>)>,
+    ways: Ways,
+}
+
+impl Followed {
+    /// The key of `row`, a row of `node`, without its growing operands.
+    fn place(&self, node: &Entity, row: &Row) -> RowKey {
+        let (member, growing) = &self.members[node];
+        let place: Row = row
             .iter()
-            .enumerate()
-            .map(|(index, node)| (*node, index))
+            .filter(|(operand, _)| !growing.contains(operand.as_str()))
+            .map(|(operand, value)| (operand.clone(), value.clone()))
             .collect();
-        let bodies: Vec<Body<'_>> = members
-            .iter()
-            .flat_map(|(node, member)| member.rules.iter().map(move |split| (node, member, split)))
-            .filter(|(_, _, split)| !split.occurrences.is_empty())
-            .map(|(node, member, split)| Body {
-                concludes: index[node],
-                operands: member.descriptor.operands().map(Arc::from).collect(),
-                occurrences: split
-                    .occurrences
-                    .iter()
-                    .filter_map(|occurrence| {
-                        let read = index.get(&ProgramAnalysis::node(&occurrence.predicate))?;
-                        Some((*read, &occurrence.terms))
-                    })
-                    .collect(),
-                base: &split.base,
-            })
-            .collect();
-        let growing = growing(nodes.len(), &bodies);
-        if growing.iter().all(BTreeSet::is_empty) {
+        (*member, row_key(&place))
+    }
+
+    /// The place of the row `occurrence` read in `matched`. `None` where the
+    /// body does not bind all of it.
+    fn read(&self, occurrence: &ConceptQuery, matched: &Match) -> Option<RowKey> {
+        let node = ProgramAnalysis::node(&occurrence.predicate);
+        let (_, growing) = &self.members[&node];
+        let mut place = Row::new();
+        for operand in occurrence.predicate.operands() {
+            if growing.contains(operand.as_str()) {
+                continue;
+            }
+            let term = occurrence.terms.get(&operand)?;
+            let value = match term.as_constant() {
+                Some(value) => value.clone(),
+                None => matched.value_of(term.name()?)?.clone(),
+            };
+            place.insert(operand, value);
+        }
+        Some(self.place(&node, &place))
+    }
+}
+
+impl Growth {
+    fn of(members: &HashMap<Entity, Member>, table: &mut InMemoryAnswerTable) -> Option<Self> {
+        let (nodes, growing, _) = grown(members);
+        if growing.operands.iter().all(BTreeSet::is_empty) {
             return None;
         }
+        let members = nodes
+            .into_iter()
+            .cloned()
+            .zip(growing.operands.into_iter().enumerate())
+            .collect();
+        let ways = table
+            .followed
+            .take()
+            .filter(|followed| followed.members == members)
+            .map(|followed| followed.ways)
+            .unwrap_or_default();
         Some(Growth {
-            members: nodes
-                .into_iter()
-                .zip(growing.into_iter().enumerate())
-                .collect(),
+            followed: Followed { members, ways },
             derivations: Derivations::default(),
         })
     }
 
     /// The key of `row`, a row of `node`.
     fn key(&self, node: &Entity, row: &Row) -> RowKey {
-        (self.members[node].0, row_key(row))
+        (self.followed.members[node].0, row_key(row))
     }
 
     /// Starts a round over the rows of `table`'s delta. Returns whether the
     /// recursion is to be stopped.
     fn advance(&mut self, table: &InMemoryAnswerTable) -> bool {
         let mut rows = BTreeMap::new();
-        for (node, (member, growing)) in &self.members {
+        for node in self.followed.members.keys() {
             for answer in table.delta_rows(node) {
-                let place: Row = answer
-                    .row
-                    .iter()
-                    .filter(|(operand, _)| !growing.contains(operand.as_str()))
-                    .map(|(operand, value)| (operand.clone(), value.clone()))
-                    .collect();
-                rows.insert((*member, row_key(&answer.row)), (*member, row_key(&place)));
+                let place = self.followed.place(node, &answer.row);
+                rows.insert(self.key(node, &answer.row), place);
             }
         }
         self.derivations.advance(rows)
     }
+}
+
+/// What grows in the recursion through `members`: the members in one order
+/// whichever way they were found, what of each is growing, and the rules it
+/// grows by, each with the member it concludes.
+fn grown(members: &HashMap<Entity, Member>) -> (Vec<&Entity>, Growing, Vec<(&Entity, &SplitRule)>) {
+    let mut nodes: Vec<&Entity> = members.keys().collect();
+    nodes.sort();
+    let index: HashMap<&Entity, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (*node, index))
+        .collect();
+    let rules: Vec<(&Entity, &Member, &SplitRule)> = members
+        .iter()
+        .flat_map(|(node, member)| member.rules.iter().map(move |split| (node, member, split)))
+        .filter(|(_, _, split)| !split.occurrences.is_empty())
+        .collect();
+    let bodies: Vec<Body<'_>> = rules
+        .iter()
+        .map(|(node, member, split)| Body {
+            concludes: index[*node],
+            operands: member.descriptor.operands().map(Arc::from).collect(),
+            occurrences: split
+                .occurrences
+                .iter()
+                .filter_map(|occurrence| {
+                    let read = index.get(&ProgramAnalysis::node(&occurrence.predicate))?;
+                    Some((*read, &occurrence.terms))
+                })
+                .collect(),
+            base: &split.base,
+        })
+        .collect();
+    let growing = growing(nodes.len(), &bodies);
+    let makers = growing
+        .makers
+        .iter()
+        .map(|at| (rules[*at].0, rules[*at].2))
+        .collect();
+    (nodes, growing, makers)
 }
 
 /// Run semi-naive delta rounds to convergence: per rule and per
@@ -1205,7 +1297,7 @@ async fn delta_rounds<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let mut growth = Growth::of(members);
+    let mut growth = Growth::of(members, table);
     let mut rounds = 0;
     while table.advance() {
         rounds += 1;
@@ -1245,19 +1337,35 @@ where
                     if delta.is_empty() {
                         continue;
                     }
-                    for (index, answer) in
-                        fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
-                            .await?
-                    {
-                        let from = growth
-                            .as_ref()
-                            .map(|growth| growth.key(&read, &delta[index].row));
-                        derived.push((from, answer));
+                    let fired = fire_occurrence(
+                        member,
+                        split,
+                        delta_index,
+                        &delta,
+                        &totals,
+                        growth.as_ref().map(|growth| &growth.followed),
+                        env,
+                        descent,
+                    )
+                    .await?;
+                    for (index, answer, mut places) in fired {
+                        let from = growth.as_ref().map(|growth| {
+                            let row = &delta[index].row;
+                            places.push(Some(growth.followed.place(&read, row)));
+                            growth.key(&read, row)
+                        });
+                        derived.push((from, answer, places));
                     }
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
-                for (from, answer) in derived {
-                    let row = growth.as_ref().map(|growth| growth.key(&node, &answer.row));
+                for (from, answer, places) in derived {
+                    let row = growth.as_mut().map(|growth| {
+                        let place = growth.followed.place(&node, &answer.row);
+                        for from in places {
+                            growth.followed.ways.lead(from, place.clone());
+                        }
+                        growth.key(&node, &answer.row)
+                    });
                     let staged = table.insert(&node, answer);
                     if let (Some(growth), Some(row), Some(from)) = (&mut growth, row, from) {
                         growth.derivations.derived(row, &from, staged);
@@ -1266,21 +1374,29 @@ where
             }
         }
     }
+    table.followed = growth.map(|growth| growth.followed);
     Ok(())
 }
+
+/// A row a rule derived: the index of the delta row it was derived from, and,
+/// where the rows are followed, the place of each other row of the recursion
+/// it was, `None` for one that is not known.
+type Fired = (usize, Answer, Vec<Option<RowKey>>);
 
 /// Fire `split` once per row of `delta` standing in its `delta_index`th
 /// recursive occurrence, returning the rows it derives, each with the
 /// index of the row it was derived from. The row is bound first; the rest of the body joins through [`join_rest`].
+#[allow(clippy::too_many_arguments)]
 async fn fire_occurrence<'a, Env>(
     member: &Member,
     split: &SplitRule,
     delta_index: usize,
     delta: &[&Answer],
     totals: &[Vec<&Answer>],
+    followed: Option<&Followed>,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<(usize, Answer)>, EvaluationError>
+) -> Result<Vec<Fired>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
@@ -1300,6 +1416,7 @@ where
         let siblings: Vec<usize> = (0..split.occurrences.len())
             .filter(|index| *index != delta_index)
             .collect();
+        let others = siblings.clone();
         let base = if stages.is_empty() {
             split.base.clone()
         } else {
@@ -1318,12 +1435,16 @@ where
             descent,
         )
         .await?;
-        derived.extend(
-            complete
-                .iter()
-                .filter_map(|complete| answer_complete(member, split, complete))
-                .map(|answer| (index, answer)),
-        );
+        derived.extend(complete.iter().filter_map(|complete| {
+            let answer = answer_complete(member, split, complete)?;
+            let places = followed.map_or_else(Vec::new, |followed| {
+                others
+                    .iter()
+                    .map(|other| followed.read(&split.occurrences[*other], complete))
+                    .collect()
+            });
+            Some((index, answer, places))
+        }));
     }
     Ok(derived)
 }
@@ -1388,8 +1509,131 @@ where
         }
     }
 
-    delta_rounds(&root_entity, &members, table, env, descent).await?;
+    settle(&root_entity, members, table, env, descent).await?;
     Ok(table.total(&root_entity))
+}
+
+/// Run the recursion through `members` from what `table` has staged, the
+/// rows of the rules that read nothing of it, without the rules that keep it
+/// from ending.
+///
+/// Whether a recursion ends is up to the facts, and a peer may write a rule
+/// that makes values without end. Such a rule is left out, and what the
+/// others derive is answered. Only a rule that makes a value out of one that
+/// may come from it can be at fault ([`Growing::makers`]): without any of
+/// them the recursion ends. They are taken in the order they were installed,
+/// by identity where that is the same, and each with which the recursion
+/// does not end beside those kept before it is left out. So the rules left
+/// out follow from the rules and the facts alone, and a rule that answered
+/// is not switched off by one installed later.
+///
+/// The environment is told which were left out ([`Unsettled`]).
+async fn settle<'a, Env>(
+    root: &Entity,
+    mut members: HashMap<Entity, Member>,
+    table: &mut InMemoryAnswerTable,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<(), EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let (nodes, _, makers) = grown(&members);
+    if makers.is_empty() {
+        return delta_rounds(root, &members, table, env, descent).await;
+    }
+    let component: Vec<Entity> = nodes.into_iter().cloned().collect();
+    // Each rule once, though it may conclude several members.
+    let mut suspects: BTreeMap<Entity, (Option<Installed>, Entity)> = BTreeMap::new();
+    let mut unnamed = false;
+    for (node, split) in makers {
+        match split.rule.compiled_identity() {
+            Some(rule) => {
+                let found = suspects
+                    .entry(rule)
+                    .or_insert_with(|| (split.installed.clone(), node.clone()));
+                if (&split.installed, node) < (&found.0, &found.1) {
+                    *found = (split.installed.clone(), node.clone());
+                }
+            }
+            None => unnamed = true,
+        }
+    }
+    let staged = table.clone();
+    let endless = match delta_rounds(root, &members, table, env, descent).await {
+        Err(error @ EvaluationError::FixpointDivergence { .. }) if !unnamed => error,
+        ended => {
+            ended?;
+            let rules = Vec::new();
+            Provider::<Unsettled>::execute(env, Unsettled { component, rules }).await;
+            return Ok(());
+        }
+    };
+    let mut suspects: Vec<(Option<Installed>, Entity, Entity)> = suspects
+        .into_iter()
+        .map(|(rule, (installed, concept))| (installed, rule, concept))
+        .collect();
+    suspects.sort();
+
+    // The rules that make values, each taken out of its member until it is
+    // judged.
+    let mut waiting: HashMap<Entity, Vec<(Entity, SplitRule)>> = HashMap::new();
+    for (node, member) in &mut members {
+        for split in mem::take(&mut member.rules) {
+            match split.rule.compiled_identity() {
+                Some(rule) if suspects.iter().any(|(_, suspect, _)| *suspect == rule) => {
+                    waiting.entry(rule).or_default().push((node.clone(), split));
+                }
+                _ => member.rules.push(split),
+            }
+        }
+    }
+    *table = staged.clone();
+    delta_rounds(root, &members, table, env, descent).await?;
+    let mut rules = Vec::new();
+    let last = suspects.len() - 1;
+    for (at, (_, rule, concept)) in suspects.into_iter().enumerate() {
+        let taken = waiting.remove(&rule).unwrap_or_default();
+        let heads: Vec<(Entity, usize)> = taken
+            .into_iter()
+            .map(|(node, split)| {
+                let member = members.get_mut(&node).expect("a member of the recursion");
+                member.rules.push(split);
+                (node, member.rules.len() - 1)
+            })
+            .collect();
+        // With every rule in, the recursion is known not to end.
+        let ends = if at == last && rules.is_empty() {
+            false
+        } else {
+            let mut with = staged.clone();
+            match delta_rounds(root, &members, &mut with, env, descent).await {
+                Ok(()) => {
+                    *table = with;
+                    true
+                }
+                Err(EvaluationError::FixpointDivergence { .. }) => false,
+                Err(error) => return Err(error),
+            }
+        };
+        if !ends {
+            for (node, index) in heads.into_iter().rev() {
+                let member = members.get_mut(&node).expect("a member of the recursion");
+                member.rules.remove(index);
+            }
+            rules.push(Quarantine {
+                rule,
+                concept,
+                reason: QuarantineReason::Unsettled {
+                    cycle: component.clone(),
+                },
+            });
+        }
+    }
+    debug_assert!(!rules.is_empty(), "{endless}");
+    table.whole = true;
+    Provider::<Unsettled>::execute(env, Unsettled { component, rules }).await;
+    Ok(())
 }
 
 /// Compute the full fixpoint of the queried concept's strongly
@@ -1621,6 +1865,7 @@ where
         return Ok(None);
     }
     let subjects: BTreeSet<Entity> = additions.iter().map(|fact| fact.of.clone()).collect();
+    let mut followed = table.followed.take();
 
     for member in members.values() {
         for split in &member.rules {
@@ -1736,7 +1981,17 @@ where
                         )
                         .await?;
                         for answer in rows {
-                            table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                            let node = ProgramAnalysis::node(&member.descriptor);
+                            if let Some(followed) = &mut followed {
+                                let place = followed.place(&node, &answer.row);
+                                for (index, at) in combination.iter().enumerate() {
+                                    let read =
+                                        ProgramAnalysis::node(&split.occurrences[index].predicate);
+                                    let from = followed.place(&read, &choices[index][*at].row);
+                                    followed.ways.lead(Some(from), place.clone());
+                                }
+                            }
+                            table.insert(&node, answer);
                         }
                     }
                 }
@@ -1744,6 +1999,7 @@ where
         }
     }
 
+    table.followed = followed;
     delta_rounds(&root_entity, &members, table, env, descent).await?;
     Ok(Some(table.total(&root_entity)))
 }
@@ -2134,7 +2390,12 @@ impl Continuation {
     where
         Env: crate::Scope<'a>,
     {
-        let prior = self.table.lock().expect("fixpoint table lock").take();
+        let prior = self
+            .table
+            .lock()
+            .expect("fixpoint table lock")
+            .take()
+            .filter(|table| !table.whole);
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {
@@ -2151,15 +2412,30 @@ impl Continuation {
                             let rows = table.total(&ProgramAnalysis::node(root));
                             Some((table, rows))
                         } else {
-                            extend_within(root, analysis, env, &mut table, &self.additions, descent)
-                                .await?
-                                .map(|rows| (table, rows))
+                            // One that no longer ends is judged over all
+                            // the facts.
+                            match extend_within(
+                                root,
+                                analysis,
+                                env,
+                                &mut table,
+                                &self.additions,
+                                descent,
+                            )
+                            .await
+                            {
+                                Err(EvaluationError::FixpointDivergence { .. }) => None,
+                                extended => extended?.map(|rows| (table, rows)),
+                            }
                         }
                     }
                 }
             }
             _ => None,
         };
+        // A live answer is the one asked anew, so what asked anew may leave
+        // a rule out is evaluated anew.
+        let maintained = maintained.filter(|(table, _)| !table.may_not_end());
         let (table, rows) = match maintained {
             Some(outcome) => outcome,
             None => {
