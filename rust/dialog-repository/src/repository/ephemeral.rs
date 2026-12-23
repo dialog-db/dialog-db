@@ -13,12 +13,12 @@
 //!   would produce them, which is what lets the query layer's k-way
 //!   merge interleave this store with branch scans.
 //! - **Writes are set operations with the tree's semantics.** An
-//!   assert is idempotent, a replace supersedes the other values at
-//!   its `(entity, attribute)` cell, a retract removes the exact
-//!   triple. A retract of a fact the store does not hold is a
-//!   *tombstone* that hides the same fact in the lines beneath, which
-//!   is how a session shadows a committed fact without touching the
-//!   tree.
+//!   assert is idempotent, a replace supersedes the value of its type
+//!   that a read of its `(entity, attribute)` cell elects, a retract
+//!   removes the exact triple. A retract of a fact the store does not
+//!   hold is a *tombstone* that hides the same fact in the lines
+//!   beneath, which is how a session shadows a committed fact without
+//!   touching the tree.
 //! - **Every change is an instant.** A write that changes what readers
 //!   see mints one [`Instant`]: the facts that became readable, the
 //!   facts that stopped being readable, a sequence number, and a
@@ -651,11 +651,15 @@ impl Frozen {
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => self.insert(fact, delta),
             // A write under cardinality one among transients: the claim
-            // the read elects of the cell gives way to the value.
-            // Transients carry no version, so the election orders them by
-            // value.
+            // the read elects of the cell gives way to the value, as in
+            // the tree. Transients carry no version, so the election
+            // orders them by value.
             Instruction::Assert(fact, policy) => {
-                let cell: Vec<Fact> = self.facts.cell(&fact.of, &fact.the);
+                // A claim of another stratum is a claim of another
+                // relation: the write succeeds none of it.
+                let stratum = fact.is.stratum();
+                let mut cell: Vec<Fact> = self.facts.cell(&fact.of, &fact.the);
+                cell.retain(|prior| prior.is.stratum() == stratum);
                 if cell.iter().any(|prior| prior.is == fact.is) {
                     return;
                 }
@@ -665,6 +669,11 @@ impl Frozen {
                         .zip(standings.iter())
                         .map(|(prior, standing)| (&prior.is, Some(standing))),
                 );
+                // The cell reads as the value already: an integer 4
+                // written over a held 4.3 changes nothing.
+                if elected.is_some_and(|index| cell[index].is.reads_as(&fact.is)) {
+                    return;
+                }
                 if let Some(index) = elected {
                     self.remove(&cell[index], delta);
                 }
