@@ -219,7 +219,7 @@ fn fanning(k: usize, uses: usize) -> String {
     format!("{claims}\n{rule}\n{uses}")
 }
 
-/// A macro of many conclusions is never refused for its fuel, however
+/// A macro of many conclusions is never refused for its budget, however
 /// often a document uses it: a macro of sixteen conclusions and one of
 /// thirty-one, each used a hundred times. Filling the conclusions burns
 /// less than a walk grants the document; the prelude's rules take steps
@@ -335,7 +335,7 @@ fn set_rule(word: &str, pattern: &str) -> String {
     )
 }
 
-/// Every step of a match burns fuel, the turns of a loop over a member
+/// Every step of a match burns budget, the turns of a loop over a member
 /// pattern's parts among them: a member pattern of twenty thousand
 /// blanks, which a set pattern tries against each member left, is
 /// refused as `Endless` against twelve members. Charged only for each
@@ -343,7 +343,7 @@ fn set_rule(word: &str, pattern: &str) -> String {
 /// the twenty thousand parts for `...` at every try, uncounted, and the
 /// form was taken as one no rule expands.
 #[dialog_common::test]
-fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_fuel() -> Result<()> {
+fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_budget() -> Result<()> {
     let blanks = vec!["_"; 20_000].join(" ");
     let members = (0..12)
         .map(|at| format!("[{at}]"))
@@ -355,7 +355,7 @@ fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_fuel() -> Result
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/t"] && endless.past.contains("fuel")),
+            if endless.through == ["app/t"] && endless.past.contains("budget")),
         "{:?}",
         refused
             .iter()
@@ -366,12 +366,12 @@ fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_fuel() -> Result
 }
 
 /// Looking at whether a member is a set looks at each of its keys, and
-/// burns fuel for each: a map pattern, `{:k ?v}`, tried against a member
+/// burns budget for each: a map pattern, `{:k ?v}`, tried against a member
 /// that is a set of a hundred thousand members at every try, is refused
 /// as `Endless`. Uncounted, every try looked over the hundred thousand
 /// keys and the form was taken as one no rule expands.
 #[dialog_common::test]
-fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_fuel() -> Result<()> {
+fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_budget() -> Result<()> {
     let members = (0..12)
         .map(|at| format!("[{at}]"))
         .collect::<Vec<_>>()
@@ -386,7 +386,7 @@ fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_fuel() -> Result<
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/b"] && endless.past.contains("fuel")),
+            if endless.through == ["app/b"] && endless.past.contains("budget")),
         "{:?}",
         refused
             .iter()
@@ -413,18 +413,18 @@ fn templated(template: &str, big: usize, n: usize) -> String {
     )
 }
 
-/// Filling a template burns fuel as matching does, each part it makes
+/// Filling a template burns budget as matching does, each part it makes
 /// and each tree it copies in: a template that writes a binding of two
 /// thousand parts once for each of two thousand items is refused as
-/// `Endless` for its fuel, before it is made. Unbounded, the fill made
+/// `Endless` for its budget, before it is made. Unbounded, the fill made
 /// its four million parts, and only then was the form refused for its
 /// size.
 #[dialog_common::test]
-fn it_refuses_a_template_whose_fill_burns_past_its_fuel() -> Result<()> {
+fn it_refuses_a_template_whose_fill_burns_past_its_budget() -> Result<()> {
     let refused = refusals(&templated("(app/r ... [?big ?x])", 2_000, 2_000))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/q"] && endless.past.contains("fuel")),
+            if endless.through == ["app/q"] && endless.past.contains("budget")),
         "{:?}",
         refused
             .iter()
@@ -442,7 +442,7 @@ fn it_refuses_a_template_whose_fill_burns_past_its_fuel() -> Result<()> {
 /// Filling a repeat and a set as written is linear in what it makes
 /// (#1123): `(app/r ... ?x)` and `#{... ?x}`, filled from twenty
 /// thousand items beside a binding of twenty thousand parts, burn far
-/// less than a walk's fuel, and the form goes on to be refused only as
+/// less than a walk's budget, and the form goes on to be refused only as
 /// one no rule expands. Each turn of the repeat used to copy every
 /// binding, and each member of the set to be compared with every one
 /// before it: 54 and 27 seconds.
@@ -494,14 +494,14 @@ fn refuses_a_use(refused: &[Error]) -> bool {
     )
 }
 
-/// A walk is granted fuel by the parts of its form, a leaf one part
+/// A walk is granted budget by the parts of its form, a leaf one part
 /// however long: a form holding a string of two million bytes earns the
 /// document no more than a short one, so forty uses of a rule that burns
 /// more than its grant a walk are refused as `Endless` beside it as
 /// without it. Granted by bytes, the string's walks granted the document
 /// some thirty million a walk, and every use was taken.
 #[dialog_common::test]
-fn it_grants_a_long_string_no_more_fuel_than_a_short_one() -> Result<()> {
+fn it_grants_a_long_string_no_more_budget_than_a_short_one() -> Result<()> {
     let long = format!("(app/nop \"{}\")", "a".repeat(2_000_000));
     let refused = refusals(&format!("{long}\n{}", named_last(40, 60)))?;
     assert!(
@@ -516,13 +516,13 @@ fn it_grants_a_long_string_no_more_fuel_than_a_short_one() -> Result<()> {
 }
 
 /// `syntax/bound` puts a list wherever its variable is written, and what
-/// it makes burns fuel as it is made: a body of two thousand premises
+/// it makes burns budget as it is made: a body of two thousand premises
 /// each naming a list of two thousand parts is refused as `Endless` for
-/// its fuel. Charged only for what it was given, the formula made its
+/// its budget. Charged only for what it was given, the formula made its
 /// four million parts in full, and only then was the form refused for
 /// its size.
 #[dialog_common::test]
-fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
+fn it_refuses_a_bound_formula_whose_output_burns_past_its_budget() -> Result<()> {
     let k = 2_000;
     let zeros = vec!["0"; k].join(" ");
     let premises = (0..k)
@@ -537,7 +537,7 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/bb"] && endless.past.contains("fuel")),
+            if endless.through == ["app/bb"] && endless.past.contains("budget")),
         "{:?}",
         refused
             .iter()
@@ -552,12 +552,12 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
     Ok(())
 }
 
-/// Checked form by form, each form has a guaranteed base of fuel of its
+/// Checked form by form, each form has a guaranteed base of budget of its
 /// own before it draws on the pool the forms share: five uses of a
 /// pattern that names its member last, against thirty members, each
 /// within its base, are taken beside forty forms that drain the pool and
-/// are refused for their fuel, as the five are alone, and the forty are
-/// refused. Under fuel the forms shared, the forty spent it, and all
+/// are refused for their budget, as the five are alone, and the forty are
+/// refused. Under budget the forms shared, the forty spent it, and all
 /// five uses were refused.
 #[dialog_common::test]
 fn it_keeps_each_forms_base_when_checked_form_by_form() -> Result<()> {
@@ -594,7 +594,7 @@ fn form_refusals(text: &str) -> Result<Vec<Error>> {
 /// forms share, at least what a document of it alone is given. A use of
 /// a pattern that names its member last, against sixty-one members,
 /// burns more than its walks' grants and is taken both ways. Given an
-/// eighth of a document's fuel and nothing more, it was refused form by
+/// eighth of a document's budget and nothing more, it was refused form by
 /// form and taken whole.
 #[dialog_common::test]
 fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()> {
@@ -607,7 +607,7 @@ fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()
 }
 
 /// A macro whose form carries a long string is taken however often a
-/// document uses it: each walk may burn fuel of its own for the bytes of
+/// document uses it: each walk may burn budget of its own for the bytes of
 /// its form's leaves, which funds no other form. Twenty uses each with a
 /// string of two hundred thousand bytes are taken checked whole and form
 /// by form, and so is one use checked form by form. Granted by parts
@@ -636,20 +636,20 @@ fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
     Ok(())
 }
 
-/// Checked form by form, a form's fuel lasts every pass, and a pass that
+/// Checked form by form, a form's budget lasts every pass, and a pass that
 /// walks the forms again is given the walks of the one before. A chain
 /// of forty concepts, each refused in a pass of its own, beside a
 /// hundred uses that each burn more than their grants, is checked in
 /// little more time than the same document whose rule names its member
 /// first, whose uses are as cheap as uses come, and every use is taken.
-/// With fuel given afresh in each pass, every pass burnt it again.
+/// With budget given afresh in each pass, every pass burnt it again.
 /// The pass loop itself is quadratic in the chain either way
 /// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
 ///
 /// The verdict is checked on every platform; the time only natively, as
 /// a test in a browser has no clock here, and the native run covers it.
 #[dialog_common::test]
-fn it_checks_form_by_form_in_one_passs_fuel() -> Result<()> {
+fn it_checks_form_by_form_in_one_passs_budget() -> Result<()> {
     let mut chain = String::from("(concept (?p :app/c0 {:x ?x}) (?p :nope/undeclared ?x))\n");
     for at in 1..=40 {
         chain.push_str(&format!(
@@ -731,8 +731,8 @@ fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
 /// walks are taken once a check. The other way round is guarded by
 /// [`it_takes_form_by_form_every_form_of_a_document_taken_whole`]. Five
 /// uses of a pattern that names its member last, against sixty-one members,
-/// beside twenty forms refused for their fuel: checked whole, the twenty
-/// spend the document's fuel and all twenty-five are refused; form by
+/// beside twenty forms refused for their budget: checked whole, the twenty
+/// spend the document's budget and all twenty-five are refused; form by
 /// form the five are taken.
 #[dialog_common::test]
 fn it_may_take_form_by_form_what_it_refuses_whole() -> Result<()> {
@@ -844,35 +844,35 @@ fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
 }
 
 /// What a check refused: the forms refused, each by its place in the
-/// document; those of them refused for their fuel; what was refused with
+/// document; those of them refused for their budget; what was refused with
 /// no place in the document, by what it says.
 struct Refused {
     forms: std::collections::BTreeSet<usize>,
-    fuel: std::collections::BTreeSet<usize>,
+    budget: std::collections::BTreeSet<usize>,
     unplaced: std::collections::BTreeSet<String>,
 }
 
-/// What `checked` refused ([`Refused`]). A form is refused for its fuel
-/// where it is refused as `Endless` past the fuel of its walk, its form
+/// What `checked` refused ([`Refused`]). A form is refused for its budget
+/// where it is refused as `Endless` past the budget of its walk, its form
 /// or its document, as the refusal says; `Endless` past the rewrites a
-/// form may take, or the size it may grow to, is no refusal for fuel.
+/// form may take, or the size it may grow to, is no refusal for budget.
 fn refused_forms(checked: &dialog_notation::Checked) -> Refused {
     let mut refused = Refused {
         forms: std::collections::BTreeSet::new(),
-        fuel: std::collections::BTreeSet::new(),
+        budget: std::collections::BTreeSet::new(),
         unplaced: std::collections::BTreeSet::new(),
     };
     for diagnostic in checked.refusals() {
-        // Every refusal for fuel is made by `Rule::spent` in
-        // `src/phase/expand.rs`, and says "fuel"; no other `Endless` does
-        // ([`it_says_fuel_in_a_refusal_for_fuel_alone`]).
-        let fuel = matches!(&diagnostic.refusal, Some(Error::Endless(endless))
-            if endless.past.contains("fuel"));
+        // Every refusal for budget is made by `Rule::spent` in
+        // `src/phase/expand.rs`, and says "budget"; no other `Endless` does
+        // ([`it_says_budget_in_a_refusal_for_budget_alone`]).
+        let budget = matches!(&diagnostic.refusal, Some(Error::Endless(endless))
+            if endless.past.contains("budget"));
         match diagnostic.path.first() {
             Some(Segment::Item(at)) => {
                 refused.forms.insert(*at);
-                if fuel {
-                    refused.fuel.insert(*at);
+                if budget {
+                    refused.budget.insert(*at);
                 }
             }
             _ => {
@@ -970,9 +970,9 @@ impl Verdicts {
     /// What breaks the guarantees of a check form by form, if anything:
     /// (a) where the document checked whole is taken, every form is taken
     /// form by form, and nothing is refused with no place either; (c)
-    /// where checked whole no form is refused for its fuel, every form and
+    /// where checked whole no form is refused for its budget, every form and
     /// every refusal with no place refused whole is refused form by form.
-    /// Where forms are refused whole for their fuel, what follows from
+    /// Where forms are refused whole for their budget, what follows from
     /// them may be taken form by form
     /// ([`it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole`]),
     /// so nothing is asserted of those.
@@ -984,7 +984,7 @@ impl Verdicts {
                 self.forms.forms, self.forms.unplaced
             ));
         }
-        if self.whole.fuel.is_empty() {
+        if self.whole.budget.is_empty() {
             let lost: Vec<&usize> = self.whole.forms.difference(&self.forms.forms).collect();
             let unplaced: Vec<&String> = self
                 .whole
@@ -993,7 +993,7 @@ impl Verdicts {
                 .collect();
             if !lost.is_empty() || !unplaced.is_empty() {
                 return Some(format!(
-                    "whole refused none for fuel, form by form took {lost:?} and {unplaced:?}"
+                    "whole refused none for budget, form by form took {lost:?} and {unplaced:?}"
                 ));
             }
         }
@@ -1004,7 +1004,7 @@ impl Verdicts {
 /// Checked form by form, a document checked whole and taken has every
 /// form taken: a walk draws its grant first, and gives the pool what it
 /// leaves of it, as a walk checked whole leaves it to the document, so
-/// the fuel form by form is never less than the document's, and a form's
+/// the budget form by form is never less than the document's, and a form's
 /// base only adds to it. Fifty-six light selects, each padded with twenty
 /// thousand zeros, beside thirteen heavy uses that each burn 3,542,995 a
 /// walk: checked whole every form is taken, and so form by form. The
@@ -1030,7 +1030,7 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
     Ok(())
 }
 
-/// What follows from a form refused whole for its fuel may be taken form
+/// What follows from a form refused whole for its budget may be taken form
 /// by form, where that form is paid from its base: a rule writes a
 /// concept, the use of it runs dry checked whole beside twenty costly set
 /// uses, and the select of the concept is then refused for a relation no
@@ -1063,7 +1063,7 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
             .filter_map(|diagnostic| diagnostic.refusal.clone())
             .collect::<Vec<_>>()
     };
-    assert!(found.whole.fuel.contains(&3), "{:?}", found.whole.fuel);
+    assert!(found.whole.budget.contains(&3), "{:?}", found.whole.budget);
     assert!(
         matches!(whole.as_slice(), [Error::Undeclared(relation)] if relation == ":memo/note"),
         "{whole:?}"
@@ -1081,16 +1081,16 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
 /// over documents mixed at random: light selects, heavy and heavier
 /// uses, uses whose member is named last or first, a chain of refused
 /// concepts through the document, a rule defined again halfway, and in
-/// some documents costly set uses refused for fuel, forms no rule
+/// some documents costly set uses refused for budget, forms no rule
 /// expands and selects of the refused concepts; in some, the heavy forms
 /// come before the light ones, and in some the light ones, with their
 /// spare grants, before the heavy. Each seed gives one document, and a
 /// failure names its seed, so it can be made again. It asserts (a) and
 /// (c) of [`Verdicts::broken`]: the documents taken whole are taken form
-/// by form, and where checked whole no form is refused for its fuel,
+/// by form, and where checked whole no form is refused for its budget,
 /// every form refused whole is refused form by form; its documents
 /// seldom leave (c) to assert, which
-/// [`it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random`]
+/// [`it_keeps_form_by_form_what_it_refuses_whole_without_budget_at_random`]
 /// does. That form by form refuses only what whole refuses is not
 /// claimed: in a document refused whole, which forms run dry follows the
 /// order of the walks, and what follows from a form run dry whole may be
@@ -1258,17 +1258,17 @@ fn it_numbers_a_check_form_by_form_apart_on_any_thread() -> Result<()> {
     Ok(())
 }
 
-/// A refusal for fuel says "fuel", and the other `Endless` refusals
+/// A refusal for budget says "budget", and the other `Endless` refusals
 /// this test reaches do not: what [`refused_forms`] tells them apart by,
 /// kept by a test so that a rewording breaks it rather than misreads a
 /// refusal. Each wording of `Rule::spent` is pinned: a walk of a form
-/// past its own fuel, the document's fuel spent by earlier forms, and a
+/// past its own budget, the document's budget spent by earlier forms, and a
 /// form's base and the shared pool spent checked form by form. So are a
 /// form past its rewrites and past the syntax nodes it may grow to. An
 /// expansion past the depth a tree may nest is not pinned: no small
 /// document reaches it before its rewrites.
 #[dialog_common::test]
-fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
+fn it_says_budget_in_a_refusal_for_budget_alone() -> Result<()> {
     let pasts = |text: &str, forms: bool| -> Result<Vec<String>> {
         let mut analyzer = Analyzer::new()?;
         let checked = match forms {
@@ -1289,28 +1289,28 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let fuel = [
+    let budget = [
         (
             format!("{SLOW}\n{}", slow(1)),
             false,
-            "units of fuel the rules about syntax may burn on one walk",
+            "units of budget the rules about syntax may spend on one walk",
         ),
         (
             format!("{SLOW}\n{}", slow(30)),
             false,
-            "fuel the rules about syntax of a document of this size",
+            "budget the rules about syntax of a document of this size",
         ),
         (
             format!("{SLOW}\n{}", slow(30)),
             true,
-            "fuel one form of a document checked form by form",
+            "budget one form of a document checked form by form",
         ),
     ];
-    for (text, forms, wording) in &fuel {
+    for (text, forms, wording) in &budget {
         let pasts = pasts(text, *forms)?;
         assert!(
             pasts.iter().any(|past| past.contains(wording))
-                && pasts.iter().all(|past| past.contains("fuel")),
+                && pasts.iter().all(|past| past.contains("budget")),
             "{wording}: {pasts:?}"
         );
     }
@@ -1329,7 +1329,7 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
     for (text, wording) in other {
         let pasts = pasts(text, false)?;
         assert!(
-            matches!(pasts.as_slice(), [past] if past.contains(wording) && !past.contains("fuel")),
+            matches!(pasts.as_slice(), [past] if past.contains(wording) && !past.contains("budget")),
             "{wording}: {pasts:?}"
         );
     }
@@ -1337,7 +1337,7 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
 }
 
 /// (c) of [`Verdicts::broken`] over documents refused whole for reasons
-/// other than fuel, mixed at random with no costly form: light selects,
+/// other than budget, mixed at random with no costly form: light selects,
 /// uses whose member is named first, forms no rule expands, selects of a
 /// chain of refused concepts, a two-rule cycle, a rule that loops past
 /// its rewrites, a rule defined again halfway, selects of a relation no
@@ -1345,7 +1345,7 @@ fn it_says_fuel_in_a_refusal_for_fuel_alone() -> Result<()> {
 /// by a field it has and by one it has not. Each seed gives one
 /// document, and a failure names its seed.
 #[dialog_common::test]
-fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Result<()> {
+fn it_keeps_form_by_form_what_it_refuses_whole_without_budget_at_random() -> Result<()> {
     struct Numbers(u64);
     impl Numbers {
         fn next(&mut self, below: usize) -> usize {
@@ -1433,9 +1433,9 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         text
     };
     let mut kept = 0;
-    for seed in 1..=WITHOUT_FUEL_SEEDS {
+    for seed in 1..=WITHOUT_BUDGET_SEEDS {
         let found = verdicts(&document(seed))?;
-        if found.whole.fuel.is_empty() && !found.whole.forms.is_empty() {
+        if found.whole.budget.is_empty() && !found.whole.forms.is_empty() {
             kept += 1;
         }
         assert!(
@@ -1445,15 +1445,15 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_fuel_at_random() -> Resul
         );
     }
     assert!(
-        kept >= KEPT_WITHOUT_FUEL,
-        "{kept} documents refused whole for no fuel"
+        kept >= KEPT_WITHOUT_BUDGET,
+        "{kept} documents refused whole for no budget"
     );
     Ok(())
 }
 
-/// How many seeds the documents refused whole without fuel are made of.
-const WITHOUT_FUEL_SEEDS: u64 = 40;
+/// How many seeds the documents refused whole without budget are made of.
+const WITHOUT_BUDGET_SEEDS: u64 = 40;
 
-/// How many of them at least are refused whole with no refusal for fuel,
+/// How many of them at least are refused whole with no refusal for budget,
 /// which (c) is asserted of: all forty are (measured 2026-12-21).
-const KEPT_WITHOUT_FUEL: usize = 30;
+const KEPT_WITHOUT_BUDGET: usize = 30;

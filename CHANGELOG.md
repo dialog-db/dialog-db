@@ -138,10 +138,10 @@ What this changes for you:
   as data inside a core form. It was left as written, and is now expanded.
   No form of the prelude is written so in the fixtures of this repository.
 - **Know** that a step inside a form keeps a copy of the form, and burns
-  fuel for it, so the steps inside one form cost as the square of their
+  budget for it, so the steps inside one form cost as the square of their
   number. Measured: a rule with 302 such forms among its premises, each
   giving one fact, is taken in 0.3 seconds, and one with 303 runs out of
-  fuel and is refused as one that does not end. 200 take 0.13 seconds.
+  budget and is refused as one that does not end. 200 take 0.13 seconds.
 - `Rules::expand_once` still takes one step of the form as a whole. The
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
@@ -308,7 +308,7 @@ What this changes for you:
   rules with no word (a send on its own, the sends among a core form's
   heads, `unless`) where its word's clauses take none; those were
   tried before a document's clauses, and are now tried after them. A
-  form no longer burns fuel trying other words' clauses; a starred
+  form no longer burns budget trying other words' clauses; a starred
   word's form tries every clause of its word.
 - A later document that defines a word again replaced only the earlier
   clauses of the same `:name`, and stood beside the others, tried after
@@ -2006,7 +2006,7 @@ elements made where a page draws them.
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
 
-### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
+### Breaking: a rule about syntax that would burn past a bound of budget is refused at the check
 
 [#1108](https://github.com/dialog-db/dialog-db/pull/1108) (the milestone
 "Macros as data", delivery (a): a peer's looping macro is refused at each
@@ -2017,14 +2017,14 @@ long past any time it is given: a set pattern, `#{?a ?b … (:wanted ?x)}`,
 tries every way to take a set's members, a pattern or a member can be
 made as large as its author likes, and a template can copy what a repeat
 binds again and again. Now matching a rule's pattern and filling its
-template burn fuel: one count of the steps they take, as a virtual
+template burn budget: one count of the steps they take, as a virtual
 machine meters the instructions it runs. Each part of a pattern or a
 template reached burns one; each turn of every loop over parts, members,
 entries, names or rules burns one; a comparison of two trees burns one
 for each pair of parts it compares and one for each byte of the lesser
 leaf; and a copy burns eight for each part it allocates and one for each
 byte of a name or a constant. So the time a check spends on rules about
-syntax is its fuel times a small constant, whatever the rule. Each walk
+syntax is its budget times a small constant, whatever the rule. Each walk
 of a form, every rule and step of it, may burn 4,194,304. A document may
 burn 33,554,432, and for each walk of a form its check makes 8,192 more
 and 48 more for each part of the form, a leaf one part however long its
@@ -2048,7 +2048,7 @@ and a heavy form that needs the pool can be starved by forms that drain
 it, as it would be checked whole. The prelude's own rules burn none.
 A form that runs out is refused as `Error::Endless`, naming the rule,
 with the advice to name a set's wanted members first; a form refused
-because the document's fuel ran out says so.
+because the document's budget ran out says so.
 
 Measured 2026-12-20 in the dev profile: a walk in this crate's `phases`
 tests burns at most 49,384, and the documents of its `deep_chain` and
@@ -2072,7 +2072,7 @@ What this changes for you:
   check as `Endless`, where the check used to run on: a set pattern's
   tries, a member pattern of many parts tried against each member, a map
   pattern tried against a large set, a template that copies more than
-  its fuel. Once the document's fuel runs out, every use of a rule that
+  its budget. Once the document's budget runs out, every use of a rule that
   burns more than its grant a walk is refused, the first use included,
   since each form is walked again after the others.
 - Whether a set pattern finds its match within the bound can depend on
@@ -2084,17 +2084,17 @@ What this changes for you:
   walk: a document that uses it fifteen times is taken, and of one that
   uses it twenty times three uses are refused. Checked form by form,
   each use is walked once a check and fits its base, so all twenty are
-  taken, and five such uses beside twenty forms refused for their fuel
+  taken, and five such uses beside twenty forms refused for their budget
   are taken too, where checked whole all twenty-five are refused. A walk
   draws on its grant first, then on its form's base, then on the pool,
   and leaves what it does not burn of its grant to the pool, as checked
   whole it leaves it to the document: a check form by form has at least
-  the fuel of the check whole, and its bases besides. So a document taken
+  the budget of the check whole, and its bases besides. So a document taken
   whole has every form taken form by form, and where checked whole no
-  form is refused for its fuel, every form refused whole is refused form
-  by form. Where checked whole a form runs out of fuel, a refusal that
+  form is refused for its budget, every form refused whole is refused form
+  by form. Where checked whole a form runs out of budget, a refusal that
   follows from that form may be lifted form by form. And in a document refused
-  whole for fuel, which forms run out follows the order of the walks, so
+  whole for budget, which forms run out follows the order of the walks, so
   form by form may refuse other forms than whole does. Two hundred such
   uses against thirty members beside a chain of eighty concepts, each
   refused in a pass of its own, are checked form by form in 8.0 seconds,
@@ -2102,15 +2102,15 @@ What this changes for you:
   the pass loop itself is quadratic in such a chain
   ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
 - A rule whose work grows with the form it walks is taken however often
-  a document uses it, within 48 fuel for each part of the form a walk:
+  a document uses it, within 48 budget for each part of the form a walk:
   `{:a ?x :b ?y :c ?z ... ?r}` used eight hundred times on maps of a
   thousand entries burns 38,879 a walk and is taken, in 11.6 seconds
   against 7.8 for the document with no rule. A long string or name earns
   the document no more than a short one, and its own walk an allowance
   for its bytes: twenty uses of a macro each carrying a string of two
   hundred thousand bytes are taken, checked whole or form by form.
-- A document's `syntax/bound` burns fuel for every list it puts, so one
-  whose output would be quadratic in its input is refused for its fuel
+- A document's `syntax/bound` burns budget for every list it puts, so one
+  whose output would be quadratic in its input is refused for its budget
   before it is made. The prelude's own `:bound` rule burns none, and a
   `concept` written that way is still quadratic
   ([#1132](https://github.com/dialog-db/dialog-db/issues/1132)).

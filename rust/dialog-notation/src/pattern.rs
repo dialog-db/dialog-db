@@ -47,7 +47,7 @@ struct Run<'a> {
 }
 
 /// `parts` as a run, burning one for each part it looks at for `...`
-/// ([`burn`]): `None` where the fuel ran out.
+/// ([`burn`]): `None` where the budget ran out.
 fn split(parts: &[Syntax]) -> Option<Run<'_>> {
     const BLANK: &Syntax = &Syntax::Blank;
     let mut at = None;
@@ -157,7 +157,7 @@ fn run(
 
 /// The key and the value of `repeated` where it is an entry, a map of
 /// one key and its value, `{?key ?value}`: what `... {?key ?value}` in a
-/// run repeats. `None` where the fuel ran out looking ([`burn`]).
+/// run repeats. `None` where the budget ran out looking ([`burn`]).
 fn entry(repeated: &Syntax) -> Option<Option<(&Syntax, &Syntax)>> {
     Some(match repeated {
         Syntax::Map(entries) if !is_set(repeated)? => match entries.as_slice() {
@@ -276,7 +276,7 @@ fn repeat(
 /// The members of `tree`, where it is a set, `#{…}`: none for the empty
 /// set, `#{}`. A set is read as a map whose every key is the empty name
 /// ([`is_set`](crate::select::is_set)), and that is how it is kept.
-/// Looking and copying burn fuel ([`burn`]): `None` where it ran out.
+/// Looking and copying burn budget ([`burn`]): `None` where it ran out.
 pub(crate) fn members(tree: &Syntax) -> Option<Vec<Syntax>> {
     if crate::select::is_empty_set(tree) {
         return Some(Vec::new());
@@ -309,7 +309,7 @@ fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
 
 /// Burn what ranking `trees` and sorting them by their ranks walks: each
 /// tree twice, to rank it and to compare it, once for each halving of
-/// how many there are. `false` where the fuel ran out ([`burn`]).
+/// how many there are. `false` where the budget ran out ([`burn`]).
 fn burn_ranking<'a>(trees: impl Iterator<Item = &'a Syntax> + Clone) -> bool {
     let halvings = (usize::BITS - trees.clone().count().leading_zeros()) as usize;
     trees
@@ -320,7 +320,7 @@ fn burn_ranking<'a>(trees: impl Iterator<Item = &'a Syntax> + Clone) -> bool {
 /// The set of `members`, each once, in their order ([`rank`]): a set
 /// says the same in any order, so two sets of one membership are one
 /// tree. With no member it is the empty set, `#{}`. `None` where the
-/// fuel ran out ([`burn`]).
+/// budget ran out ([`burn`]).
 pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
     if !burn_ranking(members.iter()) {
         return None;
@@ -386,10 +386,10 @@ fn among(
 }
 
 thread_local! {
-    /// The fuel the bounded run under way has left ([`bounded`]); `None`
+    /// The budget the bounded run under way has left ([`bounded`]); `None`
     /// where no run is bounded.
-    static FUEL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Whether the bounded run under way ran out of fuel.
+    static BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether the bounded run under way ran out of budget.
     static SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the bounded run under way was given less than its own
     /// limit, what an outer bound had left: running out is then the outer
@@ -404,31 +404,31 @@ pub(crate) fn cut() -> bool {
     CUT.with(std::cell::Cell::get)
 }
 
-/// Burn `cost` fuel, at least one, from the bounded run under way:
+/// Burn `cost` budget, at least one, from the bounded run under way:
 /// `false` where it has less left. The run has then run out
 /// ([`exhausted`]), and every burn after fails, so every loop and every
 /// recursion that burns gives up at once, `None` all the way out. Outside
 /// a bounded run it burns nothing and holds.
 pub(crate) fn burn(cost: usize) -> bool {
-    FUEL.with(|fuel| match fuel.get() {
+    BUDGET.with(|budget| match budget.get() {
         None => true,
         Some(left) if left >= cost.max(1) => {
-            fuel.set(Some(left - cost.max(1)));
+            budget.set(Some(left - cost.max(1)));
             true
         }
         Some(_) => {
-            fuel.set(Some(0));
+            budget.set(Some(0));
             SPENT.with(|spent| spent.set(true));
             false
         }
     })
 }
 
-/// Burn what `cost` says, given the fuel left: it may stop counting
+/// Burn what `cost` says, given the budget left: it may stop counting
 /// past that, since more than is left fails all the same. Outside a
 /// bounded run it is not asked, and the burn holds.
 pub(crate) fn burn_with(cost: impl FnOnce(usize) -> usize) -> bool {
-    match FUEL.with(std::cell::Cell::get) {
+    match BUDGET.with(std::cell::Cell::get) {
         None => true,
         Some(left) => burn(cost(left)),
     }
@@ -579,9 +579,9 @@ fn leaf(tree: &Syntax) -> usize {
 
 /// Whether `a` and `b` are one tree, as `==` says, burning one for each
 /// pair of parts compared and one for each byte of the lesser leaf of
-/// each pair: `None` where the fuel ran out ([`burn`]).
+/// each pair: `None` where the budget ran out ([`burn`]).
 pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
-    if FUEL.with(std::cell::Cell::get).is_none() {
+    if BUDGET.with(std::cell::Cell::get).is_none() {
         return Some(a == b);
     }
     let mut open = vec![(a, b)];
@@ -671,7 +671,7 @@ fn same_binding(a: &Binding, b: &Binding) -> Option<bool> {
 }
 
 /// Whether `tree` is a set ([`crate::select::is_set`]), burning one for
-/// each key it looks at: `None` where the fuel ran out ([`burn`]).
+/// each key it looks at: `None` where the budget ran out ([`burn`]).
 fn is_set(tree: &Syntax) -> Option<bool> {
     let Syntax::Map(entries) = tree else {
         return Some(false);
@@ -690,30 +690,30 @@ fn is_set(tree: &Syntax) -> Option<bool> {
     Some(true)
 }
 
-/// Whether the bounded run under way ran out of fuel: the match or the
+/// Whether the bounded run under way ran out of budget: the match or the
 /// fill that just gave `None` or an error gave up, and did not find that
 /// its pattern does not apply.
 pub(crate) fn exhausted() -> bool {
     SPENT.with(std::cell::Cell::get)
 }
 
-/// What `run` gives with no fuel burnt: the prelude's own rules, whose
+/// What `run` gives with no budget burnt: the prelude's own rules, whose
 /// patterns and templates are fixed and whose work is the expander's,
 /// never a document's or a peer's.
 pub(crate) fn unbounded<T>(run: impl FnOnce() -> T) -> T {
     struct Restore(Option<usize>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            FUEL.with(|fuel| fuel.set(self.0));
+            BUDGET.with(|budget| budget.set(self.0));
             SPENT.with(|spent| spent.set(self.1));
         }
     }
-    let _restore = Restore(FUEL.with(|fuel| fuel.replace(None)), exhausted());
+    let _restore = Restore(BUDGET.with(|budget| budget.replace(None)), exhausted());
     SPENT.with(|spent| spent.set(false));
     run()
 }
 
-/// The fuel of the forms of a document judged apart ([`apart`]): what each
+/// The budget of the forms of a document judged apart ([`apart`]): what each
 /// form's own base is, what each has left of it, the burst pool they
 /// share, and the texts the check knows its forms and rules by, each
 /// kept once and known by a small number ([`intern`]).
@@ -735,7 +735,7 @@ struct Accounts {
 static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 thread_local! {
-    /// The fuel of the forms judged apart ([`apart`]); `None` where the
+    /// The budget of the forms judged apart ([`apart`]); `None` where the
     /// forms of a document share the document's.
     static ACCOUNTS: std::cell::RefCell<Option<Accounts>> =
         const { std::cell::RefCell::new(None) };
@@ -748,7 +748,7 @@ thread_local! {
 /// to; with all spent, the form is refused. So
 /// a form within its base is never starved by the others, wherever it
 /// stands, a lone form has its base and the whole pool, and forms
-/// refused for their fuel cost their bases and the pool once. Each
+/// refused for their budget cost their bases and the pool once. Each
 /// form's base and the pool last the whole of `run`, however many times
 /// it walks the forms again, and a walk taken again by the same rules is
 /// given again, burning nothing. The texts forms and rules are known by
@@ -778,7 +778,7 @@ pub(crate) fn apart<T>(base: usize, pool: usize, run: impl FnOnce() -> T) -> T {
 
 /// Whether the forms of the document under way are judged apart
 /// ([`apart`]): a form that runs out has then spent its base and the
-/// pool, not the document's fuel.
+/// pool, not the document's budget.
 pub(crate) fn judged_apart() -> bool {
     ACCOUNTS.with(|accounts| accounts.borrow().is_some())
 }
@@ -880,24 +880,24 @@ fn pass() -> u64 {
     ACCOUNTS.with(|accounts| accounts.borrow().as_ref().map_or(0, |a| a.pass))
 }
 
-/// Give the shared pool of the forms judged apart `fuel` more.
-fn credit(fuel: usize) {
+/// Give the shared pool of the forms judged apart `budget` more.
+fn credit(budget: usize) {
     ACCOUNTS.with(|accounts| {
         if let Some(accounts) = accounts.borrow_mut().as_mut() {
-            accounts.pool = accounts.pool.saturating_add(fuel);
+            accounts.pool = accounts.pool.saturating_add(budget);
         }
     });
 }
 
 /// What a walk gave, kept to be given again in a check form by form, with
 /// what it left of its grant ([`walk_kept`]). A walk checked whole is
-/// granted fuel each time it is taken, and leaves what it does not burn
+/// granted budget each time it is taken, and leaves what it does not burn
 /// to the document; one given again here does no work, and leaves its
 /// surplus to the shared pool as that walk would have: each time it is
 /// given again in the pass it was taken in, and once in each pass after.
 /// So in the first pass, while the two make the same walks, the pool a
 /// check form by form has drawn on is at every point no more than the
-/// fuel a check of the document whole has burnt, and each form's base
+/// budget a check of the document whole has burnt, and each form's base
 /// only adds to it: where the check whole never runs out, the first pass
 /// form by form never does. A later pass gives again the walks whose
 /// rules in force are the same, and takes again, charged as any walk is,
@@ -940,7 +940,7 @@ impl<T> Kept<T> {
 /// ([`bounded_with`]). Where the forms are judged apart ([`apart`]), the
 /// walk burns its grant, then the form's base, then the shared pool,
 /// gives the pool what it leaves of its grant, and leaves the document's
-/// fuel as it was; elsewhere it burns the document's.
+/// budget as it was; elsewhere it burns the document's.
 pub(crate) fn walk<T>(
     key: impl FnOnce() -> u32,
     limit: usize,
@@ -988,7 +988,7 @@ fn walk_apart<T>(
         pool: usize,
         grant: usize,
         surplus: &'a mut usize,
-        fuel: Option<usize>,
+        budget: Option<usize>,
         spent: bool,
         cut: bool,
     }
@@ -998,7 +998,7 @@ fn walk_apart<T>(
             // form's base, and only past them out of the pool; what it
             // leaves of its grant goes to the pool, as a walk checked
             // whole leaves it to the document.
-            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
+            let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
             let given = self
                 .own
                 .saturating_add(self.pool)
@@ -1019,7 +1019,7 @@ fn walk_apart<T>(
                     accounts.pool = pool;
                 }
             });
-            FUEL.with(|fuel| fuel.set(self.fuel));
+            BUDGET.with(|budget| budget.set(self.budget));
             SPENT.with(|spent| spent.set(self.spent));
             CUT.with(|cut| cut.set(self.cut));
         }
@@ -1032,7 +1032,7 @@ fn walk_apart<T>(
             pool,
             grant,
             surplus: &mut surplus,
-            fuel: FUEL.with(|fuel| fuel.replace(Some(own.saturating_add(pool)))),
+            budget: BUDGET.with(|budget| budget.replace(Some(own.saturating_add(pool)))),
             spent: SPENT.with(|spent| spent.replace(false)),
             cut: cut(),
         };
@@ -1041,10 +1041,10 @@ fn walk_apart<T>(
     (made, surplus)
 }
 
-/// What `run` gives, with at most `limit` fuel burnt by the patterns it
+/// What `run` gives, with at most `limit` budget burnt by the patterns it
 /// matches and the templates it fills, and whether it ran out.
 ///
-/// Fuel is one count of the steps the matcher and the filler take, as
+/// Budget is one count of the steps the matcher and the filler take, as
 /// a virtual machine meters the instructions it runs. Every step burns
 /// it: each call of a match or a fill on a part of a pattern or a
 /// template, each turn of every loop over parts, members, entries,
@@ -1057,11 +1057,11 @@ fn walk_apart<T>(
 /// may try every way to take `k` of them, `n!/(n-k)!`, and each try burns
 /// what it walks and copies; a map pattern burns each key it compares; a
 /// part a match never reaches, past a head that does not fit, burns
-/// nothing. So the time a run takes is its fuel times a small constant,
+/// nothing. So the time a run takes is its budget times a small constant,
 /// whatever the rule and the form: measured 2026-12-20 in the dev
 /// profile, each attack the reviews of #1108 found that is refused is
 /// refused in 0.02 to 0.87 seconds more than its document takes to check
-/// without the rule (`phase::expand::WALK_GRANT`). Out of fuel, every burn
+/// without the rule (`phase::expand::WALK_GRANT`). Out of budget, every burn
 /// fails ([`burn`]), the run gives up as a match that does not apply or
 /// a fill that fails, and [`exhausted`] says so, so the caller refuses
 /// the form rather than take it as unmatched. The prelude's own rules
@@ -1073,14 +1073,14 @@ fn walk_apart<T>(
 /// outer run too. A check bounds the whole document, and each walk of a
 /// form within it, so no walk may burn more than its own limit, and the
 /// walks together no more than the document's base and a grant for each
-/// walk the check makes. Matching is synchronous, so the fuel is kept
+/// walk the check makes. Matching is synchronous, so the budget is kept
 /// per thread, and the outer bound is put back when `run` ends, a panic
 /// included.
 pub(crate) fn bounded<T>(limit: usize, grant: usize, run: impl FnOnce() -> T) -> (T, bool) {
     bounded_with(limit, grant, 0, run)
 }
 
-/// [`bounded`], with `local` more fuel the run may burn that is its own:
+/// [`bounded`], with `local` more budget the run may burn that is its own:
 /// it is burnt first, and what is left of it goes back to no outer run.
 /// What a walk of a form is given for the bytes of its leaves, so a long
 /// string can be matched and copied by its own form's walk and funds no
@@ -1100,20 +1100,20 @@ pub(crate) fn bounded_with<T>(
     }
     impl Drop for Restore {
         fn drop(&mut self) {
-            let left = FUEL.with(|fuel| fuel.get()).unwrap_or(0);
-            // The run's own fuel is burnt first; only past it is the
+            let left = BUDGET.with(|budget| budget.get()).unwrap_or(0);
+            // The run's own budget is burnt first; only past it is the
             // outer run's taken.
             let used = self.start.saturating_sub(left).saturating_sub(self.local);
-            FUEL.with(|fuel| fuel.set(self.outer.map(|outer| outer.saturating_sub(used))));
+            BUDGET.with(|budget| budget.set(self.outer.map(|outer| outer.saturating_sub(used))));
             SPENT.with(|spent| spent.set(self.outer_spent));
             CUT.with(|cut| cut.set(self.outer_cut));
         }
     }
-    // An inner run brings its grant to the outer run's fuel first: each
-    // walk of a form grants the document a little more, so the fuel the
+    // An inner run brings its grant to the outer run's budget first: each
+    // walk of a form grants the document a little more, so the budget the
     // document may burn grows with the walks the check itself makes.
-    let outer = FUEL
-        .with(|fuel| fuel.get())
+    let outer = BUDGET
+        .with(|budget| budget.get())
         .map(|left| left.saturating_add(grant));
     let start = outer.map_or(limit, |left| limit.min(left.saturating_add(local)));
     let _restore = Restore {
@@ -1123,7 +1123,7 @@ pub(crate) fn bounded_with<T>(
         start,
         local,
     };
-    FUEL.with(|fuel| fuel.set(Some(start)));
+    BUDGET.with(|budget| budget.set(Some(start)));
     SPENT.with(|spent| spent.set(false));
     CUT.with(|cut| cut.set(start < limit));
     let made = run();
@@ -1262,7 +1262,7 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
         return None;
     };
     // Each key is looked at, and its name among the type words, to say
-    // whether it is a struct of field names; out of fuel it is none, and
+    // whether it is a struct of field names; out of budget it is none, and
     // the match gives up at its next burn.
     if !burn(COPY.saturating_mul(entries.len())) {
         return None;
@@ -1640,13 +1640,13 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// What a fill gives up with when the fuel runs out ([`burn`]): its
+/// What a fill gives up with when the budget runs out ([`burn`]): its
 /// caller, seeing [`exhausted`], says what ran out and where.
 fn spent() -> Error {
-    Error::Refused("the fuel of the rules about syntax ran out".to_string())
+    Error::Refused("the budget of the rules about syntax ran out".to_string())
 }
 
-/// Burn `cost` within a fill: [`spent`] where the fuel ran out.
+/// Burn `cost` within a fill: [`spent`] where the budget ran out.
 fn burn_or_spent(burnt: bool) -> Result<(), Error> {
     match burnt {
         true => Ok(()),
@@ -1850,7 +1850,7 @@ struct Seen {
 impl Seen {
     /// Whether `tree` is among the trees seen, each the tree `kept` gives
     /// for the index it was noted at, noting it at `at` where it is not:
-    /// `None` where the fuel ran out ([`burn`]).
+    /// `None` where the budget ran out ([`burn`]).
     fn note<'k>(
         &mut self,
         tree: &Syntax,
@@ -1873,7 +1873,7 @@ impl Seen {
 }
 
 /// The set of `members` as written, each once where it is first filled:
-/// [`Order::Written`]'s counterpart of [`set`]. `None` where the fuel
+/// [`Order::Written`]'s counterpart of [`set`]. `None` where the budget
 /// ran out ([`burn`]).
 fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
     let mut kept: Vec<Syntax> = Vec::new();
@@ -1897,9 +1897,9 @@ fn written_set(members: Vec<Syntax>) -> Option<Syntax> {
 /// run of entries, `... {?key ?value}` as one of its entries, is filled
 /// with each key and its value: what a pattern's run of entries took.
 ///
-/// Filling burns fuel as matching does ([`bounded`]): each part of the
+/// Filling burns budget as matching does ([`bounded`]): each part of the
 /// template it fills, each turn of a repeat, and what each tree it
-/// copies in holds. Out of fuel it gives up with an error, and
+/// copies in holds. Out of budget it gives up with an error, and
 /// [`exhausted`] says so.
 pub fn fill_in(
     template: &Syntax,
@@ -2036,7 +2036,7 @@ fn fill_scoped(
     })
 }
 
-/// [`set`], failing as a fill does where the fuel ran out.
+/// [`set`], failing as a fill does where the budget ran out.
 fn set_of(members: Vec<Syntax>) -> Result<Syntax, Error> {
     set(members).ok_or_else(spent)
 }

@@ -431,12 +431,12 @@ fn the_bound_counts_one_chain_of_steps() -> Result<()> {
 /// Each step inside a form keeps the form as it then stands, and burns
 /// what copying it takes. So the steps inside one form cost as the
 /// square of their number, and a rule with very many forms inside runs
-/// out of fuel and is refused. Measured 2026-12-22: 302 forms that each
+/// out of budget and is refused. Measured 2026-12-22: 302 forms that each
 /// give one fact are taken and 303 are not; 213 that each give three
 /// premises are taken. This pins that 200 are taken, and that the
 /// refusal says what ran out.
 #[dialog_common::test]
-fn many_forms_inside_one_rule_are_taken_until_the_fuel_runs_out() -> Result<()> {
+fn many_forms_inside_one_rule_are_taken_until_the_budget_runs_out() -> Result<()> {
     let rules = rules(&[OVERDUE])?;
     let rule = |count: usize| {
         let many: String = (0..count)
@@ -449,7 +449,7 @@ fn many_forms_inside_one_rule_are_taken_until_the_fuel_runs_out() -> Result<()> 
     let spent = rules.steps(&one(&rule(2000)));
     assert!(
         matches!(&spent, Err((_, Error::Endless(endless)))
-            if endless.past.contains("fuel")
+            if endless.past.contains("budget")
                 && endless.past.contains("each step inside the form copying it")),
         "{:?}",
         spent.map(|steps| steps.len())

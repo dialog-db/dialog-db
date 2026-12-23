@@ -173,9 +173,9 @@ use super::read::{facts, origin, written_path};
 /// about syntax.
 pub const PRELUDE: &str = include_str!("prelude.clj");
 
-/// How much fuel the rules about syntax may burn on one walk of a form,
+/// How much budget the rules about syntax may burn on one walk of a form,
 /// every rule and step of it, before the form is refused as one whose
-/// expansion does not end ([`crate::pattern::bounded`]). Fuel is one
+/// expansion does not end ([`crate::pattern::bounded`]). Budget is one
 /// count of the steps a match and a fill take: each part of a pattern or
 /// a template reached, each turn of a loop, and each tree copied or
 /// compared, by its size. A rule a peer wrote could otherwise keep a
@@ -189,18 +189,18 @@ pub(crate) const WORK: usize = 1 << 22;
 
 /// How many times a check walks a form of a document, to declare, to
 /// define, to derive, to trace and to compile it, before the walks a
-/// growing document adds ([`WALK_GRANT`]). A document's base fuel is
+/// growing document adds ([`WALK_GRANT`]). A document's base budget is
 /// [`WORK`] for each ([`DOCUMENT_WORK`]). A form whose match burns its
 /// whole bound is refused in each walk; the refusal said is the last
 /// walk's, which may be past the document's bound when earlier walks
 /// burnt it.
 pub(crate) const WALKS: usize = 8;
 
-/// The fuel a check of a document may burn on its rules about syntax
+/// The budget a check of a document may burn on its rules about syntax
 /// before any walk's grant ([`grant`]).
 pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 
-/// The guaranteed base of fuel each form has, before its walks' grants
+/// The guaranteed base of budget each form has, before its walks' grants
 /// ([`grant`]), where a document is checked form by form
 /// (`Analyzer::analyze_forms`). Each form burns its base and grants
 /// first, and only then a burst pool of [`DOCUMENT_WORK`] that the
@@ -226,24 +226,24 @@ pub(crate) const DOCUMENT_WORK: usize = WORK * WALKS;
 /// and what it leaves of its grant goes to the pool, as a walk checked
 /// whole leaves it to the document; a walk given again gives the pool
 /// its surplus again ([`crate::pattern::Kept`]). So a check form by
-/// form has at least the fuel the check whole has, and its bases
+/// form has at least the budget the check whole has, and its bases
 /// besides, and what holds is: (a) where a document checked whole is
 /// taken, every form of it is taken form by form; and (c) where checked
-/// whole no form is refused for its fuel, every form the check whole
+/// whole no form is refused for its budget, every form the check whole
 /// refuses is refused form by form: then the first pass makes the same
 /// walks as the check whole, and the first pass's refusals stick.
 /// Otherwise refusals that follow from those forms may be lifted form by
 /// form, as form by form may take more. Both are tested over documents
 /// mixed at random.
 /// Where the document checked whole is refused, which forms run out of
-/// fuel follows the order the walks draw on what is shared, so the
+/// budget follows the order the walks draw on what is shared, so the
 /// forms form by form refuses may differ from those the check whole
 /// refuses, and that it refuses only those is not claimed. It may take
 /// more: a document of many costly forms can be taken form by form,
 /// each with its base, where checked whole it is refused.
 pub(crate) const FORM_WORK: usize = WORK / 8;
 
-/// How much fuel each walk of a form grants the document, beyond
+/// How much budget each walk of a form grants the document, beyond
 /// [`DOCUMENT_WORK`] and [`PART_GRANT`] for each part of the form. The
 /// checker walks a document's forms more than once each, and more as the
 /// document grows, so the document's bound grows with the walks it
@@ -263,7 +263,7 @@ pub(crate) const FORM_WORK: usize = WORK / 8;
 /// document takes to check without them, in the dev profile.
 pub(crate) const WALK_GRANT: usize = 1 << 13;
 
-/// How much fuel each walk of a form grants the document for each part of
+/// How much budget each walk of a form grants the document for each part of
 /// the form, past [`WALK_GRANT`]. A part is a node: a leaf is one however
 /// long its name or constant ([`crate::pattern::parts_upto`]), so a long
 /// string grants no more than a short one, while copying or comparing it
@@ -278,7 +278,7 @@ pub(crate) const WALK_GRANT: usize = 1 << 13;
 /// and a document that uses it eight hundred times is taken.
 pub(crate) const PART_GRANT: usize = 48;
 
-/// How much fuel a walk of a form may burn for each byte of the names
+/// How much budget a walk of a form may burn for each byte of the names
 /// and constants at its leaves, beyond its grant, of its own: burnt
 /// first, and what is left of it goes back to neither the document nor
 /// the form's account ([`crate::pattern::bounded_with`]). So a macro
@@ -295,8 +295,8 @@ pub(crate) const PART_GRANT: usize = 48;
 /// rule expands, about 0.02 seconds more for each MiB.
 pub(crate) const BYTE_ALLOWANCE: usize = 8;
 
-/// The fuel a walk of `form` grants the document, [`WALK_GRANT`] and
-/// [`PART_GRANT`] for each of its parts, and the fuel the walk is given
+/// The budget a walk of `form` grants the document, [`WALK_GRANT`] and
+/// [`PART_GRANT`] for each of its parts, and the budget the walk is given
 /// of its own for the bytes of its leaves ([`BYTE_ALLOWANCE`]).
 pub(crate) fn grant(form: &Syntax) -> (usize, usize) {
     let parts = crate::pattern::parts_upto(form, WORK);
@@ -968,7 +968,7 @@ impl Rule {
         self.metered(|| self.applying(form, fresh, bound))
     }
 
-    /// What `run` gives, burning fuel for this rule's work where it is
+    /// What `run` gives, burning budget for this rule's work where it is
     /// bounded ([`crate::pattern::bounded`]): none for a rule of the
     /// prelude, whose work is the expander's ([`crate::pattern::unbounded`]).
     fn metered<T>(&self, run: impl FnOnce() -> T) -> T {
@@ -979,27 +979,27 @@ impl Rule {
     }
 
     /// The refusal of `form` when this rule's match or fill ran out of
-    /// fuel ([`crate::pattern::exhausted`]): never taken as a rule that
+    /// budget ([`crate::pattern::exhausted`]): never taken as a rule that
     /// does not apply, or the form would go on to the next rule.
     fn spent(&self, form: &Syntax) -> Box<Refused> {
         let past = match crate::pattern::cut() {
-            // The form's own fuel ran out over its walks, where the forms
+            // The form's own budget ran out over its walks, where the forms
             // are judged apart.
             true if crate::pattern::judged_apart() => {
-                "the fuel one form of a document checked form by form may burn, its \
+                "the budget one form of a document checked form by form may spend, its \
                  own base and the pool the forms share, over its walks (a set pattern \
                  that names the members it wants before members of any shape tries far \
                  less)"
                     .to_string()
             }
-            // The document's fuel ran out, not this walk's: what was
+            // The document's budget ran out, not this walk's: what was
             // being matched when it did is not what burnt it.
-            true => "the fuel the rules about syntax of a document of this size may burn, \
-                     burnt by its earlier forms (a set pattern that names the members it \
+            true => "the budget the rules about syntax of a document of this size may spend, \
+                     spent by its earlier forms (a set pattern that names the members it \
                      wants before members of any shape tries far less)"
                 .to_string(),
             false => format!(
-                "the {WORK} units of fuel the rules about syntax may burn on one walk of a \
+                "the {WORK} units of budget the rules about syntax may spend on one walk of a \
                  form, trying a set's members, comparing a map's keys and filling templates \
                  (a set pattern that names the members it wants before members of any shape tries far less)"
             ),
@@ -1015,7 +1015,7 @@ impl Rule {
         })
     }
 
-    /// [`applies`](Self::applies), its work burning fuel where it is
+    /// [`applies`](Self::applies), its work burning budget where it is
     /// bounded.
     fn applying(
         &self,
@@ -1229,7 +1229,7 @@ fn starred(word: &str) -> bool {
 /// each clause of the word's definition that applies there with what it
 /// bound, in the order written: the one place a word's candidates are
 /// chosen between. `candidates` is drawn as it is needed, a clause tried
-/// (and its fuel burnt) only when it is drawn.
+/// (and its budget burnt) only when it is drawn.
 ///
 /// A starred word, `app/mark*`, keeps every candidate: the form becomes
 /// the forms of each, in the order written, as a rule concluding several
@@ -1256,7 +1256,7 @@ fn elect<'r>(
 /// Each of `clauses` that applies to `site`, with what it bound, drawn
 /// one clause at a time in the order written: each clause a document
 /// wrote burns one for being tried, and its match burns as it goes; one
-/// that ran out of fuel refuses the form, never taken as a clause that
+/// that ran out of budget refuses the form, never taken as a clause that
 /// does not apply.
 fn candidates<'r>(
     clauses: impl Iterator<Item = &'r Rule> + 'r,
@@ -2365,7 +2365,7 @@ impl Rules {
         let name = names.join(" ");
         let mut made = Vec::new();
         for (rule, bindings) in &elected {
-            // A template is filled burning fuel as the match did, and
+            // A template is filled burning budget as the match did, and
             // refused where it ran out.
             let fill = |template: &Syntax| {
                 rule.metered(|| match fill_in(template, bindings, tag, Order::Written) {
@@ -2763,7 +2763,7 @@ impl Rules {
             if !crate::pattern::burn_copy(&whole) {
                 return Err(endless(
                     format!(
-                        "the {WORK} units of fuel the rules about syntax may burn on one walk \
+                        "the {WORK} units of budget the rules about syntax may spend on one walk \
                          of a form, each step inside the form copying it"
                     ),
                     through,
@@ -2853,7 +2853,7 @@ impl Rules {
         // Where the forms are judged apart, a walk taken before by the
         // same rules, every definition of them, is given again, burning
         // nothing: a check form by form walks the forms again in each
-        // pass, and a form's fuel lasts all of them
+        // pass, and a form's budget lasts all of them
         // (`crate::pattern::apart`). A built-in macro is then asked once
         // for what it was asked before.
         if !crate::pattern::judged_apart() {
