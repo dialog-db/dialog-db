@@ -248,6 +248,11 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_unconstrained`].
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.every().is_unconstrained()
+    }
+
     /// The read of every claim, the one this read elects among.
     fn every(&self) -> &AttributeQueryAll {
         match self {

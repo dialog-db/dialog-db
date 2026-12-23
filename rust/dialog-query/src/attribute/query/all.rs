@@ -905,18 +905,21 @@ impl AttributeQueryAll {
             },
         );
 
+        // Every fact has the one cause ([`CAUSE`]), so a bound one is
+        // nothing to look up by: the scan needs another slot supplied.
         schema.insert(
             "cause".to_string(),
             Field {
                 description: "Causal stamp of the relation".to_string(),
                 content_type: Some(Kind::from(Type::Bytes)),
-                requirement: slot,
+                requirement: Requirement::Optional,
                 cardinality: Cardinality::One,
             },
         );
 
-        // The layer never constrains the lookup by itself: bound, it
-        // narrows the read to one layer; unbound, the scan binds it.
+        // Bound, the layer narrows the read to one layer; unbound, the
+        // scan binds it. It is not enough to look up by: the layer can be
+        // the primary, and the scan then reads every fact there is.
         schema.insert(
             "in".to_string(),
             Field {
@@ -944,6 +947,20 @@ impl AttributeQueryAll {
         }
 
         schema
+    }
+
+    /// Whether nothing can constrain this scan, whatever runs before it:
+    /// it holds no constant and no range to look up by, and names no
+    /// variable that another premise could bind to one. A layer is not
+    /// one of them: scanning by it alone reads every fact it holds.
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.the.is_blank()
+            && self.of.is_blank()
+            && self.is.is_blank()
+            && matches!(
+                Selector::<Constrained>::try_from(&self.clone().with_layer(Term::blank())),
+                Err(EvaluationError::EmptySelector { .. })
+            )
     }
 
     /// Estimate cost for Cardinality::Many semantics.

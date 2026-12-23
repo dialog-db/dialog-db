@@ -1,0 +1,473 @@
+//! A rule reading a relation a variable names answers in every order of
+//! its premises, whatever else reads the same entity beside it. A read
+//! nothing constrains but its `cause` is no rule: every fact has the one
+//! cause, so it says nothing to look up by. Such a body is refused where
+//! its author writes it, and a peer's is set aside and reported, while
+//! the relation it concludes answers from its other rules. Run on the
+//! volatile and the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::Output as _;
+use dialog_query::rule::statement::derives_entities;
+use dialog_query::rule::{DeduceDescriptor, body::WRITES_FORMAT};
+use dialog_query::types::Any;
+use dialog_query::{
+    ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError, the,
+};
+use serde_json::{Value as Json, json};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{arrive, test_repo};
+use crate::{Branch, CommitError, RuleError};
+
+fn var(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+/// A read of `the` of `?this` into `?name`, as a concept of one field.
+fn field(the: &str, as_: &str, name: &str) -> Json {
+    json!({
+        "assert": { "with": { "value": { "the": the, "as": as_, "cardinality": "many" } } },
+        "where": { "this": var("this"), "value": var(name) }
+    })
+}
+
+/// A read of `?this` under the relation `the` names, its value `?v`,
+/// with the terms of `beside`.
+fn anything(the: Json, cardinality: &str, beside: Json) -> Json {
+    let mut terms = json!({ "of": var("this"), "is": var("v") });
+    if let (Some(terms), Some(beside)) = (terms.as_object_mut(), beside.as_object()) {
+        terms.extend(beside.clone());
+    }
+    json!({ "assert": { "the": the, "cardinality": cardinality }, "where": terms })
+}
+
+/// The cause every claim has.
+fn every_cause() -> Json {
+    json!({ "bytes:": vec![0u8; 32] })
+}
+
+/// `z/u(this) = v` where `when` holds.
+fn concluding(when: Vec<Json>) -> Json {
+    json!({
+        "deduce": [{
+            "attribute": { "the": "z/u", "cardinality": "many" },
+            "of": var("this"),
+            "is": var("v")
+        }],
+        "when": when
+    })
+}
+
+fn compile(rule: Json) -> Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(rule)?;
+    Ok(descriptor.compile()?)
+}
+
+fn orders(premises: &[Json]) -> Vec<Vec<Json>> {
+    if premises.len() < 2 {
+        return vec![premises.to_vec()];
+    }
+    (0..premises.len())
+        .flat_map(|first| {
+            let mut rest = premises.to_vec();
+            let first = rest.remove(first);
+            orders(&rest).into_iter().map(move |mut order| {
+                order.insert(0, first.clone());
+                order
+            })
+        })
+        .collect()
+}
+
+/// Every fact of the relation `the`.
+fn asking(the: &str) -> Result<ConceptQuery> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "value": { "the": the, "cardinality": "many" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::var("this"));
+    terms.insert("value".to_string(), Term::<Any>::var("value"));
+    Ok(ConceptQuery { predicate, terms })
+}
+
+/// Every fact `the` of `branch`, `this value`, sorted.
+async fn read<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<String>> {
+    let rows = branch
+        .select(asking(the)?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut listed = rows
+        .iter()
+        .map(|row| {
+            let value = row.source().lookup(&Term::<Any>::var("value"))?.content()?;
+            let value = match value {
+                Value::Symbol(symbol) => format!("Symbol({symbol})"),
+                value => format!("{value:?}"),
+            };
+            Ok(format!("{} {value}", row.get::<Entity>("this")?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    listed.sort();
+    Ok(listed)
+}
+
+/// A branch where `id:a` and `id:b` have `x/n`, `id:a` names the relation
+/// `x/s` under `x/which`, and `id:c` has `x/s` alone.
+async fn seeded<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<Branch> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let id = |name: &str| format!("id:{name}").parse::<Entity>();
+    branch
+        .transaction()
+        .assert(the!("x/n").of(id("a")?).is(1u32))
+        .assert(the!("x/n").of(id("b")?).is(7u32))
+        .assert(the!("x/s").of(id("a")?).is("one".to_string()))
+        .assert(the!("x/s").of(id("c")?).is("three".to_string()))
+        .assert(the!("x/which").of(id("a")?).is("x/s".parse::<Relation>()?))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    Ok(branch)
+}
+
+const EVERY: [&str; 4] = [
+    "id:a String(\"one\")",
+    "id:a Symbol(x/s)",
+    "id:a UnsignedInt(1)",
+    "id:b UnsignedInt(7)",
+];
+
+/// The premises of each rule, and what `z/u` reads by it.
+fn rules() -> Vec<(&'static str, Vec<Json>, Vec<&'static str>)> {
+    let n = || field("x/n", "integer:", "n");
+    let which = || field("x/which", "symbol:", "r");
+    let r = || var("r");
+    let blank = || json!({ "?": {} });
+    vec![
+        (
+            "a variable",
+            vec![n(), anything(r(), "many", json!({}))],
+            EVERY.to_vec(),
+        ),
+        (
+            "under one",
+            vec![n(), anything(r(), "one", json!({}))],
+            EVERY.to_vec(),
+        ),
+        (
+            "a blank",
+            vec![n(), anything(blank(), "many", json!({}))],
+            EVERY.to_vec(),
+        ),
+        (
+            "its layer",
+            vec![n(), anything(r(), "many", json!({ "in": var("layer") }))],
+            EVERY.to_vec(),
+        ),
+        (
+            "a premise naming the relation",
+            vec![n(), which(), anything(r(), "many", json!({}))],
+            vec![EVERY[0]],
+        ),
+        (
+            "a cause",
+            vec![
+                n(),
+                anything(r(), "many", json!({ "cause": every_cause() })),
+            ],
+            EVERY.to_vec(),
+        ),
+        (
+            "two of them",
+            vec![
+                n(),
+                anything(r(), "many", json!({})),
+                anything(r(), "many", json!({ "is": var("w") })),
+            ],
+            EVERY.to_vec(),
+        ),
+    ]
+}
+
+/// Each rule, in each order, installed by a commit and as a peer's.
+async fn answering_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let mut failed = Vec::new();
+    for (name, premises, expected) in rules() {
+        for (at, when) in orders(&premises).into_iter().enumerate() {
+            let rule = compile(concluding(when))?;
+            for author in ["local", "peer"] {
+                let branch = seeded(session, peer).await?;
+                if author == "local" {
+                    branch
+                        .transaction()
+                        .assert(rule.clone())
+                        .commit()
+                        .publish()
+                        .perform(session)
+                        .await?;
+                } else {
+                    let mut changes = Changes::new();
+                    rule.clone().assert(&mut changes);
+                    arrive(&branch, session, changes).await?;
+                }
+                branch.refresh(session).await?;
+                match read(&branch, session, "z/u").await {
+                    Ok(rows) if rows == expected => {}
+                    other => failed.push(format!("{name}, order {at}, {author}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// Bodies holding a read nothing constrains, whatever runs before it. A
+/// layer does not constrain one: a read by the primary alone reads every
+/// fact of the database.
+fn unconstrained() -> Vec<(&'static str, Json)> {
+    let blank = || json!({ "?": {} });
+    let cause = || json!({ "cause": every_cause() });
+    let all = |beside: Json| {
+        let mut read = anything(blank(), "many", beside);
+        read["where"]["of"] = blank();
+        read["where"]["is"] = blank();
+        read
+    };
+    let copy = || field("x/n", "integer:", "v");
+    // Binds `?layer` to where `x/n` of an entity stands, the primary.
+    let placed = json!({
+        "assert": { "the": { "symbol:": "x/n" }, "cardinality": "many" },
+        "where": { "of": var("e"), "is": blank(), "in": var("layer") }
+    });
+    let unless = |read: Json| {
+        let mut rule = concluding(vec![copy()]);
+        rule["unless"] = json!([read]);
+        rule
+    };
+    vec![
+        (
+            "cause",
+            concluding(vec![anything(var("r"), "many", cause())]),
+        ),
+        (
+            "layer",
+            concluding(vec![
+                placed,
+                anything(var("r"), "many", json!({ "in": var("layer") })),
+            ]),
+        ),
+        (
+            "layer-cause",
+            concluding(vec![anything(
+                var("r"),
+                "many",
+                json!({ "in": { "entity:": "memory:" }, "cause": every_cause() }),
+            )]),
+        ),
+        (
+            "blanks-layer",
+            concluding(vec![copy(), all(json!({ "in": { "entity:": "memory:" } }))]),
+        ),
+        ("blanks", concluding(vec![copy(), all(json!({}))])),
+        ("blanks-cause", concluding(vec![copy(), all(cause())])),
+        ("no-blanks", unless(all(json!({})))),
+        ("no-blanks-cause", unless(all(cause()))),
+    ]
+}
+
+/// That body as an older release stored it, with the index facts of
+/// `like`, a rule of the same conclusion, so that a read of `z/u` finds
+/// it.
+fn stored(name: &str, rule: Json, like: &DeductiveRule) -> Result<(Entity, Changes, Changes)> {
+    let entity: Entity = format!("rule:{name}").parse()?;
+    let mut source = Changes::new();
+    source.associate(
+        "dialog.rule/source".parse()?,
+        entity.clone(),
+        Value::Bytes(serde_ipld_dagcbor::to_vec(
+            &json!({ "format": WRITES_FORMAT, "rule": rule }),
+        )?),
+        Cardinality::Many,
+    );
+    let mut whole = source.clone();
+    whole.associate(
+        "dialog.rule/conclusion".parse()?,
+        entity.clone(),
+        Value::Entity(like.conclusion().this()),
+        Cardinality::Many,
+    );
+    for derives in derives_entities(like) {
+        whole.associate(
+            "dialog.rule/derives".parse()?,
+            entity.clone(),
+            Value::Entity(derives),
+            Cardinality::Many,
+        );
+    }
+    Ok((entity, source, whole))
+}
+
+/// A read no order of the premises constrains is refused as it compiles
+/// and at the commit, which writes nothing. A peer's is set aside and
+/// reported, and `z/u` answers from its other rule.
+async fn unconstrained_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let copy = compile(concluding(vec![field("x/n", "integer:", "v")]))?;
+    let mut failed = Vec::new();
+    for (name, body) in unconstrained() {
+        let descriptor: DeduceDescriptor = serde_json::from_value(body.clone())?;
+        let refused = descriptor.compile().map(|rule| rule.this());
+        let specific = match &refused {
+            Err(TypeError::RequiredBindings { required }) => {
+                !name.contains("blanks") && required.contains("this")
+            }
+            Err(TypeError::UnconstrainedRead { .. }) => name.contains("blanks"),
+            _ => false,
+        };
+        if !specific {
+            failed.push(format!("{name}, compile: {refused:?}"));
+        }
+
+        let (rule, source, whole) = stored(name, body, &copy)?;
+        let branch = seeded(session, peer).await?;
+        let before = branch.revision();
+        let refused = branch
+            .transaction()
+            .assert(source)
+            .commit()
+            .publish()
+            .perform(session)
+            .await;
+        branch.refresh(session).await?;
+        if !matches!(
+            &refused,
+            Err(CommitError::InvalidRule { rule: refused, reason: RuleError::IllTyped { .. } })
+                if *refused == rule
+        ) || branch.revision() != before
+        {
+            failed.push(format!("{name}, commit: {refused:?}"));
+        }
+
+        branch
+            .transaction()
+            .assert(copy.clone())
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        arrive(&branch, session, whole).await?;
+        branch.refresh(session).await?;
+        let rows = read(&branch, session, "z/u").await;
+        if !matches!(&rows, Ok(rows) if *rows == ["id:a SignedInt(1)", "id:b SignedInt(7)"]) {
+            failed.push(format!("{name}, the other rule: {rows:?}"));
+        }
+        let said = if !name.contains("blanks") {
+            "Required bindings"
+        } else {
+            "nothing in it can be looked up by"
+        };
+        let aside = read(&branch, session, "dialog.rule/invalid").await?;
+        if !matches!(aside.as_slice(), [one] if one.starts_with(&format!("{rule} ")) && one.contains(said))
+        {
+            failed.push(format!("{name}, reported: {aside:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// A subscription to what such a rule concludes answers and follows a
+/// write of the premise that binds the entity.
+async fn subscribed_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let branch = seeded(session, peer).await?;
+    branch
+        .transaction()
+        .assert(compile(concluding(vec![
+            field("x/n", "integer:", "n"),
+            anything(var("r"), "many", json!({})),
+        ]))?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut subscription = branch.subscribe(asking("z/u")?);
+    let first = subscription.poll(session).await?;
+    assert_eq!(first.map(|change| change.asserted.len()), Some(4));
+    branch
+        .transaction()
+        .assert(the!("x/n").of("id:c".parse::<Entity>()?).is(3u32))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let next = subscription.poll(session).await?;
+    assert_eq!(next.map(|change| change.asserted.len()), Some(2));
+    Ok(())
+}
+
+/// Every case, on one provider.
+macro_rules! cases {
+    ($provider:ident, $root:ident = $make:expr, $session:expr) => {
+        mod $provider {
+            use super::*;
+
+            #[dialog_common::test]
+            async fn it_answers_in_every_order_of_the_premises() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                answering_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_read_nothing_constrains_and_sets_a_peers_aside() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                unconstrained_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_keeps_a_subscription_to_what_the_rule_concludes() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                subscribed_scenario(&session, &peer).await
+            }
+        }
+    };
+}
+
+// The volatile provider needs no root.
+cases!(volatile, _root = (), test_session_with_peer().await);
+
+// Native only: the filesystem provider is the native one. In the browser
+// a branch is kept in IndexedDB and OPFS, and the web run of the
+// `volatile` cases pins the same scenarios there.
+#[cfg(not(target_arch = "wasm32"))]
+cases!(
+    filesystem,
+    root = tempfile::tempdir()?,
+    filesystem_session_with_peer(root.path()).await?
+);

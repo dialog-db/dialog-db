@@ -761,6 +761,26 @@ fn compile_rule_as<T: Compile>(
             }
         };
 
+    // A read of blanks alone is feasible as the planner orders by, since a
+    // blank requires no binding, and has nothing to look up by in any
+    // order. Refused here rather than at every read of the conclusion.
+    for premise in &analysis.premises {
+        let proposition = match premise {
+            Premise::Assert(proposition) => proposition,
+            Premise::Unless(Negation(proposition)) => proposition,
+        };
+        let unconstrained = match proposition {
+            Proposition::Attribute(query) => query.is_unconstrained(),
+            Proposition::OptionalAttribute(query) => query.query().is_unconstrained(),
+            _ => false,
+        };
+        if unconstrained {
+            return Err(TypeError::UnconstrainedRead {
+                premise: Box::new(premise.clone()),
+            });
+        }
+    }
+
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.

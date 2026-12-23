@@ -8,6 +8,7 @@ use std::fmt;
 use crate::attribute::Keyed;
 use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
 pub use crate::environment::Environment;
+use crate::premise::Premise;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
@@ -558,6 +559,15 @@ pub enum TypeError {
     EmptyInterval {
         /// The bounds, as written.
         bounds: String,
+    },
+
+    /// A premise reads facts by nothing: its relation, entity and value are
+    /// all blank, so no other premise can bind what to look up by, in any
+    /// order.
+    #[error("The premise {premise} can never run: nothing in it can be looked up by")]
+    UnconstrainedRead {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
