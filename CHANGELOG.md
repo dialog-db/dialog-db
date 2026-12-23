@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule sends one command for one number, whatever types it was read through
+
+For [#1374](https://github.com/dialog-db/dialog-db/issues/1374).
+
+A commit's row that sets off an inductive rule is read as the type of the
+field it matches, as a stored row is, and a number the rule writes is held in
+the type the written field declares. Before, the row was taken as it was
+stored. So a rule reading an `integer` field of many values, set off by a
+stored natural `7`, sent its command twice: with the integer `7` and with the
+natural `7`.
+
+What this changes for you:
+
+- Such a rule sends one command for each number. So does one that reads the
+  number through two fields of different number types.
+- `Batch::induced` holds a number in the type the head declares: an
+  `integer:` head sends `Value::SignedInt(7)` where it could send
+  `Value::UnsignedInt(7)`. A `number:` head sends the narrowest type that
+  holds the number, and a head with no type sends it as the body reads it: as
+  it was written, where the field read has no type either.
+- Stored facts are as before: a number is stored the same whatever type
+  holds it, so nothing is rewritten.
+
+Why: which of a commit's rows sets a rule off, and which premise is read
+first, are the engine's choices, and neither may change what a rule does.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
