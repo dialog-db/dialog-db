@@ -3,11 +3,12 @@
 //!
 //! The space's primary holds the facts and [`UNUSED_PRIMARY`] rules nothing
 //! here reads, as a real space's does: with none, a commit of a fact takes
-//! 3 or 4 round trips over one layer instead of 7. Each durable layer holds [`UNUSED`] such
-//! rules, so its tree is more than its root, and the first layer also holds
-//! a chain of [`CHAIN`] rules over the facts. Every operation runs on a fresh replica that adopted the head by
-//! reference and opened its stack, over a stack of one layer and one of
-//! three, so what the layers add to it is the difference between the two:
+//! 3 or 4 round trips over one layer instead of 7. Each durable layer holds
+//! [`UNUSED`] such rules, so its tree is more than its root, and the first
+//! layer also holds a chain of [`CHAIN`] rules over the facts. Every
+//! operation runs on a fresh replica that adopted the head by reference and
+//! opened its stack, over a stack of one layer and one of three, so what the
+//! layers add to it is the difference between the two:
 //!
 //! - **open-n** opens the stack;
 //! - **stored-n**, **derived-n** and **chained-n** read a relation that is
