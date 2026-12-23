@@ -184,6 +184,8 @@ mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
 #[cfg(test)]
+mod repeated_term_tests;
+#[cfg(test)]
 mod report_tests;
 #[cfg(test)]
 mod reserved_names_tests;
