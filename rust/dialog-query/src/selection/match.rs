@@ -16,7 +16,7 @@ use super::Selection;
 #[cfg(feature = "trace-hydration")]
 pub mod hydration;
 mod layers;
-use layers::Layers;
+pub(crate) use layers::Layers;
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;
@@ -355,6 +355,17 @@ impl Match {
     /// a conclusion drawn from the row is visible where.
     pub(crate) fn layers_read(&self) -> &[LayerId] {
         self.layers.as_slice()
+    }
+
+    /// [`layers_read`](Self::layers_read), as a row derived from this one
+    /// keeps them.
+    pub(crate) fn layers(&self) -> &Layers {
+        &self.layers
+    }
+
+    /// Record that this row was read from every layer of `layers`.
+    pub(crate) fn read_from_each(&mut self, layers: &Layers) {
+        self.layers.adopt(layers);
     }
 
     /// Record that this row was read from `layer`, `None` for the primary

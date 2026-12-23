@@ -39,6 +39,8 @@ use super::rule_layer_tests::rule_facts;
 const TITLE: &str = "probe.layer/title";
 /// The other relation [`every_layer_pair`] reads.
 const TAG: &str = "probe.layer/tag";
+/// The relation [`drafted`] reads.
+const DRAFT: &str = "probe.layer/draft";
 /// The relation the concept's rule concludes, one value a subject.
 const SHOWN: &str = "probe.layer/shown";
 
@@ -156,12 +158,12 @@ fn title(value: &str) -> Result<AttributeStatement> {
     })
 }
 
-/// A stack over a branch that pulled `rule` from a peer, already
+/// A stack over a branch that pulled `rules` from a peer, already
 /// written, with a title in the primary and one in the session.
 async fn peered<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
-    rule: &DeductiveRule,
+    rules: &[&DeductiveRule],
 ) -> Result<Stack> {
     let repo = test_repo(session, peer).await;
     let local = repo.branch("peered").open().perform(session).await?;
@@ -174,7 +176,9 @@ async fn peered<S: PeerSpace>(
         .await?;
     let remote = repo.branch("remote").open().perform(session).await?;
     let mut changes = Changes::new();
-    rule.assert(&mut changes);
+    for rule in rules {
+        rule.assert(&mut changes);
+    }
     arrive(&remote, session, changes).await?;
     local
         .pull(crate::Download::MinimalRanges)
@@ -182,10 +186,12 @@ async fn peered<S: PeerSpace>(
         .perform(session)
         .await?;
     let local = repo.branch("peered").open().perform(session).await?;
-    assert!(
-        !rule_facts(&local, session, &rule.this()).await?.is_empty(),
-        "the peer's rule is held under its identity"
-    );
+    for rule in rules {
+        assert!(
+            !rule_facts(&local, session, &rule.this()).await?.is_empty(),
+            "the peer's rule is held under its identity"
+        );
+    }
     let stack = local.stack().perform(session).await?;
     stack
         .transaction()
@@ -205,7 +211,7 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         IDENTITY,
         "the rule's identity is the one it had before"
     );
-    let stack = peered(session, peer, &rule).await?;
+    let stack = peered(session, peer, &[&rule]).await?;
     let session_name = session_layer().to_string();
 
     assert_eq!(
@@ -278,7 +284,7 @@ async fn every_layer_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let rule = every_layer_rule()?;
     assert_ne!(rule.this().to_string(), IDENTITY, "another rule");
-    let stack = peered(session, peer, &rule).await?;
+    let stack = peered(session, peer, &[&rule]).await?;
     for layer in [
         None,
         Some("memory:".to_string()),
@@ -325,7 +331,7 @@ async fn it_reads_a_peers_rule_of_every_layer_across_them_on_a_filesystem_branch
 /// failed whole before, for `id:c` too, once such facts lay beside it.
 async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = every_layer_pair()?;
-    let stack = peered(session, peer, &rule).await?;
+    let stack = peered(session, peer, &[&rule]).await?;
     let of = |the: &str, of: &str, is: &str| -> Result<AttributeStatement> {
         Ok(AttributeStatement {
             the: Relation::from(the.parse::<CorpusRelation>()?),
@@ -392,4 +398,113 @@ async fn it_leaves_out_a_peers_deduction_in_no_one_layer_on_a_filesystem_branch(
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     unplaced_scenario(&session, &peer).await
+}
+
+/// A rule deriving a [`TITLE`] from a [`DRAFT`] in every layer.
+fn drafted() -> Result<DeductiveRule> {
+    let title = json!({ "the": TITLE, "as": "text:", "cardinality": "many" });
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "title": title } },
+        "when": [{
+            "assert": { "the": { "symbol:": DRAFT }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": variable("title"), "in": { "?": {} } }
+        }]
+    }))?)
+}
+
+/// A concept of [`SHOWN`] from one that picks, by `pick`, the greatest or
+/// the least [`TITLE`] of an entity that has a [`TAG`], each read in every
+/// layer. Beside [`drafted`] the engine folds the rows it picks among.
+fn every_layer_pick(pick: &str) -> Result<DeductiveRule> {
+    let every = json!({ "?": {} });
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "shown": { "the": SHOWN, "as": "text:" } } },
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": TITLE, "as": "text:", "cardinality": "many", "pick": pick, "in": every },
+                "tag": { "the": TAG, "as": "text:", "in": every }
+            } },
+            "where": { "this": variable("this"), "title": variable("shown") }
+        }]
+    }))?)
+}
+
+/// A peer's rule reading a concept that picks by `max` or `min`: its row
+/// lies where the row picked does, so a title in one session layer beside
+/// a tag in another lies in none, and a read binding the layer leaves it
+/// out and reports it.
+async fn unplaced_pick_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    pick: &str,
+) -> Result<()> {
+    let rule = every_layer_pick(pick)?;
+    let stack = peered(session, peer, &[&rule, &drafted()?]).await?;
+    let of = |the: &str, of: &str, is: &str| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            the: Relation::from(the.parse::<CorpusRelation>()?),
+            of: of.parse()?,
+            is: Value::String(is.into()),
+            cardinality: Some(Cardinality::One),
+        })
+    };
+    let layers: [Entity; 2] = ["session:a".parse()?, "session:b".parse()?];
+    stack
+        .transaction()
+        .assert(of(TITLE, "id:c", "whole")?)
+        .assert(of(TAG, "id:c", "t")?)
+        .assert(of(DRAFT, "id:d", "layered")?.at(layers[0].clone()))
+        .assert(of(TAG, "id:d", "t")?)
+        .assert(of(DRAFT, "id:b", "split")?.at(layers[0].clone()))
+        .assert(of(TAG, "id:b", "t")?.at(layers[1].clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let premise = concept_read(Some(variable("where")))?;
+    let select = ["this", "shown", "where"];
+    let (_, report) = stack
+        .query()
+        .select(PremiseQuery::new(vec![premise.clone()], select)?)
+        .perform(session)
+        .try_report()
+        .await?;
+    assert_eq!(
+        answered(&stack, session, premise, &select).await?,
+        ["id:c whole memory:", "id:d layered session:a"],
+        "{pick}"
+    );
+    assert_eq!(
+        report.entries(),
+        [Entry::Unplaced(Unplaced {
+            rule: Some(rule.this()),
+            relation: SHOWN.to_string(),
+            layers: layers.to_vec(),
+        })],
+        "{pick}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_places_a_peers_pick_where_the_row_picked_lies_on_a_volatile_branch() -> Result<()> {
+    for pick in ["max", "min"] {
+        let (session, peer) = test_session_with_peer().await;
+        unplaced_pick_scenario(&session, &peer, pick).await?;
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_places_a_peers_pick_where_the_row_picked_lies_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_places_a_peers_pick_where_the_row_picked_lies_on_a_filesystem_branch() -> Result<()> {
+    for pick in ["max", "min"] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        unplaced_pick_scenario(&session, &peer, pick).await?;
+    }
+    Ok(())
 }

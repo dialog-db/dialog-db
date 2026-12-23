@@ -1886,6 +1886,94 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
     Ok(())
 }
 
+/// A row a recursion gives is placed by every hop it took: one that lies in
+/// no one layer lies in none for what reads the recursion, however many
+/// hops lie between, and is reported.
+#[dialog_common::test]
+async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:n/w* integer) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* integer) :demo.h/r)
+(claim (:h/d* integer) :demo.h/d)
+(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
+    )
+    .await?;
+    let read = "(select (?t :h/d* ?x :in ?l))";
+    let mut kept = Kept::open(&replica, read).await?;
+    for write in [
+        "(assert (n:1 :n/w* 7 :in memory:a))",
+        "(assert (n:1 :n/z* 1 :in memory:b))",
+        "(assert (n:2 :n/w* 5 :in memory:a))",
+        "(assert (n:2 :n/z* 1))",
+        "(assert (n:3 :n/next* n:2))",
+        "(assert (n:4 :n/next* n:3 :in memory:b))",
+        "(assert (n:5 :n/next* n:4))",
+        "(assert (n:6 :n/next* n:1))",
+    ] {
+        replica.write(write).await?;
+        kept.poll(&replica).await?;
+    }
+    // `n:1` rests on two layers at the start and `n:6` on it; `n:4` crosses
+    // into a second layer, and `n:5` after it.
+    let expected = vec!["(n:2 :h/d* 5)".to_string(), "(n:3 :h/d* 5)".to_string()];
+    let (rows, warned) = replica.warned(read).await?;
+    assert_eq!(rows, expected);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(kept.poll(&replica).await?, expected, "kept");
+    Ok(())
+}
+
+/// A value deduced in several ways is read `:in _` as one of them, chosen
+/// by standing and then by layers, a derivation that lies in a layer over
+/// one that lies in none: never by which rule, member or fact came first.
+#[dialog_common::test]
+async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Result<()> {
+    let rules = [
+        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
+        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
+    ];
+    let writes = [
+        "(assert (n:1 :n/u* 7 :in memory:a))",
+        "(assert (n:1 :n/w* 1 :in memory:b))",
+        "(assert (n:1 :n/z* 1 :in memory:a))",
+        "(assert (n:1 :n/w* 2 :in :session))",
+    ];
+    for turn in [false, true] {
+        for from in 0..writes.len() {
+            let (one, two) = match turn {
+                false => (rules[0], rules[1]),
+                true => (rules[1], rules[0]),
+            };
+            let mut replica = Replica::open(&format!(
+                r#"(claim (:n/u* integer) :app.n/u)
+(claim (:n/w* integer) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:h/i* integer) :demo.h/i)
+(claim (:h/j* integer) :demo.h/j)
+{one}
+{two}
+(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
+            ))
+            .await?;
+            let read = "(select (?t :h/j* ?x :in ?l))";
+            let mut kept = Kept::open(&replica, read).await?;
+            for at in 0..writes.len() {
+                replica.write(writes[(from + at) % writes.len()]).await?;
+                kept.poll(&replica).await?;
+            }
+            let expected = vec!["(n:1 :h/j* 7)".to_string()];
+            let said = format!("rules turned {turn}, writes from {from}");
+            assert_eq!(replica.warned(read).await?.0, expected, "{said}");
+            assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+        }
+    }
+    Ok(())
+}
+
 /// What a read left out names the layers its rule read, one it names
 /// among them though it held no fact: a member `:in :session` of what
 /// holds in `memory:a` alone read the session.

@@ -974,15 +974,34 @@ A member beside it reading a relation derived on a cycle of rules reads
 every layer too, so such a body is placed in the same way. A name in the
 primary, `:in _`, beside an edge in the session lies in the session, and
 a name in `memory:draft` beside that edge is left out and reported. Both
-were answered in the name's layer. A row the recursion gives after more
-than one hop is placed by its last hop alone: the layers of the earlier
-hops are neither counted nor reported (#1148).
+were answered in the name's layer. A row the recursion gives is placed by
+every hop it took. A concept picking a value of a relation that rules
+derive is placed by the row it picked; it was answered in the primary,
+whatever layers it was read from.
 
 A rule or a concept that reads such a definition `:in _` is placed by
 every layer the row it reads was read from, however many rules are
-between. Where a value is deduced in several ways, `:in _` reads it as
-one of them, as it reads a claim that stands in two layers as one: the
-definition can answer the value in a layer where its reader does not.
+between.
+
+Where a value is deduced in several ways, `:in _` reads it as one of them,
+as it reads a claim that stands in two layers as one: the newest, then the
+one read from the fewest layers, then by the names of the layers. So a
+definition can answer a value in a layer where its reader does not:
+
+```clojure
+(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
+(deduce (?t :h/i* ?x) (?t :n/w* ?x :in _))
+(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))
+!(assert (n:1 :n/u* 7 :in memory:a))
+!(assert (n:1 :n/w* 7 :in memory:b))
+? (select (?t :h/i* ?x :in ?l))
+? (select (?t :h/j* ?x :in ?l))
+```
+
+`:h/i*` answers `7` in both layers and `:h/j*` in one of the two, with no
+report. Every row answered can be deduced from facts of its layer. Where the
+one read lies in no one layer the row is left out and reported, though
+another may lie in one.
 
 What this changes for you:
 

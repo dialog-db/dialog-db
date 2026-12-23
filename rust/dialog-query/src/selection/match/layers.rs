@@ -1,13 +1,16 @@
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::slice;
 use std::sync::Arc;
 
-use dialog_corpus::LayerId;
+use dialog_corpus::{Entity, LayerId};
 
 /// The layers a row was read from but the primary, which lies beneath
 /// every other and so places nothing. Nearly every row was read from none
 /// or from one, and holds it in place; a row read from several shares them
 /// with every row that extends it.
-#[derive(Clone, Debug, Default)]
-pub(super) enum Layers {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Layers {
     /// The primary alone, or nothing.
     #[default]
     None,
@@ -19,7 +22,7 @@ pub(super) enum Layers {
 impl Layers {
     /// Add `layer`, `None` for the primary.
     #[inline]
-    pub(super) fn add(&mut self, layer: Option<LayerId>) {
+    pub(crate) fn add(&mut self, layer: Option<LayerId>) {
         if let Some(layer) = layer.filter(|layer| !layer.is_primary()) {
             self.insert(layer);
         }
@@ -27,7 +30,7 @@ impl Layers {
 
     /// Add every layer of `other`.
     #[inline]
-    pub(super) fn adopt(&mut self, other: &Layers) {
+    pub(crate) fn adopt(&mut self, other: &Layers) {
         match (&*self, other) {
             (_, Layers::None) => {}
             (Layers::None, _) => *self = other.clone(),
@@ -38,12 +41,27 @@ impl Layers {
         }
     }
 
-    pub(super) fn as_slice(&self) -> &[LayerId] {
+    pub(crate) fn as_slice(&self) -> &[LayerId] {
         match self {
             Layers::None => &[],
-            Layers::One(layer) => std::slice::from_ref(layer),
+            Layers::One(layer) => slice::from_ref(layer),
             Layers::Several(layers) => layers,
         }
+    }
+
+    /// Which of two derivations of one value, standing alike, is kept: the
+    /// one read from fewer layers (`Greater`), so one that lies in a layer
+    /// over one that lies in none, then by the names of the layers. An id
+    /// is the order this process met the layers in, so it never decides.
+    pub(crate) fn preference(&self, other: &Layers) -> Ordering {
+        if self == other {
+            return Ordering::Equal;
+        }
+        let named = |layers: &Layers| {
+            let names: BTreeSet<Entity> = layers.as_slice().iter().map(|id| id.entity()).collect();
+            (names.len(), names)
+        };
+        named(other).cmp(&named(self))
     }
 
     fn insert(&mut self, layer: LayerId) {

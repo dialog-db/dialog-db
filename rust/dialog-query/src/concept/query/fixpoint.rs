@@ -61,7 +61,7 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
-use crate::selection::{Binding, Match, Standing};
+use crate::selection::{Binding, Layers, Match, Standing};
 use crate::session::ProgramAnalysis;
 use crate::source::SelectRules;
 use crate::term::Term;
@@ -96,6 +96,9 @@ pub struct Answer {
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
+    /// The layers but the primary the derivation the row stands by was
+    /// read from ([`InMemoryAnswerTable`] says which that is).
+    pub(crate) layers: Layers,
     /// The other values of the row's own cell its derivations read, by
     /// identity key: what the row displaces as a candidate for the
     /// cell. The exit ranks a cell's candidates by these successions
@@ -110,8 +113,30 @@ impl Answer {
         Answer {
             row,
             standing,
+            layers: Layers::default(),
             displaced: BTreeSet::new(),
         }
+    }
+
+    /// Whether this derivation of a row is the one it stands by over
+    /// `held`: the newer, then by the layers they were read from
+    /// ([`Layers::preference`]).
+    fn supersedes(&self, held: &Answer) -> bool {
+        self.standing
+            .cmp(&held.standing)
+            .then_with(|| self.layers.preference(&held.layers))
+            .is_gt()
+    }
+
+    /// Stand by `derived`, another derivation of this row, where it
+    /// [`supersedes`](Self::supersedes) this one, and displace what it
+    /// does either way.
+    fn take(&mut self, derived: Answer) {
+        if derived.supersedes(self) {
+            self.standing = derived.standing;
+            self.layers = derived.layers;
+        }
+        self.displaced.extend(derived.displaced);
     }
 }
 
@@ -121,7 +146,8 @@ impl Answer {
 /// scans.
 pub trait AnswerTable {
     /// Stage a freshly derived row. Returns `true` when the row is new,
-    /// or known but now stands newer than any earlier derivation of it
+    /// or known but now stands newer than any earlier derivation of it, or
+    /// as new and read from layers preferred to those it was read from
     /// (the newer standing must reach the rows derived from it, so the
     /// row re-enters the delta); `false` otherwise. What a known row
     /// displaces grows by what this derivation displaced either way:
@@ -146,8 +172,15 @@ pub trait AnswerTable {
 /// In-memory [`AnswerTable`]. [`Value`] has no total order (floats),
 /// so rows are deduplicated by their [`row_key`] and stored in sorted
 /// maps for deterministic iteration.
+///
+/// A row stands by one of its derivations. Where two were read from
+/// different layers, which one it stands by when another row reads it
+/// depends on the round each was derived in, so a table maintained from
+/// changes could differ from one built from the facts as they are. Such a
+/// table is `contested`, and is built again rather than maintained.
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
+    contested: bool,
     total: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
     delta: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
     staged: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
@@ -201,10 +234,12 @@ impl AnswerTable for InMemoryAnswerTable {
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key))
-            && known.standing >= answer.standing
         {
-            known.displaced.extend(answer.displaced);
-            return false;
+            self.contested |= known.layers != answer.layers;
+            if !answer.supersedes(known) {
+                known.displaced.extend(answer.displaced);
+                return false;
+            }
         }
         match self.staged.entry(concept.clone()).or_default().entry(key) {
             Entry::Vacant(slot) => {
@@ -212,11 +247,8 @@ impl AnswerTable for InMemoryAnswerTable {
                 true
             }
             Entry::Occupied(mut slot) => {
-                let staged = slot.get_mut();
-                if staged.standing < answer.standing {
-                    staged.standing = answer.standing;
-                }
-                staged.displaced.extend(answer.displaced);
+                self.contested |= slot.get().layers != answer.layers;
+                slot.get_mut().take(answer);
                 false
             }
         }
@@ -587,20 +619,22 @@ fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answ
     match join(matched, &occurrence.terms, &answer.row) {
         Ok(Some(merged)) => {
             *matched = merged;
-            if let Some(standing) = &answer.standing {
-                cite(matched, &occurrence.terms, &answer.row, standing);
-            }
+            cite(matched, &occurrence.terms, answer);
             true
         }
         _ => false,
     }
 }
 
-/// Cite `standing` for every variable of `terms` that `row` binds,
-/// keeping a newer standing the variable already cites. The layer it lies
-/// in was read either way.
-pub(crate) fn cite(matched: &mut Match, terms: &Parameters, row: &Row, standing: &Standing) {
-    matched.read_from(standing.layer);
+/// Cite the standing of `answer` for every variable of `terms` that its
+/// row binds, keeping a newer standing the variable already cites. The
+/// layers the answer was read from were read either way.
+pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
+    matched.read_from_each(&answer.layers);
+    let Some(standing) = &answer.standing else {
+        return;
+    };
+    let row = &answer.row;
     for (param, term) in terms.iter() {
         let Some(name) = term.shared_name() else {
             continue;
@@ -936,6 +970,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
     project_complete(&member.descriptor, matched).map(|row| Answer {
         row,
         standing: standing_of(&member.descriptor, matched),
+        layers: matched.layers().clone(),
         displaced: displaced_by(member, split, matched),
     })
 }
@@ -1109,13 +1144,12 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                table.insert(
-                    &ProgramAnalysis::node(&member.descriptor),
-                    Answer::new(
-                        project(&member.descriptor, &matched),
-                        standing_of(&member.descriptor, &matched),
-                    ),
+                let mut answer = Answer::new(
+                    project(&member.descriptor, &matched),
+                    standing_of(&member.descriptor, &matched),
                 );
+                answer.layers = matched.layers().clone();
+                table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
             }
         }
     }
@@ -1772,7 +1806,7 @@ where
 async fn derivable<'a, Env>(
     member: &Member,
     row: &Row,
-    table: &InMemoryAnswerTable,
+    table: &mut InMemoryAnswerTable,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Option<Answer>, EvaluationError>
@@ -1843,11 +1877,13 @@ where
                 if candidate.row != *row {
                     continue;
                 }
-                let held = derived.get_or_insert_with(|| Answer::new(row.clone(), None));
-                if held.standing < candidate.standing {
-                    held.standing = candidate.standing;
+                match &mut derived {
+                    None => derived = Some(candidate),
+                    Some(held) => {
+                        table.contested |= held.layers != candidate.layers;
+                        held.take(candidate);
+                    }
                 }
-                held.displaced.extend(candidate.displaced);
             }
         }
     }
@@ -1914,7 +1950,7 @@ impl Continuation {
         let prior = self.table.lock().expect("fixpoint table lock").take();
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
-            Some(mut table) if has_changes => {
+            Some(mut table) if has_changes && !table.contested => {
                 let retracted = if self.deletions.is_empty() {
                     Some(())
                 } else {
@@ -1936,7 +1972,8 @@ impl Continuation {
                 }
             }
             _ => None,
-        };
+        }
+        .filter(|(table, _)| !table.contested);
         let (table, rows) = match maintained {
             Some(outcome) => outcome,
             None => {
