@@ -192,15 +192,36 @@ pub(super) fn canonical(node: &Node) -> Result<Vec<u8>, CompositeError> {
 /// for each slot.
 pub(super) fn encode(node: &Node, limit: usize) -> Vec<u8> {
     // Every key and scalar, each numbered the first time it is used, and
-    // the number of each use in the order the uses are written.
-    let mut numbered: HashMap<&[u8], usize> = HashMap::new();
+    // the number of each use in the order the uses are written. The first
+    // few are found again by looking through them, which costs less than
+    // a hash map does to make; past them, by hash.
+    const FEW: usize = 8;
+    let mut numbered: Option<HashMap<&[u8], usize>> = None;
     let mut atoms: Vec<&[u8]> = Vec::new();
     let mut uses: Vec<usize> = Vec::new();
     node.tokens(&mut |bytes| {
-        let number = *numbered.entry(bytes).or_insert_with(|| {
-            atoms.push(bytes);
-            atoms.len() - 1
-        });
+        let number = match &mut numbered {
+            Some(numbered) => *numbered.entry(bytes).or_insert_with(|| {
+                atoms.push(bytes);
+                atoms.len() - 1
+            }),
+            None => match atoms.iter().position(|atom| *atom == bytes) {
+                Some(number) => number,
+                None => {
+                    atoms.push(bytes);
+                    if atoms.len() > FEW {
+                        numbered = Some(
+                            atoms
+                                .iter()
+                                .enumerate()
+                                .map(|(number, atom)| (*atom, number))
+                                .collect(),
+                        );
+                    }
+                    atoms.len() - 1
+                }
+            },
+        };
         uses.push(number);
     });
     // The table holds them sorted by bytes: where each number lands.
