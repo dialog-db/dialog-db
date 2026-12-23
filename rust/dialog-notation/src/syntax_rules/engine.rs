@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use base58::ToBase58 as _;
 use dialog_corpus::{Changes, Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
-use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
+use dialog_query::{AttributeDescriptor, ConceptQuery};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
