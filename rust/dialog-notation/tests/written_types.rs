@@ -214,8 +214,9 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
 
 /// Over a concept no claim is written for, `(any ?v)` says nothing: a rule
 /// that reads by it is the one that writes `?v`, with one verdict, and a
-/// member read so is as much there. `(keyword ?v)` reads the entity a
-/// keyword is, as `(entity ?v)` does, and is refused into a `text`.
+/// member read so is as much there. `(keyword ?v)` is a keyword to what it
+/// is written into, and the entity a keyword is to the rule: it is judged as
+/// `(entity ?v)` anywhere but into a `keyword`.
 #[dialog_common::test]
 fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
     const CONCEPTS: &str = "(claim (:c/any any) :xyz.c/any) (claim (:c/t text) :xyz.c/t)
@@ -267,6 +268,59 @@ fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
             matches!(refusal(&listed)?, Some(Error::Unlisted(_))),
             "{listed}"
         );
+    }
+    Ok(())
+}
+
+/// A value written `(keyword ?v)` is taken into a claim of `keyword`, read
+/// of a concept no claim is written for or of a claim of `any`, whole or by
+/// member, and answers as `?v` does.
+#[dialog_common::test]
+async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<()> {
+    const BASE: &str = "(claim (:c/k* keyword) :xyz.c/k) (claim (:c/any* any) :xyz.c/k)
+        (claim (:c/r* {:m any}) :xyz.c/r) (claim (:c/go text) :xyz.c/go)
+        (claim (:out/k* keyword) :xyz.out/k) (claim (:k/z* {:m keyword}) :xyz.k/z)
+        (concept (?x :k/p* ?v) (?x :c/k* ?v)) (concept (?x :k/r* {:m ?v}) (?x :c/k* ?v))
+        (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
+    for read in [
+        "(?x :k/p* VALUE)",
+        "(?x :k/r* {:m VALUE})",
+        "(?x :c/any* VALUE)",
+        "(?x :c/r* {:m VALUE})",
+    ] {
+        for (write, select, row) in [
+            (
+                "(deduce (?x :out/k* ?v) READ)",
+                "(select (?x :out/k* ?v))",
+                "(c:1 :out/k* :done)",
+            ),
+            (
+                "(concept (?x :k/z* {:m ?v}) READ)",
+                "(select (?x :k/z* ?v))",
+                "(c:1 :k/z* {:m :done})",
+            ),
+        ] {
+            for value in ["?v", "(any ?v)", "(keyword ?v)"] {
+                let text = write.replace("READ", read).replace("VALUE", value);
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(BASE).await?;
+                notebook
+                    .submit(&text)
+                    .await
+                    .map_err(|error| anyhow!("{text}: {error:#}"))?;
+                assert_eq!(notebook.submit(select).await?.0, [row], "{text}");
+            }
+        }
+        for form in ["assert", "retract"] {
+            let text =
+                format!("(effect (?x :c/go ?g) :name :app/e {read} ({form} (?x :out/k* ?v)))")
+                    .replace("VALUE", "(keyword ?v)");
+            assert!(
+                rules(BASE, &text)?.is_ok(),
+                "{text}: {:?}",
+                rules(BASE, &text)?
+            );
+        }
     }
     Ok(())
 }

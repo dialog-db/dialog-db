@@ -3330,8 +3330,11 @@ fn claimed(
         }
         if let Some((_, inner)) = written_type(value) {
             // Where the claim gives no type, the one written is it, and
-            // `any` is none.
-            let word = typed(value).map(|(word, _)| Type::Word(word.into()));
+            // `any` is none. A keyword is one to what it is written into.
+            let word = match written_type(value) {
+                Some(("keyword", _)) => Some(Type::Keyword),
+                _ => typed(value).map(|(word, _)| Type::Word(word.into())),
+            };
             return match (kind, word) {
                 (Type::Any, Some(word)) => bind(inner, &word, optional, known),
                 (kind, _) => bind(inner, kind, optional, known),
