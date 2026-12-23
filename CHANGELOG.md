@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A query layer keeps the store its queries read its changes from
+
+A `QueryLayer` (`dialog-repository`) with changes of its own (`with`, `join`)
+keeps the store built of them and of the read's metadata, and it and its
+clones read that store in every query for as long as the metadata is the
+same. Before, every query copied the changes, built the store and hashed its
+rule facts again. A layer with no changes of its own that `join`s one built
+with `with` shares that layer's changes and store.
+
+What this changes for you:
+
+- To ask many queries by the same rules, build the layer of them once
+  (`QueryLayer::new().with(rule)`) and join a clone to each read
+  (`QueryLayer::from(&memory).join(rules.clone())`). A layer built for each
+  query answers as it did and costs what it did.
+- `QueryLayer::overlay` of a layer with changes hands out the store the layer
+  keeps, where it built a new one each call. A store written to is not read
+  again: the next query builds its own.
+- Folding more into a layer (`with`, `join`) makes a layer with no store
+  kept, so a query never reads what another layer's changes held.
+- New: `QueryLayer` implements `Debug`.
+
+Why: building the store and naming its rule facts cost more than answering a
+query over a few facts, and neither depends on the facts read.
+
 ### A read with no line can keep its rule sets between queries
 
 `KeptRules` (`dialog-repository`) holds the rule sets and plans a read with

@@ -192,6 +192,26 @@ impl ConceptRules {
         self.exact.as_deref()
     }
 
+    /// The plan of the body of `rule`, a reducing rule of this set, with
+    /// the variables of `scope` bound: the grouping fields a query names
+    /// a constant for. Through the shared plan cache, so a fold asked
+    /// again plans nothing.
+    ///
+    /// The plan is kept as a plain rule's is, by the rule and by which
+    /// operands of its conclusion `scope` binds: for that key a plan is
+    /// always the rule's premises planned with exactly those operands
+    /// bound. A scope binding a name that is no operand is no such key,
+    /// and is planned as it is asked.
+    pub(crate) fn plan_fold(&self, rule: &DeductiveRule, scope: &Environment) -> Conjunction {
+        let operands = rule.conclusion().sorted_operands();
+        let adornment = Adornment::binding(&operands, scope);
+        if adornment.into_environment(&operands) != *scope {
+            return rule.plan(scope);
+        }
+        self.plan_cache
+            .get_or_plan(rule, adornment, || rule.plan(scope))
+    }
+
     /// The covering rule's plan for the given binding pattern, through
     /// the shared plan cache.
     pub fn plan_exact(&self, terms: &Parameters, matched: &Match) -> Option<Disjunction> {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 
 use base58::ToBase58 as _;
-use dialog_corpus::{Changes, Entity, Value};
+use dialog_corpus::{Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::{AttributeDescriptor, ConceptQuery};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
@@ -39,10 +39,11 @@ pub struct Rules {
     prelude: phase::Rules,
     /// For each relation a rule concludes about a form: the query of
     /// it over every form, and the rules laid over it, every lowered
-    /// rule and the ones of that query alone, as the facts a query
-    /// layer holds them as. They are the same for every round, so they
-    /// are written once here and not once a query.
-    asks: Vec<(Conclusion, ConceptQuery, Changes)>,
+    /// rule and the ones of that query alone, as the layer a query
+    /// reads them through. They are the same for every round, so the
+    /// layer is built once here and not once a query, and keeps the
+    /// store its first query builds of them.
+    asks: Vec<(Conclusion, ConceptQuery, QueryLayer<'static>)>,
     /// The rule sets the queries assemble, kept from one round to the
     /// next and from one text of forms to the next: the rules change
     /// when a text of rules is read again, which makes another of
@@ -315,7 +316,7 @@ impl Rules {
                     for rule in rules.iter().chain(&query.laid).chain(&query.rule) {
                         layer = layer.with(rule.clone());
                     }
-                    asks.push((conclusion, query.select.clone(), layer.changes().clone()));
+                    asks.push((conclusion, query.select.clone(), layer));
                 }
             }
         }
@@ -490,7 +491,7 @@ impl Rules {
         let mut rows = Vec::new();
         for (conclusion, select, laid) in &self.asks {
             let (answered, report) = QueryLayer::from(memory)
-                .with(laid.clone())
+                .join(laid.clone())
                 .keeping(&self.kept)
                 .select(select.clone())
                 .perform(env)
