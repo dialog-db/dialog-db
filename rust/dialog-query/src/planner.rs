@@ -1,11 +1,14 @@
 mod conjunction;
 mod disjunction;
 mod feasibility;
+pub(crate) mod fit;
 mod plan;
 
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::categorize;
+pub use fit::{Check, PlanChecks};
+use fit::{Fit, Given};
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -18,6 +21,7 @@ use crate::pattern;
 use crate::proposition::Proposition;
 use crate::rule::types::TypeEnv;
 use crate::schema::{RANGE_SCAN_COST, Requirement};
+use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::{Environment, Premise};
 use core::mem;
@@ -86,7 +90,40 @@ impl Planner {
     /// Repeatedly selects the cheapest feasible premise until all
     /// premises have been ordered. Returns an error if some premise's
     /// prerequisites can never be satisfied by the others.
-    pub fn plan(mut self, scope: &Environment) -> Result<Conjunction, TypeError> {
+    pub fn plan(self, scope: &Environment) -> Result<Conjunction, TypeError> {
+        self.plan_about(scope, Given::Entities(&[]), false)
+    }
+
+    /// [`plan`](Self::plan) for the one row `seed`, which binds what `scope`
+    /// tells. `None` where it holds a value that a premise reads by and
+    /// cannot take, so that it matches nothing.
+    pub fn plan_seeded(
+        self,
+        scope: &Environment,
+        seed: &Match,
+    ) -> Result<Option<Conjunction>, TypeError> {
+        if let Some(types) = &self.types
+            && !fit::fits(types.typed_slots(), seed)
+        {
+            return Ok(None);
+        }
+        let given = match self.types {
+            Some(_) => Given::Fitting,
+            None => Given::Entities(&[]),
+        };
+        self.plan_about(scope, given, false).map(Some)
+    }
+
+    /// [`plan`](Self::plan), where the scope binds its variables to values
+    /// as `given`. With `concludes`, the rows are also what a rule
+    /// concludes about `this`, and one that holds no entity there is left
+    /// out ([`Conjunction::checks`]).
+    pub(crate) fn plan_about(
+        mut self,
+        scope: &Environment,
+        given: Given<'_>,
+        concludes: bool,
+    ) -> Result<Conjunction, TypeError> {
         // A concept premise that holds a map or a list of
         // terms is planned as the concept over the whole value and an
         // equality between the whole and the pattern. A rule's body
@@ -96,7 +133,7 @@ impl Planner {
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
-        self.narrow()?;
+        let types = self.narrow()?;
 
         let env = scope.clone();
         let mut bound = scope.clone();
@@ -108,6 +145,7 @@ impl Planner {
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
         let mut cost = 0;
+        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         // What each remaining negation was found to be, its cost or, inside,
         // `None` where it is not feasible, until something more is bound. A
         // negation binds nothing and has no range, so its verdict is of the
@@ -194,6 +232,7 @@ impl Planner {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 _ => None,
             };
+            fit.step(&premise, |name| step_env.contains(name));
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -219,6 +258,7 @@ impl Planner {
             cost,
             binds,
             env,
+            checks: fit.finish(concludes),
         })
     }
 
@@ -258,7 +298,7 @@ impl Planner {
     /// then just once: `take()` leaves `types` as `None`, but a
     /// `Planner` is consumed by a single `plan` call, so `narrow`
     /// runs at most once per planner.
-    fn narrow(&mut self) -> Result<(), TypeError> {
+    fn narrow(&mut self) -> Result<Arc<TypeEnv>, TypeError> {
         let types = match self.types.take() {
             Some(types) => types,
             None => Arc::new(TypeEnv::infer(&self.premises).map_err(|err| {
@@ -323,7 +363,7 @@ impl Planner {
                 .map(|(name, kind)| (name.clone(), kind.clone()))
                 .collect();
         }
-        Ok(())
+        Ok(types)
     }
 
     /// Of `premise`, a formula under `unless`, each output variable the

@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A merge on a replica that holds part of the tree fetches what the two sides changed
+
+[#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
+
+A pull that merges compares both heads with the base they share, and loads a
+level of the trees at a time. It opened one root and loaded its children
+before it opened the other, so it fetched children both trees hold, which
+cancel once both roots are open. A merge of one fact a side could fetch most
+of a small tree. It now opens both sides before it loads.
+
+What this changes for you:
+
+- A merging pull on a partial replica fetches fewer blocks. With one fact
+  written on each side over 20,000 facts, it fetches 5 blocks (0.4 MB) where
+  it fetched 621 (27.8 MB).
+- A merge of large changes fetches less as well, in no more round trips: with
+  2,400 facts changed on each side of 20,000, 409 blocks where it fetched
+  658, in 41 round trips where it took 57.
+- The merged tree is the same.
+
+Why: a pull with a small change on each side is the common one, and what it
+fetched followed the shape of the tree and not the change.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
@@ -1540,12 +1563,7 @@ What this changes for you:
   failed its reads for it, where the slot is `this` of a concept, the
   parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
   direct read of cardinality one, or the `of` of a direct read of a derived
-  relation. Two faults
-  like it remain: some values that reach a slot through a variable under
-  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
-  deduction writing about a value that is no entity
-  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
-  the reads.
+  relation.
 - A `type` constraint of integers counts a natural among them. A rule
   demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
   an integer or as a natural, and so does one demanding `{int}` beside a
@@ -1641,6 +1659,63 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
+
+[#1301](https://github.com/dialog-db/dialog-db/pull/1301), which fixes
+[#1264](https://github.com/dialog-db/dialog-db/issues/1264),
+[#1265](https://github.com/dialog-db/dialog-db/issues/1265) and
+[#1303](https://github.com/dialog-db/dialog-db/issues/1303).
+
+A premise is read by an entity, by the entity a layer is, by a symbol, by
+whether a fact was deduced and by a claim's cause. A variable in such a
+slot could hold another value, given by the fallback of a `coalesce`, a
+member of a map or a fact of any type, and reading by it failed the read.
+A rule concluding about `?v`, where a fact holds 7 for it, failed every
+read of what it concluded. No check could refuse either rule, as each is
+sound for the rows that fit. Such a row now matches nothing, or concludes
+nothing, and every other row is as it was.
+
+What this changes for you:
+
+- Under `when`, a row holding a value a slot does not take matches nothing.
+  A deduction failed the reads of what it concludes for it, the rows of
+  every other rule and stored fact among them, and answers the other rows
+  now. An induction's firing on such a row was set aside and reported under
+  `dialog.rule/set-aside`, and is no match now.
+- A deduction concludes nothing about a value that is no entity, and
+  nothing into a keyed collection under a key that is no text. Another
+  head of the same rule still concludes from the row. Nothing reports the
+  rows left out.
+- Every claim's `cause` is 32 zero bytes, and a constant or a variable in
+  that slot matches it when it is equal to it, as in any other. The empty
+  byte string, and a longer one whose first 32 bytes are zero, matched it
+  in some reads and in some orders of the premises. A constant that is not
+  the cause was ignored by most reads, and matches nothing in all.
+- An optional read whose `cause` or `deduced` a row already binds is a
+  mismatch where it finds no fact, as one whose value is bound is. It
+  failed the read.
+- A read giving an optional field over a derived relation a constant of a
+  type none of its facts holds, where the field declares another type,
+  answers no row, as it does over a stored one. It failed.
+- `Conjunction` and `Header` in `dialog_query` have a new field, `checks`,
+  the variables a plan has to check. It is `None` for a join through
+  fields of a declared type.
+
+Why: what a check accepts must run, and one row, a peer's among them, must
+not fail the rows beside it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no rule's identity changes. A stored rule
+  that failed the reads of what it concludes answers for the rows that fit.
+- A stored rule holding a constant `cause` other than 32 zero bytes
+  answers nothing by that premise now, where most reads ignored the
+  constant. The notation and the derive macros write no such constant; a
+  rule written as JSON or built from `AttributeQuery` can hold one. There
+  is nothing to run.
+- An older release reads what this one writes, and fails the reads this one
+  answers.
 
 ### `command` is gone: a command is a claim, sent by its `!` name
 
@@ -2096,6 +2171,45 @@ relation form, any other at most a prelude macro.
   writes into the channel under an entity no premise binds (what the
   older pipeline made of a send in a rule), refused as an unbound head
   variable.
+
+### A read of one layer finds a subject by what that layer holds
+
+[#1304](https://github.com/dialog-db/dialog-db/pull/1304), fixes #1260.
+
+A read of a one-valued claim that names a layer, or names none and so
+reads the primary, and that finds its subject by the value, `(?t
+:todo/title "Milk")`, by a range of it, `(?t :todo/rank ?r) (?r < 5)`, or
+by an entry of a keyed relation, `(?t :rec/keyed {"k" ?x})`, left out
+every subject whose value another layer overruled. The read found the
+claim in the layer it names, and then elected its cell again across every
+layer: a title written in the session, or carried by a command in the
+channel, hid the primary's from a read of the primary, and nothing was
+reported. The cell is now elected in the
+layer the read names.
+
+What this changes for you:
+
+- Such a read answers the subjects it left out, in a `select`, a view, a
+  subscription and a rule's premise. The same read with the subject
+  written out or bound by another premise answered them already.
+- In Rust, so does an attribute query of cardinality one whose layer is a
+  constant. 0.5.0 leaves them out too.
+- It reads less: the claims of one layer are read to elect the cell,
+  where every layer's were. A value read of 1,500 subjects in the primary,
+  each held by three other layers too, reads 23 blocks cold, from 52.
+- A read `:in _`, and one `:in ?layer`, answer as before.
+
+Why: a read of one layer answers what that layer holds, and which premise
+binds the subject is the planner's choice, which may not change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity changes, and an older release
+  reads what this one writes. An inductive rule or an `effect` with such a
+  premise did not fire for the subjects left out, so what it would have
+  written is missing, and this release does not fire it again for a
+  command already sent: send the command again. A deduction is computed as
+  it is read, and answers at once.
 
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
