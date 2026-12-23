@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A live query whose window moves is answered by one evaluation
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+Where every row a subscription holds is derived through one cell, a
+single-valued attribute of an entity its query names, a change to that cell
+is answered by evaluating the query once and comparing. A window held as
+facts, which the query joins, is the common case. A move used to be joined
+with the whole window on each side of each fact that changed, to find the
+rows it touched, and each of them was then evaluated by a query of its own.
+
+What this changes for you:
+
+- What a subscription answers does not change. A move of a window reads what
+  a fresh read of it reads: 208 rows where it read 1,164, for a window of 50
+  over a keyed collection. On a cold replica it fetches no more than a fresh
+  read does.
+- `Subscription::recomputes` counts such a poll, and `maintenances` does
+  not. A test that asserts either across a window's move sees other numbers.
+- A window whose entity is a variable of the query is maintained as before.
+
+Why: scrolling a list of 10,000 messages took 29 ms a step in the query
+alone, where a frame is 16.7 ms.
+
 ### A rule that names the entity it is about joins nothing to find it
 
 [#1360](https://github.com/dialog-db/dialog-db/issues/1360).

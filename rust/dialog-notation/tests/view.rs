@@ -626,8 +626,10 @@ async fn it_maintains_the_card_by_asking_again_alike() -> Result<()> {
     Ok(())
 }
 
-/// Each level of the card evaluated whole at its first poll alone: every
-/// change after it, the list renamed among them, is kept from the change.
+/// Each level of the card is evaluated whole at its first poll, and the
+/// items' level once more when the list is renamed: each item is derived
+/// through the list's name, so the change touches every one of them, and
+/// one evaluation answers it. Every other change is kept from the change.
 #[dialog_common::test]
 async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
     let (_, evaluated) = the_card_through_its_changes().await?;
@@ -637,9 +639,10 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
     // the card's root its own groups once over the items' one. The list's
     // root is asked of a constant subject, `list:home`, and a change of
     // its name, a claim of one value replaced, is kept from the change
-    // like any other.
+    // like any other. The third step is the rename.
     for (step, now) in evaluated.iter().enumerate() {
-        assert_eq!(now, &[[2, 1]], "after step {step}");
+        let expected = if step < 2 { [2, 1] } else { [3, 2] };
+        assert_eq!(now, &[expected], "after step {step}");
     }
     Ok(())
 }
