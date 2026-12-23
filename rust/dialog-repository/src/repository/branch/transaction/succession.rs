@@ -33,7 +33,7 @@
 
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
-use crate::repository::branch::session::{Composite, Erased, QueryEnv};
+use crate::repository::branch::session::{Composite, Derived, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::derives_attr;
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
@@ -47,7 +47,7 @@ use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
 use dialog_query::query::Output as _;
 use dialog_query::rule::statement::Reach;
-use dialog_query::source::{DerivesRelation, SelectRules};
+use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
@@ -491,37 +491,26 @@ pub(crate) async fn stored_claims(
         .collect())
 }
 
-/// The attribute concepts the rules deriving `the` are found under: the
-/// relation's own, and that of the keyed collection it is an entry of,
-/// read at its key.
-fn relation_reads(the: &CorpusRelation, of: &Entity) -> Vec<ConceptQuery> {
-    let read = |the: The, key: Option<String>| {
-        let attribute = AttributeDescriptor::over(the, "", Cardinality::Many, None);
-        let mut terms = Parameters::new();
-        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+/// The read of `the` for `of`, at `key` where `the` is a keyed collection,
+/// under whose attribute concept the rules deriving it are found.
+fn relation_read(the: The, key: Option<String>, of: &Entity) -> ConceptQuery {
+    let attribute = AttributeDescriptor::over(the, "", Cardinality::Many, None);
+    let mut terms = Parameters::new();
+    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+    terms.insert(
+        ConceptDescriptor::VALUE.to_string(),
+        Term::<Any>::var(ConceptDescriptor::VALUE),
+    );
+    if let Some(key) = key {
         terms.insert(
-            ConceptDescriptor::VALUE.to_string(),
-            Term::<Any>::var(ConceptDescriptor::VALUE),
+            The::key_operand(ConceptDescriptor::VALUE),
+            Term::<Any>::constant(key),
         );
-        if let Some(key) = key {
-            terms.insert(
-                The::key_operand(ConceptDescriptor::VALUE),
-                Term::<Any>::constant(key),
-            );
-        }
-        ConceptQuery {
-            terms,
-            predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
-                attribute,
-            )),
-        }
-    };
-    let mut reads = vec![read(The::Relation(Relation::from(the.clone())), None)];
-    if let Ok((domain, name)) = the.split() {
-        let collection = The::collection(domain, Keyed::from(name.shape()));
-        reads.push(read(collection, Some(the.name().to_string())));
     }
-    reads
+    ConceptQuery {
+        terms,
+        predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(attribute)),
+    }
 }
 
 /// Which relations rules derive as a commit's writes are settled in
@@ -578,7 +567,13 @@ impl Derives {
 /// the relations the rules derive, kept while the rule facts are unchanged,
 /// so a commit no rule derives a write of reads nothing more.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    Provider::<DerivesRelation>::execute(view, Reach::Relation(the.clone()))
+    let derived = rules_deriving(view, the).await?;
+    Ok(derived.own || derived.entries)
+}
+
+/// Which rules `view` knows derive the relation `the` names.
+async fn rules_deriving(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<Derived, CommitError> {
+    view.derived(&Reach::Relation(the.clone()))
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
@@ -593,11 +588,23 @@ async fn derived_candidates(
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let mut candidates = Vec::new();
-    if !rules_derive(view, the).await? {
-        return Ok(candidates);
+    let derived = rules_deriving(view, the).await?;
+    let mut reads = Vec::new();
+    if derived.own {
+        reads.push(relation_read(
+            The::Relation(Relation::from(the.clone())),
+            None,
+            of,
+        ));
     }
-    for read in relation_reads(the, of) {
+    if derived.entries
+        && let Ok((domain, name)) = the.split()
+    {
+        let collection = The::collection(domain, Keyed::from(name.shape()));
+        reads.push(relation_read(collection, Some(the.name().to_string()), of));
+    }
+    let mut candidates = Vec::new();
+    for read in reads {
         let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
             .await
             .map_err(|error| failed(&error))?;

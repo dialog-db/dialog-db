@@ -3060,21 +3060,43 @@ impl Provider<DerivesRelation> for QueryEnv<'_> {
     ///
     /// [`derivations`]: QueryEnv::derivations
     async fn execute(&self, input: Reach) -> Result<bool, EvaluationError> {
+        let derived = self.derived(&input).await?;
+        Ok(derived.own || derived.entries)
+    }
+}
+
+/// The rules that derive a relation, by the key they are filed under (see
+/// [`QueryEnv::derived`]).
+pub(crate) struct Derived {
+    /// Whether some rule derives the relation by its name.
+    pub(crate) own: bool,
+    /// Whether some rule concludes entries of the keyed collection it is an
+    /// entry of.
+    pub(crate) entries: bool,
+}
+
+impl QueryEnv<'_> {
+    /// Which rules derive `input`, from one lookup of the kept set, and
+    /// recorded as the rule demand of the read that asks.
+    pub(crate) async fn derived(&self, input: &Reach) -> Result<Derived, EvaluationError> {
         let derivations = self.derivations().await?;
-        let derived = match &input {
-            Reach::Relation(relation) => {
-                derivations.contains(relation.as_str())
-                    || (derivations.contains(collected(relation))
-                        && derives_entries(&derivations, &input))
-            }
-            Reach::Domain { .. } => derives_entries(&derivations, &input),
+        let derived = match input {
+            Reach::Relation(relation) => Derived {
+                own: derivations.contains(relation.as_str()),
+                entries: derivations.contains(collected(relation))
+                    && derives_entries(&derivations, input),
+            },
+            Reach::Domain { .. } => Derived {
+                own: false,
+                entries: derives_entries(&derivations, input),
+            },
         };
         if let Some(demand) = &self.demand {
             let manifest = &self.format().await?.manifest;
             // The relation's own key, and the key of the collection it is
             // an entry of, so a rule installed later for either wakes the
             // read; a domain half has its key alone.
-            let (own, cover) = match &input {
+            let (own, cover) = match input {
                 Reach::Relation(_) => (
                     input.on_entity(),
                     input.half().and_then(|half| half.on_entity()),
