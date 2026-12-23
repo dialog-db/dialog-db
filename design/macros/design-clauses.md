@@ -345,9 +345,18 @@ What the engine has for it, by reading the code on 2026-12-23 and running nothin
 What it lacks, the agent's list:
 1. The check is not asynchronous and runs no query; the engine's evaluation is asynchronous.
 2. A premise that takes a syntax value apart by the notation's patterns, with `...` and sets. The engine's own map pattern matches a map of exactly its keys.
-3. Collecting every match into one value in a rule: the aggregators exist (`reduce.rs`, `list` and `distinct` among them), and a `reduce` on a deductive rule is refused (`ReduceInOpenRule`, `rule.rs`).
+3. ~~Collecting every match into one value in a rule.~~ Wrong, corrected by the measurement below: the notation accepts `(distinct ?a)` and `(count ?n)` in a rule (`phase/fold.rs`). What is refused is the engine's own `reduce` clause on a deductive rule (`ReduceInOpenRule`, `rule.rs`).
 4. An expansion is a form that needs facts of its own, so rules derive facts about entities they make, bounded by a budget.
 5. The cost. `design-forms.md` lists "asking dialog for an expansion is cheap enough" as hypothesis H3, not measured.
+
+Measured (2026-12-23, #1340, branch `spike/syntax-rules-on-engine`, test `spike_engine`; he chose "Measure first" over revising the specification). Debug profile, one machine, the numbers of one run; the raw lines are in #1340.
+- It works with no change to the engine. The form is stored whole as one value under `syntax.form/is`; ordinary `deduce` rules written in the notation take it apart with the engine's map and list patterns, give one fact of the form for each assert and each retract, and one rule collects them with `(distinct ?a)`. The result equals the expander's, and is the same with the rules installed in the opposite order.
+- H3 of `design-forms.md` fails as measured. A query bound to one form costs 0.23 ms with 10 rules deriving one relation, 2.2 ms with 100 and 175 ms with 1000, with the operator as a plain fact as well, and with one form held as with 1000. `design-forms.md` says what follows from that: "syntax needs to be found by head name". Why it grows was not profiled.
+- One query for every form, with the operator as a plain fact, costs 0.06 to 0.2 ms a form with as many rules as forms (10, 100, 1000), which is near the expander's 0.2 to 0.4 ms. With the operator read out of the whole value it costs 5.9 ms a form at 1000.
+- A form costs 10 to 12 times the expander's as built: 2.4 to 4.1 ms against 0.21 to 0.41 ms. About four fifths is `Syntax::value()` run twice. The queries alone are about twice the expander. The engine's side builds no `induce`, so the two are not like for like.
+- "Some member of a set" needs a helper relation and a recursive rule over every suffix, since the engine's list pattern matches a prefix only. This is the second lack above, in the form it takes.
+- A pattern that spells the operator wrongly gives no rows and says nothing. The derived relations answer differently by layer (`:memory`, `:session`); not investigated.
+- Not shown by it: a compiler path that writes the facts, a layer with the lifetime of a compilation, rules held in memory, an `induce` built by a rule, rules of more than one premise at scale.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
