@@ -865,10 +865,10 @@ impl DeductiveRule {
         // as the head of such a rule with no elector has: a rule set aside
         // is reported by it.
         if split && self.write_elect().is_some() {
-            self.identity = match self.origin().and_then(|origin| origin.rule.sole_identity()) {
-                Some(sole) => sole,
-                None => Memo::default(),
-            };
+            self.identity = self
+                .origin()
+                .and_then(|origin| origin.rule.sole_identity())
+                .unwrap_or_default();
         }
         self
     }
