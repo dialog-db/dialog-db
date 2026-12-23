@@ -2080,9 +2080,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// cycle a type it did not have without the commit. Nothing of the commit
 /// is written. A relation typed twice already, by a peer's rules or an
 /// older release's, refuses nothing for being there: a rule of it is set
-/// aside ([`QuarantineReason::TypedRecursion`]). A rule the commit brings
-/// that every read would set aside so is refused, since its author can act
-/// on it here and it would not answer.
+/// aside ([`QuarantineReason::TypedRecursion`]), and counts for nothing. A
+/// rule the commit brings that reads would set aside so, for any relation
+/// it concludes, is refused, since its author can act on it here.
 /// Only a commit writing a rule that may be on a cycle of rules typing a
 /// relation twice, or may put a rule in force that is, is analysed
 /// ([`may_type_twice`]).

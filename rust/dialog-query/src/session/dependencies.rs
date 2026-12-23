@@ -1371,8 +1371,8 @@ impl Graph {
     /// here.
     ///
     /// The rules are taken in the order they were installed
-    /// ([`Installed`]), and of one install in the order of their
-    /// identities, and each that would give a relation a second type on a
+    /// ([`Installed`]), and of one install in the order of the identities
+    /// they are stored under, and each that would give a relation a second type on a
     /// cycle it makes with those kept before it is set aside. So a rule
     /// that answered is not set aside for one installed after it, a rule
     /// installed later that gives no second type is kept whatever was set
@@ -1415,7 +1415,8 @@ impl Graph {
         let first = OnceCell::new();
         // Each rule of one, as far as it reads its own cycle.
         let mut always: Vec<Added> = Vec::new();
-        let mut taken: BTreeMap<(Installed, &Entity), Vec<Added>> = BTreeMap::new();
+        type Place<'r> = (Installed, Option<Entity>, &'r Entity);
+        let mut taken: BTreeMap<Place<'_>, Vec<Added>> = BTreeMap::new();
         for rule in rules {
             let Some(&concludes) = self.index_of.get(&rule.concept) else {
                 continue;
@@ -1444,7 +1445,10 @@ impl Graph {
                         true => in_force_since(rule, first.get_or_init(|| first_installs(rules))),
                         false => rule.installed.clone(),
                     };
-                    taken.entry((since, id)).or_default().push(added);
+                    // A head of a rule has an identity of its own, which no
+                    // replica stores.
+                    let stored = held_as(id, rule.held).into_iter().next();
+                    taken.entry((since, stored, id)).or_default().push(added);
                 }
                 _ => always.push(added),
             }
@@ -1484,7 +1488,7 @@ impl Graph {
             for rule in &always {
                 loops.hold(rule.clone());
             }
-            for ((_, id), added) in &taken {
+            for ((_, _, id), added) in &taken {
                 if found.contains_key(id) {
                     continue;
                 }
@@ -1920,8 +1924,9 @@ impl<'a, 'w> Edges<'a, 'w> {
 /// a commit, or a rule laid over a read, is judged by
 /// ([`TypedCycle::caused`]).
 ///
-/// Counted over every rule of the program, one the analysis sets aside
-/// included, and over the cycles that pass through no absence test: a
+/// Counted over every rule of the program it is asked of, one the analysis
+/// sets aside included (a caller leaves out those that
+/// [`typing_twice`](ProgramAnalysis::typing_twice) names first), and over the cycles that pass through no absence test: a
 /// cycle through one is broken whatever it types, and which of its rules
 /// is set aside depends on when each was installed, which no verdict on a
 /// commit may. Every relation the analysis would set a rule aside over
@@ -2066,9 +2071,33 @@ impl ProgramAnalysis {
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
     ) -> Vec<TypedCycle> {
+        Self::on_cycles(entries, derived, |graph, edges| {
+            graph.typed_cycles(&edges.rules, &edges.selecting_typed)
+        })
+    }
+
+    /// The rules left out of the cycles [`typed_cycles`](Self::typed_cycles)
+    /// answers for being typed twice, taken in the order they were
+    /// installed as [`analyze_with`](Self::analyze_with) takes them: no
+    /// relation on a cycle of the others is typed twice.
+    pub fn typing_twice<'a>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: &HashSet<Entity>,
+    ) -> Vec<Quarantine> {
+        Self::on_cycles(entries, derived, |graph, edges| {
+            graph.typed_recursion(&edges.rules, &edges.selecting_typed, &[])
+        })
+    }
+
+    /// What `ask` answers of the program's graph without the edges that
+    /// test for absence, a keyed collection on a cycle drawn whole, as the
+    /// analysis draws it.
+    fn on_cycles<'a, T>(
+        entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
+        derived: &HashSet<Entity>,
+        ask: impl Fn(&Graph, &Edges<'_, '_>) -> T,
+    ) -> T {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
-        // A keyed collection on a cycle is drawn whole, as the analysis
-        // draws it.
         let mut whole: HashSet<Entity> = HashSet::new();
         loop {
             let edges = Edges::of(&bundles, derived, &whole, Draw::Evaluated).stratified();
@@ -2080,7 +2109,7 @@ impl ProgramAnalysis {
                     continue;
                 }
             }
-            return graph.typed_cycles(&edges.rules, &edges.selecting_typed);
+            return ask(&graph, &edges);
         }
     }
 

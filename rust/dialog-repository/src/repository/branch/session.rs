@@ -2,6 +2,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter::once;
@@ -3655,33 +3656,52 @@ impl QueryEnv<'_> {
     /// `roots` are the relations typed twice with every rule of `written`
     /// taken. The rule is looked for only where the whole is refused, by
     /// halves: one that causes a typed recursion causes it whatever is
-    /// taken after it. `after` is the cycles with all of `written` taken,
-    /// where they were found already.
+    /// taken after it. `whole` is the program with all of `written` taken,
+    /// where it was walked already.
+    ///
+    /// A rule held already that reads leave out of a cycle typed twice
+    /// counts for nothing: it answers nothing, whoever wrote it, so what
+    /// it would type or close with the rules written is typed or closed by
+    /// none of them.
     async fn recursion_caused(
         &self,
         written: &Written,
         roots: &[ConceptDescriptor],
         laid: bool,
-        after: Option<Vec<TypedCycle>>,
+        whole: Option<&Program>,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let cycles = async |taken: usize| {
+        let program = async |taken: usize| {
             let taking = self.clone().judging(written, taken, laid);
-            let program = Box::pin(taking.program_from(roots)).await?;
-            Ok::<_, EvaluationError>(program.typed_cycles())
+            Box::pin(taking.program_from(roots)).await
         };
-        let before = cycles(0).await?;
         let mut most = written.0.len();
-        let after = match after {
-            Some(after) => after,
-            None => cycles(most).await?,
+        let walked;
+        let whole = match whole {
+            Some(whole) => whole,
+            None => {
+                walked = program(most).await?;
+                &walked
+            }
         };
-        let Some(mut reason) = TypedCycle::caused(&after, &before) else {
+        let held = program(0).await?;
+        // What is laid over a read is refused only for a type the rules
+        // held do not give, those left out included: a peer's rule that
+        // arrives while a query stands does not stop it.
+        if laid && TypedCycle::caused(&whole.typed_cycles(), &held.typed_cycles()).is_none() {
+            return Ok(None);
+        }
+        let aside = held.typing_twice();
+        let before = held.without(&aside).typed_cycles();
+        let Some(mut reason) = TypedCycle::caused(&whole.without(&aside).typed_cycles(), &before)
+        else {
             return Ok(None);
         };
+        let beside = Program::idle_causing(&held, whole, written, &aside);
         let mut least = 0;
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match TypedCycle::caused(&cycles(taken).await?, &before) {
+            let cycles = program(taken).await?.without(&aside).typed_cycles();
+            match TypedCycle::caused(&cycles, &before) {
                 Some(earlier) => (most, reason) = (taken, earlier),
                 None => least = taken,
             }
@@ -3690,7 +3710,10 @@ impl QueryEnv<'_> {
         Ok(most
             .checked_sub(1)
             .and_then(|position| written.0.get(position))
-            .map(|rule| (rule.this(), RuleError::typed_recursion(rule, reason))))
+            .map(|rule| {
+                let refused = RuleError::typed_recursion(rule, reason).refused_beside(beside);
+                (rule.this(), refused)
+            }))
     }
 
     /// Refuse nothing, or the rule of `rules` that a commit staging
@@ -3723,7 +3746,7 @@ impl QueryEnv<'_> {
         if typed_twice.is_empty() {
             return Ok(None);
         }
-        let caused = staged.recursion_caused(&written, &typed_twice, false, Some(cycles));
+        let caused = staged.recursion_caused(&written, &typed_twice, false, Some(&program));
         match caused.await? {
             Some(caused) => Ok(Some(caused)),
             None => staged.left_out_at_once(&written, program).await,
@@ -6047,6 +6070,7 @@ impl<'a> QueryEnv<'a> {
 
 /// The rules reachable from some concepts, by the node each concept is
 /// analysed as.
+#[derive(Clone)]
 pub(crate) struct Program {
     entries: Vec<(Entity, ConceptDescriptor, ConceptRules)>,
     /// The relations, by node, some rule derives.
@@ -6078,6 +6102,111 @@ impl Program {
                 .map(|(entity, _, bundle)| (entity, bundle)),
             &self.derived,
         )
+    }
+
+    /// The rules left out of the cycles typed twice, of those that pass
+    /// through no absence test ([`ProgramAnalysis::typing_twice`]).
+    fn typing_twice(&self) -> Vec<Quarantine> {
+        ProgramAnalysis::typing_twice(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            &self.derived,
+        )
+    }
+
+    /// Of the rules held that answer nothing, those that the rules
+    /// `written` are refused for: with them gone too, `whole`, the program
+    /// after the commit, is typed twice by nothing written. As few as
+    /// that takes; none where rules that answer refuse it.
+    ///
+    /// One answers nothing where reads set it aside for a cycle through an
+    /// absence test, or where it waits for a relation in `held`, the
+    /// program without what is written, and is in force in `whole`. A rule
+    /// `aside` names counts for nothing already.
+    fn idle_causing(
+        held: &Self,
+        whole: &Self,
+        written: &Written,
+        aside: &[Quarantine],
+    ) -> Vec<Entity> {
+        let known: HashSet<Entity> = held.installed().map(|(rule, ..)| rule).collect();
+        let written: HashSet<Entity> = written.0.iter().map(DeductiveRule::this).collect();
+        let waited = whole.installed().filter_map(|(rule, node, bundle)| {
+            let stored = bundle.held_as(&rule);
+            let waited =
+                !known.contains(&rule) && stored.iter().all(|rule| !written.contains(rule));
+            waited.then(|| Quarantine {
+                held: stored,
+                rule,
+                concept: node.clone(),
+                reason: QuarantineReason::Cycle {
+                    cycle: Vec::new(),
+                    tested: None,
+                },
+            })
+        });
+        let absent = held.clone().analysis().quarantined().to_vec();
+        let mut idle: Vec<Quarantine> = absent
+            .into_iter()
+            .filter(|idle| matches!(idle.reason, QuarantineReason::Cycle { .. }))
+            .chain(waited)
+            .filter(|idle| aside.iter().all(|aside| aside.rule != idle.rule))
+            .collect();
+        idle.sort_by(|a, b| (&a.held, &a.rule).cmp(&(&b.held, &b.rule)));
+        idle.dedup_by(|a, b| a.rule == b.rule);
+        let refused = |gone: &[Quarantine]| {
+            // With them gone, one left out for them may answer.
+            let held = held.without(gone);
+            let aside = held.typing_twice();
+            let before = held.without(&aside).typed_cycles();
+            let after = whole.without(gone).without(&aside).typed_cycles();
+            TypedCycle::caused(&after, &before).is_some()
+        };
+        if idle.is_empty() || refused(&idle) {
+            return Vec::new();
+        }
+        let mut needed: Vec<Quarantine> = Vec::new();
+        while refused(&needed) {
+            // The first that, gone with those before it, leaves nothing to
+            // refuse.
+            let (mut least, mut most) = (0, idle.len());
+            while most - least > 1 {
+                let taken = least + (most - least) / 2;
+                let gone = [&needed[..], &idle[..taken]].concat();
+                match refused(&gone) {
+                    true => least = taken,
+                    false => most = taken,
+                }
+            }
+            needed.push(idle[most - 1].clone());
+            idle.truncate(most - 1);
+        }
+        let stored: BTreeSet<Entity> = needed.into_iter().flat_map(|rule| rule.held).collect();
+        stored.into_iter().collect()
+    }
+
+    /// Each installed rule, by identity, with the concept it is held for.
+    fn installed(&self) -> impl Iterator<Item = (Entity, &Entity, &ConceptRules)> {
+        self.entries.iter().flat_map(|(node, _, bundle)| {
+            let rules = bundle.installed().iter();
+            rules.filter_map(move |rule| Some((rule.compiled_identity()?, node, bundle)))
+        })
+    }
+
+    /// These rules without those `aside` names.
+    fn without(&self, aside: &[Quarantine]) -> Cow<'_, Self> {
+        if aside.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let entries = self.entries.iter().map(|(node, descriptor, bundle)| {
+            let bundle = bundle.clone().without(aside);
+            (node.clone(), descriptor.clone(), bundle)
+        });
+        Cow::Owned(Self {
+            entries: entries.collect(),
+            derived: self.derived.clone(),
+        })
     }
 
     /// The concepts to walk from to learn how other rules type the

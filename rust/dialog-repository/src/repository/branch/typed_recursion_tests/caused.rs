@@ -149,7 +149,9 @@ async fn reading_scenario<S: PeerSpace>(
 /// Over a peer's cycle typing `x/v` as an integer and as text, a commit
 /// adding one more rule of either type is accepted, whichever rule has
 /// the least identity: the cycle has both types without it. One adding a
-/// third type is refused, and names the rule adding it.
+/// third type is refused, and names the rule adding it, where the rules
+/// that answer are a cycle, and accepted where the rule that closed it is
+/// the one left out.
 async fn widening_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -182,8 +184,15 @@ async fn widening_scenario<S: PeerSpace>(
         }
     }
     let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
-    let (branch, committed) =
-        committed_over(&repo, operator, "float", &base, &[], &[&float]).await?;
+    let branch = seeded(&repo, operator, "open").await?;
+    plant(&branch, operator, &[&i1, &i2, &t]).await?;
+    plant(&branch, operator, &[&r]).await?;
+    install(&branch, operator, &[&float]).await?;
+    assert_eq!(set_aside(&branch, operator).await?.0, vec![r.this()]);
+    let branch = seeded(&repo, operator, "float").await?;
+    plant(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    let committed = install(&branch, operator, &[&float]).await;
     assert_eq!(refused_for("float", &committed), float.this());
     let Err(CommitError::InvalidRule {
         reason: RuleError::TypedRecursion {
@@ -358,8 +367,9 @@ async fn replacing_in_a_layer_scenario<S: PeerSpace>(
 /// A subscription that lays `x/v` an integer from `x/q` over an integer
 /// cycle, and a peer's text rule of `x/v` that arrives while it stands:
 /// the laid rule types nothing anew, so the next poll answers, as a
-/// select laying it does, with a rule set aside. A laid rule of a third
-/// type is refused still.
+/// select laying it does, with a rule set aside. A laid rule of another
+/// type than the cycle's is refused, before the peer's rule arrives and,
+/// where that one is left out, after.
 async fn laid_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -392,6 +402,20 @@ async fn laid_scenario<S: PeerSpace>(
         );
         subscriptions.push((as_, subscription));
     }
+    let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
+    let floating = async || {
+        let laying = branch.query().with(&laid).with(&float);
+        let selected = laying.select(query("x/v", None, None)?);
+        let selected = selected.perform(operator).try_vec().await;
+        let refused = matches!(
+            &selected,
+            Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
+                if *rule == float.this().to_string() && reason.starts_with("typed-recursion: ")
+        );
+        assert!(refused || selected.is_ok(), "{selected:?}");
+        Ok::<_, anyhow::Error>(refused)
+    };
+    assert!(floating().await?, "beside a cycle of integers");
     pull(&branch, &other, operator).await?;
     for (as_, subscription) in &mut subscriptions {
         subscription.poll(operator).await?;
@@ -408,23 +432,10 @@ async fn laid_scenario<S: PeerSpace>(
             "{as_:?}: the poll answers what a select does"
         );
     }
-    let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
-    let selected = branch
-        .query()
-        .with(&laid)
-        .with(&float)
-        .select(query("x/v", None, None)?)
-        .perform(operator)
-        .try_vec()
-        .await;
-    assert!(
-        matches!(
-            &selected,
-            Err(dialog_query::EvaluationError::RefusedRule { rule, reason })
-                if *rule == float.this().to_string() && reason.starts_with("typed-recursion: ")
-        ),
-        "a laid rule of a third type is refused: {selected:?}"
-    );
+    // Beside a cycle that answers it is refused still. Where a rule that
+    // closes the cycle is the one left out, there is none that answers.
+    let (aside, _) = set_aside(&branch, operator).await?;
+    assert_eq!(floating().await?, aside == vec![t.this()], "{aside:?}");
     Ok(())
 }
 

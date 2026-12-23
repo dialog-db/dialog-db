@@ -150,9 +150,10 @@ pub enum RuleError {
     /// after which the cycle has two types, one of them new to it
     /// ([`TypedCycle::caused`](dialog_query::session::TypedCycle::caused)).
     /// The rule refused is the first of the commit's, by identity, that
-    /// causes it beside those before it. A commit bringing a rule that
-    /// every read would leave out of a cycle typed twice already is refused
-    /// as well, for that rule. Otherwise one there already, from a peer
+    /// causes it beside those before it. A rule held that reads leave out
+    /// of a cycle typed twice counts for nothing there. A commit bringing a
+    /// rule that reads would leave out of such a cycle, for any relation it
+    /// concludes, is refused as well, for that rule. Otherwise one there already, from a peer
     /// or an older release, refuses no commit: each rule of it whose install gave the
     /// cycle a second type is set aside
     /// ([`QuarantineReason::TypedRecursion`]). The relation named is the
@@ -178,6 +179,13 @@ pub enum RuleError {
         expected: Type,
         /// The greater of the two.
         found: Type,
+        /// Of a rule refused, the rules held that it is refused for though
+        /// they answer nothing here, by the entity each is stored under:
+        /// one waiting for a relation that the refused rules derive, or
+        /// one set aside for a cycle through an absence test. With these
+        /// retracted the refused rules are accepted. Empty where rules
+        /// that answer are enough to refuse it, and of a rule set aside.
+        beside: Vec<Entity>,
     },
 }
 
@@ -244,6 +252,15 @@ impl RuleError {
             concept,
             reason,
         })
+    }
+
+    /// This error, naming the rules held that it is refused for though
+    /// they answer nothing (`beside` of [`RuleError::TypedRecursion`]).
+    pub(crate) fn refused_beside(mut self, held: Vec<Entity>) -> Self {
+        if let RuleError::TypedRecursion { beside, .. } = &mut self {
+            *beside = held;
+        }
+        self
     }
 
     /// Why a rule a read went round a cycle through, which the program
@@ -325,6 +342,7 @@ impl From<&Quarantine> for RuleError {
                 cycle: cycle.clone(),
                 expected: *expected,
                 found: *found,
+                beside: Vec::new(),
             },
         }
     }
@@ -398,6 +416,7 @@ impl Display for RuleError {
                 cycle,
                 expected,
                 found,
+                beside,
             } => {
                 write!(f, "concluding {concept} puts {relation} on a cycle through")?;
                 for concept in cycle {
@@ -407,7 +426,15 @@ impl Display for RuleError {
                     f,
                     " that types it as {expected:?} and as {found:?}, and a relation on a cycle \
                      of rules takes one type"
-                )
+                )?;
+                if !beside.is_empty() {
+                    f.write_str(". It does so beside")?;
+                    for rule in beside {
+                        write!(f, " {rule}")?;
+                    }
+                    f.write_str(", which answers nothing here: retract it to write this rule")?;
+                }
+                Ok(())
             }
         }
     }

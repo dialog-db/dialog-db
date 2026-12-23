@@ -781,19 +781,27 @@ What this changes for you:
   `unlike: …` diagnostic under `dialog.rule/error`. In their place,
   `QuarantineReason::TypedRecursion { relation, cycle, expected, found }`
   and `RuleError::TypedRecursion { concept, relation, cycle, expected,
-  found }`, spelled `typed-recursion: …` under `dialog.rule/error`.
+  found, beside }`, spelled `typed-recursion: …` under `dialog.rule/error`.
 - A commit is refused, `CommitError::InvalidRule` with
   `RuleError::TypedRecursion`, and writes nothing, where the rules it
   writes cause that shape: among the rules in force after it, a relation
   on a cycle has two types, and one of them is a type no cycle gave it
   before. The commit's own retractions are applied first, so replacing a
   cycle by the same cycle under another type is one commit. A cycle read
-  through a field that conforms to a concept counts, however deep. A
-  rule set aside counts; one waiting for a relation it needs counts once
-  the relation is derived, so the commit deriving it is refused for a
-  recursion the waiting rule then closes. Rules that are written and
-  none withdrawn are refused as one commit where they are refused as
-  several, in whatever order: some commit of the several is refused.
+  through a field that conforms to a concept counts, however deep. Rules
+  that are written and none withdrawn are refused as one commit where
+  they are refused as several, in whatever order: some commit of the
+  several is refused.
+- A rule held that reads leave out of a cycle typed twice counts for
+  nothing in that verdict: it answers nothing, so a peer's rule left out
+  stops no sound commit, whatever type the commit adds.
+- Two kinds of rule count though they answer nothing here: one waiting
+  for a relation it needs, once the commit derives the relation, and one
+  set aside for a cycle through an absence test, since which rule of such
+  a cycle is set aside depends on when each was installed and a verdict
+  does not. The error of a commit refused for one names it (`beside`, and
+  in the message). Once it is retracted, in a commit before or in the
+  same, the commit lands.
 - A commit is judged by the rules this replica can read. One holding part
   of a branch fetches the rules it lacks; where it cannot fetch one now,
   its remote out of reach, the commit is not refused for that. A
@@ -815,11 +823,13 @@ What this changes for you:
   already, upgrading or migrating is accepted, and a rule stays set aside.
   The rules added count as installed last, so such a commit switches off
   none that answered before it.
-- A commit bringing a rule that every read would leave out of such a
-  cycle, one of the type set aside there already, is refused too, with
-  the same error naming that rule, and writes nothing. A retraction can bring back a rule that
-  was set aside, and with it leave out one installed after that.
-  `dialog.rule/quarantined` names the rules left out.
+- A commit bringing a rule that reads would leave out of such a cycle for
+  any relation it concludes is refused too, with the same error naming
+  that rule, and writes nothing. So is one concluding two relations that
+  would answer for the other: a peer's does, and half of a rule its
+  author can still correct is not written. A retraction can bring back a
+  rule that was set aside, and with it leave out one installed after
+  that. `dialog.rule/quarantined` names the rules left out.
 - A rule laid over a query (`QueryLayer::with`) that causes that shape
   fails the query, `EvaluationError::RefusedRule` with the
   `typed-recursion: …` reason, as a commit of it is refused for causing

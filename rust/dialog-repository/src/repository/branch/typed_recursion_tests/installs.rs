@@ -1,6 +1,7 @@
 //! Which rule of a cycle typed twice is set aside: the one whose install
 //! gave the cycle its second type. The rules are taken in the order of
-//! their installs, the hash settling those of one revision, and each that
+//! their installs, the identity each is stored under settling those of
+//! one revision, and each that
 //! would type a cycle twice beside the ones kept before it is left out. So
 //! a rule that was working stays, whichever identity the later one has,
 //! and a sound rule installed after the fault is not taken in its place.
@@ -355,10 +356,8 @@ async fn beside_scenario<S: PeerSpace>(
 
 /// Over histories of rules a peer wrote in any order, a commit of one rule
 /// not held is refused where every read would leave it out, which is asked
-/// of a branch the rule reaches as a peer's does. One accepted answers, and
-/// one refused writes nothing. The one refused though it would answer gives
-/// a cycle typed twice a third type: that is refused whichever of the
-/// cycle's rules reads leave out.
+/// of a branch the rule reaches as a peer's does, and nowhere else. One
+/// accepted answers, and one refused writes nothing.
 async fn alike_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -368,10 +367,11 @@ async fn alike_scenario<S: PeerSpace>(
     let Program { i1, i2, r, t, r2 } = Program::new(order)?;
     let text = copy(order, "x/v", Some("text:"), "y/w", None)?;
     let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
-    let rules = [&i1, &i2, &r, &t, &r2, &text, &float];
+    let closing = copy(order, "x/v", None, "x/v", None)?;
+    let rules = [&i1, &i2, &r, &t, &r2, &text, &float, &closing];
     let mut draw = draws(1229);
     let (mut accepted, mut refused) = (0, 0);
-    for run in 0..60 {
+    for run in 0..120 {
         let names = [format!("local-{run}"), format!("planted-{run}")];
         let branch = seeded(&repo, operator, &names[0]).await?;
         let mut left: Vec<usize> = (0..rules.len()).collect();
@@ -395,15 +395,13 @@ async fn alike_scenario<S: PeerSpace>(
         let head = branch.revision();
         let committed = install(&branch, operator, &[rule]).await;
         let out = aside.contains(&rule.this());
-        if out || committed.is_err() {
+        assert_eq!(committed.is_err(), out, "{name}: {committed:?}");
+        if out {
             refused += 1;
             assert_eq!(refused_for(&name, &committed), rule.this(), "{name}");
             assert_eq!(branch.revision(), head, "{name}: nothing is written");
-            // The one type the others give no relation: a third one.
-            assert!(out || at == 6, "{name}: it would answer");
         } else {
             accepted += 1;
-            assert!(committed.is_ok(), "{name}: {committed:?}");
             assert_eq!(set_aside(&branch, operator).await?.0, aside, "{name}");
         }
     }

@@ -41,6 +41,7 @@ use crate::{Branch, CommitError, Download, RuleError};
 mod caused;
 mod graph;
 mod installs;
+mod left_out;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
 #[cfg(not(target_arch = "wasm32"))]
