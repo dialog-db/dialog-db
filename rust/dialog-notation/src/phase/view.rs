@@ -508,9 +508,8 @@ pub(crate) fn commands(
             .unwrap_or_default();
         return Err((at, error));
     }
-    let types = types_written(premises, relations);
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
-        posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
+        posted(markup, relations, &optional, premises).map_err(|(inside, error)| {
             let mut path = place.clone();
             path.extend(inside);
             (path, error)
@@ -2390,7 +2389,7 @@ fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
 /// `premise`, a fact whose value, or a record member of it, elects,
 /// `(max ?n)` or `(min ?n)`, with the variable in the election's place;
 /// any other premise as it is.
-fn unelected(premise: &Syntax) -> Syntax {
+pub(crate) fn unelected(premise: &Syntax) -> Syntax {
     fn bare(value: &Syntax) -> Syntax {
         if let Some(inner) = super::elected_variable(value) {
             return inner.clone();
@@ -2532,9 +2531,8 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let types = types_written(&premises, relations);
     for markup in found {
-        posted(markup, relations, &BTreeSet::new(), &types)?;
+        posted(markup, relations, &BTreeSet::new(), &premises)?;
     }
     Ok(())
 }
@@ -2629,8 +2627,9 @@ fn posted(
     markup: &Syntax,
     relations: &Relations,
     optional: &BTreeSet<String>,
-    types: &BTreeMap<String, Bound>,
+    premises: &[Syntax],
 ) -> Result<(), (Vec<Segment>, Error)> {
+    let types = types_written(premises, relations);
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
         .map_err(|error| (Vec::new(), error))?;
     for event in crate::view::events(&node) {
@@ -2711,14 +2710,22 @@ fn posted(
                         continue;
                     }
                     crate::view::Input::Variable(name) => {
+                        let write = format!(":on{} (:{command} {{:{label} ?{name}}})", event.kind);
+                        if let Some(error) = super::resolve::unsaid(
+                            &write,
+                            name,
+                            &field.kind,
+                            &types,
+                            premises,
+                            relations,
+                        ) {
+                            return Err(at(error));
+                        }
                         if let Some(bound) = types.get(name)
                             && let Some(unfit) = unfit(&field.kind, bound)
                         {
                             return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
-                                write: format!(
-                                    ":on{} (:{command} {{:{label} ?{name}}})",
-                                    event.kind
-                                ),
+                                write,
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,

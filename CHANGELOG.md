@@ -51,9 +51,11 @@ What this changes for you:
   with a warning that names the type they give. A number of a wider type is
   read as one of the type written, as from a claim of `any`: a `float` 0.1
   into a `float32` is stored as the nearest `float32`, with that warning.
-- **A concept with no written claim cannot fill a listing.** A write of its
-  value into `[:open :done]` is refused, `Error::Unlisted`, even where
-  every definition reads a listing: `any` need not be a case. For example:
+- **A concept with no written claim cannot be written into a listing.** A
+  write of its value into `[:open :done]` is refused, `Error::Unlisted`,
+  even where every definition reads a listing: `any` need not be a case. It
+  is refused alike where it is asserted, retracted, written under a key or
+  sent by a view. For example:
 
   ```clj
   (claim (:todo/state [:open :done]) :xyz.todo/state)
@@ -2106,15 +2108,16 @@ What this changes for you:
   refused, `Error::Disjoint`, as it would hold nothing.
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
-  narrower type, where it was of none: that is the type a claim written for
-  it says ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
-- What is refused, `Error::Mistyped`, for a value read as a listing: a
-  retraction, an assertion under a key and a view's send into a listing
-  without one of the cases. The retraction did work for a case the claim
-  lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`
-  for `:done`. To keep that, claim the narrower listing over the attribute
-  that is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add
-  `(?x :c/done ?v)` to the effect.
+  narrower type, where it was of none: that is the type of the claim to
+  write for it ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
+- Writes from such a concept that were accepted are refused: a retraction,
+  an assertion under a key and a view's send into a listing without one of
+  the cases. The retraction did work for a case the claim lists,
+  `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]` for
+  `:done`. To keep that, claim the narrower listing over the attribute that
+  is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add `(?x :c/done ?v)`
+  to the effect; or add it to the concept, and write the concept's claim,
+  `(claim (:k/w* [:done]) :app.k/w)`.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
   names the cases the claim does not list, and says how to read the others.

@@ -367,7 +367,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     }
     // A listed type says which cases it lists, so a write of what it
     // does not list is refused so, before a write of another type.
-    if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
+    if let Some(refused) = unlisted(&core.assert, &primitive.when, &premises, relations) {
         return Err(refused);
     }
     for written in [&core.assert, &core.retract] {
@@ -585,10 +585,14 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let Syntax::Variable(name) = option(written).unwrap_or(written) else {
                 continue;
             };
-            let Some(bound) = types.get(name) else {
-                continue;
-            };
-            let Some(unfit) = super::view::unfit(&declared, bound) else {
+            let write = member.form.to_string();
+            if let Some(error) = unsaid(&write, name, &declared, &types, &premises, relations) {
+                return Some((member.written(&[]), error));
+            }
+            let Some(unfit) = types
+                .get(name)
+                .and_then(|bound| super::view::unfit(&declared, bound))
+            else {
                 continue;
             };
             if let Some(error) = met_into(&member.form, name, &declared, &unfit, when, relations) {
@@ -1042,6 +1046,119 @@ fn narrowed_premise(
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 
+/// Each variable a value of `kind` holds in `value`, with that kind.
+fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Type)>) {
+    let value = option(value).unwrap_or(value);
+    let value = typed(value).map_or(value, |(_, inner)| inner);
+    match (value, kind) {
+        (Syntax::Variable(name), kind) => found.push((name.clone(), kind)),
+        (Syntax::Map(entries), Type::Record(members)) => {
+            for (key, member_value) in entries {
+                if let Some((_, field)) =
+                    member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
+                {
+                    kinds(member_value, &field.kind, found);
+                }
+            }
+        }
+        // A member of a value of no type said is of none either.
+        (Syntax::Map(entries), Type::Any) => {
+            for (_, member_value) in entries {
+                kinds(member_value, kind, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `variable` is read through a concept no claim is written for, by
+/// a premise of `premises` or by one tied to it by an equality: the claim to
+/// write for that concept, where its definitions known here give cases of
+/// `listing`, the first by its text whatever order the premises are in.
+fn unclaimed(
+    variable: &str,
+    listing: &[String],
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<Option<String>> {
+    let mut tied = std::collections::BTreeSet::from([variable]);
+    loop {
+        let before = tied.len();
+        for premise in premises {
+            if let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
+                formula_parts(premise)
+                && (tied.contains(left.as_str()) || tied.contains(right.as_str()))
+            {
+                tied.extend([left.as_str(), right.as_str()]);
+            }
+        }
+        if tied.len() == before {
+            break;
+        }
+    }
+    let mut through = false;
+    let mut claims = std::collections::BTreeSet::new();
+    for premise in premises {
+        let premise = super::view::unelected(premise);
+        let Some((Some(subject), relation, value)) = fact_parts(&premise) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .filter(|claim| claim.concept)
+        else {
+            continue;
+        };
+        let mut found = Vec::new();
+        kinds(&value, claim.written(), &mut found);
+        through |= found.iter().any(|(name, _)| tied.contains(name.as_str()));
+        let mut found = Vec::new();
+        kinds(&value, claim.reads(), &mut found);
+        if found.iter().any(|(name, kind)| {
+            tied.contains(name.as_str())
+                && matches!(kind, Type::Enum(cases)
+                    if cases.iter().all(|case| listing.contains(case)))
+        }) {
+            claims.insert(claim.to_write());
+        }
+    }
+    through.then(|| claims.pop_first())
+}
+
+/// The refusal of `write`, which gives `variable` where `declared` stands,
+/// a listing, and of which `types` says no type, as it is read through a
+/// concept no claim is written for ([`unclaimed`]): what a retraction, an
+/// entry under a key and a page's send are refused with, as an assertion is
+/// ([`unlisted`]).
+pub(crate) fn unsaid(
+    write: &str,
+    variable: &str,
+    declared: &Type,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<Error> {
+    let Type::Enum(listing) = declared else {
+        return None;
+    };
+    // A member of a value of no type said is typed by nothing.
+    if !matches!(
+        types.get(variable),
+        None | Some(super::view::Bound::Typed(Type::Any))
+    ) {
+        return None;
+    }
+    let claim = unclaimed(variable, listing, premises, relations)?;
+    Some(Error::Unlisted(Box::new(crate::Unlisted {
+        write: write.to_string(),
+        variable: format!("?{variable}"),
+        listing: declared.form().to_string(),
+        bound: Type::Any.form().to_string(),
+        claim,
+    })))
+}
+
 /// The first write of `asserted` whose value, or a member of its record,
 /// is a variable its claim types with a listing, `[:low :mid :high]`, and
 /// which the premises `when` do not bind to a listed case
@@ -1053,31 +1170,12 @@ fn narrowed_premise(
 /// type (an `entity` field of a command), an equality with such a
 /// variable, or a formula's or a resolver's output, is refused. It
 /// holds of an `induce`'s writes and of what a `deduce` concludes alike.
-fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Option<Refusal> {
-    // Each variable a value of `kind` holds in `value`, with that kind.
-    fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Type)>) {
-        let value = option(value).unwrap_or(value);
-        let value = typed(value).map_or(value, |(_, inner)| inner);
-        match (value, kind) {
-            (Syntax::Variable(name), kind) => found.push((name.clone(), kind)),
-            (Syntax::Map(entries), Type::Record(members)) => {
-                for (key, member_value) in entries {
-                    if let Some((_, field)) =
-                        member(key).and_then(|name| members.iter().find(|(known, _)| known == name))
-                    {
-                        kinds(member_value, &field.kind, found);
-                    }
-                }
-            }
-            // A member of a value of no type said is of none either.
-            (Syntax::Map(entries), Type::Any) => {
-                for (_, member_value) in entries {
-                    kinds(member_value, kind, found);
-                }
-            }
-            _ => {}
-        }
-    }
+fn unlisted(
+    asserted: &[Member],
+    when: &[Premise],
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<Refusal> {
     // What binds a variable.
     #[derive(Clone, PartialEq)]
     enum Bound<'a> {
@@ -1175,50 +1273,6 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
             break;
         }
     }
-    // The claim to write for a concept `variable` is read through, itself
-    // or tied by an equality, that none is written for and whose
-    // definitions known here give cases of `listing`: the first by its
-    // text, whatever order the premises are in.
-    let unclaimed = |variable: &str, listing: &[String]| -> Option<String> {
-        let mut tied = std::collections::BTreeSet::from([variable]);
-        loop {
-            let before = tied.len();
-            for premise in when {
-                if let Premise::Constraint { left, name, right } = premise
-                    && name == "="
-                    && let (Syntax::Variable(left), Syntax::Variable(right)) = (left, right)
-                    && (tied.contains(left.as_str()) || tied.contains(right.as_str()))
-                {
-                    tied.extend([left.as_str(), right.as_str()]);
-                }
-            }
-            if tied.len() == before {
-                break;
-            }
-        }
-        let mut claims = std::collections::BTreeSet::new();
-        for premise in when {
-            let Premise::Fact(fact) = premise else {
-                continue;
-            };
-            let super::primitive::The::Attribute(attribute) = &fact.the else {
-                continue;
-            };
-            for claim in relations.kept_under(attribute) {
-                let mut found = Vec::new();
-                kinds(&fact.is, claim.reads(), &mut found);
-                let gives = found.iter().any(|(name, kind)| {
-                    tied.contains(name.as_str())
-                        && matches!(kind, Type::Enum(cases)
-                            if cases.iter().all(|case| listing.contains(case)))
-                });
-                if claim.concept && gives {
-                    claims.insert(claim.to_write());
-                }
-            }
-        }
-        claims.pop_first()
-    };
     for member in asserted {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
@@ -1303,7 +1357,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     variable: format!("?{variable}"),
                     listing: kind.form().to_string(),
                     bound: said,
-                    claim: unclaimed(&variable, listing),
+                    claim: unclaimed(&variable, listing, premises, relations).flatten(),
                 })),
             ));
         }

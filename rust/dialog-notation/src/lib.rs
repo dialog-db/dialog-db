@@ -668,7 +668,7 @@ impl Unlisted {
                 self.variable
             ),
             None => format!(
-                "read {} through a claim of the listing, `{}`",
+                "read {} through a claim of `{}` over the attribute it is read from",
                 self.variable, self.listing
             ),
         }
@@ -854,7 +854,7 @@ pub enum Error {
     /// the variable, the listing and the type the premises read.
     #[error(
         "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and one that is not would be stored under it; {}",
+         need not be a case of {}, and its claim holds no other; {}",
         .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.remedy()
     )]
     Unlisted(Box<Unlisted>),
