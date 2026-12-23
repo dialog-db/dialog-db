@@ -1994,6 +1994,7 @@ pub(crate) fn rule_of(
             Step::Deduce(Box::new(
                 descriptor
                     .compile()
+                    .and_then(DeductiveRule::strict)
                     .map_err(|error| rule_refused(error, &first))?,
             ))
         }
@@ -2007,6 +2008,7 @@ pub(crate) fn rule_of(
             Step::Induce(Box::new(
                 descriptor
                     .compile()
+                    .and_then(InductiveRule::strict)
                     .map_err(|error| rule_refused(error, &first))?,
             ))
         }
@@ -3976,6 +3978,7 @@ fn deductive(
     descriptor.when.extend(patterns);
     descriptor
         .compile()
+        .and_then(DeductiveRule::strict)
         .map_err(|error| rule_refused(error, read))
 }
 
@@ -4103,6 +4106,7 @@ fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> 
     descriptor.when.extend(patterns);
     descriptor
         .compile()
+        .and_then(InductiveRule::strict)
         .map_err(|error| rule_refused(error, read))
 }
 

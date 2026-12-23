@@ -169,6 +169,18 @@ impl DeductiveRule {
         compile_writes::<Self>(None, Writes::asserting(writes), premises)
     }
 
+    /// This rule, refused with
+    /// [`RequiredHeadFromOptional`](TypeError::RequiredHeadFromOptional)
+    /// where its head concludes a variable only an optional member of a
+    /// record binds, as `(max ?y)` beside `(?t :c/opt {:y (option ?y)})`: a
+    /// rule reading the relation itself is refused so whenever it is built.
+    /// A language asks this of a rule as its author writes it. A stored rule
+    /// is not asked, and concludes from the rows that hold the value.
+    pub fn strict(self) -> Result<Self, TypeError> {
+        self.analysis.strict(|| self.clone())?;
+        Ok(self)
+    }
+
     /// This rule needing each relation `needs` names derived: a
     /// relation the rule reads that only a rule derives, such as one a
     /// notation writes a rule of its own for. While no rule a branch holds

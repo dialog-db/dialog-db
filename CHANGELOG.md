@@ -2699,6 +2699,34 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
+### A rule whose head says a value that may be missing is refused, whichever read it comes from
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
+
+`(concept (?t :c/r {:x ?x :all (max ?y)}) BODY)` was refused where its body
+read `(?t :todo/flag (option ?y))`, since only an optional premise binds `?y`.
+Where the body read the same field through a concept,
+`(?t :c/opt {:x ?x :y (option ?y)})`, it was taken, and left out every subject
+without the field, saying nothing. Both are now refused, with one message.
+
+What this changes for you:
+
+- **Newly refused** where a document is checked: a rule whose head says `?y`
+  itself, or folds it with `max` or `min`, where only an optional member of a
+  record binds it, `(option ?y)` in another concept's record or in a record of
+  type `any`. So is a `deduce` or an `effect` that says `?y` itself and builds
+  a record of it as well.
+- To keep the subjects that hold the field, say so in the body: read the field
+  as `?y` in place of `(option ?y)`. A document an app submits each time it
+  starts needs that change.
+- A rule that is stored already is read and answers as before.
+- `DeductiveRule::strict` and `InductiveRule::strict` refuse such a rule with
+  `TypeError::RequiredHeadFromOptional`. Building one through the Rust API
+  without them takes it as before.
+
+Why: which of two spellings of one read a rule uses decided whether its author
+heard that rows are left out.
+
 ### A concept that reads another concept's optional field keeps the rows without it
 
 [#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
