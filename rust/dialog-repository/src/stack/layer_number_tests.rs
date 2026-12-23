@@ -1,6 +1,6 @@
 //! A number stored under a claim that reads it as another, a `1.5` under
 //! `natural`, held in several layers: a read binding the layer answers each
-//! layer's own claims, across the layers the newest claim is read, and a
+//! layer's own claims, one naming a layer that layer's, across the layers the newest claim is read, and a
 //! concept on a cycle of rules, which binds a number as it is stored, answers
 //! as the concept on none does.
 
@@ -287,6 +287,25 @@ async fn scenario<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()
                 let read = concept(pair(spelled, Some(var("layer")))?, value, true);
                 let free = rows(&off, env, read, &with_layer, "").await?;
                 check("the pair in a free layer", free, each(true));
+
+                // Of the layer named alone, whatever another holds (#1260).
+                for layer in LAYERS {
+                    let held: Vec<_> = claims.iter().filter(|(_, at)| *at == layer).collect();
+                    let read = attribute(cardinality, value, Term::from(entity(layer)))?;
+                    let found = rows(&off, env, read, selected, layer).await?;
+                    check(
+                        &format!("{layer} named"),
+                        found,
+                        answered(&held, one, value, layer, !value.is_constant()),
+                    );
+                    let read = concept(pair(spelled, Some(json!(layer)))?, value, false);
+                    let found = rows(&off, env, read, selected, layer).await?;
+                    check(
+                        &format!("the pair in {layer}"),
+                        found,
+                        answered(&held, one, value, layer, true),
+                    );
+                }
 
                 let all: Vec<_> = claims.iter().collect();
                 for (what, stack) in [("off", &off), ("on", &on)] {
