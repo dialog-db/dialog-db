@@ -26,10 +26,11 @@ use crate::s3::{Permit, S3, S3Invocation};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-/// More than a browser buffers of a response nobody reads, and little enough
-/// that one more than [`CONNECTIONS`] fit in the budget for unread bodies,
-/// so that no order of arrival has one asked for again.
+/// More than a browser buffers of a response nobody reads.
 const LARGE: usize = 2_390_000;
+
+/// So large that four pass the budget for unread bodies.
+const HUGE: usize = 5_000_000;
 
 /// How many connections a browser opens to one host over HTTP/1.1.
 const CONNECTIONS: usize = 6;
@@ -186,59 +187,91 @@ async fn it_asks_once_for_what_is_waited_for(address: SlowObjectsAddress) -> any
     Ok(())
 }
 
-/// What is held for readers that do not come back is bounded, and what did
-/// not fit is there for them all the same.
+/// What is asked for ahead is bounded while its readers are away, also when
+/// they look in and leave again; and nothing is asked for twice.
 #[dialog_common::test]
-async fn it_bounds_what_it_holds_unread(address: SlowObjectsAddress) -> anyhow::Result<()> {
+async fn it_bounds_what_it_asks_for_ahead(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    const READS: usize = 40;
     let client = Client::new(&address);
-    let mut left: Vec<_> = (0..16)
-        .map(|at| Box::pin(client.block(LARGE, format!("left-{at}"))))
+    let mut left: Vec<_> = (0..READS)
+        .map(|at| Some(Box::pin(client.block(HUGE, format!("left-{at}")))))
         .collect();
-    leave(&mut left).await;
-    sleep(LATE * 2).await;
-
+    let mut taken = 0;
+    for visit in 0..3 {
+        for slot in &mut left {
+            let Some(read) = slot else { continue };
+            if let Some(answer) = read.as_mut().now_or_never() {
+                assert_eq!(answer?, HUGE);
+                taken += 1;
+                *slot = None;
+            }
+        }
+        sleep(LATE * 3).await;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = visit;
+        #[cfg(target_arch = "wasm32")]
+        {
+            use super::browser::{ASKED_AHEAD, UNREAD_BUDGET, unread};
+            let bound = UNREAD_BUDGET + (ASKED_AHEAD * HUGE) as u64;
+            assert!(unread() <= bound, "{} bytes held", unread());
+            if visit == 0 {
+                let asked = client.seen().await?.asked;
+                assert!((asked * HUGE) as u64 <= bound, "{asked} asked for ahead");
+            }
+        }
+    }
+    // Another read is not held up by what waits.
+    assert_eq!(in_time(client.block(HUGE, "next".into())).await?, HUGE);
+    let rest = join_all(left.into_iter().flatten());
+    for read in in_time(async { Ok(rest.await) }).await? {
+        assert_eq!(read?, HUGE);
+        taken += 1;
+    }
+    assert_eq!(taken, READS);
     #[cfg(target_arch = "wasm32")]
-    {
-        let held = super::browser::unread();
-        assert!(held >= LARGE as u64, "{held} bytes held");
-        assert!(held <= super::browser::UNREAD_BUDGET, "{held} bytes held");
-    }
-    assert_eq!(in_time(client.block(LARGE, "next".into())).await?, LARGE);
-    let left = in_time(async { Ok(join_all(left).await) }).await?;
-    for read in left {
-        assert_eq!(read?, LARGE);
-    }
-    // Seven fit and five wait in the browser; four were given up.
-    #[cfg(target_arch = "wasm32")]
-    {
-        assert_eq!(super::browser::unread(), 0, "every share is given back");
-        assert_eq!(client.seen().await?.asked, 16 + 1 + 4);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    assert_eq!(client.seen().await?.asked, 16 + 1);
+    assert_eq!(super::browser::unread(), 0, "every share is given back");
+    assert_eq!(client.seen().await?.asked, READS + 1);
     Ok(())
 }
 
-/// What does not fit is asked for once all the same, while it leaves a
-/// connection to the others: fewer large objects than there are
-/// connections, and any number the browser holds whole.
+/// Reads dropped at any point leave nothing counted behind.
 #[dialog_common::test]
-async fn it_asks_once_for_what_can_wait(address: SlowObjectsAddress) -> anyhow::Result<()> {
-    for (size, count) in [(5_000_000, CONNECTIONS - 1), (1_900_000, 20)] {
-        let client = Client::new(&address);
-        let before = client.seen().await?.asked;
-        let mut left: Vec<_> = (0..count)
-            .map(|at| Box::pin(client.block(size, format!("left-{at}"))))
+async fn it_counts_nothing_for_reads_that_are_dropped(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    let client = Client::new(&address);
+    for wait in [0, 10, 100, 500, 1_000] {
+        let mut left: Vec<_> = (0..24)
+            .map(|at| Box::pin(client.block(HUGE, format!("dropped-{wait}-{at}"))))
             .collect();
-        leave(&mut left).await;
-        sleep(LATE).await;
-
-        assert_eq!(in_time(client.block(size, "next".into())).await?, size);
-        for read in in_time(async { Ok(join_all(left).await) }).await? {
-            assert_eq!(read?, size);
+        for read in &mut left {
+            assert!(read.as_mut().now_or_never().is_none());
         }
-        assert_eq!(client.seen().await?.asked - before, count + 1);
+        sleep(Duration::from_millis(wait)).await;
+        drop(left);
+        sleep(Duration::from_millis(50)).await;
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(super::browser::counted(), (0, 0), "after {wait} ms");
     }
+    assert_eq!(in_time(client.block(HUGE, "next".into())).await?, HUGE);
+    Ok(())
+}
+
+/// A consumer slower than its reads asks for each object once.
+#[dialog_common::test]
+async fn it_asks_once_for_a_slow_consumer(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    const READS: usize = 30;
+    let client = Client::new(&address);
+    let reads = (0..READS).map(|at| client.blob(HUGE, format!("slow-{at}")));
+    let mut rows = Box::pin(stream::iter(reads).buffered(16));
+    let mut taken = 0;
+    while let Some(row) = in_time(async { Ok(rows.next().await) }).await? {
+        assert_eq!(row?, HUGE);
+        taken += 1;
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(taken, READS);
+    assert_eq!(client.seen().await?.asked, READS);
     Ok(())
 }
 

@@ -14,14 +14,16 @@
 //! connection, and leaves the answer for the reader. A reader that is
 //! dropped aborts the task, and the request with it.
 //!
-//! What the tasks may take into memory for readers that have not come back is
-//! bounded, by `UNREAD_BUDGET`. The body of an answer that does not fit is
-//! left in the browser until its reader polls. Up to `BUFFERED` bytes the
-//! browser holds it whole, and longer ones may keep `MAY_PAUSE` of the
-//! host's connections. Only an answer past all of these is given up, which
-//! frees its connection, and asked for again when its reader polls. A host
-//! that speaks HTTP/2 has no such limit, but a page cannot tell one: the
-//! protocol of a cross-origin response is hidden from it.
+//! An object is asked for once: an answer that came is taken, whoever waits
+//! for it. What is bounded is what is asked for ahead. While
+//! `UNREAD_BUDGET` bytes lie unread, or `ASKED_AHEAD` requests have no
+//! answer yet, a request is sent only once its reader is there and waits.
+//! So the bodies held for readers that are away can pass the budget, by
+//! those of the requests that were under way when it was reached. Both are
+//! counted for each thread.
+//!
+//! A request held back is sent with the permit it was given, which may have
+//! run out by the time its reader comes.
 //!
 //! Elsewhere the reader drives the request. A native client opens the
 //! connections it needs, so an unread response blocks no other request.
@@ -45,95 +47,89 @@ pub(crate) use browser::fetch;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser {
     use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
     use std::future::poll_fn;
+    use std::pin::pin;
     use std::rc::Rc;
     use std::task::{Poll, Waker};
-    use std::time::Duration;
 
-    use dialog_common::time::sleep;
-    use futures_util::future::{AbortHandle, Abortable, Either, select};
+    use futures_util::future::{AbortHandle, Abortable, select};
 
     use super::{Bytes, Permit, S3Error, StatusCode};
 
-    /// How many bytes of bodies are taken into memory before their readers
-    /// come back for them, over all requests of the thread.
+    /// How many bytes of bodies may lie unread before a request waits for
+    /// its reader, over all requests of the thread.
     pub(super) const UNREAD_BUDGET: u64 = 16 * 1024 * 1024;
 
-    /// The longest body a browser takes whole while nobody reads it, so that
-    /// it holds no connection. Chromium was measured to take 2.0 MB and not
-    /// 2.5 MB.
-    const BUFFERED: u64 = 2_000_000;
-
-    /// How many longer bodies may wait for their readers at one host, each
-    /// holding a connection: one less than a browser opens over HTTP/1.1.
-    const MAY_PAUSE: usize = 5;
+    /// How many requests may be without an answer before another waits for
+    /// its reader: as many as a scan asks for ahead.
+    pub(super) const ASKED_AHEAD: usize = 16;
 
     thread_local! {
         /// The bytes of bodies read, or being read, and not yet taken.
         static UNREAD: Cell<u64> = const { Cell::new(0) };
-        /// How many bodies wait at each host, holding a connection.
-        static PAUSED: RefCell<HashMap<String, usize>> = RefCell::default();
+        /// The requests sent and not yet answered.
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+        /// The tasks that wait for room to send their request.
+        static WAITING: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// A body's share of [`UNREAD_BUDGET`], given back on drop.
+    /// Whether a request may be sent for a reader that is away.
+    fn is_room() -> bool {
+        UNREAD.get() < UNREAD_BUDGET && ASKED.get() < ASKED_AHEAD
+    }
+
+    /// Waits until [`is_room`].
+    async fn room() {
+        poll_fn(|context| {
+            if is_room() {
+                return Poll::Ready(());
+            }
+            WAITING.with_borrow_mut(|waiting| waiting.push(context.waker().clone()));
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// Has the tasks that wait for room look again.
+    fn make_room() {
+        if is_room() {
+            for waker in WAITING.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    /// The bytes of one body that lies unread, until dropped.
     struct Unread(u64);
 
     impl Unread {
-        /// Counts `bytes`, whether or not they fit.
         fn count(bytes: u64) -> Self {
             UNREAD.set(UNREAD.get().saturating_add(bytes));
             Self(bytes)
-        }
-
-        /// Counts `bytes` if they fit in the budget.
-        fn fit(bytes: u64) -> Option<Self> {
-            (UNREAD.get().saturating_add(bytes) <= UNREAD_BUDGET).then(|| Self::count(bytes))
         }
     }
 
     impl Drop for Unread {
         fn drop(&mut self) {
             UNREAD.set(UNREAD.get().saturating_sub(self.0));
+            make_room();
         }
     }
 
-    /// A body left in the browser until its reader comes.
-    struct Paused {
-        /// The host whose connection it holds, if it holds one.
-        host: Option<String>,
-    }
+    /// A request sent and not yet answered, until dropped.
+    struct Asked;
 
-    impl Paused {
-        /// A pause for a body of `length` from `host`, unless as many as may
-        /// wait there already do.
-        fn at(host: &str, length: Option<u64>) -> Option<Self> {
-            if length.is_some_and(|length| length <= BUFFERED) {
-                return Some(Self { host: None });
-            }
-            PAUSED.with_borrow_mut(|paused| {
-                let waiting = paused.entry(host.to_string()).or_default();
-                (*waiting < MAY_PAUSE).then(|| {
-                    *waiting += 1;
-                    Self {
-                        host: Some(host.to_string()),
-                    }
-                })
-            })
+    impl Asked {
+        fn count() -> Self {
+            ASKED.set(ASKED.get() + 1);
+            Self
         }
     }
 
-    impl Drop for Paused {
+    impl Drop for Asked {
         fn drop(&mut self) {
-            let Some(host) = &self.host else { return };
-            PAUSED.with_borrow_mut(|paused| {
-                if let Some(waiting) = paused.get_mut(host) {
-                    *waiting -= 1;
-                    if *waiting == 0 {
-                        paused.remove(host);
-                    }
-                }
-            });
+            ASKED.set(ASKED.get().saturating_sub(1));
+            make_room();
         }
     }
 
@@ -184,6 +180,13 @@ mod browser {
             })
             .await;
         }
+
+        /// Waits until the reader is there and stays: one that looks in and
+        /// leaves again polls once, and one that waits polls when woken.
+        async fn waits(&self) {
+            self.reader().await;
+            self.reader().await;
+        }
     }
 
     /// Wakes the waker in `slot`, if there is one, with the slot free again.
@@ -224,39 +227,33 @@ mod browser {
     }
 
     async fn request(permit: Permit, desk: &Desk) -> Answer {
-        let host = permit.url.origin().ascii_serialization();
-        loop {
-            let response = permit.clone().send().await?;
-            let status = response.status();
-            // An answer that does not say how long it is may be any length.
-            let length = response.content_length();
-            let unread = match length.and_then(Unread::fit) {
-                Some(unread) => unread,
-                None => {
-                    let reader = std::pin::pin!(desk.reader());
-                    if let Some(_paused) = Paused::at(&host, length) {
-                        reader.await;
-                    } else {
-                        // A reader that is waiting polls before a timer
-                        // fires, and then the body is its to have.
-                        let turn = std::pin::pin!(sleep(Duration::ZERO));
-                        if let Either::Right(_) = select(reader, turn).await {
-                            drop(response);
-                            desk.reader().await;
-                            continue;
-                        }
-                    }
-                    Unread::count(length.unwrap_or(0))
-                }
-            };
-            let body = response.bytes().await?;
-            return Ok((status, body, unread));
+        if !is_room() {
+            select(pin!(room()), pin!(desk.waits())).await;
         }
+        let asked = Asked::count();
+        let response = permit.send().await?;
+        let status = response.status();
+        let length = response.content_length();
+        // Counted before the request is not, so that no other is let through
+        // between the two.
+        let mut unread = Unread::count(length.unwrap_or(0));
+        drop(asked);
+        let body = response.bytes().await?;
+        if length.is_none() {
+            unread = Unread::count(body.len() as u64);
+        }
+        Ok((status, body, unread))
     }
 
     #[cfg(all(test, feature = "helpers", dialog_test_wasm_integration))]
     pub(super) fn unread() -> u64 {
         UNREAD.get()
+    }
+
+    /// The bytes that lie unread, and the requests without an answer.
+    #[cfg(all(test, feature = "helpers", dialog_test_wasm_integration))]
+    pub(super) fn counted() -> (u64, usize) {
+        (UNREAD.get(), ASKED.get())
     }
 }
 
