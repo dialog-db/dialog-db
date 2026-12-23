@@ -984,14 +984,13 @@ such entity failed the whole read with
 deduction now gives no row to such a read, every other row answers, and
 the read reports what it left out.
 
-A row is placed by the layers it was read from, not by every way it could
-be derived. A layer a member names counts whether or not it held a fact:
+A row is placed by the layers it was read from. A layer a member names counts whether or not it held a fact:
 a member `(?t :h/f {:x ?x} :in :session)` of a concept that holds in
 `memory:draft` alone reads both, so the row is left out, and one of the
-primary alone lies in the session. With a title in `memory:draft` and one
-tag in both `memory:draft` and `session:`, a body reading both `:in _`
-may read the tag from the session: the row is left out, though it could
-be derived wholly in `memory:draft`.
+primary alone lies in the session. It lies in every layer that some choice
+of facts places it in: with a title in `memory:draft` and one tag in both
+`memory:draft` and `session:`, a body reading both `:in _` answers in
+`memory:draft`.
 
 A member beside it reading a relation derived on a cycle of rules reads
 every layer too, so such a body is placed in the same way. A name in the
@@ -1000,13 +999,11 @@ a name in `memory:draft` beside that edge is left out and reported. Both
 were answered in the name's layer. A row the recursion gives is placed by
 every hop it took. A concept picking a value of a relation that rules
 derive is placed by the row it picked; it was answered in the primary,
-whatever layers it was read from. Of several
-derivations of one row, it is placed by the newest, then by the one read
-from the fewest layers, then by the layers' names. A value that two members
+whatever layers it was read from. A value that two members
 bind stands as the newer of their two facts; it stood as the one joined
 last. With `(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/v* ?x :in _))`
 and the `:n/v*` written last, the row stood as the older `:n/w*`, and could
-be placed by a deduction older than itself. For the same reason a relation
+lose an election to a value deduced between the two. For the same reason a relation
 of one value that a rule derives could answer an older value, where the rule
 also reads an unrelated concept; it answers the newest (#1302). Two writes of one
 edition in different layers are told apart by the hash of their versions,
@@ -1024,11 +1021,9 @@ A rule or a concept that reads such a definition `:in _` is placed by
 every layer the row it reads was read from, however many rules are
 between.
 
-Where a value is deduced in several ways, `:in _` reads it as one of them,
-as it reads a claim that stands in two layers as one: the newest, then the
-one read from the fewest layers, then by the names of the layers. For a
-relation of many values it read the derivation it met first. So a
-definition can answer a value in a layer where its reader does not:
+Where a value is deduced in several ways, or a fact stands in several
+layers, a read `:in ?layer` answers it in each layer it lies in, through
+however many definitions (#1298):
 
 ```clojure
 (deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
@@ -1040,10 +1035,15 @@ definition can answer a value in a layer where its reader does not:
 ? (select (?t :h/j* ?x :in ?l))
 ```
 
-`:h/i*` answers `7` in both layers and `:h/j*` in one of the two, with no
-report. Every row answered can be deduced from facts of its layer. Where the
-one read lies in no one layer the row is left out and reported, though
-another may lie in one.
+Both answer `7` in both layers. A read that names no layer, or is written
+`:in _`, answers it once, and a fold counts it once. What a value stands by
+is the newest of its derivations. A deduction that lies in no one layer is
+reported only where its value is answered in none.
+
+A definition that reads a relation derived on a cycle of rules is still
+placed by one derivation of each row: the newest, then the one read from
+the fewest layers, then by the names of the layers. It can answer a value in
+one layer where the value could be deduced in another too.
 
 A value a fold computes, `(count ?x)` say, is none of the facts it was
 computed from. Read `:in ?layer` it is answered in the primary, whatever
