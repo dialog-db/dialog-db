@@ -23,7 +23,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::Differential;
 use futures_util::future::{Either, join_all};
-use futures_util::{Stream as _, StreamExt as _, TryStreamExt as _, pin_mut};
+use futures_util::{StreamExt as _, TryStreamExt as _, pin_mut};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
