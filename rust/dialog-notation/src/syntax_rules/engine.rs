@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::lower::whole::{FORM_CLAIMS, KEY_ATTRIBUTE, OPERATOR_ATTRIBUTE, VALUE_ATTRIBUTE};
 use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Takes};
-use super::{Eval, fit};
+use super::{Eval, fit, record};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, MOST, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
@@ -36,6 +36,9 @@ pub struct Rules {
     /// the rules whole ([`Eval::Engine`]): the word it applies, the
     /// value it is, and each name of its named parts.
     form: [AttributeDescriptor; 3],
+    /// The text of the rules, kept only where what the driver is given
+    /// is written down ([`record`]).
+    source: Option<String>,
     lowered: Vec<Lowered>,
     /// The words the rules' patterns apply: a form of another word is
     /// none of theirs.
@@ -249,6 +252,13 @@ impl Rules {
 
     /// [`of`](Self::of), the rules evaluated by `eval`.
     pub fn of_by(forms: &[Syntax], eval: Eval) -> Result<Rules, Error> {
+        let source = record::on().then(|| {
+            let text: Vec<String> = forms.iter().map(ToString::to_string).collect();
+            text.join("\n")
+        });
+        if let Some(source) = &source {
+            record::note(source, &[]);
+        }
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
@@ -506,6 +516,7 @@ impl Rules {
         };
         Ok(Rules {
             eval,
+            source,
             form: [
                 kept(OPERATOR_ATTRIBUTE, "one")?,
                 kept(VALUE_ATTRIBUTE, "one")?,
@@ -856,6 +867,9 @@ impl Rules {
         forms: &[Syntax],
         env: &E,
     ) -> Result<Vec<Result<Expanded, Error>>, Error> {
+        if let Some(source) = &self.source {
+            record::note(source, forms);
+        }
         let mut done: Vec<Option<Result<Expanded, Error>>> = forms.iter().map(|_| None).collect();
         let mut open: Vec<Walk> = forms
             .iter()

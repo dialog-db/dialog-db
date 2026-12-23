@@ -710,8 +710,22 @@ impl Lowered {
 /// The rule about syntax `form` is, lowered on its own: a relation it
 /// reads is taken to be concluded by no rule that gathers.
 pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
+    #[cfg(feature = "repository")]
+    if super::record::on() {
+        super::record::note(&form.to_string(), &[]);
+    }
     let read = read(form, &phase::Rules::prelude())?;
     lowered(&read, &Survey::of(std::slice::from_ref(&read)))
+}
+
+/// [`lower`], for the way `eval` evaluates rules.
+pub fn lower_by(form: &Syntax, eval: super::Eval) -> Result<Lowered, Error> {
+    let read = read(form, &phase::Rules::prelude())?;
+    let survey = Survey::of(std::slice::from_ref(&read));
+    match eval {
+        super::Eval::Inverted => lowered(&read, &survey),
+        super::Eval::Engine => whole::lowered(&read, &survey),
+    }
 }
 
 /// `rule` lowered, among the rules `survey` read.

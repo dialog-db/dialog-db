@@ -144,7 +144,7 @@ impl Eval {
 }
 
 pub use crate::select::empty_set;
-pub use lower::{CLAIMS, Conclusion, Lowered, lower};
+pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
 
 #[cfg(feature = "repository")]
 mod checked;
@@ -152,6 +152,8 @@ mod checked;
 mod engine;
 #[cfg(feature = "repository")]
 mod fit;
+#[cfg(feature = "repository")]
+mod record;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]
