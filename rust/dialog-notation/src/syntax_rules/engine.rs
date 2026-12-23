@@ -4,6 +4,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use base58::ToBase58 as _;
 use dialog_corpus::{Changes, Entity, Value};
@@ -13,6 +14,7 @@ use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
 use super::fit;
+use super::handle::{self, Table, Way};
 use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Takes};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, MOST, every};
@@ -57,6 +59,36 @@ pub struct Rules {
     by_name: HashMap<String, usize>,
     /// The template of each conclusion a rule fills, by its key.
     heads: HashMap<String, Head>,
+    /// The attribute a form's word is kept under.
+    word: AttributeDescriptor,
+    /// The table of forms the matcher is asked in, where the rules ask
+    /// it as a formula ([`Way::Handle`]).
+    table: Option<Arc<Table>>,
+}
+
+/// A future polled with the rules of one table of forms permitted to
+/// ask the matcher ([`dialog_query::supplied::permitted`]): the engine
+/// analyzes the rules laid over a query when it is asked.
+struct Permitted<F> {
+    table: Option<String>,
+    inner: std::pin::Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Permitted<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let this = &mut *self;
+        match &this.table {
+            Some(table) => {
+                dialog_query::supplied::permitted(table, || this.inner.as_mut().poll(context))
+            }
+            None => this.inner.as_mut().poll(context),
+        }
+    }
 }
 
 /// A pattern the rules read a form by, and the attributes of its facts.
@@ -177,8 +209,39 @@ impl Rules {
         Rules::of(&crate::parse(text)?)
     }
 
-    /// [`read`](Self::read), of forms already read.
+    /// [`read`](Self::read), a premise that reads a form lowered `way`.
+    pub fn read_by(text: &str, way: Way) -> Result<Rules, Error> {
+        Rules::of_by(&crate::parse(text)?, way)
+    }
+
+    /// [`read`](Self::read), of forms already read, lowered the way the
+    /// environment names ([`Way::chosen`]).
     pub fn of(forms: &[Syntax]) -> Result<Rules, Error> {
+        Rules::of_by(forms, Way::chosen())
+    }
+
+    /// [`of`](Self::of), a premise that reads a form lowered `way`.
+    pub fn of_by(forms: &[Syntax], way: Way) -> Result<Rules, Error> {
+        match way {
+            Way::Inverted => Rules::built(forms, None),
+            Way::Handle => {
+                let table = handle::name();
+                // The rules built here ask the matcher of this table,
+                // which the engine admits in a rule only meanwhile.
+                dialog_query::supplied::permitted(&table.clone(), || {
+                    Rules::built(forms, Some(table))
+                })
+            }
+        }
+    }
+
+    /// What the formula did since the rules were read, where the rules
+    /// ask the matcher as a formula.
+    pub fn counts(&self) -> Option<&handle::Counts> {
+        self.table.as_ref().map(|table| &table.counts)
+    }
+
+    fn built(forms: &[Syntax], table: Option<String>) -> Result<Rules, Error> {
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
@@ -199,7 +262,7 @@ impl Rules {
         let survey = lower::Survey::of(&read);
         let mut lowered = Vec::new();
         for rule in &read {
-            lowered.push(lower::lowered(rule, &survey)?);
+            lowered.push(lower::lowered_by(rule, &survey, table.as_deref())?);
         }
 
         // The lowered rules are checked and compiled as any rule is.
@@ -330,6 +393,19 @@ impl Rules {
             prelude,
             asks,
             kept: KeptRules::new(),
+            word: serde_json::from_value(
+                json!({ "the": "syntax.rule/word", "cardinality": "many" }),
+            )
+            .map_err(|error| refused("the attribute a form's word is kept under", error))?,
+            table: table.map(|name| {
+                Arc::new(Table::new(
+                    name,
+                    patterns
+                        .iter()
+                        .enumerate()
+                        .map(|(index, read)| (index, read.said.clone(), read.rules.clone())),
+                ))
+            }),
             patterns,
             by_word,
             by_name,
@@ -370,6 +446,9 @@ impl Rules {
             facts: Vec::with_capacity(forms.len()),
             forms: Forms::default(),
         };
+        if let Some(table) = &self.table {
+            table.begin();
+        }
         let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
         let entity = |name: String| -> Result<Entity, Error> {
             name.parse()
@@ -402,6 +481,16 @@ impl Rules {
             let Some(indices) = self.by_word.get(word) else {
                 continue;
             };
+            if let Some(table) = &self.table {
+                // Nothing is matched here: the form's word is its one
+                // fact, and its tree is held for the formula to find.
+                table.hold(at, this.clone(), form);
+                held.facts.push(ConceptStatement {
+                    this,
+                    with: vec![resolved(&self.word, Value::String(word.to_string()))?],
+                });
+                continue;
+            }
             // Every pattern of the word, within what one form may spend.
             let (_, own) = grant(form);
             let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
@@ -420,7 +509,7 @@ impl Rules {
                 Err((read, gave_up)) => {
                     held.forms
                         .refused
-                        .insert(at, gave_up_on(form, read, gave_up));
+                        .insert(at, gave_up_on(form, &read.said.tree, &read.rules, gave_up));
                     continue;
                 }
             };
@@ -488,15 +577,19 @@ impl Rules {
     /// query a relation, over every form.
     pub async fn asked<E: Reader>(&self, memory: &Ephemeral, env: &E) -> Result<Answers, Error> {
         let mut rows = Vec::new();
+        if let Some(table) = &self.table {
+            dialog_query::supplied::supply_forms(env, &table.name, handle::supplied(table));
+        }
         for (conclusion, select, laid) in &self.asks {
-            let (answered, report) = QueryLayer::from(memory)
+            let layer = QueryLayer::from(memory)
                 .with(laid.clone())
-                .keeping(&self.kept)
-                .select(select.clone())
-                .perform(env)
-                .try_report()
-                .await
-                .map_err(|error| refused("the engine, asked what the rules conclude", error))?;
+                .keeping(&self.kept);
+            let (answered, report) = Permitted {
+                table: self.table.as_ref().map(|table| table.name.clone()),
+                inner: Box::pin(layer.select(select.clone()).perform(env).try_report()),
+            }
+            .await
+            .map_err(|error| refused("the engine, asked what the rules conclude", error))?;
             // A rule the engine left out would be a conclusion missing
             // with nothing said.
             if let Some(left) = crate::store::left_out_of(report.entries()).first() {
@@ -542,6 +635,22 @@ impl Rules {
         held: &Forms,
         answers: Answers,
     ) -> Vec<(Outcome, Vec<String>)> {
+        // Where the matcher was asked as a formula, the ways the forms
+        // fit and the forms a pattern gave up on are what it kept.
+        let asked;
+        let held = match &self.table {
+            Some(table) => {
+                let round = table.ended();
+                asked = Forms {
+                    entities: held.entities.clone(),
+                    first: held.first.clone(),
+                    refused: round.refused,
+                    ways: round.ways,
+                };
+                &asked
+            }
+            None => held,
+        };
         let mut by_form: HashMap<Entity, Vec<(Conclusion, Value)>> = HashMap::new();
         for (conclusion, entity, value) in answers.rows {
             by_form.entry(entity).or_default().push((conclusion, value));
@@ -1265,7 +1374,7 @@ const TERMS: &str = "terms";
 /// `takes`: a form the value of its tree ([`Syntax::value`]), several a
 /// list of theirs, and named parts a record of theirs. `None` where the
 /// way bound nothing for it.
-fn kept(way: &Bindings, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
+pub(super) fn kept(way: &Bindings, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
     let list = |trees: &[Syntax]| -> Result<Value, Error> {
         data::list(
             trees
@@ -1306,16 +1415,21 @@ fn kept(way: &Bindings, name: &str, takes: Takes) -> Result<Option<Value>, Error
 }
 
 /// The refusal of `form`, which the pattern `read` gave up matching.
-fn gave_up_on(form: &Syntax, read: &Read, gave_up: GaveUp) -> Error {
+pub(super) fn gave_up_on(
+    form: &Syntax,
+    pattern: &Syntax,
+    rules: &[String],
+    gave_up: GaveUp,
+) -> Error {
     match gave_up {
         GaveUp::Ways => Error::Refused(format!(
             "{form}: the pattern {} of {} matches it in more than {MOST} ways. Each way is a \
              fact the rule reads, so the form is refused rather than given some of them: name \
              fewer members of a set in one pattern, or one member in each of several rules",
-            read.said.tree,
-            named(read.rules.iter()),
+            pattern,
+            named(rules.iter()),
         )),
-        GaveUp::Budget => spent(form, &read.rules),
+        GaveUp::Budget => spent(form, rules),
     }
 }
 

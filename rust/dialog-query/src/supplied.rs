@@ -88,6 +88,20 @@ pub const EXPAND: &str = "syntax/expand";
 /// of it without refusing.
 pub const ANALYZE: &str = "syntax/analyze";
 
+/// The formula that matches a form, named by its handle, against a
+/// pattern, named by its key: a row for each way the pattern fits.
+///
+/// A spike (`spike/syntax-match-by-handle`). Neither the form nor the
+/// pattern is a value here: both are looked up in a table of forms the
+/// notation's driver holds in the environment for one compile, named by
+/// the formula's `in`. A rule may hold it only while that table is
+/// permitted ([`permitted`]).
+pub const MATCH: &str = "syntax/match";
+
+/// The formula that gives a form's value from its handle, for a rule or
+/// a query that wants the form as data. A spike, as [`MATCH`] is.
+pub const VALUE: &str = "syntax/value";
+
 /// One row an implementation gives: the value of each output cell, by
 /// the cell's name.
 pub type Output = Vec<(&'static str, Value)>;
@@ -146,6 +160,82 @@ pub trait SyntaxExpand: fmt::Debug + ConditionalSend + ConditionalSync {
 pub trait SyntaxAnalyze: fmt::Debug + ConditionalSend + ConditionalSync {
     /// What is said of the forms of a document, read against `facts`.
     fn analyze<'s>(&'s self, forms: &'s [Value], facts: &'s dyn Facts) -> Selected<'s>;
+}
+
+/// The implementation of `syntax/match` and `syntax/value`: a table of
+/// forms, each named by a handle, and of patterns, each named by a key.
+/// A spike.
+pub trait SyntaxForms: fmt::Debug + ConditionalSend + ConditionalSync {
+    /// What the pattern `pattern` keeps of the form `of`, once for each
+    /// way it fits: the one part it keeps, or a list of the way and the
+    /// parts where it keeps several things. A form or a pattern the
+    /// table does not hold gives none.
+    fn matched(&self, of: &Value, pattern: &str) -> Result<Vec<Value>, EvaluationError>;
+
+    /// The form `of` as a value, where the table holds it.
+    fn value(&self, of: &Value) -> Result<Option<Value>, EvaluationError>;
+}
+
+/// The key the environment holds a table of forms under, by its name.
+const FORMS: &str = "dialog-query/supplied/syntax/forms/";
+
+struct Forms(Arc<dyn SyntaxForms>);
+
+/// Hold `implementation` in `env` as the table of forms called `table`,
+/// which `syntax/match` and `syntax/value` naming it under `in` ask. For
+/// dialog's own crates alone, as [`supply_read`] is.
+#[doc(hidden)]
+pub fn supply_forms(
+    env: &(impl Holds + ?Sized),
+    table: &str,
+    implementation: Arc<dyn SyntaxForms>,
+) {
+    env.hold(format!("{FORMS}{table}"), Arc::new(Forms(implementation)));
+}
+
+/// The table of forms called `table` that `env` holds, if one.
+pub(crate) fn forms(
+    env: &(impl Holds + ?Sized),
+    table: Option<&str>,
+) -> Option<Arc<dyn SyntaxForms>> {
+    let held = env.held(&format!("{FORMS}{}", table?))?;
+    held.downcast_ref::<Forms>().map(|forms| forms.0.clone())
+}
+
+thread_local! {
+    /// The table of forms whose rules are being analyzed on this
+    /// thread, where its builder permitted one ([`permitted`]).
+    static PERMIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `run` with rules that ask `syntax/match` or `syntax/value` of
+/// the table called `table` permitted: a rule analyzed on this thread
+/// meanwhile that names that table under `in`, as a constant, is not
+/// refused for holding them
+/// ([`TypeError::SuppliedInRule`](crate::error::TypeError::SuppliedInRule)).
+/// Every other rule holding one is refused as before.
+///
+/// A spike, for the notation's driver alone: it names its table by a
+/// number drawn for the process, which no stored rule can name, and
+/// permits it only while it compiles and asks the rules it built in
+/// memory. Neither condition the module's docs set for opening rules to
+/// supplied formulas is met by this.
+#[doc(hidden)]
+pub fn permitted<T>(table: &str, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PERMIT.with(|permit| *permit.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(PERMIT.with(|permit| permit.borrow_mut().replace(table.to_string())));
+    run()
+}
+
+/// Whether a rule that names `table` may hold a formula of a table of
+/// forms now.
+pub(crate) fn permits(table: Option<&str>) -> bool {
+    table.is_some_and(|table| PERMIT.with(|permit| permit.borrow().as_deref() == Some(table)))
 }
 
 /// The key the environment holds a reader under.
@@ -290,6 +380,47 @@ pub(crate) static EXPAND_CELLS: LazyLock<Cells> = LazyLock::new(|| {
 });
 
 const EXPAND_OUTPUTS: [&str; 2] = ["expanded", "said"];
+
+pub(crate) static MATCH_CELLS: LazyLock<Cells> = LazyLock::new(|| {
+    Cells::define(|builder| {
+        builder
+            .cell("of", None)
+            .the("the form's handle, the entity its facts are of")
+            .required();
+        builder
+            .cell("in", text())
+            .the("the name of the table of forms the handle and the pattern are looked up in")
+            .required();
+        builder
+            .cell("pattern", text())
+            .the("the key of the pattern in that table")
+            .required();
+        builder
+            .cell("is", None)
+            .the(
+                "what the pattern keeps of the form for one way it fits: the part the one \
+                 variable it keeps took, or a list of the way and of each part",
+            )
+            .output(0);
+    })
+});
+
+pub(crate) static VALUE_CELLS: LazyLock<Cells> = LazyLock::new(|| {
+    Cells::define(|builder| {
+        builder
+            .cell("of", None)
+            .the("the form's handle, the entity its facts are of")
+            .required();
+        builder
+            .cell("in", text())
+            .the("the name of the table of forms the handle is looked up in")
+            .required();
+        builder
+            .cell("is", None)
+            .the("the form as data, as `syntax/read` gives a form's `tree`")
+            .output(0);
+    })
+});
 
 pub(crate) static ANALYZE_CELLS: LazyLock<Cells> = LazyLock::new(|| {
     Cells::define(|builder| {
@@ -524,6 +655,160 @@ impl TryFrom<Parameters> for SyntaxExpandQuery {
 
 impl From<SyntaxExpandQuery> for Parameters {
     fn from(query: SyntaxExpandQuery) -> Self {
+        query.terms
+    }
+}
+
+/// The table a premise names under `in`, where it names one by a
+/// constant.
+fn table_of(terms: &Parameters) -> Option<&str> {
+    match terms.get("in") {
+        Some(Term::Constant(Value::String(table))) => Some(table),
+        _ => None,
+    }
+}
+
+/// A premise asking `syntax/match`: the terms of its cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Parameters", into = "Parameters")]
+pub struct SyntaxMatchQuery {
+    terms: Parameters,
+}
+
+impl SyntaxMatchQuery {
+    /// `syntax/match` applied to `terms`, held to its cells.
+    pub fn new(terms: Parameters) -> Result<Self, TypeError> {
+        Ok(Self {
+            terms: MATCH_CELLS.conform(terms)?,
+        })
+    }
+
+    /// The terms of its cells.
+    pub fn terms(&self) -> &Parameters {
+        &self.terms
+    }
+
+    /// The table of forms it names, where it names one by a constant.
+    pub fn table(&self) -> Option<&str> {
+        table_of(&self.terms)
+    }
+
+    /// What one row in costs, for planning.
+    pub(crate) fn cost() -> usize {
+        PARAM_COST * MATCH_CELLS.count()
+    }
+
+    /// A match for each way the pattern fits the form `matched` names.
+    /// A row in that binds no form or no pattern does not match.
+    pub(crate) fn expand(
+        &self,
+        matched: Match,
+        forms: &dyn SyntaxForms,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut bindings = Bindings::new(
+            Arc::new(FormulaQuery::SyntaxMatch(self.clone())),
+            matched,
+            self.terms.clone(),
+        );
+        let mut input = |cell: &str| match bindings.resolve(cell) {
+            Ok(value) => Ok(Some(value)),
+            Err(EvaluationError::Conflict { .. } | EvaluationError::Absent { .. }) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let (Some(of), Some(Value::String(pattern))) = (input("of")?, input("pattern")?) else {
+            return Ok(Vec::new());
+        };
+        let rows = forms
+            .matched(&of, &pattern)?
+            .into_iter()
+            .map(|kept| vec![("is", kept)])
+            .collect();
+        written(&bindings, rows)
+    }
+}
+
+impl TryFrom<Parameters> for SyntaxMatchQuery {
+    type Error = TypeError;
+
+    fn try_from(terms: Parameters) -> Result<Self, TypeError> {
+        Self::new(terms)
+    }
+}
+
+impl From<SyntaxMatchQuery> for Parameters {
+    fn from(query: SyntaxMatchQuery) -> Self {
+        query.terms
+    }
+}
+
+/// A premise asking `syntax/value`: the terms of its cells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Parameters", into = "Parameters")]
+pub struct SyntaxValueQuery {
+    terms: Parameters,
+}
+
+impl SyntaxValueQuery {
+    /// `syntax/value` applied to `terms`, held to its cells.
+    pub fn new(terms: Parameters) -> Result<Self, TypeError> {
+        Ok(Self {
+            terms: VALUE_CELLS.conform(terms)?,
+        })
+    }
+
+    /// The terms of its cells.
+    pub fn terms(&self) -> &Parameters {
+        &self.terms
+    }
+
+    /// The table of forms it names, where it names one by a constant.
+    pub fn table(&self) -> Option<&str> {
+        table_of(&self.terms)
+    }
+
+    /// What one row in costs, for planning.
+    pub(crate) fn cost() -> usize {
+        PARAM_COST * VALUE_CELLS.count()
+    }
+
+    /// The match the form's value makes of `matched`. A row in that
+    /// names no form the table holds does not match.
+    pub(crate) fn expand(
+        &self,
+        matched: Match,
+        forms: &dyn SyntaxForms,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut bindings = Bindings::new(
+            Arc::new(FormulaQuery::SyntaxValue(self.clone())),
+            matched,
+            self.terms.clone(),
+        );
+        let of = match bindings.resolve("of") {
+            Ok(of) => of,
+            Err(EvaluationError::Conflict { .. } | EvaluationError::Absent { .. }) => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let rows = forms
+            .value(&of)?
+            .into_iter()
+            .map(|value| vec![("is", value)])
+            .collect();
+        written(&bindings, rows)
+    }
+}
+
+impl TryFrom<Parameters> for SyntaxValueQuery {
+    type Error = TypeError;
+
+    fn try_from(terms: Parameters) -> Result<Self, TypeError> {
+        Self::new(terms)
+    }
+}
+
+impl From<SyntaxValueQuery> for Parameters {
+    fn from(query: SyntaxValueQuery) -> Self {
         query.terms
     }
 }

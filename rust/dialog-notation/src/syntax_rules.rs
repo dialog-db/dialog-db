@@ -113,6 +113,8 @@ mod checked;
 mod engine;
 #[cfg(feature = "repository")]
 mod fit;
+#[cfg(feature = "repository")]
+mod handle;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]
@@ -120,3 +122,5 @@ pub use checked::check;
 
 #[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};
+#[cfg(feature = "repository")]
+pub use handle::{Counts, Way};

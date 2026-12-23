@@ -82,12 +82,21 @@ pub const LAYER: &str = "session";
 /// of its own that concludes this, and the rule negates the one fact.
 pub const FITS: &str = "syntax-rule/fits*";
 
+/// The relation a form's word is kept by where the matcher is asked as
+/// a formula (a spike, `super::handle`): the one fact kept of a form,
+/// which a lowered rule finds the forms of its word by.
+pub const WORD: &str = "syntax-rule/word*";
+
+/// The formula that matches a form, named by its handle, by a pattern.
+pub const MATCH: &str = "syntax/match";
+
 /// The claims of the relations the lowered rules read and conclude: a
 /// form's facts, the patterns it is said to fit, and what a rule
 /// concludes about a form, each with the name of the rule that concluded
 /// it.
 pub const CLAIMS: &str = r#"
 (claim (:syntax-rule/fits* text) :syntax.rule/fits)
+(claim (:syntax-rule/word* text) :syntax.rule/word)
 (claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
 (claim (:syntax-rule/claim* any) :syntax.rule/claim)
 (claim (:syntax-rule/induction* any) :syntax.rule/induction)
@@ -709,6 +718,17 @@ pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
 
 /// `rule` lowered, among the rules `survey` read.
 pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
+    lowered_by(rule, survey, None)
+}
+
+/// `rule` lowered, among the rules `survey` read: where `table` names a
+/// table of forms, a premise that reads a form asks the matcher of the
+/// form's handle in that table (a spike, `super::handle`).
+pub(super) fn lowered_by(
+    rule: &Read,
+    survey: &Survey,
+    table: Option<&str>,
+) -> Result<Lowered, Error> {
     let mut words = Vec::new();
     let mut concludes = Vec::new();
     let mut rules = Vec::new();
@@ -716,6 +736,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut heads = Vec::new();
     {
         let mut lowering = Lowering::of(&rule.core);
+        lowering.table = table.map(str::to_string);
         let made = lowering.rule(&rule.core, &rule.name, survey)?;
         patterns.append(&mut lowering.patterns);
         heads.append(&mut lowering.heads);
@@ -778,6 +799,9 @@ struct Lowering {
     holds: BTreeMap<String, Holds>,
     words: Vec<String>,
     concludes: Vec<Conclusion>,
+    /// The table of forms the matcher is asked in, where a premise that
+    /// reads a form is lowered to the formula.
+    table: Option<String>,
 }
 
 impl Lowering {
@@ -833,6 +857,7 @@ impl Lowering {
             holds: BTreeMap::new(),
             words: Vec::new(),
             concludes: Vec::new(),
+            table: None,
         }
     }
 
@@ -972,6 +997,56 @@ impl Lowering {
                 each,
             };
             let mut reads = Vec::new();
+            if let Some(table) = self.table.clone() {
+                // The matcher as a premise: the form is found by its
+                // word, and the formula gives what is kept of it, the
+                // one thing itself or a list of the way and the parts.
+                let mut kept = Vec::new();
+                if said.each {
+                    let way = self.fresh("way");
+                    self.ways.insert(said.id.clone(), way.clone());
+                    kept.push(way);
+                }
+                kept.extend(said.kept.iter().cloned().map(Syntax::Variable));
+                let (is, apart) = match kept.len() {
+                    0 => (self.fresh("fits"), None),
+                    1 => (kept.remove(0), None),
+                    _ => {
+                        let all = self.fresh("match");
+                        (
+                            all.clone(),
+                            Some(phase::apply_parts(all, "=", list(kept, None))),
+                        )
+                    }
+                };
+                let word_fact = fact(
+                    subject,
+                    WORD,
+                    Syntax::Constant(Value::String(word.to_string())),
+                );
+                premises.push(match folds {
+                    true => placed(&word_fact, session.clone()),
+                    false => word_fact,
+                });
+                premises.push(phase::apply_parts(
+                    record(
+                        vec![
+                            ("of", subject.clone()),
+                            ("in", Syntax::Constant(Value::String(table))),
+                            ("pattern", Syntax::Constant(Value::String(said.id.clone()))),
+                        ],
+                        None,
+                    ),
+                    MATCH,
+                    is,
+                ));
+                premises.extend(apart);
+                for name in carried {
+                    self.carried.insert(name, said.id.clone());
+                }
+                self.patterns.push(said);
+                continue;
+            }
             let holder = match said.each {
                 true => {
                     let way = self.fresh("way");
@@ -1087,6 +1162,7 @@ impl Lowering {
                         ..Core::new(Kind::Deduce)
                     };
                     let mut shape = Lowering::of(&helper);
+                    shape.table = self.table.clone();
                     fitting.extend(shape.rule(&helper, name, survey)?);
                     self.patterns.append(&mut shape.patterns);
                     match folds {

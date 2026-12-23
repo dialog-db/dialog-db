@@ -44,7 +44,7 @@ use crate::rule::RuleKind;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::types::TypeEnv;
 use crate::rule::write::Writes;
-use crate::supplied::{ANALYZE, EXPAND, READ};
+use crate::supplied::{self, ANALYZE, EXPAND, MATCH, READ, VALUE};
 use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
@@ -620,6 +620,22 @@ pub(crate) fn analyze_head(
         match proposition {
             Proposition::Formula(FormulaQuery::SyntaxRead(_)) => Some(READ),
             Proposition::Formula(FormulaQuery::SyntaxExpand(_)) => Some(EXPAND),
+            // A spike (`spike/syntax-match-by-handle`): the two formulas
+            // that read a form by its handle are refused as the others
+            // are, but in a rule that names the table of forms its
+            // builder permitted for the analysis under way
+            // (`supplied::permitted`). A stored rule names no table a
+            // process permits, so it is refused as before.
+            Proposition::Formula(FormulaQuery::SyntaxMatch(query))
+                if !supplied::permits(query.table()) =>
+            {
+                Some(MATCH)
+            }
+            Proposition::Formula(FormulaQuery::SyntaxValue(query))
+                if !supplied::permits(query.table()) =>
+            {
+                Some(VALUE)
+            }
             Proposition::Resolver(resolver)
                 if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_)) =>
             {
