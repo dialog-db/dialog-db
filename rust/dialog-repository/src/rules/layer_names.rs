@@ -64,6 +64,7 @@
 //! | `text/from` | `is` | `value` (a text) |
 //! | `boolean/and`, `boolean/or` | `is` | `left`, `right` |
 //! | `boolean/not` | `is` | nothing |
+//! | `collection/member` | `is` | nothing: a member of the collection `of`, which holds no value that is itself |
 //! | `unsigned-integer/parse`, `signed-integer/parse`, `float/parse` | `is` | nothing: a number of a text |
 //! | `dialog/revision` | `this`, `branch`, `issuer`, `authority`, `edition` | nothing: each is read out of the record `of` |
 //! | `dialog/revision-parent` | `this`, `parent` | nothing: each is read out of the record `of` |
@@ -1648,6 +1649,7 @@ mod tests {
         ("boolean/and", &[("is", &["left", "right"])]),
         ("boolean/or", &[("is", &["left", "right"])]),
         ("boolean/not", &[("is", &[])]),
+        ("collection/member", &[("is", &[])]),
         ("text/from", &[("is", &["value"])]),
         ("unsigned-integer/parse", &[("is", &[])]),
         ("signed-integer/parse", &[("is", &[])]),
