@@ -1,5 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
+use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -250,7 +251,9 @@ impl Conjunction {
     }
 
     /// The nested-loop fold: each step feeds its output to the next,
-    /// and the reads the steps make are polled on `descent`.
+    /// and the reads the steps make are polled on `descent`. The steps of a
+    /// long plan are run in [`Segments`], so that they take no more stack
+    /// than those of a short one.
     fn fold_within<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -261,6 +264,9 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
+        if self.steps.len() > SEGMENT {
+            return self.fold_in_segments(selection, env, descent);
+        }
         let Some(checks) = self.checks else {
             return self.steps.into_iter().fold(selection, |selection, plan| {
                 plan.evaluate_boxed_within(selection, env, descent.clone())
@@ -273,6 +279,34 @@ impl Conjunction {
                 let selection = fitting(selection, checks.step(index));
                 plan.evaluate_boxed_within(selection, env, descent.clone())
             })
+    }
+
+    /// [`fold_within`](Self::fold_within) for a plan of more than
+    /// [`SEGMENT`] steps.
+    fn fold_in_segments<'a, Env>(
+        self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Conjunction { steps, checks, .. } = self;
+        let segments = steps.len().div_ceil(SEGMENT);
+        let mut steps = steps.into_iter().enumerate();
+        Box::pin(Segments::over(selection, segments, |input| {
+            steps
+                .by_ref()
+                .take(SEGMENT)
+                .fold(input, |selection, (index, plan)| {
+                    let selection = match &checks {
+                        Some(checks) => fitting(selection, checks.step(index)),
+                        None => selection,
+                    };
+                    plan.evaluate_boxed_within(selection, env, descent.clone())
+                })
+        }))
     }
 
     /// The single variable every step is sorted on, if this conjunction is
