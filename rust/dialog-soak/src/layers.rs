@@ -234,7 +234,7 @@ enum Operation {
     Chained,
     Fact,
     Rule,
-    Sync,
+    Exchange,
     Few,
 }
 
@@ -247,7 +247,7 @@ impl Operation {
         Self::Chained,
         Self::Fact,
         Self::Rule,
-        Self::Sync,
+        Self::Exchange,
     ];
 
     fn label(self) -> &'static str {
@@ -258,7 +258,7 @@ impl Operation {
             Self::Chained => "chained",
             Self::Fact => "fact",
             Self::Rule => "rule",
-            Self::Sync => "sync",
+            Self::Exchange => "sync",
             Self::Few => "few",
         }
     }
@@ -278,7 +278,7 @@ impl Operation {
                 copy("plain/name", "fresh/name")?.assert(&mut rule);
                 commit(stack, operator, rule).await
             }
-            Self::Sync => {
+            Self::Exchange => {
                 stack
                     .sync(Download::MinimalRanges)
                     .perform(operator)
@@ -311,7 +311,7 @@ async fn cold(site: &Site, operation: Operation, ahead: bool) -> Result<PhaseRep
         return phases.pop().context("the phase reports");
     }
     let stack = replica.stack().perform(&operator).await?;
-    if let Operation::Sync = operation {
+    if let Operation::Exchange = operation {
         // Of its own in each sync, so that none finds its change made.
         let side = |whose: &str| moved(&format!("{whose}-{ahead}/name"));
         commit(&stack, &operator, side("ours")?).await?;
