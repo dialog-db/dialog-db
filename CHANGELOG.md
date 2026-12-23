@@ -82,7 +82,9 @@ its own, so a second rule of the relation was not compared with it.
 - The pair of rules an earlier release stored for `(max ?t)` or `(min ?t)`
   answers as it did. Evaluating the same text again stores the new rule beside
   the pair, and the pair's record is one candidate among the others: retract
-  the pair with `(retract rule:…)` to be rid of it.
+  the pair with `(retract rule:…)` to be rid of it. An older release reads the
+  pair and not the new rule, so the relation answers there from the pair for as
+  long as it is kept, and from neither once it is retracted.
 - A rule that names one is stored in format 6. A release that does not read
   that format, 0.5.0 included, sets the whole rule aside and reports it, so
   the relation answers there without its candidates.

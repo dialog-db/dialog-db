@@ -22,7 +22,12 @@ use serde_json::{Value as Json, json};
 
 use crate::scenario::{DEFAULT_SEED, Kind, Scenario, Site, measured};
 
-/// The relation one rule derives.
+/// The relation one rule derives, one candidate for each subject.
+const SOLE: &str = "sole/latest";
+/// The entry of a keyed collection one rule derives, beside another entry
+/// that names no elector.
+const KEYED: &str = "keyed/latest";
+/// The relation one rule derives, two candidates stored beside it.
 const SINGLE: &str = "single/latest";
 /// The relation two rules derive, the second naming no elector.
 const DOUBLE: &str = "double/latest";
@@ -45,6 +50,17 @@ fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
+/// The collection [`KEYED`] is an entry of.
+fn collection() -> Json {
+    json!({ "domain": "keyed", "keyed": "dictionary" })
+}
+
+/// The key of the keyed entry `the` is, by its name.
+fn key(the: &str) -> Option<Json> {
+    let key = the.strip_prefix("keyed/")?;
+    Some(json!({ "text:": key }))
+}
+
 /// `(?p the {:at ?t})` for each `(?p from ?t)`, ranked by `:at` where
 /// `elects`.
 fn latest(the: &str, from: &str, elects: bool) -> Result<DeductiveRule> {
@@ -53,6 +69,10 @@ fn latest(the: &str, from: &str, elects: bool) -> Result<DeductiveRule> {
         "of": variable("p"),
         "is": { "match": { "map": [[{ "text:": "at" }, variable("t")]] } }
     });
+    if let Some(key) = key(the) {
+        write["attribute"]["the"] = collection();
+        write["key"] = key;
+    }
     if elects {
         write["elect"] = json!({ "apply": "max", "member": "at" });
     }
@@ -71,6 +91,9 @@ fn read(the: &str, asked: Asked) -> Result<PremiseQuery> {
         Asked::Subject => json!({ "entity:": "bug:0" }),
         Asked::Every | Asked::Live | Asked::Joined => variable("p"),
     };
+    if let Some(key) = key(the) {
+        return entry(key, subject, asked);
+    }
     let mut with = json!({ "value": { "the": the, "cardinality": "one" } });
     let mut terms = json!({ "this": subject, "value": variable("value") });
     if matches!(asked, Asked::Joined) {
@@ -82,12 +105,43 @@ fn read(the: &str, asked: Asked) -> Result<PremiseQuery> {
     let premise = Premise::Assert(serde_json::from_value::<Proposition>(
         json!({ "assert": { "with": with }, "where": terms }),
     )?);
-    Ok(match asked {
-        Asked::Subject => PremiseQuery::new(vec![premise], ["value"])?,
-        Asked::Every | Asked::Live => {
-            PremiseQuery::new(vec![premise], ["p", "value"])?.this("p")?
+    query(vec![premise], asked)
+}
+
+/// [`read`] of the keyed entry at `key`, whose relation no concept's member
+/// names.
+fn entry(key: Json, subject: Json, asked: Asked) -> Result<PremiseQuery> {
+    let mut premises = vec![json!({
+        "assert": { "the": collection(), "cardinality": "one" },
+        "where": { "of": subject, "is": variable("value"), "key": key }
+    })];
+    if matches!(asked, Asked::Joined) {
+        for (the, is) in [
+            ("bug/title", variable("title")),
+            ("bug/status", json!({ "text:": "open" })),
+        ] {
+            premises.push(json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": variable("p"), "is": is }
+            }));
         }
-        Asked::Joined => PremiseQuery::new(vec![premise], ["p", "value", "title"])?.this("p")?,
+    }
+    let premises = premises
+        .into_iter()
+        .map(|premise| {
+            Ok(Premise::Assert(serde_json::from_value::<Proposition>(
+                premise,
+            )?))
+        })
+        .collect::<Result<_>>()?;
+    query(premises, asked)
+}
+
+fn query(premises: Vec<Premise>, asked: Asked) -> Result<PremiseQuery> {
+    Ok(match asked {
+        Asked::Subject => PremiseQuery::new(premises, ["value"])?,
+        Asked::Every | Asked::Live => PremiseQuery::new(premises, ["p", "value"])?.this("p")?,
+        Asked::Joined => PremiseQuery::new(premises, ["p", "value", "title"])?.this("p")?,
     })
 }
 
@@ -122,6 +176,9 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
     let _entropy = entropy::seed(scenario.seed);
     let site = Site::seed(&scenario).await?;
     for (the, from, elects) in [
+        (SOLE, "bug/rank", elects),
+        (KEYED, "bug/rank", elects),
+        ("keyed/other", "bug/created", false),
         (SINGLE, "bug/rank", elects),
         (DOUBLE, "bug/rank", elects),
         (DOUBLE, "bug/created", false),
@@ -175,7 +232,7 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
 
 async fn reads(site: &Site, entities: usize) -> Result<Vec<Cost>> {
     let mut phases = Vec::new();
-    for the in [SINGLE, DOUBLE] {
+    for the in [SOLE, KEYED, SINGLE, DOUBLE] {
         for asked in [Asked::Every, Asked::Subject, Asked::Live, Asked::Joined] {
             let name = format!("{the} {asked:?}");
             let (client, operator) = site.mount(&name.replace(['/', ' '], "-")).await?;
