@@ -7982,6 +7982,32 @@ mod tests {
             let target_ops = ops(target_count, &mut next);
             target = buffered(&target, &target_ops, buffer_size(&mut next), &mut storage).await?;
 
+            // The tree a merge leaves: one side taking in what the other
+            // changed since the base, both ways. Every third case, since a
+            // merge takes about as long as the comparisons below; a longer
+            // local soak merges a third of its cases too.
+            let whole = [[0u8; 4]..=[0xFF; 4]];
+            let merges = [
+                (&source, &target, "target into source"),
+                (&target, &source, "source into target"),
+            ];
+            for (ours, theirs, way) in merges.into_iter().filter(|_| seed.is_multiple_of(3)) {
+                let mut roots = Vec::new();
+                for prefetch in [crate::Prefetch::Lazy, crate::Prefetch::Eager] {
+                    let changes = base
+                        .differentiate_within_with(theirs, &whole, &storage, &storage, prefetch);
+                    let merged = ours
+                        .edit()
+                        .integrate(changes, &storage)
+                        .await?
+                        .persist(&mut Delta::zero())?;
+                    roots.push(merged.root().clone());
+                }
+                if roots[0] != roots[1] {
+                    failures.push(format!("seed {seed}, {way}: the merged trees differ"));
+                }
+            }
+
             let source_blocks = reachable(source.root(), &storage)?;
             let target_blocks = reachable(target.root(), &storage)?;
             let (full_source, full_target, partial_source, partial_target) = (
