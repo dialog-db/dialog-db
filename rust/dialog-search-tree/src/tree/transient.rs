@@ -26,9 +26,9 @@ use async_stream::try_stream;
 use dialog_capability::{Provider, Subject};
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
-use futures_util::StreamExt;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
+use futures_util::{StreamExt, poll};
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -41,7 +41,10 @@ use rkyv::{
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
+    mem,
     ops::{Bound, RangeBounds, RangeInclusive},
+    pin::Pin,
+    task::Poll,
 };
 
 /// How many of [`TransientTree::integrate`]'s changes are held in memory so
@@ -897,64 +900,18 @@ where
         Changes: Differential<Key, Value>,
         Value: PartialEq,
     {
+        let changes = changes.fuse();
         futures_util::pin_mut!(changes);
         let mut pending: VecDeque<Change<Key, Value>> = VecDeque::new();
-        let mut exhausted = false;
-        // How many of the pending changes the last opening covered: the
-        // next window opens when they have all been applied.
-        let mut opened = 0usize;
         loop {
-            while !exhausted && pending.len() < OPEN_LOOKAHEAD {
-                match changes.next().await {
-                    Some(change) => pending.push_back(change?),
-                    None => exhausted = true,
-                }
+            // The next window opens when every change of the last one has
+            // been applied.
+            if pending.is_empty() {
+                pending = self.open_window(changes.as_mut(), storage).await?;
             }
             let Some(change) = pending.pop_front() else {
                 break;
             };
-
-            // Open the window ahead of the changes in it: the nodes their
-            // descents are about to read go out together, rather than one
-            // round trip at a time as each change reaches its own. Which of
-            // them are already in memory is the environment's business, so
-            // every window is opened; a node the environment holds answers
-            // at once.
-            if opened == 0 {
-                // Widen the window until it names enough distinct stored
-                // nodes to be worth a round trip, the changes run out, or
-                // the window hits its ceiling. Nothing is read meanwhile,
-                // so the stops found so far stay valid and only the
-                // changes just pulled in need routing.
-                let mut stops: HashSet<Blake3Hash> = HashSet::new();
-                let mut routed = 0;
-                loop {
-                    for change in std::iter::once(&change).chain(pending.iter()).skip(routed) {
-                        if let Some(stop) = self.stored_on_path(change.key()) {
-                            stops.insert(stop);
-                        }
-                    }
-                    routed = pending.len() + 1;
-                    if stops.len() >= OPEN_WIDTH || exhausted || pending.len() >= OPEN_LOOKAHEAD_MAX
-                    {
-                        break;
-                    }
-                    let target = (pending.len() + OPEN_LOOKAHEAD).min(OPEN_LOOKAHEAD_MAX);
-                    while pending.len() < target {
-                        match changes.next().await {
-                            Some(change) => pending.push_back(change?),
-                            None => {
-                                exhausted = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                self.open_pending(std::iter::once(&change).chain(pending.iter()), storage)
-                    .await;
-                opened = pending.len() + 1;
-            }
-            opened -= 1;
 
             match change {
                 Change::Add(entry) => match self.get(&entry.key, storage).await? {
@@ -1004,6 +961,68 @@ where
             }
         }
         Ok(self)
+    }
+
+    /// Take the next window of `changes`, and open it ahead of applying it:
+    /// the nodes its descents are about to read go out together, rather than
+    /// one round trip at a time as each change reaches its own. Which of
+    /// them are already in memory is the environment's business, so every
+    /// window is opened; a node the environment holds answers at once.
+    ///
+    /// The changes may have to be read for as well, as those of a comparison
+    /// of two trees are. The nodes of the changes that are here when that
+    /// first waits are asked for at once, beside the reads it waits for, and
+    /// neither waits for the other.
+    async fn open_window<Env, Changes>(
+        &self,
+        mut changes: Pin<&mut Changes>,
+        storage: &Env,
+    ) -> Result<VecDeque<Change<Key, Value>>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+    {
+        let mut window = Window::default();
+        let whole = loop {
+            if window.is_full() {
+                break true;
+            }
+            match poll!(changes.next()) {
+                Poll::Ready(Some(change)) => self.admit(&mut window, change?),
+                Poll::Ready(None) => break true,
+                Poll::Pending => break false,
+            }
+        };
+        if whole {
+            self.open_pending(window.changes.iter(), storage).await;
+            return Ok(window.changes);
+        }
+
+        let mut late = window.continued();
+        let rest = async {
+            while !late.is_full() {
+                match changes.next().await {
+                    Some(change) => self.admit(&mut late, change?),
+                    None => break,
+                }
+            }
+            self.open_pending(late.changes.iter(), storage).await;
+            Ok::<_, DialogSearchTreeError>(late.changes)
+        };
+        let (rest, ()) = join(rest, self.open_pending(window.changes.iter(), storage)).await;
+        window.changes.append(&mut rest?);
+        Ok(window.changes)
+    }
+
+    /// Add `change` to `window`, with the stored node its path stops at.
+    /// Nothing is applied while a window fills, so the stops stay valid.
+    fn admit(&self, window: &mut Window<Key, Value>, change: Change<Key, Value>) {
+        if let Some(stop) = self.stored_on_path(change.key()) {
+            window.stops.insert(stop);
+        }
+        window.changes.push_back(change);
     }
 
     /// Open the nodes the pending changes' descents are about to read,
@@ -4255,6 +4274,45 @@ fn land<Key, Value>(
         }
         true
     });
+}
+
+/// The changes an integration opens the nodes of together.
+struct Window<Key, Value> {
+    changes: VecDeque<Change<Key, Value>>,
+    /// How many changes of the window were taken before these.
+    before: usize,
+    /// The stored nodes the paths of the window's changes stop at.
+    stops: HashSet<Blake3Hash>,
+}
+
+impl<Key, Value> Default for Window<Key, Value> {
+    fn default() -> Self {
+        Self {
+            changes: VecDeque::new(),
+            before: 0,
+            stops: HashSet::new(),
+        }
+    }
+}
+
+impl<Key, Value> Window<Key, Value> {
+    /// Whether the window names enough distinct stored nodes to be worth a
+    /// round trip, or has reached its ceiling. It is widened by
+    /// [`OPEN_LOOKAHEAD`] changes at a time until it does.
+    fn is_full(&self) -> bool {
+        let taken = self.before + self.changes.len();
+        taken >= OPEN_LOOKAHEAD_MAX
+            || taken > 0 && taken.is_multiple_of(OPEN_LOOKAHEAD) && self.stops.len() >= OPEN_WIDTH
+    }
+
+    /// The window that takes what this one has not.
+    fn continued(&mut self) -> Self {
+        Self {
+            changes: VecDeque::new(),
+            before: self.before + self.changes.len(),
+            stops: mem::take(&mut self.stops),
+        }
+    }
 }
 
 /// The index a path went through last, and which of its children the path
