@@ -697,9 +697,10 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
   (?f :syntax/form `(app/one ?x)))"#,
             "`:syntax/expansion*`",
         ),
-        // A variable only the template names.
+        // A variable only the template names, where the parts not
+        // named stand.
         (
-            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (?new :item/name ?x))}}))
+            r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert ?x) ... ?new} :when #{... ?new}}))
   (?f :syntax/form `(app/one ?x)))"#,
             "a variable only a template names",
         ),
@@ -727,6 +728,1183 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
             "{rule}: {error}"
         );
     }
+    Ok(())
+}
+
+/// `(app/overdue ?t)` stands for a fact.
+const OVERDUE: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+  (?f :syntax/form `(app/overdue ?t)))"#;
+
+/// The same as today's expander is told it (`tests/inner_forms.rs`).
+const OVERDUE_TODAY: &str = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t))} \
+     :assert #{(?f :syntax/expansion* `(?t :todo/overdue true))} :name :app/overdue})";
+
+/// The members of each set of the core form `form` is, as text, each set
+/// in order: its premises, what must not hold, what it concludes and
+/// what it retracts. A form written as the notation spells a rule is
+/// brought to its core form by the notation's own rules.
+fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
+    let core = phase::Rules::prelude()
+        .expand(form)
+        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
+        .with_context(|| format!("{form} is no core form"))?;
+    let shown = |members: &[phase::Member]| {
+        let mut shown: Vec<String> = members
+            .iter()
+            .map(|member| member.form.to_string())
+            .collect();
+        shown.sort();
+        shown
+    };
+    Ok([
+        shown(&core.when),
+        shown(&core.unless),
+        shown(&core.assert),
+        shown(&core.retract),
+    ])
+}
+
+/// What today's expander makes of `form` with the rules `today` beside
+/// the notation's own: the sets of its core form.
+fn todays_sets(today: &[&str], form: &str) -> Result<[Vec<String>; 4]> {
+    let mut rules = phase::Rules::prelude();
+    for rule in today {
+        rules
+            .define(&tree(rule)?)
+            .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
+    }
+    let core = rules
+        .expand(&tree(form)?)
+        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
+        .with_context(|| format!("{form} is no core form"))?;
+    sets(&core.form())
+}
+
+/// A form a rule takes, written among the premises of a rule, is
+/// expanded in its place: the head and the other premises are as
+/// written. It is what today's expander gives.
+#[dialog_common::test]
+async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
+    let form = "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))";
+    let mut expanded = expanded(OVERDUE, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/overdue"]);
+    let [made] = expanded.forms.as_slice() else {
+        bail!("{} forms", expanded.forms.len());
+    };
+    assert_eq!(
+        sets(made)?,
+        [
+            vec![
+                "(?t :todo/overdue true)".to_string(),
+                "(?t :todo/title ?x)".to_string()
+            ],
+            vec![],
+            vec!["(?t :app/late true)".to_string()],
+            vec![]
+        ],
+        "{made}"
+    );
+    assert_eq!(sets(made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+    Ok(())
+}
+
+/// A form inside is expanded at any depth: under `unless`, and in
+/// markup, in a head as in a premise. Two forms inside one form are each
+/// expanded in their own place.
+#[dialog_common::test]
+async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
+    let form = "(deduce (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))";
+    let made = one(OVERDUE, form).await?;
+    let [when, unless, ..] = sets(&made)?;
+    assert_eq!(when, ["(?t :todo/title ?x)"]);
+    assert_eq!(unless, ["(?t :todo/overdue true)"]);
+    assert_eq!(sets(&made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+
+    let badge = r#"(deduce (?f :syntax/expansion `[:span {:class "badge"} ?text]) :name :app/badge
+  (?f :syntax/form `(app/badge ?text)))"#;
+    let badge_today = "(deduce {:when #{(?f :syntax/form `(app/badge ?text))} \
+         :assert #{(?f :syntax/expansion* `[:span {:class \"badge\"} ?text])} :name :app/badge})";
+    let form = "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) \
+                (?t :todo/title ?x))";
+    let mut expanded = expanded(badge, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/badge", "app/badge"]);
+    let made = &expanded.forms[0];
+    assert_eq!(
+        sets(made)?[2],
+        ["(?t :app/row {:html [:li [:span {:class \"badge\"} ?x] \
+          [:b [:span {:class \"badge\"} \"new\"]]]})"]
+    );
+    assert_eq!(sets(made)?, todays_sets(&[badge_today], form)?);
+    Ok(())
+}
+
+/// Two different forms inside one form, each by a rule of its own.
+#[dialog_common::test]
+async fn two_forms_inside_one_form_are_each_expanded() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(?t :todo/title ?title)) :name :app/titled
+  (?f :syntax/form `(app/titled ?t ?title)))"#
+    );
+    let form = "(deduce (?t :app/late ?x) (app/titled ?t ?x) (app/overdue ?t))";
+    let mut expanded = expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/titled", "app/overdue"]);
+    let [when, ..] = sets(&expanded.forms[0])?;
+    assert_eq!(when, ["(?t :todo/overdue true)", "(?t :todo/title ?x)"]);
+    Ok(())
+}
+
+/// What is quoted is data: a form inside a quote, or inside the backtick
+/// of a rule about syntax, is not expanded where it stands.
+#[dialog_common::test]
+async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
+    let quoted = "(deduce (?t :app/code '(app/overdue ?t)) (?t :todo/title ?x))";
+    let rule = "(deduce (?f :syntax/expansion `(deduce (?t :app/late true) (app/overdue ?t))) \
+                :name :app/late (?f :syntax/form `(app/late (app/overdue ?t))))";
+    let both = "(deduce (?t :app/code '(app/overdue ?t)) (app/overdue ?t))";
+    let mut expanded = expanded(OVERDUE, &[quoted, rule, both]).await?;
+    for written in [quoted, rule] {
+        let expanded = expanded.remove(0)?;
+        assert!(expanded.through.is_empty(), "{:?}", expanded.through);
+        assert_eq!(expanded.forms, [tree(written)?]);
+    }
+    // Beside a form that is expanded, the quoted one stays.
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/overdue"]);
+    let [when, _, assert, _] = sets(&expanded.forms[0])?;
+    assert_eq!(when, ["(?t :todo/overdue true)"]);
+    assert_eq!(assert, ["(?t :app/code '(app/overdue ?t))"]);
+    Ok(())
+}
+
+/// A form inside that expands to a form a rule takes is expanded again
+/// in its place, and the forms inside what it expands to after it. It is
+/// what today's expander gives, through the same rules in the same
+/// order.
+#[dialog_common::test]
+async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(app/overdue ?t)) :name :app/stale
+  (?f :syntax/form `(app/stale ?t)))
+(deduce (?f :syntax/expansion `(unless ?a ?b)) :name :app/neither
+  (?f :syntax/form `(app/neither ?a ?b)))"#
+    );
+    let today = [
+        OVERDUE_TODAY,
+        "(deduce {:when #{(?f :syntax/form `(app/stale ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/overdue ?t))} :name :app/stale})",
+        "(deduce {:when #{(?f :syntax/form `(app/neither ?a ?b))} \
+         :assert #{(?f :syntax/expansion* `(unless ?a ?b))} :name :app/neither})",
+    ];
+    let form = "(deduce (?t :app/fine true) (?t :todo/title ?x) \
+                (app/neither (app/stale ?t) (?t :todo/done true)))";
+    let mut expanded = expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(
+        expanded.through,
+        ["app/neither", "app/stale", "app/overdue"]
+    );
+    let made = &expanded.forms[0];
+    assert_eq!(
+        sets(made)?[1],
+        ["(?t :todo/done true)", "(?t :todo/overdue true)"]
+    );
+    assert_eq!(sets(made)?, todays_sets(&today, form)?);
+    Ok(())
+}
+
+/// The form around a form inside is not asked about again: a rule takes
+/// a form as its author wrote it, or as an expansion wrote it, and never
+/// as the expansion of one of its parts left it. As today's expander.
+#[dialog_common::test]
+async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(?a :app/total ?b)) :name :app/total
+  (?f :syntax/form `(app/total (app/cost ?a ?b))))
+(deduce (?f :syntax/expansion `(app/cost ?x 1)) :name :app/price
+  (?f :syntax/form `(app/price ?x)))"#;
+    let today = [
+        "(deduce {:when #{(?f :syntax/form `(app/total (app/cost ?a ?b)))} \
+         :assert #{(?f :syntax/expansion* `(?a :app/total ?b))} :name :app/total})",
+        "(deduce {:when #{(?f :syntax/form `(app/price ?x))} \
+         :assert #{(?f :syntax/expansion* `(app/cost ?x 1))} :name :app/price})",
+    ];
+    // As a premise, the part is expanded in place, and the form around
+    // it stays as that left it.
+    let premise = "(deduce (?x :app/known true) (app/total (app/price ?x)))";
+    let mut expanded = expanded(rules, &[premise]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/price"]);
+    assert_eq!(
+        sets(&expanded.forms[0])?[0],
+        ["(app/total (app/cost ?x 1))"]
+    );
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, premise)?);
+    // Written as the rule's pattern has it, the rule takes it.
+    let written = "(deduce (?x :app/known true) (app/total (app/cost ?x 1)))";
+    let made = one(rules, written).await?;
+    assert_eq!(sets(&made)?[0], ["(?x :app/total 1)"]);
+    assert_eq!(sets(&made)?, todays_sets(&today, written)?);
+    Ok(())
+}
+
+/// A rule reads the parts of its form as written: the rule for the form
+/// around applies, and the rule for the form inside does not. And what
+/// an expansion left in place is expanded afterwards. As today's
+/// expander.
+#[dialog_common::test]
+async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(deduce (thing:1 :app/seen ?x))) :name :app/outer
+  (?f :syntax/form `(app/outer (app/inner ?x))))
+(deduce (?f :syntax/expansion `(thing:1 :app/inner ?x)) :name :app/inner
+  (?f :syntax/form `(app/inner ?x)))"#;
+    let today = [
+        "(deduce {:when #{(?f :syntax/form `(app/outer (app/inner ?x)))} \
+         :assert #{(?f :syntax/expansion* `(deduce (thing:1 :app/seen ?x)))} :name :app/outer})",
+        "(deduce {:when #{(?f :syntax/form `(app/inner ?x))} \
+         :assert #{(?f :syntax/expansion* `(thing:1 :app/inner ?x))} :name :app/inner})",
+    ];
+    let form = "(app/outer (app/inner 1))";
+    let mut expanded = expanded(rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/outer"]);
+    assert_eq!(sets(&expanded.forms[0])?[2], ["(thing:1 :app/seen 1)"]);
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(deduce ?head ?premise)) :name :app/when-late
+  (?f :syntax/form `(app/when-late ?head ?premise)))"#
+    );
+    let today = [
+        OVERDUE_TODAY,
+        "(deduce {:when #{(?f :syntax/form `(app/when-late ?head ?premise))} \
+         :assert #{(?f :syntax/expansion* `(deduce ?head ?premise))} :name :app/when-late})",
+    ];
+    let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
+    let mut expanded = self::expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/when-late", "app/overdue"]);
+    assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/overdue true)"]);
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+    Ok(())
+}
+
+/// A premise of an `effect` is expanded once the effect is its core
+/// form, and a form inside what is no core form is left alone. As
+/// today's expander.
+#[dialog_common::test]
+async fn only_a_core_form_is_looked_into() -> Result<()> {
+    let rules = r#"(deduce (?f :syntax/expansion `(?t :todo/done false)) :name :app/open
+  (?f :syntax/form `(app/open ?t)))"#;
+    let today = ["(deduce {:when #{(?f :syntax/form `(app/open ?t))} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/done false))} :name :app/open})"];
+    let form = "(effect (?todo :todo/toggle! {}) :name :app.todo/flip \
+                (app/open ?todo) (assert (?todo :todo/done true)))";
+    let made = one(rules, form).await?;
+    // The form stays as its author spelled it, the form inside expanded.
+    assert_eq!(made.applies(), Some("effect"), "{made}");
+    let [when, _, assert, _] = sets(&made)?;
+    assert_eq!(
+        when,
+        ["(?todo :todo/done false)", "(?todo :todo/toggle! {})"]
+    );
+    assert_eq!(assert, ["(?todo :todo/done true)"]);
+    assert_eq!(sets(&made)?, todays_sets(&today, form)?);
+
+    for left in [
+        "(select (?t :todo/title ?x) (app/open ?t))",
+        "(retract (effect :todo/toggle! :name :app.todo/flip))",
+    ] {
+        let mut expanded = expanded(rules, &[left]).await?;
+        let expanded = expanded.remove(0)?;
+        assert!(expanded.through.is_empty(), "{left}");
+        assert_eq!(expanded.forms, [tree(left)?], "{left}");
+    }
+    Ok(())
+}
+
+/// The bounds hold through the forms inside a form. Each form inside
+/// takes its own chain of steps, so more of them than one chain may take
+/// steps are all taken; one that comes back to a form it was is a cycle,
+/// one that never ends is refused at the limit of steps, and one that
+/// grows is refused when the written form has grown past its bound.
+#[dialog_common::test]
+async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(app/again [?t])) :name :app/again
+  (?f :syntax/form `(app/again ?t)))
+(deduce (?f :syntax/expansion `(app/same ?t)) :name :app/same
+  (?f :syntax/form `(app/same ?t)))
+(deduce (?f :syntax/expansion `(app/wide [?t ?t ?t ?t])) :name :app/wide
+  (?f :syntax/form `(app/wide ?t)))"#
+    );
+    let many: String = (0..48)
+        .map(|at| format!("(app/overdue ?t{at})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let made = one(&rules, &format!("(deduce (thing:1 :app/all true) {many})")).await?;
+    let [when, ..] = sets(&made)?;
+    assert_eq!(when.len(), 48);
+    assert!(when.contains(&"(?t47 :todo/overdue true)".to_string()));
+
+    let written = "(deduce (thing:1 :app/all true) (app/same ?t))";
+    let error = refusal(&rules, written).await?;
+    assert!(
+        matches!(&error, Error::Cycle(form, through)
+            if *form == tree(written)?.to_string() && through == &["app/same".to_string()]),
+        "{error:?}"
+    );
+
+    let written = "(deduce (thing:1 :app/all true) (app/again ?t))";
+    let error = refusal(&rules, written).await?;
+    let Error::Endless(endless) = &error else {
+        bail!("{error:?}");
+    };
+    assert_eq!(endless.form, tree(written)?.to_string());
+    assert!(
+        endless
+            .past
+            .contains("the limit of 32 rewrites per input form"),
+        "{}",
+        endless.past
+    );
+    assert_eq!(endless.through.len(), 33, "{:?}", endless.through);
+
+    let error = refusal(&rules, "(deduce (thing:1 :app/all true) (app/wide ?t))").await?;
+    let Error::Endless(endless) = &error else {
+        bail!("{error:?}");
+    };
+    assert!(endless.past.contains("syntax nodes"), "{}", endless.past);
+    assert!(endless.through.len() < 10, "{:?}", endless.through);
+    Ok(())
+}
+
+/// A form inside that its rules conclude a result of is refused: a
+/// claim, an induction or a deduction is what a form written on its own
+/// stands for. An error a rule concludes about a form inside refuses the
+/// form around it, and a warning is said of it.
+#[dialog_common::test]
+async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/induction* `(induce {:assert #{(?who :greeting/text "hi")}})) :name :app/greet
+  (?f :syntax/form `(app/greet ?who)))
+(deduce (?f :syntax/error* "app/never stands for nothing") :name :app/never
+  (?f :syntax/form `(app/never ?x)))
+(deduce (?f :syntax/expansion `(?t :todo/done false)) :name :app/open
+  (?f :syntax/form `(app/open ?t)))
+(deduce (?f :syntax/warning* "app/open is the old word for app/pending") :name :app/open-is-old
+  (?f :syntax/form `(app/open ?t)))"#;
+    let error = refusal(rules, "(deduce (?p :app/greeted true) (app/greet ?p))").await?;
+    let Error::Refused(why) = &error else {
+        bail!("{error:?}");
+    };
+    for part in [
+        "(app/greet ?p) is written inside (deduce ",
+        "a result of it",
+        "`:syntax/expansion`",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+
+    let error = refusal(rules, "(deduce (?p :app/x true) (unless (app/never ?p)))").await?;
+    let Error::Refused(why) = &error else {
+        bail!("{error:?}");
+    };
+    assert!(
+        why.starts_with("(app/never ?p): ") && why.contains("app/never stands for nothing"),
+        "{why}"
+    );
+
+    let mut expanded = expanded(rules, &["(deduce (?t :app/todo true) (app/open ?t))"]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(
+        expanded.warnings,
+        ["app/open is the old word for app/pending"]
+    );
+    assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/done false)"]);
+    Ok(())
+}
+
+/// `(app/not-late ?t)`: its expansion names `?due`, which no part of
+/// its pattern is.
+const NOT_LATE: &str = r#"(deduce (?f :syntax/expansion `(unless (?t :todo/due ?due) (?due :due/late true)))
+  :name :app/not-late
+  (?f :syntax/form `(app/not-late ?t)))"#;
+
+/// `(app/late-rule relation)`: the rule it stands for names `?t` and
+/// `?due`, which no part of its pattern is.
+const LATE_RULE: &str = r#"(deduce (?f :syntax/deduction* `(deduce (?t ?relation true) (?t :todo/due ?due) (?due :due/late true)))
+  :name :app/late-rule
+  (?f :syntax/form `(app/late-rule ?relation)))"#;
+
+/// The variables of `form` that an expansion named apart, as often as
+/// they are named: each ends in `-` and twelve digits of hexadecimal.
+fn own(form: &Syntax) -> Vec<String> {
+    let mut named = Vec::new();
+    form.variables(&mut named);
+    named.retain(|name| {
+        name.rsplit_once('-').is_some_and(|(_, tag)| {
+            tag.len() == 12 && tag.chars().all(|digit| digit.is_ascii_hexdigit())
+        })
+    });
+    named
+}
+
+/// A variable only the template names is new at each use of the rule:
+/// three uses inside one form, two of them the same form at two places,
+/// share no variable, and the two places one use names its variable at
+/// share it.
+#[dialog_common::test]
+async fn a_variable_only_the_template_names_is_new_at_each_use() -> Result<()> {
+    let form = "(deduce (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+                [(app/not-late ?a)])";
+    let made = one(NOT_LATE, form).await?;
+    println!("SLICE own variables: {form}\n  comes to {made}");
+    let named = own(&made);
+    assert_eq!(named.len(), 6, "{made}");
+    let distinct: std::collections::BTreeSet<&String> = named.iter().collect();
+    assert_eq!(distinct.len(), 3, "{made}");
+    for name in &distinct {
+        assert!(name.starts_with("due-"), "{name}");
+        assert_eq!(named.iter().filter(|other| other == name).count(), 2);
+    }
+
+    // Two written forms that use one rule share no variable, and each
+    // of them names every variable of its own.
+    let mut expanded = expanded(
+        LATE_RULE,
+        &["(app/late-rule :app/late)", "(app/late-rule :app/overdue)"],
+    )
+    .await?;
+    let (late, overdue) = (expanded.remove(0)?, expanded.remove(0)?);
+    let (late, overdue) = (own(&late.forms[0]), own(&overdue.forms[0]));
+    assert_eq!(late.len(), 4, "{late:?}");
+    assert_eq!(overdue.len(), 4, "{overdue:?}");
+    assert!(late.iter().all(|name| !overdue.contains(name)));
+    Ok(())
+}
+
+/// The name a variable is given is the same wherever and whenever the
+/// written form is expanded: alone, among other forms in any place,
+/// twice in one text, and with the rules written in another order
+/// beside other rules.
+#[dialog_common::test]
+async fn a_variable_named_apart_is_named_the_same_wherever_its_form_is() -> Result<()> {
+    let inside = "(deduce (?a :app/both ?b) (app/not-late ?a) (app/not-late ?b) \
+                  [(app/not-late ?a)])";
+    let whole = "(app/late-rule :app/late)";
+    let rules = format!("{NOT_LATE}\n{LATE_RULE}");
+    let alone_inside = one(&rules, inside).await?;
+    let alone_whole = one(&rules, whole).await?;
+    assert!(!own(&alone_inside).is_empty() && !own(&alone_whole).is_empty());
+    // What is made is a form like any other: its text reads back as a
+    // form that names the same variables.
+    for made in [&alone_inside, &alone_whole] {
+        let sorted = |form: &Syntax| {
+            let mut named = own(form);
+            named.sort();
+            named
+        };
+        assert_eq!(sorted(&tree(&made.to_string())?), sorted(made));
+    }
+
+    let other = "(deduce (?x :app/fine true) (app/not-late ?x))";
+    let among = expanded(
+        &format!("{OVERDUE}\n{LATE_RULE}\n{NOT_LATE}"),
+        &[
+            other,
+            whole,
+            inside,
+            "(app/late-rule :app/x)",
+            inside,
+            whole,
+        ],
+    )
+    .await?;
+    let among: Vec<Syntax> = among
+        .into_iter()
+        .map(|expanded| expanded.map(|mut expanded| expanded.forms.remove(0)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(among[1], alone_whole);
+    assert_eq!(among[5], alone_whole);
+    assert_eq!(among[2], alone_inside);
+    assert_eq!(among[4], alone_inside);
+    Ok(())
+}
+
+/// A variable the expansion names once, which no part of the pattern
+/// is, refuses the rule: it joins nothing, a variable of the pattern
+/// misspelt or a part that `_` says.
+#[dialog_common::test]
+fn a_variable_only_the_template_names_once_refuses_the_rule() -> Result<()> {
+    let rule = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (?new :item/name ?x))}}))
+  (?f :syntax/form `(app/one ?x)))"#;
+    for error in [lower(&tree(rule)?).err(), Rules::read(rule).err()] {
+        let Some(Error::Refused(why)) = &error else {
+            bail!("{error:?}");
+        };
+        for part in ["names ?new once", "new at each use of the rule", "`_`"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule whose variables were named apart compiles as any rule does.
+#[dialog_common::test]
+async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
+    let made = one(LATE_RULE, "(app/late-rule :todo/late)").await?;
+    let mut analyzer = Analyzer::new()?;
+    let claims = r#"
+(claim (:todo/late boolean) :xyz.todo/late)
+(claim (:todo/due entity) :xyz.todo/due)
+(claim (:due/late boolean) :xyz.due/late)"#;
+    let mut trees = dialog_notation::parse(claims)?;
+    trees.push(made.clone());
+    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("{made} is refused: {}", refused.message);
+    }
+    assert!(
+        checked
+            .steps()
+            .iter()
+            .any(|step| matches!(step, Step::Deduce(_))),
+        "{made} compiles to a deduction"
+    );
+    Ok(())
+}
+
+/// The claims of the relations the rules of the whole core form reach
+/// their results through.
+const CORE_CLAIMS: &str = r#"
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:do/writes boolean) :app.do.form/writes)
+(claim (:do/derives boolean) :app.do.form/derives)
+(claim (:app.each/effect* any) :app.each.form/effect)
+"#;
+
+/// `fixtures/core-form.clj` as rules on the engine: `app/do` with its
+/// three kinds of effect, and the forms over it.
+///
+/// Work inside one form is facts of the form: each fact an effect
+/// asserts, retracts or derives, and whether the form writes and
+/// whether it derives. What it asserts and retracts is one `induce`,
+/// what it derives one `deduce`, each over the same premises. Each form
+/// over `do` is sugar for it, and concludes the `do` it stands for as
+/// its expansion.
+const CORE_RULES: [&str; 14] = [
+    // The facts of a `do`, one rule a kind of effect.
+    r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
+  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))"#,
+    r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
+  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))"#,
+    r#"(deduce (?f :app.do/derive* ?fact) :name :app.do/derive
+  (?f :syntax/form `(app/do {:effect #{(derive ?fact) ... ?others} ... ?keys})))"#,
+    // Whether it writes, and whether it derives.
+    r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-asserts
+  (?f :app.do/assert* ?fact))"#,
+    r#"(deduce (?f :do/writes true) :name :app.do/writes-what-it-retracts
+  (?f :app.do/retract* ?fact))"#,
+    r#"(deduce (?f :do/derives true) :name :app.do/derives
+  (?f :app.do/derive* ?fact))"#,
+    // Writing: the one `induce`. Deriving: the one `deduce`. A `do` of
+    // both stands for the two.
+    r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+  :name :app.do/induce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :do/writes true)
+  (?f :app.do/assert* (distinct ?asserts))
+  (?f :app.do/retract* (distinct ?retracts)))"#,
+    r#"(deduce (?f :syntax/deduction* `(deduce {:when #{... ?premises} :assert ?derives}))
+  :name :app.do/deduce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :do/derives true)
+  (?f :app.do/derive* (distinct ?derives)))"#,
+    // The effect each fact of a form over `do` stands for.
+    r#"(deduce (?f :app.each/effect* `(assert ?fact)) :name :app.each/assert
+  (?f :syntax/form `(app/assert-each #{?fact ... ?others} ... ?premises)))"#,
+    r#"(deduce (?f :app.each/effect* `(retract ?fact)) :name :app.each/retract
+  (?f :syntax/form `(app/retract-each #{?fact ... ?others} ... ?premises)))"#,
+    r#"(deduce (?f :app.each/effect* `(derive ?fact)) :name :app.each/derive
+  (?f :syntax/form `(app/derive-each #{?fact ... ?others} ... ?premises)))"#,
+    // The `do` a form over it stands for: its expansion.
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/assert-each
+  (?f :syntax/form `(app/assert-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/retract-each
+  (?f :syntax/form `(app/retract-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+    r#"(deduce (?f :syntax/expansion `(app/do {:effect ?effects :when #{... ?premises}}))
+  :name :app/derive-each
+  (?f :syntax/form `(app/derive-each #{... ?facts} ... ?premises))
+  (?f :app.each/effect* (distinct ?effects)))"#,
+];
+
+/// Deriving one fact, the last of the fixture's forms over `do`.
+const DERIVE_RULE: &str = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(derive ?fact)} :when #{... ?premises}}))
+  :name :app/derive
+  (?f :syntax/form `(app/derive ?fact ... ?premises)))"#;
+
+/// The claims and the rules of the whole core form, the rules in the
+/// order written or the opposite one.
+fn core_rules(reversed: bool) -> String {
+    let mut rules: Vec<&str> = CORE_RULES.to_vec();
+    rules.push(DERIVE_RULE);
+    if reversed {
+        rules.reverse();
+    }
+    format!("{CORE_CLAIMS}\n{}", rules.join("\n"))
+}
+
+/// The forms today's expander makes of `form`: the one its last step
+/// gives, or each of the several that step holds.
+fn todays_forms(rules: &phase::Rules, form: &Syntax) -> Result<Vec<Syntax>> {
+    let last = todays(rules, form)?;
+    Ok(match (last.applies(), last.operand()) {
+        (Some(phase::expand::SEVERAL), Some(operand)) => operand.items.clone(),
+        _ => vec![last],
+    })
+}
+
+/// Check that the rules `text` writes make of `form` what today's
+/// expander makes of it with the fixture's rules, form for form.
+async fn same_as_today(text: &str, form: &str) -> Result<Vec<Syntax>> {
+    let mut expanded = expanded(text, &[form]).await?;
+    let made = expanded.remove(0)?.forms;
+    let expected = todays_forms(&expander()?, &tree(form)?)?;
+    let shown = |forms: &[Syntax]| forms.iter().map(Syntax::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        made.iter().map(normal).collect::<Result<Vec<_>>>()?,
+        expected.iter().map(normal).collect::<Result<Vec<_>>>()?,
+        "{form}\n engine: {:#?}\n today: {:#?}",
+        shown(&made),
+        shown(&expected)
+    );
+    Ok(made)
+}
+
+/// The forms `tests/core_form.rs` writes with the forms over `do`, but
+/// for the keyword pairs after the effects of the first.
+const ADD: &str = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#;
+const FRESH: &str = r#"(app/derive (?i :item/fresh ?n)
+  (?i :item/name ?n)
+  (?i :item/tag* "new"))"#;
+const NAMED: &str = r#"(app/derive-each #{(?i :item/named ?n) (?i :item/known ?n)}
+  (?i :item/name ?n))"#;
+
+/// A `do` of both, as `tests/core_form.rs` writes the two it runs.
+const ASSERTING: &str = "(app/do {:effect #{(assert (?i :item/tag* ?n)) (derive (?i :item/named ?n))} :when #{(?i :item/name ?n)}})";
+const RETRACTING: &str = "(app/do {:effect #{(retract (?i :item/tag* ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/fresh ?n)}})";
+
+/// Every rule of the port lowers to ordinary rules.
+#[dialog_common::test]
+fn the_rules_of_the_core_form_lower_to_ordinary_rules() -> Result<()> {
+    let rules = Rules::read(&core_rules(false))?;
+    assert_eq!(rules.lowered().len(), CORE_RULES.len() + 1);
+    for word in [
+        "app/do",
+        "app/assert-each",
+        "app/retract-each",
+        "app/derive-each",
+        "app/derive",
+    ] {
+        assert!(rules.takes(word), "{word}");
+    }
+    Ok(())
+}
+
+/// The core form and the forms over it come to what today's expander
+/// gives with the rules of `fixtures/core-form.clj`, for every case
+/// `tests/core_form.rs` writes but the keyword pairs after the effects
+/// of a form over `do`, whichever order the rules are written in: a `do`
+/// that writes one `induce`, one that derives one `deduce`, one of both
+/// the two, the `induce` first; each form over `do` the `do` it stands
+/// for.
+#[dialog_common::test]
+async fn the_core_form_comes_to_what_todays_expander_gives() -> Result<()> {
+    for reversed in [false, true] {
+        let rules = core_rules(reversed);
+        // Writing alone.
+        for form in [RETAG, TWO_ASSERTS, NO_RETRACT, NO_ASSERT, TWO_PREMISES] {
+            let made = same_as_today(&rules, form).await?;
+            assert_eq!(made.len(), 1, "{form}");
+            assert_eq!(made[0].applies(), Some("induce"), "{form}");
+        }
+        // Deriving alone.
+        let deriving = "(app/do {:effect #{(derive (?i :item/named ?n)) (derive (?i :item/known ?n))} :when #{(?i :item/name ?n)}})";
+        let made = same_as_today(&rules, deriving).await?;
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].applies(), Some("deduce"));
+        // Both: the `induce`, then the `deduce`.
+        for form in [ASSERTING, RETRACTING] {
+            let made = same_as_today(&rules, form).await?;
+            let kinds: Vec<Option<&str>> = made.iter().map(Syntax::applies).collect();
+            assert_eq!(kinds, [Some("induce"), Some("deduce")], "{form}");
+        }
+        // The forms over `do`.
+        for (form, kind) in [
+            (ADD, "induce"),
+            (FRESH, "deduce"),
+            (NAMED, "deduce"),
+            (
+                "(app/retract-each #{(?i :item/tag* \"new\") (?i :item/name ?n)} (?i :item/fresh ?n))",
+                "induce",
+            ),
+        ] {
+            let made = same_as_today(&rules, form).await?;
+            assert_eq!(made.len(), 1, "{form}");
+            assert_eq!(made[0].applies(), Some(kind), "{form}");
+        }
+    }
+    Ok(())
+}
+
+/// The keyword pairs after the effects of a form over `do` are keys of
+/// the `do`, which lets them be.
+#[dialog_common::test]
+#[ignore = "`... {?key ?value}` among the parts of a call, a run of keyword pairs before the \
+            parts left, cannot be said on the engine: the reader keeps the pairs as parts in \
+            order, and a pattern over a list names a fixed number of parts and takes the rest \
+            whole. The rule here takes them for premises, so the `induce` holds `:name`, \
+            `:add`, `:doc` and the text among its premises"]
+async fn the_keyword_pairs_after_the_effects_are_keys_of_the_do() -> Result<()> {
+    let form = r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
+  (_ :item/add! {:name ?n})
+  ({:name ?n} entity/from ?i))"#;
+    same_as_today(&core_rules(false), form).await?;
+    Ok(())
+}
+
+/// The example of `tests/core_form.rs`, written with the forms over
+/// `do`, compiles to an `induce`, two `deduce`s and an `induce`, as it
+/// does through today's expander.
+#[dialog_common::test]
+async fn the_example_of_the_core_form_compiles() -> Result<()> {
+    let expanded = expanded(&core_rules(false), &[ADD, FRESH, NAMED, RETAG]).await?;
+    let mut trees = dialog_notation::parse(
+        r#"
+(claim (:item/name text) :xyz.item/name)
+(claim (:item/tag* text) :xyz.item/tag)
+(claim (:item/fresh text) :xyz.item/fresh)
+(claim (:item/named text) :xyz.item/named)
+(claim (:item/known text) :xyz.item/known)
+(claim (:item/add {:name text}) :xyz.item/add)
+(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)"#,
+    )?;
+    for expanded in expanded {
+        trees.extend(expanded?.forms);
+    }
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::check_trees(&mut analyzer, trees);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let kinds: Vec<&str> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Induce(_) => Some("induce"),
+            Step::Deduce(_) => Some("deduce"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["induce", "deduce", "deduce", "induce"]);
+    Ok(())
+}
+
+/// Adding an item, as an `app/do`.
+const ADDING: &str = r#"(app/do {:effect #{(assert (?i :item/name ?n))}
+     :when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)}})"#;
+
+/// The forms `checked` analyzed to, each named by the reference of the
+/// value it is kept as, which does not depend on the order the members
+/// of a set or the entries of a struct are written in: a rule on the
+/// engine gives a set in the order its value keeps, and a hand writes
+/// it in another.
+fn analyzed(checked: &dialog_notation::Checked) -> Result<Vec<String>> {
+    checked
+        .analyzed()
+        .iter()
+        .map(|form| Ok(form.entity()?.to_string()))
+        .collect()
+}
+
+/// The steps `checked` compiled to: a rule by its kind and the entity
+/// it is installed as, anything else as it prints.
+fn compiled(checked: &dialog_notation::Checked) -> Vec<String> {
+    checked
+        .steps()
+        .iter()
+        .map(|step| match step {
+            Step::Deduce(rule) => format!("deduce {}", rule.this()),
+            Step::Induce(rule) => format!("induce {}", rule.this()),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A text that defines `app/do` as rules on the engine and uses it in
+/// two forms compiles to what the same text compiles to with the two
+/// uses written out by hand as the `induce` each stands for: the same
+/// analyzed forms and the same compiled steps, each step said of the
+/// form that uses the rule.
+#[dialog_common::test]
+async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let defined = format!("{ITEMS}\n{}\n{RETAG}\n{ADDING}", do_rules(false));
+    let by_hand = format!(
+        r#"{ITEMS}
+(induce {{:when #{{(_ :item/retag! {{:item ?i :from ?a :to ?b}})}}
+         :assert #{{(?i :item/tag* ?b)}}
+         :retract #{{(?i :item/tag* ?a)}}}})
+(induce {{:when #{{(_ :item/add! {{:name ?n}}) ({{:name ?n}} entity/from ?i)}}
+         :assert #{{(?i :item/name ?n)}}}})"#
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, &by_hand);
+    if let Some(refused) = expected.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
+    assert_eq!(compiled(&checked), compiled(&expected));
+    // The relations of forms the rules reach their result through are
+    // no part of what the text declares.
+    assert_eq!(checked.declarations().len(), expected.declarations().len());
+    assert_eq!(
+        checked
+            .steps()
+            .iter()
+            .filter(|step| matches!(step, Step::Induce(_)))
+            .count(),
+        2
+    );
+    // The comparison tells rules apart: the same text with one fact of
+    // one `induce` written otherwise compiles to other steps.
+    let mut another = Analyzer::new()?;
+    let other = check(
+        &mut another,
+        &by_hand.replace(
+            ":retract #{(?i :item/tag* ?a)}",
+            ":retract #{(?i :item/tag* ?b)}",
+        ),
+    );
+    assert!(
+        other.refusals().next().is_none(),
+        "{:?}",
+        other.diagnostics()
+    );
+    assert_ne!(compiled(&checked), compiled(&other));
+    assert_ne!(analyzed(&checked)?, analyzed(&other)?);
+    // Each step is said of the form that uses the rule: the last two
+    // forms of the text.
+    let forms = dialog_notation::parse(&defined)?.len();
+    let uses: Vec<usize> = checked
+        .steps()
+        .iter()
+        .zip(checked.step_forms())
+        .filter(|(step, _)| matches!(step, Step::Induce(_)))
+        .map(|(_, form)| *form)
+        .collect();
+    assert_eq!(uses, [forms - 2, forms - 1]);
+
+    // The analyzer keeps what the text defines, as it does after
+    // `check`: a later text reads its relations.
+    let later = check(&mut analyzer, "(select (?i :item/name ?n))");
+    assert!(
+        later.refusals().next().is_none(),
+        "{:?}",
+        later.diagnostics()
+    );
+    Ok(())
+}
+
+/// A text that uses a form no rule of it defines is refused as today:
+/// nothing says the meaning of the form.
+#[dialog_common::test]
+async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let text = format!("{ITEMS}\n{}\n{RETAG}\n(app/nothing 1)", do_rules(false));
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
+    assert_eq!(
+        refusals[0].refusal,
+        Some(Error::Unknown("(app/nothing 1)".into()))
+    );
+    // It is what `check` says of the form, said at the form in this
+    // text.
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, "(app/nothing 1)");
+    assert_eq!(
+        expected
+            .refusals()
+            .next()
+            .and_then(|said| said.refusal.clone()),
+        refusals[0].refusal
+    );
+    let span = refusals[0].span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some("(app/nothing 1)"));
+    // The text is refused whole.
+    assert!(checked.steps().is_empty());
+
+    // A text that defines no rule about syntax is checked as it is.
+    let plain = format!("{ITEMS}\n(app/nothing 1)");
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &plain, &operator).await?;
+    assert_eq!(
+        checked
+            .refusals()
+            .next()
+            .and_then(|said| said.refusal.clone()),
+        Some(Error::Unknown("(app/nothing 1)".into()))
+    );
+    Ok(())
+}
+
+/// What the rules refuse and warn of is said at the form, in the text:
+/// two rules that disagree about a form refuse the text, which compiles
+/// to nothing, and a warning stands beside what the text compiles to.
+#[dialog_common::test]
+async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let warns = r#"(deduce (?f :syntax/warning* "an app/do with no :when runs for every command")
+  :name :app.do/unguarded
+  (?f :syntax/form `(app/do {:effect ?effects})))"#;
+    let unguarded = r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#;
+    let text = format!("{ITEMS}\n{}\n{warns}\n{unguarded}", do_rules(false));
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let warning = checked
+        .diagnostics()
+        .iter()
+        .find(|said| said.message == "an app/do with no :when runs for every command")
+        .context("the warning")?;
+    let span = warning.span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some(unguarded));
+    assert!(!checked.steps().is_empty());
+
+    let rule = |name: &str, text: &str| {
+        format!(
+            r#"(deduce (?f :syntax/induction* `(induce {{:when #{{(_ :item/add! {{:name ?who}})}} :assert #{{(?who :item/name "{text}")}}}}))
+  :name {name}
+  (?f :syntax/form `(app/greet ?who)))"#
+        )
+    };
+    let text = format!(
+        "{ITEMS}\n{}\n{}\n(app/greet ?p)",
+        rule(":greet/hi", "hi"),
+        rule(":greet/hello", "hello")
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
+    assert!(
+        matches!(&refusals[0].refusal, Some(Error::Several(form, ..)) if form == "(app/greet ?p)"),
+        "{:?}",
+        refusals[0]
+    );
+    let span = refusals[0].span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some("(app/greet ?p)"));
+    assert!(checked.steps().is_empty());
+    assert!(checked.analyzed().is_empty());
+
+    // A rule the lowering refuses is the error of the text.
+    let text = format!(
+        "{ITEMS}\n(deduce (?f :syntax/expansion* `(app/do {{:effect #{{(assert ?x)}}}})) (?f :syntax/form `(app/one ?x)))"
+    );
+    let error = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator)
+        .await
+        .err()
+        .context("refused")?;
+    assert!(
+        error.to_string().contains("`:syntax/expansion*`"),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// A concept that uses a rule about syntax under `unless`, in a text
+/// that defines the rule: the form inside is expanded, the concept stays
+/// a concept, and the text compiles to what it compiles to with the
+/// fact written by hand.
+#[dialog_common::test]
+async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let claims = r#"
+(claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+(claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
+(claim (:todo/open {:title text}) {:the :app.todo/open})"#;
+    let defined = format!(
+        r#"{claims}
+(deduce (?f :syntax/expansion `(?t :todo/done true)) :name :app/done
+  (?f :syntax/form `(app/done ?t)))
+(concept (?t :todo/open {{:title ?title}})
+  (?t :todo/title ?title)
+  (unless (app/done ?t)))"#
+    );
+    let by_hand = format!(
+        r#"{claims}
+(concept (?t :todo/open {{:title ?title}})
+  (?t :todo/title ?title)
+  (unless (?t :todo/done true)))"#
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, &by_hand);
+    assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
+    assert_eq!(compiled(&checked), compiled(&expected));
+    assert_eq!(checked.declarations().len(), expected.declarations().len());
+    assert!(!checked.steps().is_empty());
+    Ok(())
+}
+
+/// Two rules for one operator, one for any greeting and one for the
+/// greeting of the world, both take `(app/greet :world)` and are refused
+/// as a conflict. The general rule that leaves the shape of the other to
+/// it, by an `unless` of the form read by that pattern, no longer takes
+/// the form: each form has one rule, whichever order they are written
+/// in.
+#[dialog_common::test]
+async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
+    let anyone = |narrowing: &str| {
+        format!(
+            r#"(deduce (?f :syntax/expansion `(app/do {{:effect #{{(assert (?who :greeting/text "hi"))}}}}))
+  :name :greet/anyone
+  (?f :syntax/form `(app/greet ?who)){narrowing})"#
+        )
+    };
+    let world = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (world:1 :greeting/text "hello, world"))}}))
+  :name :greet/world
+  (?f :syntax/form `(app/greet :world)))"#;
+
+    // Without the narrowing, the two disagree about the form both take.
+    let conflict = format!("{}\n{}\n{world}", do_rules(false), anyone(""));
+    let error = refusal(&conflict, "(app/greet :world)").await?;
+    let Error::Several(form, rules, why) = &error else {
+        bail!("{error:?}");
+    };
+    assert_eq!(form, "(app/greet :world)");
+    assert_eq!(rules, &["`greet/anyone`", "`greet/world`"]);
+    assert!(why.contains("`unless`"), "{why}");
+
+    // With it, each form has one rule.
+    let narrowing = "\n  (unless (?f :syntax/form `(app/greet :world)))";
+    for rules in [
+        format!("{}\n{}\n{world}", do_rules(false), anyone(narrowing)),
+        format!("{world}\n{}\n{}", anyone(narrowing), do_rules(true)),
+    ] {
+        let mut expanded = expanded(&rules, &["(app/greet :world)", "(app/greet ?p)"]).await?;
+        let (world, anyone) = (expanded.remove(0)?, expanded.remove(0)?);
+        assert_eq!(world.through, ["greet/world"]);
+        assert_eq!(anyone.through, ["greet/anyone"]);
+        assert_eq!(
+            normal(&world.forms[0])?,
+            normal(&tree(
+                r#"(induce {:assert #{(world:1 :greeting/text "hello, world")}})"#
+            )?)?
+        );
+        assert_eq!(
+            normal(&anyone.forms[0])?,
+            normal(&tree(r#"(induce {:assert #{(?p :greeting/text "hi")}})"#)?)?
+        );
+    }
+    Ok(())
+}
+
+/// The pattern under `unless` says a shape, with variables and blanks
+/// of its own: a rule for a tag of one thing leaves a tag written with
+/// a list of two to another rule.
+#[dialog_common::test]
+async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag _ [?first ?second]))))
+(deduce (?f :syntax/expansion `(?t :item/tags [?x ?y])) :name :tag/two
+  (?f :syntax/form `(app/tag ?t [?x ?y])))"#;
+    let lowered = lower(&tree(
+        r#"(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag _ [?first ?second]))))"#,
+    )?)?;
+    println!("SLICE narrowing lowers to:\n{}", lowered.text());
+    assert_eq!(
+        lowered.rules.len(),
+        2,
+        "the rule, and the rule of the shape"
+    );
+    for made in &lowered.rules {
+        let text = made.to_string();
+        assert_eq!(tree(&text)?, *made, "{text} reads back as it was made");
+        assert!(!text.contains('`'), "{text} holds no syntax");
+    }
+    assert_eq!(lowered.words, ["app/tag"]);
+
+    let mut expanded = expanded(
+        rules,
+        &[
+            "(deduce (?i :app/tagged true) (app/tag ?i \"new\"))",
+            "(deduce (?i :app/tagged true) (app/tag ?i [\"new\" \"old\"]))",
+            "(deduce (?i :app/tagged true) (app/tag ?i [\"new\"]))",
+        ],
+    )
+    .await?;
+    let (one, two, list) = (
+        expanded.remove(0)?,
+        expanded.remove(0)?,
+        expanded.remove(0)?,
+    );
+    assert_eq!(one.through, ["tag/one"]);
+    assert_eq!(sets(&one.forms[0])?[0], ["(?i :item/tag* \"new\")"]);
+    assert_eq!(two.through, ["tag/two"]);
+    assert_eq!(
+        sets(&two.forms[0])?[0],
+        ["(?i :item/tags [\"new\" \"old\"])"]
+    );
+    // A list of one is no list of two: the rule for one thing takes it.
+    assert_eq!(list.through, ["tag/one"]);
+    assert_eq!(sets(&list.forms[0])?[0], ["(?i :item/tag* [\"new\"])"]);
+
+    // A variable of the pattern that the rule names elsewhere would join
+    // the shape to the rest of the rule, and is refused.
+    let joined = r#"(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag ?t [?x ?second]))))"#;
+    let error = lower(&tree(joined)?).err().context("refused")?.to_string();
+    assert!(
+        error.contains("a variable of a pattern under `unless` that the rule names elsewhere")
+            && error.contains("not yet supported on the engine"),
+        "{error}"
+    );
     Ok(())
 }
 

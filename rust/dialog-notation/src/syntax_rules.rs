@@ -29,10 +29,62 @@
 //! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
 //! the bounds today's expander holds a form to, refused with its errors.
 //!
+//! # Forms inside a form
+//!
+//! A form is expanded before the forms inside it. Once a written form
+//! has come to the forms it stands for, each of them that is a core
+//! form, a rule or a write, is looked into: a form inside it whose word
+//! a rule takes, among its premises, under `unless`, in its head or in
+//! markup, is asked about in the next round, with the whole forms of
+//! that round. What the rules conclude about a form inside means:
+//!
+//! - an expansion stands in the form's place, the form around it and
+//!   every other part as they were, and is asked about again;
+//! - nothing leaves the form as it stands, for the compiler to take or
+//!   to refuse, and the forms inside it are asked about;
+//! - an error refuses the written form, and a warning is said of it;
+//! - a result, a claim, an induction or a deduction, is refused: it is
+//!   what a form written on its own stands for.
+//!
+//! The form around a form inside is not asked about again once that
+//! form is expanded, and nothing inside a quote or a backtick is
+//! expanded. A form of the notation's own spelling, `(deduce head
+//! premise…)` or a `concept`, is brought to its core forms by the
+//! notation's own rules to see which forms stand inside them, and stays
+//! as it is spelled: what is given for it is the form as written with
+//! each form inside expanded in its place, so the compiler reads the
+//! spelling its author chose.
+//!
+//! # A variable only a template names
+//!
+//! A variable that the templates of a rule name and no pattern or
+//! premise of it does is the expansion's own, new at each use of the
+//! rule; one the templates name once refuses the rule. The lowered rule
+//! builds the node of such a variable with a field that says so, and the
+//! driver names it apart where it puts the form in its place:
+//! `?due-3ec40e43f933`, the name and twelve digits. The digits are of
+//! the reference of the written form, the place of the use inside it and
+//! the step of the chain, so the name does not depend on what other
+//! forms a text holds or on the order anything is asked in, and it is
+//! one a document can write, so the form made is a form like any other.
+//!
 //! Two rules that conclude different expansions of one form, or
 //! different results by one relation, are refused naming both: which of
 //! them stands is their authors' to say. A form its rules conclude both
 //! an expansion and a result of is refused too.
+//!
+//! A rule leaves a shape to another by reading the form under `unless`,
+//! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
+//! the pattern. The pattern is lowered to a rule of its own, which
+//! concludes that a form fits it, and the rule negates that one fact.
+//!
+//! # A text that defines rules and uses them
+//!
+//! `check` here takes a text that both defines rules about syntax and
+//! uses them, and gives what [`crate::check`] gives for a text of core
+//! forms: the rules are told from the other forms, lowered and compiled;
+//! every other form is expanded by them; and what the forms come to goes
+//! through the compiler as it is.
 //!
 //! This runs beside today's expander ([`crate::phase::expand`]) and
 //! changes nothing of it. What the rules here give is a core form or a
@@ -45,7 +97,13 @@ pub use crate::select::empty_set;
 pub use lower::{CLAIMS, Conclusion, Lowered, lower};
 
 #[cfg(feature = "repository")]
+mod checked;
+#[cfg(feature = "repository")]
 mod engine;
+
+#[cfg(feature = "repository")]
+#[doc(hidden)]
+pub use checked::check;
 
 #[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};

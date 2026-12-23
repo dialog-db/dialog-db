@@ -22,7 +22,8 @@
 //! - a member of a set, and an entry of a map, is a premise of the
 //!   engine's `collection/member` over the entries the value keeps;
 //! - a template is the value its form is kept as, built from what the
-//!   premises bind.
+//!   premises bind; a variable only the templates name is the node of a
+//!   variable that says it is the expansion's own ([`FRESH`]).
 //!
 //! What a rule concludes about a form by one of the notation's own
 //! relations ([`Conclusion`]) is concluded with the name of the rule,
@@ -72,13 +73,22 @@ pub const OPERATOR_ATTRIBUTE: &str = "syntax.form/operator";
 /// The attribute the facts of [`VALUE`] are kept under.
 pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 
+/// The relation a form is said to fit a pattern by, the pattern as text:
+/// what a rule that leaves a shape to another, `(unless (?f :syntax/form
+/// `pattern))`, reads under its `unless`. A pattern over a form is
+/// several premises and the engine negates one, so the pattern is a rule
+/// of its own that concludes this, and the rule negates the one fact.
+pub const FITS: &str = "syntax-rule/fits*";
+
 /// The claims of the relations the lowered rules read and conclude: a
-/// form's two facts, and what a rule concludes about a form, each with
-/// the name of the rule that concluded it.
+/// form's facts, the patterns it is said to fit, and what a rule
+/// concludes about a form, each with the name of the rule that concluded
+/// it.
 pub const CLAIMS: &str = r#"
 (claim (:syntax-form/operator text) :syntax.form/operator)
 (claim (:syntax-form/value any) :syntax.form/value)
 (claim (:syntax-form/key* text) :syntax.form/key)
+(claim (:syntax-rule/fits* text) :syntax.rule/fits)
 (claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
 (claim (:syntax-rule/claim* any) :syntax.rule/claim)
 (claim (:syntax-rule/induction* any) :syntax.rule/induction)
@@ -149,6 +159,13 @@ impl Conclusion {
             .find(|conclusion| conclusion.written() == label)
     }
 }
+
+/// The field that says a variable of a template is the expansion's own:
+/// one no pattern and no premise of the rule names. Such a variable is
+/// new at each use of the rule, so the value a template builds for it is
+/// the node of a variable with this field beside its name, and whoever
+/// reads the value back names it apart for the use it stands in.
+pub const FRESH: &str = "fresh";
 
 /// The relation today's rules about syntax conclude an expansion by,
 /// one rewrite a rule. A rule on the engine concludes one form in the
@@ -474,6 +491,59 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     })
 }
 
+/// What a `deduce` says of relations: the ones it concludes, the ones
+/// its premises read, and whether it is about syntax by what it says
+/// alone.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Said {
+    /// The relations it concludes, as written.
+    pub(super) concludes: Vec<String>,
+    /// The relations its premises read, those under `unless` among
+    /// them.
+    pub(super) reads: Vec<String>,
+    /// Whether it holds syntax after a backtick, or reads or concludes
+    /// one of the notation's relations of syntax, `:syntax/…`.
+    pub(super) syntax: bool,
+}
+
+/// What the `deduce` `form` says of relations. One the notation's own
+/// rules cannot bring to its core form says of none, and is about
+/// syntax where it holds a backtick.
+pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
+    let mut said = Said {
+        syntax: quoted(form),
+        ..Said::default()
+    };
+    let core = match Core::read(form) {
+        Ok(Some(core)) => Some(core),
+        Ok(None) => prelude.steps(form).ok().and_then(|steps| {
+            let made = steps.last().map(|step| &step.form).unwrap_or(form);
+            Core::read(made).ok().flatten()
+        }),
+        Err(_) => None,
+    };
+    let Some(core) = core else {
+        return said;
+    };
+    let relation = |member: &phase::Member| {
+        phase::fact_parts(&member.form)
+            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+    };
+    said.concludes = core.assert.iter().filter_map(relation).collect();
+    said.reads = core
+        .when
+        .iter()
+        .chain(&core.unless)
+        .filter_map(relation)
+        .collect();
+    said.syntax |= said
+        .concludes
+        .iter()
+        .chain(&said.reads)
+        .any(|relation| relation.starts_with("syntax/"));
+    said
+}
+
 /// The variable a premise gathers into, `?x` of `(?f :rel (distinct
 /// ?x))`, and the word it gathers by; `None` for a premise that gathers
 /// nothing.
@@ -744,6 +814,8 @@ struct Lowering {
     taken: BTreeSet<String>,
     /// How often the rule names each variable.
     uses: BTreeMap<String, usize>,
+    /// How often the templates of its conclusions name each variable.
+    templated: BTreeMap<String, usize>,
     holds: BTreeMap<String, Holds>,
     /// The premises the patterns add beside the pattern over the value.
     added: Vec<Syntax>,
@@ -761,9 +833,25 @@ impl Lowering {
         for name in &named {
             *uses.entry(name.clone()).or_default() += 1;
         }
+        let mut templated: BTreeMap<String, usize> = BTreeMap::new();
+        for member in &rule.assert {
+            let mut inside = Vec::new();
+            if let Some(template) = member
+                .form
+                .operand()
+                .and_then(|operand| operand.items.get(1))
+                .and_then(held)
+            {
+                template.variables(&mut inside);
+            }
+            for name in inside {
+                *templated.entry(name).or_default() += 1;
+            }
+        }
         Lowering {
             taken: named.into_iter().collect(),
             uses,
+            templated,
             holds: BTreeMap::new(),
             added: Vec::new(),
             words: Vec::new(),
@@ -924,12 +1012,30 @@ impl Lowering {
         }) {
             self.holds.entry(name).or_insert(Holds::Other);
         }
-        // What must not hold.
+        // What must not hold. A form read under `unless` is a shape
+        // the rule leaves to another: a rule of its own says which forms
+        // fit the pattern, and this rule takes none of them.
+        let mut fitting = Vec::new();
         for member in &rule.unless {
-            premises.push(phase::apply(
-                "unless",
-                vec![self.negated(&member.form, survey, folds)?],
-            ));
+            let negated = match form_premise(&member.form) {
+                Some((subject, value)) => {
+                    let fits = self.fits(&member.form, subject, value)?;
+                    let helper = Core {
+                        when: vec![phase::Member::at(member.form.clone(), Vec::new())],
+                        assert: vec![phase::Member::at(fits.clone(), Vec::new())],
+                        ..Core::new(Kind::Deduce)
+                    };
+                    for variant in variants(&helper)? {
+                        fitting.extend(Lowering::of(&variant.core).rule(&variant, name, survey)?);
+                    }
+                    match folds {
+                        true => placed(&fits, session.clone()),
+                        false => fits,
+                    }
+                }
+                None => self.negated(&member.form, survey, folds)?,
+            };
+            premises.push(phase::apply("unless", vec![negated]));
         }
         // A key left out of the form: the rule takes no form that has
         // it.
@@ -950,7 +1056,44 @@ impl Lowering {
             items.extend(premises.iter().cloned());
             rules.push(phase::apply(Kind::Deduce.word(), items));
         }
+        rules.extend(fitting);
         Ok(rules)
+    }
+
+    /// The fact that the form `subject` fits the pattern `value` holds,
+    /// which `premise` reads under `unless`: `(?f :syntax-rule/fits*
+    /// "pattern")`. The pattern says a shape of the form alone, so a
+    /// variable of it is its own: one the rule names elsewhere would
+    /// join the shape to the rest of the rule, which one fact about the
+    /// form does not say.
+    fn fits(&self, premise: &Syntax, subject: &Syntax, value: &Syntax) -> Result<Syntax, Error> {
+        if !matches!(subject, Syntax::Variable(_)) {
+            return Err(unsupported(format!(
+                "{premise}: a form read that is not named by a variable"
+            )));
+        }
+        let Some(pattern) = held(value) else {
+            return Err(Error::Refused(format!(
+                "{premise} reads the form {value}, and a pattern is syntax, written after a \
+                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+            )));
+        };
+        let mut inside = Vec::new();
+        pattern.variables(&mut inside);
+        for name in &inside {
+            let here = inside.iter().filter(|other| *other == name).count();
+            if self.uses.get(name).copied().unwrap_or(0) > here {
+                return Err(unsupported(format!(
+                    "{premise}: ?{name}, a variable of a pattern under `unless` that the rule \
+                     names elsewhere (the pattern says a shape of the form alone)"
+                )));
+            }
+        }
+        Ok(fact(
+            subject,
+            FITS,
+            Syntax::Constant(Value::String(pattern.to_string())),
+        ))
     }
 
     /// Check a premise that is no pattern: it holds no syntax, and reads
@@ -974,12 +1117,6 @@ impl Lowering {
 
     /// A premise that must not hold, as it is lowered.
     fn negated(&mut self, premise: &Syntax, survey: &Survey, folds: bool) -> Result<Syntax, Error> {
-        if form_premise(premise).is_some() {
-            return Err(unsupported(format!(
-                "{premise}: a form read under `unless` (the engine negates one premise, and a \
-                 pattern over a form is several)"
-            )));
-        }
         self.premise(premise)?;
         let reads = phase::fact_parts(premise)
             .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
@@ -1362,10 +1499,25 @@ impl Lowering {
                     "?{name}, which takes the parts a pattern does not name, written where \
                      one form stands"
                 ))),
-                None => Err(unsupported(format!(
-                    "?{name}, a variable only a template names (one new at each use of the \
-                     rule),"
-                ))),
+                // A variable only the templates name is the expansion's
+                // own, new at each use of the rule: the node says so,
+                // and whoever puts the expansion in its place names it
+                // apart ([`FRESH`]). One named once joins nothing.
+                None if self.templated.get(name).copied().unwrap_or(0) < 2 => {
+                    Err(Error::Refused(format!(
+                        "the expansion of a rule about syntax names ?{name} once, and no part \
+                         of its pattern is ?{name}. A variable that only the expansion names \
+                         is new at each use of the rule, and one named once joins nothing: it \
+                         is a variable of the pattern misspelt, or a part that `_` says"
+                    )))
+                }
+                None => Ok(kept(
+                    "variable",
+                    vec![
+                        ("name", Syntax::Constant(Value::String(name.clone()))),
+                        (FRESH, Syntax::Constant(Value::Boolean(true))),
+                    ],
+                )),
             },
             Syntax::Application(operator, operand) => {
                 if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
@@ -1521,7 +1673,8 @@ impl Lowering {
                 }
             ))),
             None => Err(unsupported(format!(
-                "?{name}, a variable only a template names (one new at each use of the rule),"
+                "{of}: `... ?{name}` where ?{name} is a variable only a template names, which \
+                 holds no parts,"
             ))),
         }
     }
