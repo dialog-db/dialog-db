@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an effect fires on the relation in its head alone
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
+[#1361](https://github.com/dialog-db/dialog-db/pull/1361), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
 
 An effect names what it fires on in its head, `(effect (?x :c/done ?v) …)`,
 and is stored with it (`dialog.rule/trigger`). It fired on every relation
