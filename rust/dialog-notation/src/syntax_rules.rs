@@ -73,6 +73,11 @@
 //! them stands is their authors' to say. A form its rules conclude both
 //! an expansion and a result of is refused too.
 //!
+//! A rule leaves a shape to another by reading the form under `unless`,
+//! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
+//! the pattern. The pattern is lowered to a rule of its own, which
+//! concludes that a form fits it, and the rule negates that one fact.
+//!
 //! # A text that defines rules and uses them
 //!
 //! `check` here takes a text that both defines rules about syntax and

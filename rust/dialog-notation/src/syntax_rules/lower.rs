@@ -73,13 +73,22 @@ pub const OPERATOR_ATTRIBUTE: &str = "syntax.form/operator";
 /// The attribute the facts of [`VALUE`] are kept under.
 pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
 
+/// The relation a form is said to fit a pattern by, the pattern as text:
+/// what a rule that leaves a shape to another, `(unless (?f :syntax/form
+/// `pattern))`, reads under its `unless`. A pattern over a form is
+/// several premises and the engine negates one, so the pattern is a rule
+/// of its own that concludes this, and the rule negates the one fact.
+pub const FITS: &str = "syntax-rule/fits*";
+
 /// The claims of the relations the lowered rules read and conclude: a
-/// form's two facts, and what a rule concludes about a form, each with
-/// the name of the rule that concluded it.
+/// form's facts, the patterns it is said to fit, and what a rule
+/// concludes about a form, each with the name of the rule that concluded
+/// it.
 pub const CLAIMS: &str = r#"
 (claim (:syntax-form/operator text) :syntax.form/operator)
 (claim (:syntax-form/value any) :syntax.form/value)
 (claim (:syntax-form/key* text) :syntax.form/key)
+(claim (:syntax-rule/fits* text) :syntax.rule/fits)
 (claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
 (claim (:syntax-rule/claim* any) :syntax.rule/claim)
 (claim (:syntax-rule/induction* any) :syntax.rule/induction)
@@ -1003,12 +1012,30 @@ impl Lowering {
         }) {
             self.holds.entry(name).or_insert(Holds::Other);
         }
-        // What must not hold.
+        // What must not hold. A form read under `unless` is a shape
+        // the rule leaves to another: a rule of its own says which forms
+        // fit the pattern, and this rule takes none of them.
+        let mut fitting = Vec::new();
         for member in &rule.unless {
-            premises.push(phase::apply(
-                "unless",
-                vec![self.negated(&member.form, survey, folds)?],
-            ));
+            let negated = match form_premise(&member.form) {
+                Some((subject, value)) => {
+                    let fits = self.fits(&member.form, subject, value)?;
+                    let helper = Core {
+                        when: vec![phase::Member::at(member.form.clone(), Vec::new())],
+                        assert: vec![phase::Member::at(fits.clone(), Vec::new())],
+                        ..Core::new(Kind::Deduce)
+                    };
+                    for variant in variants(&helper)? {
+                        fitting.extend(Lowering::of(&variant.core).rule(&variant, name, survey)?);
+                    }
+                    match folds {
+                        true => placed(&fits, session.clone()),
+                        false => fits,
+                    }
+                }
+                None => self.negated(&member.form, survey, folds)?,
+            };
+            premises.push(phase::apply("unless", vec![negated]));
         }
         // A key left out of the form: the rule takes no form that has
         // it.
@@ -1029,7 +1056,44 @@ impl Lowering {
             items.extend(premises.iter().cloned());
             rules.push(phase::apply(Kind::Deduce.word(), items));
         }
+        rules.extend(fitting);
         Ok(rules)
+    }
+
+    /// The fact that the form `subject` fits the pattern `value` holds,
+    /// which `premise` reads under `unless`: `(?f :syntax-rule/fits*
+    /// "pattern")`. The pattern says a shape of the form alone, so a
+    /// variable of it is its own: one the rule names elsewhere would
+    /// join the shape to the rest of the rule, which one fact about the
+    /// form does not say.
+    fn fits(&self, premise: &Syntax, subject: &Syntax, value: &Syntax) -> Result<Syntax, Error> {
+        if !matches!(subject, Syntax::Variable(_)) {
+            return Err(unsupported(format!(
+                "{premise}: a form read that is not named by a variable"
+            )));
+        }
+        let Some(pattern) = held(value) else {
+            return Err(Error::Refused(format!(
+                "{premise} reads the form {value}, and a pattern is syntax, written after a \
+                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+            )));
+        };
+        let mut inside = Vec::new();
+        pattern.variables(&mut inside);
+        for name in &inside {
+            let here = inside.iter().filter(|other| *other == name).count();
+            if self.uses.get(name).copied().unwrap_or(0) > here {
+                return Err(unsupported(format!(
+                    "{premise}: ?{name}, a variable of a pattern under `unless` that the rule \
+                     names elsewhere (the pattern says a shape of the form alone)"
+                )));
+            }
+        }
+        Ok(fact(
+            subject,
+            FITS,
+            Syntax::Constant(Value::String(pattern.to_string())),
+        ))
     }
 
     /// Check a premise that is no pattern: it holds no syntax, and reads
@@ -1053,12 +1117,6 @@ impl Lowering {
 
     /// A premise that must not hold, as it is lowered.
     fn negated(&mut self, premise: &Syntax, survey: &Survey, folds: bool) -> Result<Syntax, Error> {
-        if form_premise(premise).is_some() {
-            return Err(unsupported(format!(
-                "{premise}: a form read under `unless` (the engine negates one premise, and a \
-                 pattern over a form is several)"
-            )));
-        }
         self.premise(premise)?;
         let reads = phase::fact_parts(premise)
             .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));

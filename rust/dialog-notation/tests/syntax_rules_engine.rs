@@ -1787,6 +1787,127 @@ async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
     Ok(())
 }
 
+/// Two rules for one operator, one for any greeting and one for the
+/// greeting of the world, both take `(app/greet :world)` and are refused
+/// as a conflict. The general rule that leaves the shape of the other to
+/// it, by an `unless` of the form read by that pattern, no longer takes
+/// the form: each form has one rule, whichever order they are written
+/// in.
+#[dialog_common::test]
+async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
+    let anyone = |narrowing: &str| {
+        format!(
+            r#"(deduce (?f :syntax/expansion `(app/do {{:effect #{{(assert (?who :greeting/text "hi"))}}}}))
+  :name :greet/anyone
+  (?f :syntax/form `(app/greet ?who)){narrowing})"#
+        )
+    };
+    let world = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{(assert (world:1 :greeting/text "hello, world"))}}))
+  :name :greet/world
+  (?f :syntax/form `(app/greet :world)))"#;
+
+    // Without the narrowing, the two disagree about the form both take.
+    let conflict = format!("{}\n{}\n{world}", do_rules(false), anyone(""));
+    let error = refusal(&conflict, "(app/greet :world)").await?;
+    let Error::Several(form, rules, why) = &error else {
+        bail!("{error:?}");
+    };
+    assert_eq!(form, "(app/greet :world)");
+    assert_eq!(rules, &["`greet/anyone`", "`greet/world`"]);
+    assert!(why.contains("`unless`"), "{why}");
+
+    // With it, each form has one rule.
+    let narrowing = "\n  (unless (?f :syntax/form `(app/greet :world)))";
+    for rules in [
+        format!("{}\n{}\n{world}", do_rules(false), anyone(narrowing)),
+        format!("{world}\n{}\n{}", anyone(narrowing), do_rules(true)),
+    ] {
+        let mut expanded = expanded(&rules, &["(app/greet :world)", "(app/greet ?p)"]).await?;
+        let (world, anyone) = (expanded.remove(0)?, expanded.remove(0)?);
+        assert_eq!(world.through, ["greet/world"]);
+        assert_eq!(anyone.through, ["greet/anyone"]);
+        assert_eq!(
+            normal(&world.forms[0])?,
+            normal(&tree(
+                r#"(induce {:assert #{(world:1 :greeting/text "hello, world")}})"#
+            )?)?
+        );
+        assert_eq!(
+            normal(&anyone.forms[0])?,
+            normal(&tree(r#"(induce {:assert #{(?p :greeting/text "hi")}})"#)?)?
+        );
+    }
+    Ok(())
+}
+
+/// The pattern under `unless` says a shape, with variables and blanks
+/// of its own: a rule for a tag of one thing leaves a tag written with
+/// a list of two to another rule.
+#[dialog_common::test]
+async fn a_shape_left_to_another_rule_is_a_pattern_of_its_own() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag _ [?first ?second]))))
+(deduce (?f :syntax/expansion `(?t :item/tags [?x ?y])) :name :tag/two
+  (?f :syntax/form `(app/tag ?t [?x ?y])))"#;
+    let lowered = lower(&tree(
+        r#"(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag _ [?first ?second]))))"#,
+    )?)?;
+    println!("SLICE narrowing lowers to:\n{}", lowered.text());
+    assert_eq!(
+        lowered.rules.len(),
+        2,
+        "the rule, and the rule of the shape"
+    );
+    for made in &lowered.rules {
+        let text = made.to_string();
+        assert_eq!(tree(&text)?, *made, "{text} reads back as it was made");
+        assert!(!text.contains('`'), "{text} holds no syntax");
+    }
+    assert_eq!(lowered.words, ["app/tag"]);
+
+    let mut expanded = expanded(
+        rules,
+        &[
+            "(deduce (?i :app/tagged true) (app/tag ?i \"new\"))",
+            "(deduce (?i :app/tagged true) (app/tag ?i [\"new\" \"old\"]))",
+            "(deduce (?i :app/tagged true) (app/tag ?i [\"new\"]))",
+        ],
+    )
+    .await?;
+    let (one, two, list) = (
+        expanded.remove(0)?,
+        expanded.remove(0)?,
+        expanded.remove(0)?,
+    );
+    assert_eq!(one.through, ["tag/one"]);
+    assert_eq!(sets(&one.forms[0])?[0], ["(?i :item/tag* \"new\")"]);
+    assert_eq!(two.through, ["tag/two"]);
+    assert_eq!(
+        sets(&two.forms[0])?[0],
+        ["(?i :item/tags [\"new\" \"old\"])"]
+    );
+    // A list of one is no list of two: the rule for one thing takes it.
+    assert_eq!(list.through, ["tag/one"]);
+    assert_eq!(sets(&list.forms[0])?[0], ["(?i :item/tag* [\"new\"])"]);
+
+    // A variable of the pattern that the rule names elsewhere would join
+    // the shape to the rest of the rule, and is refused.
+    let joined = r#"(deduce (?f :syntax/expansion `(?t :item/tag* ?x)) :name :tag/one
+  (?f :syntax/form `(app/tag ?t ?x))
+  (unless (?f :syntax/form `(app/tag ?t [?x ?second]))))"#;
+    let error = lower(&tree(joined)?).err().context("refused")?.to_string();
+    assert!(
+        error.contains("a variable of a pattern under `unless` that the rule names elsewhere")
+            && error.contains("not yet supported on the engine"),
+        "{error}"
+    );
+    Ok(())
+}
+
 fn ms(duration: Duration) -> String {
     format!("{:.3}", duration.as_secs_f64() * 1000.0)
 }
