@@ -668,82 +668,120 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
 /// (`domain/name`), a keyed collection under the half of its domain it is
 /// (`domain/_symbol`, `domain/_position`). Each is what an entity of the
 /// rule indexes (`on:<name>`) is spelled with.
+///
+/// Kept as one list, which a clone shares, since a commit names every rule
+/// it writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuleNames {
-    /// What the rule concludes.
-    pub concludes: Vec<Arc<str>>,
-    /// What its body reads, through the concepts it reads as well.
-    pub reads: Vec<Arc<str>>,
+    /// What it concludes, then what it waits for, then what it reads, each
+    /// sorted: a name once under each type it is given, and once under none
+    /// where it is given without.
+    names: Arc<[Named]>,
+    /// How many of `names` it concludes.
+    concluded: usize,
+    /// How many it concludes or waits for.
+    needed: usize,
+}
+
+impl RuleNames {
+    /// What the rule concludes. One given several types is repeated, here
+    /// and in [`reads`](Self::reads), next to itself.
+    pub fn concludes(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.names[..self.concluded].iter().map(|(name, _)| name)
+    }
+
     /// The relations the rule waits for ([`DeductiveRule::needs`]).
-    pub needs: Vec<Arc<str>>,
+    pub fn needs(&self) -> impl Iterator<Item = &Arc<str>> {
+        let needs = self.names[self.concluded..self.needed].iter();
+        needs.map(|(name, _)| name)
+    }
+
+    /// What its body reads, through the concepts it reads as well.
+    pub fn reads(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.names[self.needed..].iter().map(|(name, _)| name)
+    }
+
+    /// What it concludes and what it reads.
+    pub fn every(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.concludes().chain(self.reads())
+    }
+
     /// Each type the rule, or a concept it reads, gives a name of these:
     /// at least every one the analysis can find it to give on a cycle
     /// ([`ProgramAnalysis::typed_cycles`]). An attribute premise gives none.
-    pub types: Vec<(Arc<str>, Type)>,
+    pub fn types(&self) -> impl Iterator<Item = (&Arc<str>, Type)> {
+        let names = self.names.iter();
+        names.filter_map(|(name, kind)| Some((name, (*kind)?)))
+    }
 }
 
-/// Collects the [`RuleNames`] of a rule, each name as `share` gives it.
-struct Naming<'a> {
-    names: RuleNames,
-    share: &'a mut dyn FnMut(&str) -> Arc<str>,
-    /// Where the name of a collection's half is spelled before it is
-    /// shared.
-    spelling: String,
+/// A name of a rule, and the type it is given.
+pub type Named = (Arc<str>, Option<Type>);
+
+/// Sort the names of `list` from `first` on, leave one of each, and answer
+/// how many `list` then holds.
+fn settle(list: &mut Vec<Named>, first: usize) -> usize {
+    list[first..].sort_unstable();
+    let mut kept = first;
+    for at in first..list.len() {
+        if kept == first || list[at] != list[kept - 1] {
+            list.swap(kept, at);
+            kept += 1;
+        }
+    }
+    list.truncate(kept);
+    kept
 }
+
+/// Collects the [`RuleNames`] of a rule in `list`, each name as `share`
+/// gives it.
+struct Naming<'a> {
+    list: &'a mut Vec<Named>,
+    share: &'a mut Share<'a>,
+}
+
+/// Gives a name as it is kept: the relation of the first name or, where
+/// there is a second, that half (`_symbol`, `_position`) of the domain the
+/// first is, spelled `domain/half`.
+type Share<'a> = dyn FnMut(&str, Option<&str>) -> Arc<str> + 'a;
 
 impl Naming<'_> {
     /// The name of `the`.
     fn name(&mut self, the: &The) -> Arc<str> {
         match the {
-            The::Relation(name) => (self.share)(name.as_str()),
+            The::Relation(name) => (self.share)(name.as_str(), None),
             The::Collection { domain, keyed } => self.half(domain.as_str(), (*keyed).into()),
         }
     }
 
     /// The name of one half of `domain`, as the rule indexes spell it.
     fn half(&mut self, domain: &str, shape: NameShape) -> Arc<str> {
-        let half = half_name(shape);
-        self.spelling.clear();
-        self.spelling.reserve(domain.len() + 1 + half.len());
-        self.spelling.push_str(domain);
-        self.spelling.push('/');
-        self.spelling.push_str(half);
-        (self.share)(&self.spelling)
+        (self.share)(domain, Some(half_name(shape)))
     }
 
     /// Read the relation `name`: also the entry under its name of a keyed
     /// collection over its domain.
-    fn relation(&mut self, name: &str) {
-        let read = (self.share)(name);
-        self.names.reads.push(read);
+    fn relation(&mut self, name: &str, kind: Option<Type>) {
+        let read = (self.share)(name, None);
+        self.list.push((read, kind));
         if let Some((domain, key)) = name.split_once('/') {
             let shape = match key.starts_with(|first: char| first.is_ascii_uppercase()) {
                 true => NameShape::Position,
                 false => NameShape::Symbol,
             };
             let entry = self.half(domain, shape);
-            self.names.reads.push(entry);
+            self.list.push((entry, kind));
         }
     }
 
-    /// Read what `the` names.
-    fn attribute(&mut self, the: &The) {
+    /// Read what `the` names, under the type `kind`.
+    fn attribute(&mut self, the: &The, kind: Option<Type>) {
         match the {
-            The::Relation(name) => self.relation(name.as_str()),
+            The::Relation(name) => self.relation(name.as_str(), kind),
             The::Collection { .. } => {
                 let name = self.name(the);
-                self.names.reads.push(name);
+                self.list.push((name, kind));
             }
-        }
-    }
-
-    /// Give the names from `first` on of those read the type `kind`.
-    fn typed(&mut self, first: usize, kind: Option<Type>) {
-        if let Some(kind) = kind {
-            let names = self.names.reads[first..].iter();
-            self.names
-                .types
-                .extend(names.map(|name| (name.clone(), kind)));
         }
     }
 
@@ -761,9 +799,9 @@ impl Naming<'_> {
         if let Term::Constant(name) = the
             && let Ok(name) = Relation::try_from(name.clone())
         {
-            self.relation(name.as_str());
+            self.relation(name.as_str(), None);
         } else if let Some(the) = collection {
-            self.attribute(&the);
+            self.attribute(&the, None);
         }
     }
 
@@ -771,9 +809,7 @@ impl Naming<'_> {
     /// conform to, however deep.
     fn concept(&mut self, concept: &ConceptDescriptor) {
         for (_, field) in concept.with().iter() {
-            let first = self.names.reads.len();
-            self.attribute(field.the());
-            self.typed(first, field.content_type());
+            self.attribute(field.the(), field.content_type());
             if let Some(target) = field.conforms() {
                 self.concept(target);
             }
@@ -2390,24 +2426,27 @@ impl ProgramAnalysis {
     /// reads or concludes the field's relation.
     ///
     /// `share` gives each name as it is kept, so a caller naming many rules
-    /// keeps one of each.
-    pub fn names(rule: &DeductiveRule, share: &mut dyn FnMut(&str) -> Arc<str>) -> RuleNames {
-        let mut naming = Naming {
-            names: RuleNames::default(),
-            share,
-            spelling: String::new(),
-        };
+    /// keeps one of each: the relation it is handed or, handed a half of a
+    /// domain beside it (`_symbol`, `_position`), `domain/half`. The names
+    /// are gathered in `list`, which is left empty, so such a caller also
+    /// grows one list for all.
+    pub fn names<'a>(
+        rule: &DeductiveRule,
+        list: &mut Vec<Named>,
+        share: &'a mut (dyn FnMut(&str, Option<&str>) -> Arc<str> + 'a),
+    ) -> RuleNames {
+        list.clear();
+        let mut naming = Naming { list, share };
         for (_, field) in rule.conclusion().with().iter() {
             let name = naming.name(field.the());
-            if let Some(kind) = field.content_type() {
-                naming.names.types.push((name.clone(), kind));
-            }
-            naming.names.concludes.push(name);
+            naming.list.push((name, field.content_type()));
         }
+        let concluded = settle(naming.list, 0);
         for need in rule.needs() {
-            let need = (naming.share)(need);
-            naming.names.needs.push(need);
+            let need = (naming.share)(need, None);
+            naming.list.push((need, None));
         }
+        let needed = settle(naming.list, concluded);
         for premise in rule.analysis().premises() {
             let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
             match read {
@@ -2417,7 +2456,7 @@ impl ProgramAnalysis {
                 Proposition::Shaped(shaped) => match &**shaped {
                     Shaped::Read(read) => match &read.the {
                         Selected::Relation(the) => naming.term(the, None),
-                        Selected::Collection(the) => naming.attribute(the),
+                        Selected::Collection(the) => naming.attribute(the, None),
                     },
                     Shaped::Formula(_) => {}
                 },
@@ -2425,14 +2464,12 @@ impl ProgramAnalysis {
                 }
             }
         }
-        let mut names = naming.names;
-        for listed in [&mut names.concludes, &mut names.reads, &mut names.needs] {
-            listed.sort();
-            listed.dedup();
+        settle(list, needed);
+        RuleNames {
+            names: list.drain(..).collect(),
+            concluded,
+            needed,
         }
-        names.types.sort();
-        names.types.dedup();
-        names
     }
 
     /// The concepts `rule`'s body reads, each once per premise reading

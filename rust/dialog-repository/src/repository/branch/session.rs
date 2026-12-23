@@ -5304,31 +5304,22 @@ impl<'a> QueryEnv<'a> {
             while !queue.is_empty() {
                 queue.retain(|name| seen.insert(name.clone()));
                 let frontier = take(&mut queue);
-                let mut missing = Vec::with_capacity(frontier.len());
-                for (line, held) in lines.iter().enumerate() {
-                    let names = frontier.iter().filter(|name| !held.graph.looked(name));
-                    missing.extend(names.map(|name| (line, name.clone())));
+                let mut missing = Vec::new();
+                for (at, line) in lines.iter_mut().enumerate() {
+                    if !line.graph.is_listed()
+                        && frontier.iter().any(|name| !line.graph.looked(name))
+                    {
+                        let lists = self.lists(&self.sources[at]).await;
+                        line.more().list(lists);
+                    }
+                    let names = frontier.iter().filter(|name| !line.graph.looked(name));
+                    missing.extend(names.map(|name| (at, name.clone())));
                 }
                 if missing.is_empty() && alone {
                     break;
                 }
-                for names in missing.chunk_by(|(line, _), (next, _)| line == next) {
-                    let line = names[0].0;
-                    if !lines[line].graph.is_listed() {
-                        let lists = self.lists(&self.sources[line]).await;
-                        lines[line].more().list(lists);
-                    }
-                }
-                let mut fresh: hashbrown::HashSet<Arc<str>> = hashbrown::HashSet::new();
-                missing.retain(|(line, name)| {
-                    let none = lines[*line].graph.none_derives(name);
-                    if none {
-                        lines[*line].more().look(name, Vec::new());
-                    } else {
-                        fresh.insert(name.clone());
-                    }
-                    !none
-                });
+                let fresh: hashbrown::HashSet<Arc<str>> =
+                    missing.iter().map(|(_, name)| name.clone()).collect();
                 // Which rules read what `own` concludes is asked about once
                 // the walk is done. The index is read there now, in the
                 // round trips of the first names, where those take any.
@@ -5353,13 +5344,7 @@ impl<'a> QueryEnv<'a> {
                         .chain([builtin_graph()])
                         .flat_map(|held| held.concluding(name))
                     {
-                        queue.extend(
-                            names
-                                .reads
-                                .iter()
-                                .filter(|name| !seen.contains(*name))
-                                .cloned(),
-                        );
+                        queue.extend(names.reads().filter(|name| !seen.contains(*name)).cloned());
                     }
                 }
             }
@@ -5368,9 +5353,7 @@ impl<'a> QueryEnv<'a> {
             }
             waited = true;
             let mut waiting = Vec::with_capacity(own.size());
-            let mut concluded: hashbrown::HashSet<&str> =
-                hashbrown::HashSet::with_capacity(own.size());
-            for name in own.concluded().filter(|name| concluded.insert(name)) {
+            for name in own.concluded() {
                 let stays = |rule: &Entity| !leaving(rule);
                 let held = lines.iter().map(|line| &*line.graph);
                 let mut held = held.chain(layers.iter().map(|graph| &**graph));
@@ -5382,17 +5365,9 @@ impl<'a> QueryEnv<'a> {
                 waiting.push(name.clone());
             }
             let mut missing = Vec::new();
-            for (at, line) in lines.iter_mut().enumerate() {
-                for name in &waiting {
-                    if line.graph.probed(name) {
-                        continue;
-                    }
-                    if line.graph.none_reads(name) {
-                        line.more().probe(name, Vec::new());
-                    } else {
-                        missing.push((at, name.clone()));
-                    }
-                }
+            for (at, line) in lines.iter().enumerate() {
+                let names = waiting.iter().filter(|name| !line.graph.probed(name));
+                missing.extend(names.map(|name| (at, name.clone())));
             }
             if !missing.is_empty() {
                 // One this replica can neither read nor fetch now is no
@@ -5410,7 +5385,7 @@ impl<'a> QueryEnv<'a> {
                 let held = lines.iter().map(|line| &*line.graph);
                 let held = held.chain(layers.iter().map(|graph| &**graph));
                 for (_, names) in held.flat_map(|held| held.awaiting(name)) {
-                    let names = names.concludes.iter().chain(&names.reads);
+                    let names = names.every();
                     queue.extend(names.filter(|name| !seen.contains(*name)).cloned());
                 }
             }
@@ -5428,7 +5403,7 @@ impl<'a> QueryEnv<'a> {
             graphs.push(line.graph);
         }
         #[cfg(test)]
-        self.assert_held(&graphs).await;
+        self.assert_held(&graphs, own).await;
         graphs.append(&mut layers);
         Ok(graphs)
     }
@@ -5437,9 +5412,8 @@ impl<'a> QueryEnv<'a> {
     /// concludes, and no rule found there: what is not held is fetched.
     async fn reach_reads(&self, lines: &[LineGraph], own: &RuleGraph) {
         let asked = lines.iter().zip(&self.sources).flat_map(|(line, source)| {
-            let names = own.concluded().filter(|name| {
-                !collection_half(name) && !line.graph.probed(name) && !line.graph.none_reads(name)
-            });
+            let asked = |name: &&Arc<str>| !collection_half(name) && !line.graph.probed(name);
+            let names = own.concluded().filter(asked);
             names.map(move |name| (source, name))
         });
         join_all(asked.map(|(source, name)| async move {
@@ -5503,41 +5477,59 @@ impl<'a> QueryEnv<'a> {
     async fn lists(&self, source: &Source) -> Lists {
         let held = Local(self.env);
         let reads: &dyn TreeEnv = &held;
-        let index = |the: CorpusRelation| {
-            let end = |end: &str| Some(Value::Entity(end.parse().ok()?));
-            let selector = Selector::new()
-                .the(the)
-                .is_between(end("on:0")?, end("on:~")?);
-            Some(crate::Select::from_view(source.as_view(), selector))
+        // An index is keyed by value first, so both stand in the one range
+        // of what a rule names, and are read together.
+        let end = |end: &str| end.parse::<Entity>().ok().map(Value::Entity);
+        let (Some(first), Some(last)) = (end("on:0"), end("on:~")) else {
+            return Lists::default();
         };
+        let names = Selector::new().is_between(first, last);
+        let view = || crate::Select::from_view(source.as_view(), names.clone());
         // By the estimate its two ends give, so that no more of a large one
         // is read. Most rules read what they conclude, or more.
-        let rules = async { index(derives_attr())?.estimate(reads).await.ok()? };
-        if rules.await.is_some_and(|rules| rules > LISTED) {
+        let estimate = view().estimate(reads).await.ok().flatten();
+        if estimate.is_some_and(|rules| rules > LISTED) {
             return Lists::default();
         }
-        let listed = async |the| {
-            let mut rows = index(the)?.execute_boxed(reads).await.ok()?;
-            let mut names = hashbrown::HashSet::new();
-            let mut left = LISTED;
-            while let Some(row) = rows.next().await {
-                left = left.checked_sub(1)?;
-                // A row that does not read as a fact is one no rule is under.
-                let fact = match row.ok()?.to_owned() {
-                    Err(DialogCorpusError::CorruptEntry(_)) => continue,
-                    fact => fact.ok()?,
-                };
-                if let Value::Entity(on) = &fact.is
-                    && let Some(name) = on.as_str().strip_prefix("on:")
-                {
-                    names.insert(name.into());
-                }
-            }
-            Some(names)
+        let Ok(mut rows) = view().execute_boxed(reads).await else {
+            return Lists::default();
         };
+        let (derives, read) = (derives_attr(), reads_attr());
+        let listed = || Some((hashbrown::HashSet::new(), LISTED));
+        let (mut concluded, mut asked) = (listed(), listed());
+        while let Some(row) = rows.next().await {
+            // A row that does not read as a fact is one no rule is under.
+            let fact = match row.map(|row| row.to_owned()) {
+                Err(_) => return Lists::default(),
+                Ok(Err(DialogCorpusError::CorruptEntry(_))) => continue,
+                Ok(Err(_)) => return Lists::default(),
+                Ok(Ok(fact)) => fact,
+            };
+            let list = match &fact.the {
+                the if *the == derives => &mut concluded,
+                the if *the == read => &mut asked,
+                _ => continue,
+            };
+            let Some((names, left)) = list else {
+                continue;
+            };
+            if *left == 0 {
+                *list = None;
+                if concluded.is_none() && asked.is_none() {
+                    break;
+                }
+                continue;
+            }
+            *left -= 1;
+            if let Value::Entity(on) = &fact.is
+                && let Some(name) = on.as_str().strip_prefix("on:")
+            {
+                names.insert(name.into());
+            }
+        }
         Lists {
-            derives: listed(derives_attr()).await,
-            reads: listed(reads_attr()).await,
+            derives: concluded.map(|(names, _)| names),
+            reads: asked.map(|(names, _)| names),
         }
     }
 
@@ -5709,7 +5701,7 @@ impl<'a> QueryEnv<'a> {
     /// Assert that `graphs`, one a line, are the ones the lines hold: each
     /// holds what the names it was asked about are looked up as afresh.
     #[cfg(test)]
-    async fn assert_held(&self, graphs: &[Arc<RuleGraph>]) {
+    async fn assert_held(&self, graphs: &[Arc<RuleGraph>], own: &RuleGraph) {
         if !self.compares() {
             return;
         }
@@ -5718,7 +5710,7 @@ impl<'a> QueryEnv<'a> {
             let of = |names: hashbrown::HashSet<Arc<str>>| -> Vec<_> {
                 names.into_iter().map(|name| (line, name)).collect()
             };
-            let (looked, probed) = graph.asked();
+            let (looked, probed) = graph.asked(own);
             let (looked, probed) = (of(looked), of(probed));
             let (Ok(derives), Ok(reads)) = (
                 self.look_up(&looked, derives_attr).await,

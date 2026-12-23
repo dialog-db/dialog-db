@@ -39,12 +39,14 @@
 //! report a rule of a relation they see typed twice on a cycle.
 
 use std::mem::take;
+use std::slice::from_ref;
 use std::sync::{Arc, LazyLock};
 
 use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Change, Changes, Value};
-use dialog_query::session::{ProgramAnalysis, RuleNames};
+use dialog_query::session::{Named, ProgramAnalysis, RuleNames};
 use dialog_query::{DeductiveRule, Entity, Type};
+use hashbrown::hash_map::EntryRef;
 use hashbrown::{HashMap, HashSet};
 
 use super::error::{Hydrated, RuleError, stored};
@@ -68,23 +70,47 @@ pub(crate) enum RulesAt {
 
 /// Names kept once each: rules built together share theirs.
 #[derive(Default)]
-struct Shared(HashSet<Arc<str>>);
+struct Shared {
+    names: HashSet<Arc<str>>,
+    /// Where a name of two parts is spelled before it is shared.
+    spelling: String,
+    /// Where the names of a rule are gathered.
+    list: Vec<Named>,
+}
 
 impl Shared {
-    fn name(&mut self, name: &str) -> Arc<str> {
-        if let Some(name) = self.0.get(name) {
-            return name.clone();
-        }
-        let name: Arc<str> = name.into();
-        self.0.insert(name.clone());
-        name
+    /// The names of `rule`.
+    fn names(&mut self, rule: &DeductiveRule) -> RuleNames {
+        let Self {
+            names,
+            spelling,
+            list,
+        } = self;
+        ProgramAnalysis::names(rule, list, &mut |name, half| {
+            let name = match half {
+                None => name,
+                Some(half) => {
+                    spelling.clear();
+                    for part in [name, "/", half] {
+                        spelling.push_str(part);
+                    }
+                    spelling.as_str()
+                }
+            };
+            if let Some(name) = names.get(name) {
+                return name.clone();
+            }
+            let name: Arc<str> = name.into();
+            names.insert(name.clone());
+            name
+        })
     }
 }
 
 /// What a stored rule body does to a graph.
 pub(crate) enum RuleEdit {
     /// It is held, and is the deductive rule of these names.
-    Written(Arc<RuleNames>),
+    Written(RuleNames),
     /// It is held, and does not read as a rule here.
     Unread,
     /// It was held, was a deductive rule, and is held no more.
@@ -94,8 +120,7 @@ pub(crate) enum RuleEdit {
 impl RuleEdit {
     /// What writing `rule` does.
     fn written(rule: &DeductiveRule, shared: &mut Shared) -> Self {
-        let names = ProgramAnalysis::names(rule, &mut |name| shared.name(name));
-        Self::Written(Arc::new(names))
+        Self::Written(shared.names(rule))
     }
 
     /// What holding a body judged so does: nothing where it is no deductive
@@ -210,9 +235,18 @@ pub(crate) struct Lists {
 /// ends a list is read between (`QueryEnv::lists`): what is not is asked
 /// about by its key.
 fn plain(name: &str) -> bool {
-    let plain =
-        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_');
-    name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(plain)
+    const PLAIN: [bool; 256] = {
+        let mut plain = [false; 256];
+        let mut byte = 0u8;
+        while byte < 128 {
+            plain[byte as usize] =
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_');
+            byte += 1;
+        }
+        plain
+    };
+    name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name.bytes().all(|byte| PLAIN[usize::from(byte)])
 }
 
 /// How many edits a graph holds beside its base before they are folded
@@ -223,12 +257,50 @@ const EDITS: usize = 32;
 const LOOKUPS: usize = 4 * EDITS;
 
 /// An index of rules by name.
-type Index = HashMap<Arc<str>, Vec<Entity>>;
+type Index = HashMap<Arc<str>, Listed>;
+
+/// The rules an index lists under a name: one, for most.
+#[derive(Clone, Debug)]
+enum Listed {
+    One(Entity),
+    Many(Vec<Entity>),
+}
+
+impl Listed {
+    fn rules(&self) -> &[Entity] {
+        match self {
+            Self::One(rule) => from_ref(rule),
+            Self::Many(rules) => rules,
+        }
+    }
+
+    /// List `rule` too, unless it is the last.
+    fn push(&mut self, rule: &Entity) {
+        if self.rules().last() == Some(rule) {
+            return;
+        }
+        match self {
+            Self::One(first) => *self = Self::Many(vec![first.clone(), rule.clone()]),
+            Self::Many(rules) => rules.push(rule.clone()),
+        }
+    }
+
+    /// List `rule` no more: `false` once none is left.
+    fn drop(&mut self, rule: &Entity) -> bool {
+        match self {
+            Self::One(known) => known != rule,
+            Self::Many(rules) => {
+                rules.retain(|known| known != rule);
+                !rules.is_empty()
+            }
+        }
+    }
+}
 
 /// Rules by the names they lead from and to.
 #[derive(Clone, Debug, Default)]
 struct Names {
-    rules: HashMap<Entity, Arc<RuleNames>>,
+    rules: HashMap<Entity, RuleNames>,
     /// The rules concluding each name.
     from: Index,
     /// The rules reading each name.
@@ -249,21 +321,23 @@ struct Asked {
 }
 
 impl Names {
-    fn insert(&mut self, rule: Entity, names: Arc<RuleNames>) {
+    fn insert(&mut self, rule: Entity, names: RuleNames) {
         if self.rules.contains_key(&rule) {
             return;
         }
         fn list<'n>(index: &mut Index, names: impl Iterator<Item = &'n Arc<str>>, rule: &Entity) {
             for name in names {
-                let rules = index.entry(name.clone()).or_default();
-                if rules.last() != Some(rule) {
-                    rules.push(rule.clone());
+                match index.entry_ref(&**name) {
+                    EntryRef::Occupied(mut listed) => listed.get_mut().push(rule),
+                    EntryRef::Vacant(none) => {
+                        none.insert_with_key(name.clone(), Listed::One(rule.clone()));
+                    }
                 }
             }
         }
-        list(&mut self.from, names.concludes.iter(), &rule);
-        list(&mut self.to, names.reads.iter(), &rule);
-        list(&mut self.needing, names.needs.iter(), &rule);
+        list(&mut self.from, names.concludes(), &rule);
+        list(&mut self.to, names.reads(), &rule);
+        list(&mut self.needing, names.needs(), &rule);
         self.rules.insert(rule, names);
     }
 
@@ -273,17 +347,16 @@ impl Names {
         };
         fn drop<'n>(index: &mut Index, names: impl Iterator<Item = &'n Arc<str>>, rule: &Entity) {
             for name in names {
-                if let Some(rules) = index.get_mut(name) {
-                    rules.retain(|known| known != rule);
-                    if rules.is_empty() {
-                        index.remove(name);
-                    }
+                if let Some(listed) = index.get_mut(name)
+                    && !listed.drop(rule)
+                {
+                    index.remove(name);
                 }
             }
         }
-        drop(&mut self.from, names.concludes.iter(), rule);
-        drop(&mut self.to, names.reads.iter(), rule);
-        drop(&mut self.needing, names.needs.iter(), rule);
+        drop(&mut self.from, names.concludes(), rule);
+        drop(&mut self.to, names.reads(), rule);
+        drop(&mut self.needing, names.needs(), rule);
     }
 }
 
@@ -305,7 +378,7 @@ impl RuleGraph {
     }
 
     /// The names of `rule`, where it is held.
-    fn names(&self, rule: &Entity) -> Option<&Arc<RuleNames>> {
+    fn names(&self, rule: &Entity) -> Option<&RuleNames> {
         let written = self.written.rules.get(rule);
         written.or_else(|| {
             let held = self.base.rules.get(rule);
@@ -330,14 +403,20 @@ impl RuleGraph {
         self.base.rules.len() + self.written.rules.len()
     }
 
-    /// Whether every rule concluding `name` is held.
+    /// Whether every rule concluding `name` is held: it was looked up, or
+    /// the line listed none.
     pub(crate) fn looked(&self, name: &str) -> bool {
-        self.asked.looked.contains(name) || self.asking.looked.contains(name)
+        self.asked.looked.contains(name)
+            || self.asking.looked.contains(name)
+            || self.unlisted(name, |lists| lists.derives.as_ref())
     }
 
-    /// Whether every rule reading `name` that waits for it is held.
+    /// Whether every rule reading `name` that waits for it is held,
+    /// likewise.
     pub(crate) fn probed(&self, name: &str) -> bool {
-        self.asked.probed.contains(name) || self.asking.probed.contains(name)
+        self.asked.probed.contains(name)
+            || self.asking.probed.contains(name)
+            || self.unlisted(name, |lists| lists.reads.as_ref())
     }
 
     /// Whether the line's indexes were asked what they list.
@@ -350,17 +429,11 @@ impl RuleGraph {
         self.lists = Some(Arc::new(lists));
     }
 
-    /// Whether no rule the line held when it was first asked concludes
-    /// `name`: `false` where that is not known.
-    pub(crate) fn none_derives(&self, name: &str) -> bool {
-        let lists = self.lists.as_ref().and_then(|lists| lists.derives.as_ref());
-        lists.is_some_and(|listed| plain(name) && !listed.contains(name))
-    }
-
-    /// Whether none reads `name`, likewise.
-    pub(crate) fn none_reads(&self, name: &str) -> bool {
-        let lists = self.lists.as_ref().and_then(|lists| lists.reads.as_ref());
-        lists.is_some_and(|listed| plain(name) && !listed.contains(name))
+    /// Whether the index `of` names listed no rule under `name` when the
+    /// line was first asked: `false` where that is not known.
+    fn unlisted(&self, name: &str, of: impl Fn(&Lists) -> Option<&HashSet<Box<str>>>) -> bool {
+        let listed = self.lists.as_ref().and_then(|lists| of(lists));
+        listed.is_some_and(|listed| !listed.contains(name) && plain(name))
     }
 
     /// Hold `found`, every rule the line's index lists as concluding
@@ -377,7 +450,7 @@ impl RuleGraph {
     pub(crate) fn probe(&mut self, name: &Arc<str>, found: Found) {
         self.asking.probed.insert(name.clone());
         for (rule, judged) in found {
-            self.find(rule, judged, |names| names.needs.contains(name));
+            self.find(rule, judged, |names| names.needs().any(|need| need == name));
         }
     }
 
@@ -400,31 +473,17 @@ impl RuleGraph {
         }
     }
 
-    /// Every name the rules held lead from and to.
+    /// Every name the rules held lead from and to, those of rules withdrawn
+    /// since the base among them.
     pub(crate) fn every(&self) -> impl Iterator<Item = &Arc<str>> {
-        let rules = [&*self.base, &self.written]
-            .into_iter()
-            .flat_map(|names| names.rules.iter());
-        rules
-            .filter(|(rule, _)| self.held_here(rule))
-            .flat_map(|(_, names)| names.concludes.iter().chain(names.reads.iter()))
+        let names = [&*self.base, &self.written].into_iter();
+        names.flat_map(|names| names.from.keys().chain(names.to.keys()))
     }
 
-    /// Every name the rules held conclude.
+    /// Every name the rules held conclude, likewise.
     pub(crate) fn concluded(&self) -> impl Iterator<Item = &Arc<str>> {
-        let rules = [&*self.base, &self.written]
-            .into_iter()
-            .flat_map(|names| names.rules.iter());
-        rules
-            .filter(|(rule, _)| self.held_here(rule))
-            .flat_map(|(_, names)| &names.concludes)
-    }
-
-    /// Whether `rule` is not withdrawn.
-    fn held_here(&self, rule: &Entity) -> bool {
-        self.withdrawn.is_empty()
-            || !self.withdrawn.contains(rule)
-            || self.written.rules.contains_key(rule)
+        let names = [&*self.base, &self.written].into_iter();
+        names.flat_map(|names| names.from.keys())
     }
 
     /// The rules held that conclude `name`, with what they lead to.
@@ -443,15 +502,15 @@ impl RuleGraph {
     /// judged: what is held under the names it was asked about would not
     /// lead on to all it does.
     pub(crate) fn after(&self, edits: Vec<(Entity, RuleEdit)>, own: &Self) -> Option<Self> {
-        let asked = |edit: &RuleEdit| match edit {
-            RuleEdit::Written(names) => names
-                .concludes
-                .iter()
-                .chain(names.reads.iter())
-                .all(|name| self.looked(name)),
+        // The rules of `own` share most of their names, so those are asked
+        // about once each.
+        let every = own.every().all(|name| self.looked(name));
+        let asked = |rule: &Entity, edit: &RuleEdit| match edit {
+            RuleEdit::Written(_) if every && own.names(rule).is_some() => true,
+            RuleEdit::Written(names) => names.every().all(|name| self.looked(name)),
             _ => true,
         };
-        if !edits.iter().all(|(_, edit)| asked(edit)) {
+        if !edits.iter().all(|(rule, edit)| asked(rule, edit)) {
             return None;
         }
         let none = self.base.rules.is_empty() && self.written.rules.is_empty();
@@ -537,7 +596,7 @@ impl RuleGraph {
     /// The rules held, with their names, and the bodies that are none: what
     /// two graphs of the same rule facts agree on, however they were made.
     #[cfg(test)]
-    pub(crate) fn held(&self) -> (HashMap<Entity, Arc<RuleNames>>, HashSet<Entity>) {
+    pub(crate) fn held(&self) -> (HashMap<Entity, RuleNames>, HashSet<Entity>) {
         let base = self.base.rules.iter();
         let rules = base
             .filter(|(rule, _)| !self.withdrawn.contains(*rule))
@@ -547,20 +606,28 @@ impl RuleGraph {
         (rules, self.unread.clone())
     }
 
-    /// The names looked up here, and those whose waiting rules were.
+    /// The names looked up here, and those whose waiting rules were. Those
+    /// among them that no index lists are not told, unless they are of
+    /// `own` or of a rule held here.
     #[cfg(test)]
-    pub(crate) fn asked(&self) -> (HashSet<Arc<str>>, HashSet<Arc<str>>) {
-        let every = |of: fn(&Asked) -> &HashSet<Arc<str>>| {
+    pub(crate) fn asked(&self, own: &Self) -> (HashSet<Arc<str>>, HashSet<Arc<str>>) {
+        let every = |of: fn(&Asked) -> &HashSet<Arc<str>>, known: fn(&Self, &str) -> bool| {
             let asking = of(&self.asking).iter();
-            of(&self.asked).iter().chain(asking).cloned().collect()
+            let names = self.every().chain(own.every());
+            let known = names.filter(|name| known(self, name));
+            let asked = of(&self.asked).iter().chain(asking);
+            asked.chain(known).cloned().collect()
         };
-        (every(|names| &names.looked), every(|names| &names.probed))
+        (
+            every(|names| &names.looked, Self::looked),
+            every(|names| &names.probed, Self::probed),
+        )
     }
 
     /// The names of the rules `index` lists.
     fn listed<'g>(
         &'g self,
-        index: impl Fn(&'g Names) -> Option<&'g Vec<Entity>>,
+        index: impl Fn(&'g Names) -> Option<&'g Listed>,
     ) -> impl Iterator<Item = &'g RuleNames> {
         self.listed_rules(index).map(|(_, names)| names)
     }
@@ -568,13 +635,13 @@ impl RuleGraph {
     /// The rules `index` lists, with their names.
     fn listed_rules<'g>(
         &'g self,
-        index: impl Fn(&'g Names) -> Option<&'g Vec<Entity>>,
+        index: impl Fn(&'g Names) -> Option<&'g Listed>,
     ) -> impl Iterator<Item = (&'g Entity, &'g RuleNames)> {
         let of = |names: &'g Names| {
             index(names)
                 .into_iter()
-                .flatten()
-                .filter_map(move |rule| Some((rule, &**names.rules.get(rule)?)))
+                .flat_map(Listed::rules)
+                .filter_map(move |rule| Some((rule, names.rules.get(rule)?)))
         };
         of(&self.base)
             .filter(|(rule, _)| !self.withdrawn.contains(*rule))
@@ -603,7 +670,7 @@ struct Program<'g>(Vec<&'g RuleGraph>);
 impl<'g> Program<'g> {
     fn listed(
         &self,
-        index: impl Fn(&'g Names) -> Option<&'g Vec<Entity>> + Copy,
+        index: impl Fn(&'g Names) -> Option<&'g Listed> + Copy,
     ) -> impl Iterator<Item = &'g RuleNames> {
         self.0.iter().flat_map(move |graph| graph.listed(index))
     }
@@ -623,10 +690,9 @@ impl<'g> Program<'g> {
         let mut given: HashMap<&str, Type> = HashMap::with_capacity(names.len());
         names.iter().any(|name| {
             self.listed(|held| held.from.get(*name)).any(|rule| {
-                rule.types
-                    .iter()
-                    .filter(|(name, _)| names.contains(&**name))
-                    .any(|(name, kind)| *given.entry(name).or_insert(*kind) != *kind)
+                rule.types()
+                    .filter(|(name, _)| names.contains(&***name))
+                    .any(|(name, kind)| *given.entry(name).or_insert(kind) != kind)
             })
         })
     }
@@ -635,7 +701,7 @@ impl<'g> Program<'g> {
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
         for rule in self.listed(|names| names.from.get(name)) {
-            to.extend(rule.reads.iter().map(|name| &**name));
+            to.extend(rule.reads().map(|name| &**name));
         }
     }
 
@@ -643,7 +709,7 @@ impl<'g> Program<'g> {
     fn behind(&self, name: &'g str, from: &mut Vec<&'g str>) {
         from.clear();
         for rule in self.listed(|names| names.to.get(name)) {
-            from.extend(rule.concludes.iter().map(|name| &**name));
+            from.extend(rule.concludes().map(|name| &**name));
         }
     }
 
@@ -710,14 +776,8 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
             .chain([builtin(), own])
             .collect(),
     );
-    let mut starts: HashSet<&str> = HashSet::with_capacity(own.size());
-    let mut derived: Vec<&Arc<str>> = Vec::with_capacity(own.size());
-    for names in [&*own.base, &own.written] {
-        for rule in names.rules.values() {
-            starts.extend(rule.concludes.iter().map(|name| &**name));
-            derived.extend(&rule.concludes);
-        }
-    }
+    let mut derived: Vec<&Arc<str>> = own.concluded().collect();
+    let mut starts: HashSet<&str> = derived.iter().map(|name| &***name).collect();
     // A rule waiting for what one of these concludes may be in force once
     // it is written, and one waiting for what that one concludes.
     let mut met: HashSet<&str> = HashSet::with_capacity(own.size());
@@ -726,8 +786,8 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
             continue;
         }
         for waiting in program.listed(|names| names.needing.get(&**name)) {
-            starts.extend(waiting.concludes.iter().map(|name| &**name));
-            derived.extend(&waiting.concludes);
+            starts.extend(waiting.concludes().map(|name| &**name));
+            derived.extend(waiting.concludes());
         }
     }
     // Of the names around, those no other leads to and those that lead to
@@ -1007,14 +1067,17 @@ mod tests {
             json!({ "deduce": deduce, "when": [bound, many], "unless": [read("one", false)] }),
         ];
         let plain = copy(&relation("y/w"), &relation("x/n"))?;
-        let names = |rule: &DeductiveRule| ProgramAnalysis::names(rule, &mut |name| name.into());
+        let names = |rule: &DeductiveRule| {
+            let names = Shared::default().names(rule);
+            names.reads().cloned().collect::<HashSet<_>>()
+        };
         for body in bodies {
             let rule = rule(body.clone()).with_context(|| body.to_string())?;
             let read = ProgramAnalysis::reads(&rule, &|_| true, &|_| true, &|_| false);
             let nodes: HashSet<Entity> = read.iter().map(ProgramAnalysis::node).collect();
             let known = HashSet::from_iter(["on:x/n".parse::<Entity>()?]);
             assert_eq!(nodes, known, "{body}");
-            assert_eq!(names(&rule).reads, names(&plain).reads, "{body}");
+            assert_eq!(names(&rule), names(&plain), "{body}");
         }
         Ok(())
     }
@@ -1052,7 +1115,7 @@ mod tests {
             .after(vec![write(&rule)], &own)
             .context("asked about every name")?;
         assert_eq!(next.held(), own.held());
-        assert_eq!(next.asked(), asked.asked());
+        assert_eq!(next.asked(&own), asked.asked(&own));
         let other = copy(&relation("a/c"), &relation("a/d"))?;
         let own = RuleGraph::written(from_ref(&other));
         assert!(next.after(vec![write(&other)], &own).is_none());

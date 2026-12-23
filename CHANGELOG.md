@@ -908,8 +908,9 @@ What this changes for you:
 - No rule is found under a relation it concludes and is not indexed under,
   by a read or by this check: a cycle through one is not refused, and is
   not reported.
-- New: `ProgramAnalysis::names(rule, share)` and `RuleNames`, the names a
-  rule concludes, reads and waits for.
+- New: `ProgramAnalysis::names(rule, list, share)` and `RuleNames`, the
+  names a rule concludes, reads and waits for, with the types it gives
+  them.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and
   sets aside the same rules; it refuses nothing at `register`.
 
