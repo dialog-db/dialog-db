@@ -367,6 +367,8 @@ fn word(error: &Error) -> &str {
         Error::Ambiguous(..) => "ambiguous",
         Error::Unruled(..) => "unruled",
         Error::PremisedWrite(_) => "premised-write",
+        Error::Bare(_) => "bare",
+        Error::Retired(..) => "retired",
     }
 }
 

@@ -31,6 +31,7 @@
 //! transaction's own reads, so a read over the transaction sees what
 //! the commit will leave.
 
+use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
@@ -39,8 +40,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
-    Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation as CorpusRelation, Select,
+    Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -384,6 +385,28 @@ async fn claims_in(
         .try_collect::<Vec<_>>()
         .await
         .map_err(|error| failed(&error))?;
+    // A durable layer's copy of a claim comes out in place of the
+    // primary's where it stands higher, and the write lands in the primary:
+    // the claim is one it can succeed where the primary holds it too.
+    let durable = |row: &FactView| {
+        row.layer()
+            .is_some_and(|at| *at != memory_layer() && !is_session(at) && !is_channel(at))
+    };
+    let mut primary = HashSet::new();
+    if layer.is_none() && rows.iter().any(durable) {
+        let selector = Selector::new()
+            .the(the.clone())
+            .of(of.clone())
+            .in_layer(memory_layer());
+        let mut held = Provider::<Select<'_>>::execute(view, selector)
+            .await
+            .map_err(|error| failed(&error))?;
+        while let Some(row) = held.try_next().await.map_err(|error| failed(&error))? {
+            if row.key().is_some() {
+                primary.insert(row.to_owned().map_err(|error| failed(&error))?.is);
+            }
+        }
+    }
     let mut claims = Vec::with_capacity(rows.len());
     for row in rows {
         let fact = row.to_owned().map_err(|error| failed(&error))?;
@@ -398,7 +421,7 @@ async fn claims_in(
             view.primary_writes()
                 .any(|layer| !layer.scan(&selector).is_empty())
         };
-        let claim = row.key().is_some() || written();
+        let claim = row.key().is_some() || durable(&row) && primary.contains(&fact.is) || written();
         claims.push(Candidate {
             standing: Some(Standing::new(row.standing())),
             value: fact.is,

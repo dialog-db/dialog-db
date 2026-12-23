@@ -54,6 +54,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _, WriteBlobExt as _};
 use dialog_search_tree::nodes;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use async_stream::try_stream;
 use dialog_capability::{Did, Fork, Provider, Subject};
@@ -195,6 +196,13 @@ pub struct Snapshot {
     head: RwLock<Head>,
     caches: Caches,
     overlay: Ephemeral,
+    /// The branch this view is a staged revision of, when it is the
+    /// inside of a [`TransactionBatch`](crate::TransactionBatch) a later
+    /// link through a stack reads: what is read of the branch beside its
+    /// tree, its schema metadata, is read of this one at this view's
+    /// revision, as it is of the branch once the chain publishes. `None`
+    /// for every other snapshot (see [`stage_on`](Self::stage_on)).
+    staged_on: Option<Arc<Branch>>,
 }
 
 /// What a snapshot's commits move: the revision, and the line they are
@@ -259,6 +267,7 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay: Ephemeral::default(),
+            staged_on: None,
         })
     }
 
@@ -277,6 +286,7 @@ impl Branch {
             }),
             caches: self.caches(),
             overlay,
+            staged_on: None,
         }
     }
 }
@@ -292,6 +302,7 @@ impl Snapshot {
             }),
             caches: Caches::sized(CacheBudget::default()),
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -306,6 +317,7 @@ impl Snapshot {
                 lineage: None,
             }),
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -330,6 +342,31 @@ impl Snapshot {
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: None,
+        }
+    }
+
+    /// Read `branch`'s schema metadata, at this view's revision, as its
+    /// own: this view is a revision staged on it. Said only once a later
+    /// link of a chain through a stack is opened, which is what reads it:
+    /// a commit of one link pays nothing for it.
+    pub(crate) fn stage_on(&mut self, branch: &Branch) {
+        if self.staged_on.is_none() {
+            self.staged_on = Some(Arc::new(branch.clone()));
+        }
+    }
+
+    /// The branch this view is a staged revision of, if one was said.
+    pub(crate) fn staged_on(&self) -> Option<&Branch> {
+        self.staged_on.as_deref()
+    }
+
+    /// This view under `overlay` as its session overlay, sharing its
+    /// caches.
+    pub(crate) fn under(&self, overlay: Ephemeral) -> Self {
+        Snapshot {
+            overlay,
+            ..self.clone()
         }
     }
 
@@ -353,6 +390,7 @@ impl Snapshot {
             }),
             caches,
             overlay: Ephemeral::default(),
+            staged_on: None,
         }
     }
 
@@ -535,6 +573,7 @@ impl Clone for Snapshot {
             }),
             caches: self.caches.clone(),
             overlay: self.overlay.clone(),
+            staged_on: self.staged_on.clone(),
         }
     }
 }
