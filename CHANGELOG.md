@@ -52,7 +52,9 @@ What this changes for you:
   for attributes of their own is refused as ambiguous (`Error::Several`) where
   a use fits both; claim the attribute meant under another name to use it. Of
   a word of the notation or a view's shape both define, the one landed last
-  stands.
+  stands, as before. Rules about syntax in conflict are to become an error
+  where a form uses them
+  ([#1234](https://github.com/dialog-db/dialog-db/issues/1234)).
 
 Why: what a check accepts must run. A definition the branch does not hold
 made it accept documents that could not.
