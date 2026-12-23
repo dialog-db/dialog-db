@@ -10,3 +10,4 @@ statuses, and how specifications build on each other.
 | ------ | ---------- | ------ | --------------- | ----------- | ----- |
 | 000    | [Foundation](000-foundation.md) | draft  | none            | none        |       |
 | 001    | [Rules about syntax](001-rules-about-syntax.md) | draft  | none            | [macros](../macros/design-clauses.md) | `dialog-notation` implements an earlier design, where the first clause written wins |
+| 002    | [Relations and their definitions](002-relations-and-their-definitions.md) | draft  | none            | [types across definitions](../exploration/types-across-definitions/README.md) | `dialog-notation` stores types inferred from other rules (#1295) |

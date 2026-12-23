@@ -3,6 +3,8 @@
 This folder holds the design of Dialog. It follows the conventions of the
 [design skills](https://github.com/dialog-db/skills).
 
+- [Explorations](exploration/README.md) record how people worked out a problem
+  and an approach to it.
 - [Specifications](specification/README.md) state what an implementation must
   do. Specification 000 holds the conventions that every later one follows.
 - The [glossary](glossary.md) lists every term in use, with its meaning.
