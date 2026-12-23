@@ -376,7 +376,8 @@ impl Rule {
     }
 }
 
-/// Three definitions, each of one or two rules over those before it.
+/// Three definitions, each of one or two rules over those before it, of
+/// one to six members.
 fn generated(random: &mut Random) -> Vec<Rule> {
     let mut rules = Vec::new();
     for (head, read) in [
@@ -385,15 +386,15 @@ fn generated(random: &mut Random) -> Vec<Rule> {
         ("h/k*", &["n/w*", "h/i*", "h/j*", "h/j*"][..]),
     ] {
         for _ in 0..1 + random.below(2) {
-            let mut some = |least: usize| -> Vec<&'static str> {
-                (0..least + random.below(2))
+            let mut some = |least: usize, more: usize| -> Vec<&'static str> {
+                (0..least + random.below(more + 1))
                     .map(|_| read[random.below(read.len())])
                     .collect()
             };
             rules.push(Rule {
                 head,
-                value: some(1),
-                beside: some(0),
+                value: some(1, 3),
+                beside: some(0, 2),
             });
         }
     }
@@ -621,6 +622,99 @@ async fn it_places_a_recursive_row_by_one_derivation_on_the_filesystem() -> Resu
     let (operator, branch) = support::filesystem::branch(root.path()).await?;
     let replica = Replica::over(operator, branch, &recursive()).await?;
     places_a_recursion_by_one_derivation(replica, ["memory:a", "memory:b"]).await
+}
+
+/// A definition of `COUNT` members, each `:in _`, whose facts lie in every
+/// layer of `layers`: the rows one member gives for each layer multiply
+/// with the next's, and are kept to one for each layer and one for those of
+/// several. `2^COUNT` rows, let alone more layers', would never be done, so
+/// that this answers at all says that they are not built.
+async fn answers_a_wide_record(layers: &[&str], star: &str, optional: bool) -> Result<()> {
+    const COUNT: usize = 40;
+    let mut text = String::new();
+    let mut fields = String::new();
+    let mut body = String::new();
+    for at in 0..COUNT {
+        text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
+        fields += &format!(" :f{at} ?x{at}");
+        body += &match optional && at > 0 {
+            true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
+            false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
+        };
+    }
+    text += &format!("(concept (?t :k/card{star} {{{fields}}}){body})");
+    let mut replica = Replica::open(&text).await?;
+    let select = format!("(select (?t :k/card{star} {{:f0 ?x}} :in ?l))");
+    let mut kept = replica.keep(&select)?;
+    kept.poll(&replica.operator).await?;
+    let mut held = Vec::new();
+    // Two records, so that the members are joined over both too.
+    for record in ["n:1", "n:2"] {
+        for layer in layers {
+            let facts: Vec<String> = (0..COUNT)
+                .map(|at| format!("(assert ({record} :n/m{at}{star} {at} :in {layer}))"))
+                .collect();
+            replica.write(&facts.join("\n")).await?;
+            if let Some(rows) = kept.poll(&replica.operator).await? {
+                held = rows.iter().map(ToString::to_string).collect();
+            }
+        }
+    }
+    held.sort();
+    // A row prints every field, by name.
+    let mut whole: Vec<String> = (0..COUNT).map(|at| format!(":f{at} {at}")).collect();
+    whole.sort();
+    let whole = whole.join(" ");
+    let expected: Vec<String> = ["n:1", "n:2"]
+        .iter()
+        .flat_map(|record| layers.iter().map(move |_| record))
+        .map(|record| (record, &whole))
+        .map(|(record, whole)| format!("({record} :k/card{star} {{{whole}}})"))
+        .collect();
+    let said = format!("{layers:?}, {star:?}, optional {optional}");
+    assert_eq!(replica.rows(&select).await?, expected, "{said}");
+    assert_eq!(held, expected, "kept: {said}");
+    assert_eq!(replica.left_out(&select).await?, 0, "{said}");
+    Ok(())
+}
+
+/// See [`answers_a_wide_record`]: stored members of one value and of many,
+/// ones that may be missing, and over two layers and four.
+#[dialog_common::test]
+async fn it_answers_a_wide_record_two_layers_hold() -> Result<()> {
+    let two = [":memory", "memory:a"];
+    let four = [":memory", "memory:a", "memory:b", ":session"];
+    answers_a_wide_record(&two, "", false).await?;
+    answers_a_wide_record(&two, "", true).await?;
+    answers_a_wide_record(&two, "*", false).await?;
+    answers_a_wide_record(&four, "*", false).await
+}
+
+/// A definition over two readings of the one before it, twelve deep, each
+/// of a fact two layers hold: what a definition answers is kept to one row
+/// for each place too, or its readers would multiply what it multiplied.
+#[dialog_common::test]
+async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
+    const DEPTH: usize = 12;
+    let mut text = String::from(
+        "(claim (:n/u* natural) :app.n/u)\n(concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
+    );
+    for at in 1..=DEPTH {
+        let below = at - 1;
+        text += &format!(
+            "(concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
+        );
+    }
+    let mut replica = Replica::open(&text).await?;
+    for layer in ["memory:a", "memory:b"] {
+        replica
+            .write(&format!("(assert (n:1 :n/u* 7 :in {layer}))"))
+            .await?;
+    }
+    let select = format!("(select (?t :d/c{DEPTH}* {{:x ?x}} :in ?l))");
+    let row = format!("(n:1 :d/c{DEPTH}* {{:x 7 :y 7}})");
+    assert_eq!(replica.rows(&select).await?, [row.clone(), row]);
+    Ok(())
 }
 
 /// Pull what the other peer pushed, the layers' trees with it, and push.

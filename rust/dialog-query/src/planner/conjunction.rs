@@ -5,18 +5,18 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::merge_join::left_merge_join;
+use crate::merge_join::{left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
-use crate::selection::{Match, Selection};
+use crate::selection::{Match, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Environment, EvaluationError, SortOrder, Term, multi_merge_join};
+use crate::{Environment, EvaluationError, SortOrder, Term};
 use core::pin::Pin;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -261,17 +261,28 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
+        // A step answering once for each place multiplies the rows of one
+        // before it that does, so what comes out of it is kept to one row
+        // for each place.
+        let first = self.steps.iter().position(Plan::by_place);
+        let settles =
+            |index: usize, plan: &Plan| first.is_some_and(|first| index > first) && plan.by_place();
+        let step = |selection, (index, plan): (usize, Plan)| {
+            let settles = settles(index, &plan);
+            let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
+            match settles {
+                true => settled(rows),
+                false => rows,
+            }
+        };
         let Some(checks) = self.checks else {
-            return self.steps.into_iter().fold(selection, |selection, plan| {
-                plan.evaluate_boxed_within(selection, env, descent.clone())
-            });
+            return self.steps.into_iter().enumerate().fold(selection, step);
         };
         self.steps
             .into_iter()
             .enumerate()
             .fold(selection, |selection, (index, plan)| {
-                let selection = fitting(selection, checks.step(index));
-                plan.evaluate_boxed_within(selection, env, descent.clone())
+                step(fitting(selection, checks.step(index)), (index, plan))
             })
     }
 
@@ -479,7 +490,7 @@ impl Conjunction {
     /// (binding any variables the caller already supplied), evaluated
     /// independently, and
     /// the sorted outputs are intersected on `variable`'s encoded value via
-    /// [`multi_merge_join`]; the incoming row's own bindings are folded back
+    /// [`multi_merge_join`](crate::multi_merge_join); the incoming row's own bindings are folded back
     /// in, preserving the caller's context exactly as the fold would.
     fn evaluate_maybe_merge<'a, Env, M: Selection + 'a>(
         self,
@@ -528,6 +539,7 @@ impl Conjunction {
                 return;
             }
 
+            let placed = self.steps.iter().any(Plan::by_place);
             let scans: Vec<MergeInput> = self
                 .steps
                 .iter()
@@ -693,7 +705,7 @@ impl Conjunction {
                     };
 
                     let merged: Pin<Box<dyn Selection + 'a>> = if optional.is_empty() {
-                        Box::pin(multi_merge_join(inputs, key))
+                        Box::pin(multi_merge_join_placed(inputs, key, placed))
                     } else {
                         let sides = optional
                             .iter()
@@ -715,9 +727,10 @@ impl Conjunction {
                             .collect();
                         let left_key = key.clone();
                         Box::pin(left_merge_join(
-                            multi_merge_join(inputs, key),
+                            multi_merge_join_placed(inputs, key, placed),
                             sides,
                             left_key,
+                            placed,
                         ))
                     };
                     for await row in merged {
@@ -733,6 +746,17 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// `rows` once they are all read, one for each binding and place
+/// ([`one_a_place`]).
+fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(crate::try_stream! {
+        let rows: Vec<Match> = rows.try_collect().await?;
+        for row in one_a_place(rows) {
+            yield row;
+        }
+    })
 }
 
 /// One input of an N-way merge: a stored attribute scan, or an attribute

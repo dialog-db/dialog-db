@@ -1036,9 +1036,10 @@ however many definitions (#1298):
 ```
 
 Both answer `7` in both layers. A read that names no layer, or is written
-`:in _`, answers it once, and a fold counts it once. What a value stands by
-is the newest of its derivations. A deduction that lies in no one layer is
-reported only where its value is answered in none.
+`:in _`, answers it once, and a fold counts it once. A definition of many
+members costs a row for each layer, not one for each choice of layers. What
+a value stands by is the newest of its derivations. A deduction that lies in
+no one layer is reported only where its value is answered in none.
 
 A definition that reads a relation derived on a cycle of rules is still
 placed by one derivation of each row: the newest, then the one read from
