@@ -1435,7 +1435,7 @@ relation form, any other at most a prelude macro.
 
 ### A read of one layer finds a subject by what that layer holds
 
-Fixes #1260.
+[#1304](https://github.com/dialog-db/dialog-db/pull/1304), fixes #1260.
 
 A read of a one-valued claim that names a layer, or names none and so
 reads the primary, and that finds its subject by the value, `(?t
