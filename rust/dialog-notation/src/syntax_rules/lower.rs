@@ -482,6 +482,59 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
     })
 }
 
+/// What a `deduce` says of relations: the ones it concludes, the ones
+/// its premises read, and whether it is about syntax by what it says
+/// alone.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Said {
+    /// The relations it concludes, as written.
+    pub(super) concludes: Vec<String>,
+    /// The relations its premises read, those under `unless` among
+    /// them.
+    pub(super) reads: Vec<String>,
+    /// Whether it holds syntax after a backtick, or reads or concludes
+    /// one of the notation's relations of syntax, `:syntax/…`.
+    pub(super) syntax: bool,
+}
+
+/// What the `deduce` `form` says of relations. One the notation's own
+/// rules cannot bring to its core form says of none, and is about
+/// syntax where it holds a backtick.
+pub(super) fn said(form: &Syntax, prelude: &phase::Rules) -> Said {
+    let mut said = Said {
+        syntax: quoted(form),
+        ..Said::default()
+    };
+    let core = match Core::read(form) {
+        Ok(Some(core)) => Some(core),
+        Ok(None) => prelude.steps(form).ok().and_then(|steps| {
+            let made = steps.last().map(|step| &step.form).unwrap_or(form);
+            Core::read(made).ok().flatten()
+        }),
+        Err(_) => None,
+    };
+    let Some(core) = core else {
+        return said;
+    };
+    let relation = |member: &phase::Member| {
+        phase::fact_parts(&member.form)
+            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
+    };
+    said.concludes = core.assert.iter().filter_map(relation).collect();
+    said.reads = core
+        .when
+        .iter()
+        .chain(&core.unless)
+        .filter_map(relation)
+        .collect();
+    said.syntax |= said
+        .concludes
+        .iter()
+        .chain(&said.reads)
+        .any(|relation| relation.starts_with("syntax/"));
+    said
+}
+
 /// The variable a premise gathers into, `?x` of `(?f :rel (distinct
 /// ?x))`, and the word it gathers by; `None` for a premise that gathers
 /// nothing.

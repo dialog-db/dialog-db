@@ -1007,7 +1007,8 @@ async fn only_a_core_form_is_looked_into() -> Result<()> {
     let form = "(effect (?todo :todo/toggle! {}) :name :app.todo/flip \
                 (app/open ?todo) (assert (?todo :todo/done true)))";
     let made = one(rules, form).await?;
-    assert_eq!(made.applies(), Some("induce"), "{made}");
+    // The form stays as its author spelled it, the form inside expanded.
+    assert_eq!(made.applies(), Some("effect"), "{made}");
     let [when, _, assert, _] = sets(&made)?;
     assert_eq!(
         when,
@@ -1522,6 +1523,267 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
         })
         .collect();
     assert_eq!(kinds, ["induce", "deduce", "deduce", "induce"]);
+    Ok(())
+}
+
+/// Adding an item, as an `app/do`.
+const ADDING: &str = r#"(app/do {:effect #{(assert (?i :item/name ?n))}
+     :when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)}})"#;
+
+/// The forms `checked` analyzed to, each named by the reference of the
+/// value it is kept as, which does not depend on the order the members
+/// of a set or the entries of a struct are written in: a rule on the
+/// engine gives a set in the order its value keeps, and a hand writes
+/// it in another.
+fn analyzed(checked: &dialog_notation::Checked) -> Result<Vec<String>> {
+    checked
+        .analyzed()
+        .iter()
+        .map(|form| Ok(form.entity()?.to_string()))
+        .collect()
+}
+
+/// The steps `checked` compiled to: a rule by its kind and the entity
+/// it is installed as, anything else as it prints.
+fn compiled(checked: &dialog_notation::Checked) -> Vec<String> {
+    checked
+        .steps()
+        .iter()
+        .map(|step| match step {
+            Step::Deduce(rule) => format!("deduce {}", rule.this()),
+            Step::Induce(rule) => format!("induce {}", rule.this()),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A text that defines `app/do` as rules on the engine and uses it in
+/// two forms compiles to what the same text compiles to with the two
+/// uses written out by hand as the `induce` each stands for: the same
+/// analyzed forms and the same compiled steps, each step said of the
+/// form that uses the rule.
+#[dialog_common::test]
+async fn a_text_that_defines_rules_about_syntax_and_uses_them_compiles() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let defined = format!("{ITEMS}\n{}\n{RETAG}\n{ADDING}", do_rules(false));
+    let by_hand = format!(
+        r#"{ITEMS}
+(induce {{:when #{{(_ :item/retag! {{:item ?i :from ?a :to ?b}})}}
+         :assert #{{(?i :item/tag* ?b)}}
+         :retract #{{(?i :item/tag* ?a)}}}})
+(induce {{:when #{{(_ :item/add! {{:name ?n}}) ({{:name ?n}} entity/from ?i)}}
+         :assert #{{(?i :item/name ?n)}}}})"#
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, &by_hand);
+    if let Some(refused) = expected.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
+    assert_eq!(compiled(&checked), compiled(&expected));
+    // The relations of forms the rules reach their result through are
+    // no part of what the text declares.
+    assert_eq!(checked.declarations().len(), expected.declarations().len());
+    assert_eq!(
+        checked
+            .steps()
+            .iter()
+            .filter(|step| matches!(step, Step::Induce(_)))
+            .count(),
+        2
+    );
+    // The comparison tells rules apart: the same text with one fact of
+    // one `induce` written otherwise compiles to other steps.
+    let mut another = Analyzer::new()?;
+    let other = check(
+        &mut another,
+        &by_hand.replace(
+            ":retract #{(?i :item/tag* ?a)}",
+            ":retract #{(?i :item/tag* ?b)}",
+        ),
+    );
+    assert!(
+        other.refusals().next().is_none(),
+        "{:?}",
+        other.diagnostics()
+    );
+    assert_ne!(compiled(&checked), compiled(&other));
+    assert_ne!(analyzed(&checked)?, analyzed(&other)?);
+    // Each step is said of the form that uses the rule: the last two
+    // forms of the text.
+    let forms = dialog_notation::parse(&defined)?.len();
+    let uses: Vec<usize> = checked
+        .steps()
+        .iter()
+        .zip(checked.step_forms())
+        .filter(|(step, _)| matches!(step, Step::Induce(_)))
+        .map(|(_, form)| *form)
+        .collect();
+    assert_eq!(uses, [forms - 2, forms - 1]);
+
+    // The analyzer keeps what the text defines, as it does after
+    // `check`: a later text reads its relations.
+    let later = check(&mut analyzer, "(select (?i :item/name ?n))");
+    assert!(
+        later.refusals().next().is_none(),
+        "{:?}",
+        later.diagnostics()
+    );
+    Ok(())
+}
+
+/// A text that uses a form no rule of it defines is refused as today:
+/// nothing says the meaning of the form.
+#[dialog_common::test]
+async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let text = format!("{ITEMS}\n{}\n{RETAG}\n(app/nothing 1)", do_rules(false));
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
+    assert_eq!(
+        refusals[0].refusal,
+        Some(Error::Unknown("(app/nothing 1)".into()))
+    );
+    // It is what `check` says of the form, said at the form in this
+    // text.
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, "(app/nothing 1)");
+    assert_eq!(
+        expected
+            .refusals()
+            .next()
+            .and_then(|said| said.refusal.clone()),
+        refusals[0].refusal
+    );
+    let span = refusals[0].span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some("(app/nothing 1)"));
+    // The text is refused whole.
+    assert!(checked.steps().is_empty());
+
+    // A text that defines no rule about syntax is checked as it is.
+    let plain = format!("{ITEMS}\n(app/nothing 1)");
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &plain, &operator).await?;
+    assert_eq!(
+        checked
+            .refusals()
+            .next()
+            .and_then(|said| said.refusal.clone()),
+        Some(Error::Unknown("(app/nothing 1)".into()))
+    );
+    Ok(())
+}
+
+/// What the rules refuse and warn of is said at the form, in the text:
+/// two rules that disagree about a form refuse the text, which compiles
+/// to nothing, and a warning stands beside what the text compiles to.
+#[dialog_common::test]
+async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let warns = r#"(deduce (?f :syntax/warning* "an app/do with no :when runs for every command")
+  :name :app.do/unguarded
+  (?f :syntax/form `(app/do {:effect ?effects})))"#;
+    let unguarded = r#"(app/do {:effect #{(assert (item:1 :item/name "milk"))}})"#;
+    let text = format!("{ITEMS}\n{}\n{warns}\n{unguarded}", do_rules(false));
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let warning = checked
+        .diagnostics()
+        .iter()
+        .find(|said| said.message == "an app/do with no :when runs for every command")
+        .context("the warning")?;
+    let span = warning.span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some(unguarded));
+    assert!(!checked.steps().is_empty());
+
+    let rule = |name: &str, text: &str| {
+        format!(
+            r#"(deduce (?f :syntax/induction* `(induce {{:when #{{(_ :item/add! {{:name ?who}})}} :assert #{{(?who :item/name "{text}")}}}}))
+  :name {name}
+  (?f :syntax/form `(app/greet ?who)))"#
+        )
+    };
+    let text = format!(
+        "{ITEMS}\n{}\n{}\n(app/greet ?p)",
+        rule(":greet/hi", "hi"),
+        rule(":greet/hello", "hello")
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert_eq!(refusals.len(), 1, "{:?}", checked.diagnostics());
+    assert!(
+        matches!(&refusals[0].refusal, Some(Error::Several(form, ..)) if form == "(app/greet ?p)"),
+        "{:?}",
+        refusals[0]
+    );
+    let span = refusals[0].span.context("said where it is written")?;
+    assert_eq!(span.text(&text), Some("(app/greet ?p)"));
+    assert!(checked.steps().is_empty());
+    assert!(checked.analyzed().is_empty());
+
+    // A rule the lowering refuses is the error of the text.
+    let text = format!(
+        "{ITEMS}\n(deduce (?f :syntax/expansion* `(app/do {{:effect #{{(assert ?x)}}}})) (?f :syntax/form `(app/one ?x)))"
+    );
+    let error = dialog_notation::syntax_rules::check(&mut analyzer, &text, &operator)
+        .await
+        .err()
+        .context("refused")?;
+    assert!(
+        error.to_string().contains("`:syntax/expansion*`"),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// A concept that uses a rule about syntax under `unless`, in a text
+/// that defines the rule: the form inside is expanded, the concept stays
+/// a concept, and the text compiles to what it compiles to with the
+/// fact written by hand.
+#[dialog_common::test]
+async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let claims = r#"
+(claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+(claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
+(claim (:todo/open {:title text}) {:the :app.todo/open})"#;
+    let defined = format!(
+        r#"{claims}
+(deduce (?f :syntax/expansion `(?t :todo/done true)) :name :app/done
+  (?f :syntax/form `(app/done ?t)))
+(concept (?t :todo/open {{:title ?title}})
+  (?t :todo/title ?title)
+  (unless (app/done ?t)))"#
+    );
+    let by_hand = format!(
+        r#"{claims}
+(concept (?t :todo/open {{:title ?title}})
+  (?t :todo/title ?title)
+  (unless (?t :todo/done true)))"#
+    );
+    let mut analyzer = Analyzer::new()?;
+    let checked = dialog_notation::syntax_rules::check(&mut analyzer, &defined, &operator).await?;
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    let mut todays = Analyzer::new()?;
+    let expected = check(&mut todays, &by_hand);
+    assert_eq!(analyzed(&checked)?, analyzed(&expected)?);
+    assert_eq!(compiled(&checked), compiled(&expected));
+    assert_eq!(checked.declarations().len(), expected.declarations().len());
+    assert!(!checked.steps().is_empty());
     Ok(())
 }
 

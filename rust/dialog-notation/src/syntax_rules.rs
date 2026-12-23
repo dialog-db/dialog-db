@@ -49,9 +49,11 @@
 //! The form around a form inside is not asked about again once that
 //! form is expanded, and nothing inside a quote or a backtick is
 //! expanded. A form of the notation's own spelling, `(deduce head
-//! premise…)`, is brought to its core form by the notation's own rules
-//! first, and is given as that core form where a form inside it was
-//! expanded; a form with no such form inside is given as it was written.
+//! premise…)` or a `concept`, is brought to its core forms by the
+//! notation's own rules to see which forms stand inside them, and stays
+//! as it is spelled: what is given for it is the form as written with
+//! each form inside expanded in its place, so the compiler reads the
+//! spelling its author chose.
 //!
 //! # A variable only a template names
 //!
@@ -71,6 +73,14 @@
 //! them stands is their authors' to say. A form its rules conclude both
 //! an expansion and a result of is refused too.
 //!
+//! # A text that defines rules and uses them
+//!
+//! `check` here takes a text that both defines rules about syntax and
+//! uses them, and gives what [`crate::check`] gives for a text of core
+//! forms: the rules are told from the other forms, lowered and compiled;
+//! every other form is expanded by them; and what the forms come to goes
+//! through the compiler as it is.
+//!
 //! This runs beside today's expander ([`crate::phase::expand`]) and
 //! changes nothing of it. What the rules here give is a core form or a
 //! form of Dialog's own spelling, which the compiler takes as it does a
@@ -82,7 +92,13 @@ pub use crate::select::empty_set;
 pub use lower::{CLAIMS, Conclusion, Lowered, lower};
 
 #[cfg(feature = "repository")]
+mod checked;
+#[cfg(feature = "repository")]
 mod engine;
+
+#[cfg(feature = "repository")]
+#[doc(hidden)]
+pub use checked::check;
 
 #[cfg(feature = "repository")]
 pub use engine::{Answers, Expanded, Held, Outcome, Rules};

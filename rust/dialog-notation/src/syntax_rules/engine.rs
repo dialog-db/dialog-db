@@ -114,14 +114,19 @@ impl Rules {
     /// form of `text` that is neither is refused, and so is a rule that
     /// says what the engine cannot evaluate yet.
     pub fn read(text: &str) -> Result<Rules, Error> {
+        Rules::of(&crate::parse(text)?)
+    }
+
+    /// [`read`](Self::read), of forms already read.
+    pub fn of(forms: &[Syntax]) -> Result<Rules, Error> {
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
-        for tree in crate::parse(text)? {
+        for tree in forms {
             match tree.applies() {
                 Some("claim") => claims.push(tree.to_string()),
                 Some(word) if word == Kind::Deduce.word() => {
-                    read.push(lower::read(&tree, &prelude)?);
+                    read.push(lower::read(tree, &prelude)?);
                 }
                 _ => {
                     return Err(Error::Refused(format!(
@@ -627,45 +632,61 @@ impl Rules {
         Ok(())
     }
 
-    /// `forms` are what the written form of `walk` stands for. Each that
-    /// holds a form a rule takes is brought to its core forms, as the
-    /// notation's own rules spell them, and every such form inside them
-    /// is a place to ask about. A form that holds none stands as it is.
+    /// `forms` are what the written form of `walk` stands for. Every
+    /// form inside one of them that a rule takes, and that stands in
+    /// the core forms it is, is a place to ask about.
     ///
-    /// Only a core form is looked into: a rule or a write. What is
-    /// inside a quote or a backtick is data, and no place.
+    /// Only a core form is looked into, a rule or a write: a form of the
+    /// notation's own spelling, `(deduce head premise…)`, is brought to
+    /// its core forms by the notation's own rules to see what stands in
+    /// them, and stays as it is spelled, so that the compiler reads
+    /// what its author wrote. What is inside a quote or a backtick is
+    /// data, and no place.
     fn settled(&self, walk: &mut Walk, forms: Vec<Syntax>) -> Result<(), Error> {
         for form in forms {
             let mut found = Vec::new();
             self.sites(&form, &mut Vec::new(), &mut found);
-            let cores = match found.is_empty() {
-                true => None,
-                false => self.cores(&form),
-            };
-            let Some(cores) = cores else {
-                walk.forms.push(form);
-                continue;
-            };
-            for core in cores {
-                let within = walk.forms.len();
-                let mut found = Vec::new();
-                if !phase::Rule::is(&core) && matches!(phase::Core::read(&core), Ok(Some(_))) {
-                    self.sites(&core, &mut Vec::new(), &mut found);
-                }
-                let found = placed(&core, 0, &within.to_string(), found)?;
-                walk.forms.push(core);
-                walk.sites
-                    .extend(found.into_iter().map(|(path, place)| Site {
-                        within,
-                        path,
-                        place,
-                        count: walk.through.len(),
-                        through: walk.through.clone(),
-                        seen: Vec::new(),
-                    }));
+            if !found.is_empty() {
+                let standing = self.standing(&form);
+                found.retain(|path| {
+                    phase::node_at(&form, path).is_some_and(|node| standing.contains(node))
+                });
             }
+            let within = walk.forms.len();
+            let found = placed(&form, 0, &within.to_string(), found)?;
+            walk.forms.push(form);
+            walk.sites
+                .extend(found.into_iter().map(|(path, place)| Site {
+                    within,
+                    path,
+                    place,
+                    count: walk.through.len(),
+                    through: walk.through.clone(),
+                    seen: Vec::new(),
+                }));
         }
         Ok(())
+    }
+
+    /// The forms a rule takes that stand inside the core forms `form`
+    /// is; none where it is no core form, or where the notation's own
+    /// rules refuse it, which the compiler says of the form as it
+    /// stands.
+    fn standing(&self, form: &Syntax) -> Vec<Syntax> {
+        let mut standing = Vec::new();
+        for core in self.cores(form).unwrap_or_default() {
+            if phase::Rule::is(&core) || !matches!(phase::Core::read(&core), Ok(Some(_))) {
+                continue;
+            }
+            let mut found = Vec::new();
+            self.sites(&core, &mut Vec::new(), &mut found);
+            standing.extend(
+                found
+                    .iter()
+                    .filter_map(|path| phase::node_at(&core, path).cloned()),
+            );
+        }
+        standing
     }
 
     /// The core forms `form` is, as the notation's own rules make them
