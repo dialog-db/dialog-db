@@ -57,7 +57,9 @@ What this changes for you:
 - In a keyed collection with an entry on a cycle, a rule may read another
   entry that elects, as long as that entry reads nothing of the collection's
   cycle. Where it does, the elector's rule and one that reads the entry do not
-  stand together, and the one installed last is set aside.
+  stand together, and the one installed last is set aside. So a rule that
+  answered can stop when a pull brings an elector installed before it, and it
+  is then the rule reported under `dialog.rule/quarantined`.
 
 Why: the greatest of a relation's candidates was picked by one rule among
 its own, so a second rule of the relation was not compared with it.
