@@ -2719,7 +2719,11 @@ What this changes for you:
   well.
 - **An effect that reads a field so writes more facts.** One that is installed
   already writes nothing on the upgrade. The next commit that wakes it writes
-  for every subject it now holds for, those stored before among them.
+  for every subject it now holds for, those stored before among them. If
+  you do not want that, retract the effect before you upgrade,
+  `(retract (effect :todo/title :name :app/seen))`, or put one in its place
+  whose body requires the field: `(?t :c/opt {:x ?x :y ?y})` where it read
+  `(?t :c/opt {:x ?x :y (option ?y)})`. That one writes what the old one wrote.
 - A body that requires the field, `(?t :c/opt {:y ?y})` or a second read of
   `?y`, still leaves the row out. So does a concept that folds it,
   `(max ?y)`.

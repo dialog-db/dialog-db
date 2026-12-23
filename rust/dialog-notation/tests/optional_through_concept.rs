@@ -354,3 +354,37 @@ async fn it_writes_for_every_subject_once_an_effect_wakes() -> Result<()> {
     }
     Ok(())
 }
+
+/// Who does not want the rows an effect now writes for old facts retracts
+/// it, or installs in its place one whose body requires the field.
+#[dialog_common::test]
+async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Result<()> {
+    const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
+    let effect = |field: &str| {
+        format!(
+            "(effect (?t :todo/title ?x) :name :app/seen
+               (?t :c/opt {{:x ?x :y {field}}})
+               (assert (?t :todo/seen {{:x ?x :y ?y}})))"
+        )
+    };
+    let retracted = "(retract (effect :todo/title :name :app/seen))";
+    let wakes = r#"(assert (t:3 :todo/title "new"))"#;
+    for replacement in [None, Some(effect("?y"))] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        notebook
+            .submit("(claim (:todo/seen any) :app.todo/seen)")
+            .await?;
+        notebook.submit(&effect("(option ?y)")).await?;
+        notebook.submit(retracted).await?;
+        if let Some(replacement) = &replacement {
+            notebook.submit(replacement).await?;
+        }
+        notebook.submit(TODOS).await?;
+        notebook.submit(wakes).await?;
+        let rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+        let expected: &[&str] = if replacement.is_some() { &[FIRST] } else { &[] };
+        assert_eq!(rows, expected, "{replacement:?}");
+    }
+    Ok(())
+}
