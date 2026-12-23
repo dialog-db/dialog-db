@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Blank members that meet several values cost a row a member, not one a choice of values
+
+For [#1390](https://github.com/dialog-db/dialog-db/issues/1390).
+
+A body reading many relations with a blank, `(?t :n/a* _) (?t :n/b* _)` and
+so on, built a row for each choice of the values they hold: `2^n` equal rows
+for `n` members of two values each, a cost another replica could cause by
+writing a second value. After each such member the rows that bind the same
+are now made one for each layer they were read from, as for members read
+`:in _`.
+
+What this changes for you:
+
+- Answers and counts are as before: equal rows were counted once already.
+- A concept read by a pattern in the body, `(?t :c/k* {:v _})`, is not
+  covered: each still multiplies the rows.
+- `dialog_query::Conjunction::placed` is set for such a body too.
+
+Why: what another replica writes may not stop a working one.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -1074,7 +1094,10 @@ Both answer `7` in both layers. A read that names no layer, or is written
 `:in _`, answers it once, and a fold counts it once. A definition of many
 members costs a row for each layer, not one for each choice of layers. What
 a value stands by is the newest of its derivations. A deduction that lies in
-no one layer is reported only where its value is answered in none.
+no one layer is reported only where its value is answered in none. One
+entry can name the layers of several deductions of a value together, more
+than any one of them read, and the report of a live query can keep entries of
+earlier evaluations.
 
 A definition that reads a relation derived on a cycle of rules is still
 placed by one derivation of each row: the newest, then the one read from

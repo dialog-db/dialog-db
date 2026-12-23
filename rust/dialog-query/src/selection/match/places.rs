@@ -83,7 +83,7 @@ impl Match {
     }
 
     /// Whether this row binds what `other` does, for the same caller.
-    fn binds_as(&self, other: &Match) -> bool {
+    pub(crate) fn binds_as(&self, other: &Match) -> bool {
         let caller = |row: &Match| row.caller.as_ref().map(Arc::as_ptr);
         caller(self) == caller(other)
             && self.all_bindings().count() == other.all_bindings().count()
