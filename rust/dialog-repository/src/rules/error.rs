@@ -19,7 +19,8 @@ use std::sync::LazyLock;
 
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Relation, Selector, Update as _, Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
+    Value,
 };
 use dialog_query::attribute::The;
 use dialog_query::notation::is_laid_only;
@@ -31,8 +32,9 @@ use dialog_query::{DeductiveRule, InductiveRule, Term};
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
-use crate::rules::source_attr;
+use crate::rules::{source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
+use dialog_query::rule::source::{SourceMap, body_variables, names_attr};
 
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,13 +86,13 @@ pub enum RuleError {
     /// nothing a reader could hold it to.
     Placed {
         /// The layer the head names: the entity, or, for a variable,
-        /// the variable as the stored rule spells it, `?~1`, never as its
-        /// author wrote it. A stored body is a rule's canonical spelling,
-        /// which keeps no name its author wrote, and every way a rule
-        /// reaches this check (a commit, a query it is laid over, a peer)
-        /// reaches it as a stored body. The notation's check, which reads
-        /// what the author wrote, names the variable as written
-        /// (`Error::Placed`, `?layer`).
+        /// the variable as its author wrote it, `?layer`. A stored body
+        /// is a rule's canonical spelling, which keeps no name its author
+        /// wrote (`?~1`), so the written name is read from the source map
+        /// kept beside the rule, on every way a rule reaches this check (a
+        /// commit, a query it is laid over, a peer). A rule with no map
+        /// (one decoded from its body, or stored by an earlier release)
+        /// is said in its stored names.
         layer: String,
     },
     /// The rule needs a relation derived (see
@@ -187,6 +189,34 @@ impl RuleError {
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
             cycle,
+        }
+    }
+
+    /// The variable of the stored body this error names, as the body
+    /// names it (`~1`): a placed head's variable layer. `None` for every
+    /// error naming no variable.
+    pub(crate) fn stored_variable(&self) -> Option<&str> {
+        match self {
+            RuleError::Placed { layer } => layer.strip_prefix('?'),
+            _ => None,
+        }
+    }
+
+    /// This error, the variable it names said as `map` says its author
+    /// wrote it ([`dialog_query::rule::source`]): `?~1` becomes `?layer`.
+    /// A variable the map does not hold is said as the body names it.
+    pub(crate) fn written(self, map: &SourceMap) -> Self {
+        match self {
+            RuleError::Placed { layer } => {
+                let written = layer
+                    .strip_prefix('?')
+                    .and_then(|stored| map.written(stored))
+                    .map(|written| format!("?{written}"));
+                RuleError::Placed {
+                    layer: written.unwrap_or(layer),
+                }
+            }
+            other => other,
         }
     }
 
@@ -377,7 +407,8 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
 }
 
 /// A layer a head names, as the diagnostic says it: the entity, or the
-/// variable as the stored body names it.
+/// variable as the stored body names it, which a refusal on its way to a
+/// person says as written ([`RuleError::written`]).
 fn said_layer(layer: &Term<Entity>) -> String {
     match layer {
         Term::Constant(value) => match Entity::try_from(value.clone()) {
@@ -573,8 +604,52 @@ pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Resul
             })
         });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        refuse_body(rule.clone(), &body, cache)?;
+        refuse_body(rule.clone(), &body, cache, written)?;
         refuse_heads(rule, &body, cache)?;
+    }
+    refuse_maps(written)
+}
+
+/// Refuse every source map a commit's writes `written` assert, bound for
+/// the primary or into a session or durable layer. A map is written only
+/// beside a rule whose head names a layer variable ([`SourceMap`]), and
+/// every such rule bound there is refused by [`refuse_body`], which runs
+/// first and reads the map to say its refusal as written: so no commit
+/// that reaches this check installs a rule carrying a map there, and a
+/// map it asserts there is a write into what Dialog-DB keeps, a hand-made
+/// [`RuleFact`](dialog_query::rule::statement::RuleFact) or a batch
+/// recording one, refused as one
+/// ([`DialogCorpusError::ReservedRelation`]). A retraction of a map
+/// passes: a rule's retraction withdraws its own. A channel is passed
+/// over, as [`refuse_invalid_rules`] and [`refuse_reserved_shares`] pass
+/// it over: what is written into one is a dispatch, data for one tick
+/// that runs no rule, and a rule written into one carries the map its
+/// statement writes beside its body. A map a peer writes arrives past
+/// this check and is read as data (`dialog.source/invalid`).
+fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
+    let names = names_attr();
+    let refuse = |of: &Entity| {
+        Err(CommitError::Fact(DialogCorpusError::ReservedRelation(
+            format!("{names} of {of}, which no rule a commit installs carries"),
+        )))
+    };
+    if written.holds_attribute(&names)
+        && let Some(fact) = written
+            .scan(&Selector::new().the(names.clone()))
+            .into_iter()
+            .next()
+    {
+        return refuse(&fact.of);
+    }
+    for (layer, share) in written.shares() {
+        if is_channel(layer) {
+            continue;
+        }
+        for (of, the, change) in share.iter() {
+            if *the == names && matches!(change, Change::Assert(..)) {
+                return refuse(of);
+            }
+        }
     }
     Ok(())
 }
@@ -923,7 +998,12 @@ fn source() -> &'static Relation {
 /// Dialog-DB keeps, refused as one
 /// ([`DialogCorpusError::ReservedRelation`]), as the notation's check
 /// refuses every document's write of it.
-fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+fn refuse_body(
+    rule: Entity,
+    body: &Value,
+    cache: &RuleCache,
+    written: &Staged,
+) -> Result<(), CommitError> {
     // What a commit writes is stored: a body concluding a relation only
     // the notation lays is no rule there.
     let judged = match body {
@@ -938,12 +1018,46 @@ fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Comm
         }
     };
     match judged {
-        Err(reason) => Err(CommitError::InvalidRule { rule, reason }),
+        Err(reason) => {
+            // A refusal naming a variable says it as the rule's author
+            // wrote it, read from the source map the commit writes beside
+            // the rule, where it writes one.
+            let map = match (reason.stored_variable(), body) {
+                (Some(name), Value::Bytes(bytes)) => written_in(written, &rule, bytes, name),
+                _ => None,
+            };
+            let reason = match map {
+                Some(map) => reason.written(&map),
+                None => reason,
+            };
+            Err(CommitError::InvalidRule { rule, reason })
+        }
         Ok(hydrated) => match unknown_layer(&hydrated) {
             Some(layer) => Err(CommitError::UnknownLayer { rule, layer }),
             None => Ok(()),
         },
     }
+}
+
+/// The source map of `rule` the commit's writes `written` hold, bound
+/// for the primary or into a layer: the first in order that reads
+/// against the body `body` and holds the variable `name`
+/// ([`source::pick`]). The commit's own maps are its author's, so a map
+/// the branch held before is not asked.
+fn written_in(written: &Staged, rule: &Entity, body: &[u8], name: &str) -> Option<SourceMap> {
+    let mut facts = written.scan(&source::maps_of(rule));
+    let names = names_attr();
+    for (_, share) in written.shares() {
+        facts.extend(share.iter().filter_map(|(of, the, change)| match change {
+            Change::Assert(is, _) if *the == names && of == rule => Some(Fact {
+                the: the.clone(),
+                of: of.clone(),
+                is: is.clone(),
+            }),
+            _ => None,
+        }));
+    }
+    source::pick(source::map_values(facts), &body_variables(body)?, name)
 }
 
 /// The first layer `rule` names whose name is no layer: its scheme is
