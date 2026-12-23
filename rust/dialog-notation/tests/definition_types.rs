@@ -315,9 +315,9 @@ fn verdict(before: &Analyzer, text: &str) -> Vec<String> {
 /// Two premises that read one variable give the concept over them one
 /// identity or one refusal in either order: of any two types, read whole,
 /// as a member or as an optional one, with a claim of the concept written
-/// or none.
-#[dialog_common::test]
-fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
+/// or none. Each of the two tests that call this takes the claims
+/// `declared`, so neither outlasts a test's time in a browser.
+fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> Result<()> {
     let mut base = Analyzer::new()?;
     let claims: String = TYPES
         .iter()
@@ -354,16 +354,6 @@ fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
         (record, record),
         (record, partial),
     ];
-    let declared = [
-        "",
-        "any",
-        "(option any)",
-        "text",
-        "natural",
-        "keyword",
-        "[:done :todo]",
-        "[:done]",
-    ];
     for kind in declared {
         let mut analyzer = base.clone();
         if !kind.is_empty() {
@@ -385,6 +375,17 @@ fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[dialog_common::test]
+fn it_types_a_member_alike_in_either_order_of_its_premises() -> Result<()> {
+    types_a_member_alike_in_either_order_of_its_premises(["", "any", "(option any)", "text"])
+}
+
+#[dialog_common::test]
+fn it_types_a_member_alike_under_a_narrower_claim() -> Result<()> {
+    let declared = ["natural", "keyword", "[:done :todo]", "[:done]"];
+    types_a_member_alike_in_either_order_of_its_premises(declared)
 }
 
 /// A rule of an earlier build, which typed what it reads of a concept by
